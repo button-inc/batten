@@ -141,7 +141,7 @@ fn setup_field(repo: &Path, field: &str) -> Option<String> {
     std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|entry| batten::fsio::stream::source_text(entry.path()).ok())
         .find(|body| body.lines().any(|line| line == "task: session-setup"))
         .and_then(|body| {
             body.lines()
@@ -187,7 +187,8 @@ fn setup_process_in(repo: &Path) -> bool {
         if pid == own || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
             return false;
         }
-        let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        let cmdline =
+            batten::fsio::stream::source_bytes(entry.path().join("cmdline")).unwrap_or_default();
         let words: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
         let dispatched = words.windows(2).any(|pair| {
             pair == [&b"startup"[..], &b"--session"[..]]
@@ -369,7 +370,7 @@ fn no_compile_runs_without_a_source_pin() {
         "[package]\nname = \"batten\"\nversion = \"0.0.0\"\n",
     );
     let committed: toml::Table =
-        std::fs::read_to_string(common::committed_config_file("session_start"))
+        batten::fsio::stream::source_text(common::committed_config_file("session_start"))
             .expect("the committed authority")
             .parse()
             .expect("the committed authority parses");
@@ -438,7 +439,7 @@ fn no_compile_runs_without_a_source_pin() {
     let mut task = common::batten();
     task.env("PATH", &path);
     let _ = settle_with(&repo, task);
-    let called = std::fs::read_to_string(&log).unwrap_or_default();
+    let called = batten::fsio::stream::source_text(&log).unwrap_or_default();
     assert!(
         !called.contains("cargo") && !called.contains("install:local"),
         "a session in a tree pinning no source compiled: {called}"
@@ -509,7 +510,7 @@ fn the_preset_install_runs_before_any_handler() {
     let mut task = common::batten();
     task.env("PATH", &path);
     let _ = settle_with(&repo, task);
-    let order = std::fs::read_to_string(&log).expect("the task ran");
+    let order = batten::fsio::stream::source_text(&log).expect("the task ran");
     let lines: Vec<&str> = order.lines().collect();
     let install = lines
         .iter()

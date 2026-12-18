@@ -31,7 +31,7 @@ fn bench(name: &str) -> PathBuf {
 
 /// [`bench`] with `extra` appended to the fixture's config.
 fn bench_with(name: &str, extra: &str) -> PathBuf {
-    let module = std::fs::read_to_string(root().join("policy/forge-read-first.rego"))
+    let module = batten::fsio::stream::source_text(root().join("policy/forge-read-first.rego"))
         .expect("the module is readable");
     Fixture::new(name)
         .config(

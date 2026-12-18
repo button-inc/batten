@@ -344,7 +344,8 @@ impl Git<'_> {
                 .ok_or_else(|| format!("fatal: path '{path}' is not in the index"));
         }
         if let Some(rest) = spec.strip_prefix("FETCH_HEAD") {
-            let text = std::fs::read_to_string(repo.git_dir().join("FETCH_HEAD")).map_err(s)?;
+            let text =
+                batten::fsio::stream::source_text(repo.git_dir().join("FETCH_HEAD")).map_err(s)?;
             let hex = text.split_whitespace().next().unwrap_or_default();
             let id = ObjectId::from_hex(hex.as_bytes()).map_err(s)?;
             if rest.is_empty() {
@@ -888,7 +889,7 @@ impl Git<'_> {
             i += 1;
         }
         let file = file.ok_or_else(|| no_form(self.all))?;
-        let data = std::fs::read(self.path(file)).map_err(s)?;
+        let data = batten::fsio::stream::source_bytes(self.path(file)).map_err(s)?;
         let id = if write {
             repo.write_buf(kind, &data).map_err(s)?
         } else {
@@ -1513,8 +1514,9 @@ impl Git<'_> {
                 ),
                 "--is-inside-work-tree" => out.push(repo.workdir().is_some().to_string()),
                 "--is-shallow-repository" => {
-                    let shallow = std::fs::read(repo.common_dir().join("shallow"))
-                        .is_ok_and(|body| !body.is_empty());
+                    let shallow =
+                        batten::fsio::stream::source_bytes(repo.common_dir().join("shallow"))
+                            .is_ok_and(|body| !body.is_empty());
                     out.push(shallow.to_string());
                 }
                 other if other.starts_with('-') => return self.unsupported(),
@@ -2051,7 +2053,7 @@ impl Git<'_> {
         let mut hits = Vec::new();
         for path in staged(index_of(self), &repo)?.keys() {
             let full = workdir.join(path.to_str_lossy().as_ref());
-            if let Ok(body) = std::fs::read(&full)
+            if let Ok(body) = batten::fsio::stream::source_bytes(&full)
                 && regex.is_match(&body)
             {
                 hits.push(path.to_str_lossy().into_owned());
@@ -2091,7 +2093,7 @@ impl Git<'_> {
                         size_pack += file.metadata().map_or_default(|m| m.len());
                     }
                     Some("idx") => {
-                        let body = std::fs::read(&path).map_err(s)?;
+                        let body = batten::fsio::stream::source_bytes(&path).map_err(s)?;
                         // v2: magic, version, then 256 big-endian fanout words.
                         let at = 8 + 255 * 4;
                         if let Some(word) = body.get(at..at + 4) {
@@ -2722,13 +2724,14 @@ impl Git<'_> {
                     .map_or_default(|d| d.flatten().map(|e| e.path()).collect());
                 ids.sort();
                 for admin in ids {
-                    let gitdir = std::fs::read_to_string(admin.join("gitdir")).unwrap_or_default();
+                    let gitdir =
+                        batten::fsio::stream::source_text(admin.join("gitdir")).unwrap_or_default();
                     let top = Path::new(gitdir.trim())
                         .parent()
                         .map_or_default(Path::to_path_buf);
                     let mut block = describe_worktree(&repo, &top, &admin.join("HEAD"))?;
                     block.pop();
-                    if let Ok(reason) = std::fs::read_to_string(admin.join("locked")) {
+                    if let Ok(reason) = batten::fsio::stream::source_text(admin.join("locked")) {
                         if reason.trim().is_empty() {
                             block.push_str("locked\n");
                         } else {
@@ -3144,7 +3147,7 @@ fn on_disk(full: &Path, prior: Mode, filemode: bool) -> Option<(Mode, Vec<u8>)> 
     if meta.is_dir() {
         return (prior == Mode::COMMIT).then(|| (Mode::COMMIT, Vec::new()));
     }
-    let body = std::fs::read(full).ok()?;
+    let body = batten::fsio::stream::source_bytes(full).ok()?;
     let mode = if !filemode && (prior == Mode::FILE || prior == Mode::FILE_EXECUTABLE) {
         prior
     } else if executable(&meta) {
@@ -3521,7 +3524,7 @@ fn add_shallow(repo: &Repository, boundary: &[ObjectId]) -> R<()> {
         return Ok(());
     }
     let path = repo.common_dir().join("shallow");
-    let mut all: BTreeSet<String> = std::fs::read_to_string(&path)
+    let mut all: BTreeSet<String> = batten::fsio::stream::source_text(&path)
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -3555,7 +3558,7 @@ fn mapped_by_refspec(repo: &Repository, remote: &str, full: &str) -> Option<Stri
 }
 
 fn previous_branch(repo: &Repository) -> Option<String> {
-    let log = std::fs::read_to_string(repo.git_dir().join("logs").join("HEAD")).ok()?;
+    let log = batten::fsio::stream::source_text(repo.git_dir().join("logs").join("HEAD")).ok()?;
     log.lines().rev().find_map(|line| {
         let (_, message) = line.split_once('\t')?;
         let rest = message.strip_prefix("checkout: moving from ")?;
@@ -3570,7 +3573,8 @@ fn worktree_id(common: &Path, target: &Path) -> R<String> {
         .map_err(s)?
         .flatten()
     {
-        let gitdir = std::fs::read_to_string(admin.path().join("gitdir")).unwrap_or_default();
+        let gitdir =
+            batten::fsio::stream::source_text(admin.path().join("gitdir")).unwrap_or_default();
         if Path::new(gitdir.trim()).parent().map(canon).as_deref() == Some(want.as_path())
             || admin.file_name() == target.as_os_str()
         {
@@ -3584,7 +3588,7 @@ fn worktree_id(common: &Path, target: &Path) -> R<String> {
 }
 
 fn describe_worktree(repo: &Repository, top: &Path, head_file: &Path) -> R<String> {
-    let head = std::fs::read_to_string(head_file).map_err(s)?;
+    let head = batten::fsio::stream::source_text(head_file).map_err(s)?;
     let head = head.trim();
     let mut out = format!("worktree {}\n", top.display());
     if let Some(name) = head.strip_prefix("ref: ") {
@@ -3659,7 +3663,7 @@ fn entry(line: &str) -> Option<(String, String)> {
 
 fn config_read(file: &Path, key: &str) -> Option<String> {
     let (section, sub, name) = split_key(key)?;
-    let text = std::fs::read_to_string(file).ok()?;
+    let text = batten::fsio::stream::source_text(file).ok()?;
     let mut inside = false;
     let mut found = None;
     for line in text.lines() {
@@ -3678,7 +3682,7 @@ fn config_read(file: &Path, key: &str) -> Option<String> {
 }
 
 fn config_subsections(file: &Path, section: &str) -> Vec<String> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let text = batten::fsio::stream::source_text(file).unwrap_or_default();
     let mut out: Vec<String> = text
         .lines()
         .filter_map(header)
@@ -3693,7 +3697,7 @@ fn config_subsections(file: &Path, section: &str) -> Vec<String> {
 fn config_edit(file: &Path, key: &str, value: Option<&str>) -> R<bool> {
     let (section, sub, name) =
         split_key(key).ok_or_else(|| format!("error: key does not contain a section: {key}"))?;
-    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let text = batten::fsio::stream::source_text(file).unwrap_or_default();
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut inside = false;
     let mut section_end = None;
@@ -3953,7 +3957,7 @@ fn refs_of(repo: &Path) -> BTreeMap<String, String> {
 fn the_git_fake_answers_as_real_git_does() {
     let script =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/git_cli_contract.sh");
-    let script = std::fs::read_to_string(script).expect("read the contract script");
+    let script = batten::fsio::stream::source_text(script).expect("read the contract script");
     let ops: Vec<Vec<&str>> = script
         .lines()
         .skip_while(|line| *line != "# OPS-BEGIN")
@@ -3966,7 +3970,8 @@ fn the_git_fake_answers_as_real_git_does() {
 
     let real = gix_testtools::scripted_fixture_read_only("git_cli_contract.sh")
         .expect("real git builds the contract fixture");
-    let real_answers = std::fs::read_to_string(real.join("answers")).expect("real answers");
+    let real_answers =
+        batten::fsio::stream::source_text(real.join("answers")).expect("real answers");
 
     let fake = super::scratch("git-cli-contract").join("repo");
     std::fs::create_dir_all(&fake).expect("the fake's repository directory");

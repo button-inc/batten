@@ -81,7 +81,8 @@ fn digest_repo(name: &str, manifest: &str, lock: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/digest-major-agreement.rego",
-        &std::fs::read_to_string(common::at_root("policy/digest-major-agreement.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/digest-major-agreement.rego"))
+            .unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

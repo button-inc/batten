@@ -315,7 +315,8 @@ pub fn load(root: &Path) -> Result<Option<Baseline>> {
     if !file.exists() {
         return Ok(None);
     }
-    let bytes = crate::fsio::read(&file).with_context(|| format!("read {}", file.display()))?;
+    let bytes = crate::fsio::stream::source_bytes(&file)
+        .with_context(|| format!("read {}", file.display()))?;
     let baseline: Baseline = batten_facts::json::from_slice(&bytes)
         .with_context(|| format!("parse the baseline at {}", file.display()))?;
     if baseline.schema != BASELINE_SCHEMA {

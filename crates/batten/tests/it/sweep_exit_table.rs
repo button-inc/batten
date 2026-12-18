@@ -65,7 +65,7 @@ const ENGINE_TASK: &str = "[tasks.gate]\nrun = [\n  \"{{vars.batten}} record der
 /// manifest the row's task lives in.
 fn repo(name: &str, row: &str, manifest: &str) -> std::path::PathBuf {
     let dir = scratch(&format!("sweep-exit-table-{name}"));
-    let module = std::fs::read_to_string("../../policy/sweep-exit-table.rego")
+    let module = batten::fsio::stream::source_text("../../policy/sweep-exit-table.rego")
         .expect("the module this tier exists for");
     write(&dir, "policy/sweep-exit-table.rego", &module);
     write(&dir, "mise.toml", manifest);

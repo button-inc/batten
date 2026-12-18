@@ -44,8 +44,6 @@
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
 /// The always-loaded file the rule has to live in.
@@ -56,7 +54,7 @@ use common::at_root;
 const INDEX: &str = "AGENTS.md";
 
 fn index() -> String {
-    fs::read_to_string(at_root(INDEX)).unwrap()
+    batten::fsio::stream::source_text(at_root(INDEX)).unwrap()
 }
 
 #[test]

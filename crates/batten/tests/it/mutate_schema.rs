@@ -618,7 +618,8 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
     // a suite run inherits no `NEXTEST_*` (`mutate::SUITE_SCRUBBED`), so that pin
     // never reached the cases, they ran side by side, and under load the stopper
     // killed `adds` while it still sealed its record (CLOUD-2789).
-    let config = std::fs::read_to_string(repo.join(".config/nextest.toml")).expect("the config");
+    let config =
+        batten::fsio::stream::source_text(repo.join(".config/nextest.toml")).expect("the config");
     common::write(
         &repo,
         ".config/nextest.toml",
@@ -736,7 +737,7 @@ fn workspace_chain() -> usize {
     let mut dev: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(&crates).unwrap().flatten() {
-        let Ok(text) = std::fs::read_to_string(entry.path().join("Cargo.toml")) else {
+        let Ok(text) = batten::fsio::stream::source_text(entry.path().join("Cargo.toml")) else {
             continue;
         };
         let manifest: toml::Table = text.parse().expect("a manifest");
@@ -1355,7 +1356,8 @@ fn one_case_at_a_time(name: &str) -> (std::path::PathBuf, String) {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let _ = common::scratch_state_root();
     let repo = seeded(name);
-    let config = std::fs::read_to_string(repo.join(".config/nextest.toml")).expect("the config");
+    let config =
+        batten::fsio::stream::source_text(repo.join(".config/nextest.toml")).expect("the config");
     common::write(
         &repo,
         ".config/nextest.toml",
@@ -1715,7 +1717,7 @@ fn a_carried_pass_takes_its_selection_digest_from_the_store() {
     // the failing sweep, so which key input moved since the one before could
     // not be read.
     let mut said_so_far = format!("--- sweep 1\n{first}");
-    let lib = std::fs::read_to_string(repo.join("src/lib.rs")).unwrap();
+    let lib = batten::fsio::stream::source_text(repo.join("src/lib.rs")).unwrap();
     for (at, helper) in ["unrun_first", "unrun_second"].into_iter().enumerate() {
         let grown = format!("{lib}pub fn {helper}(x: u8) -> u8 {{\n    x\n}}\n");
         common::write(&repo, "src/lib.rs", &grown);

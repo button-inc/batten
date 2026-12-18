@@ -130,7 +130,7 @@ impl Dispatch {
     }
 
     fn recorded(&self) -> String {
-        fs::read_to_string(&self.log).unwrap_or_default()
+        batten::fsio::stream::source_text(&self.log).unwrap_or_default()
     }
 }
 

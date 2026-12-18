@@ -88,7 +88,7 @@ fn clock_over_the_tree() {
     let sources: Vec<(String, String)> = common::rust_sources()
         .iter()
         .map(|path| {
-            let source = std::fs::read_to_string(path).expect("read a crate source");
+            let source = batten::fsio::stream::source_text(path).expect("read a crate source");
             let relative = path
                 .strip_prefix(&root)
                 .unwrap_or(path)

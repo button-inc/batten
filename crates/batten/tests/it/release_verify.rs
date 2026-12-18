@@ -362,12 +362,13 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
         .expect("run release path");
     assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
     assert!(common::stdout(&output).contains("release path: success"));
-    let asked = std::fs::read_to_string(forge.join("status.request")).expect("a status post");
+    let asked =
+        batten::fsio::stream::source_text(forge.join("status.request")).expect("a status post");
     let asked: batten_facts::json::Value =
         batten_facts::json::from_str(&asked).expect("a JSON body");
     assert_eq!(asked["state"], "success");
     assert_eq!(asked["context"], "release-path");
-    let args = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+    let args = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
     assert!(
         args.contains(&format!("statuses/{head}")),
         "the status is posted on the graded head, never HEAD of a merge ref: {args}"
@@ -1144,7 +1145,7 @@ fn release_discard_deletes_a_draft_and_its_tag_over_the_forge() {
         .streamed_output()
         .expect("run release discard");
     assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
-    let asked = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+    let asked = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
     let deletes: Vec<&str> = asked
         .lines()
         .filter(|line| line.starts_with("DELETE "))

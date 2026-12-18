@@ -262,7 +262,7 @@ fn record_path(git_dir: &Path) -> PathBuf {
 /// no store to have looked in.
 pub fn read_at_load(dir: &Path) -> Result<Option<AtLoad>> {
     let path = record_path(&crate::git::store_git_dir(dir)?);
-    let Ok(raw) = crate::fsio::read_to_string(path) else {
+    let Ok(raw) = crate::fsio::stream::source_text(path) else {
         return Ok(None);
     };
     Ok(batten_facts::json::from_str(&raw).ok())
@@ -399,7 +399,7 @@ pub(crate) fn reclaim_in(
             if same_file(&path, &dir.join(surface)) {
                 continue;
             }
-            let Ok(raw) = crate::fsio::read_to_string(&path) else {
+            let Ok(raw) = crate::fsio::stream::source_text(&path) else {
                 continue;
             };
             let Ok(mut document) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw)
@@ -659,7 +659,7 @@ pub fn register_user(home: &Path, repo: Option<&Path>, check: bool) -> Result<Us
                 continue;
             }
             let is_user = user == Some(*surface);
-            let mut document = match crate::fsio::read_to_string(&path) {
+            let mut document = match crate::fsio::stream::source_text(&path) {
                 Ok(raw) => match batten_facts::json::from_str::<batten_facts::json::Value>(&raw) {
                     Ok(document) if document.is_object() => document,
                     _ => continue,
@@ -782,7 +782,7 @@ pub fn register_committed(
             hook::WiringFile::Key { path, .. } | hook::WiringFile::Whole(path) => path,
         };
         let path = repo.join(surface);
-        let mut document = match crate::fsio::read_to_string(&path) {
+        let mut document = match crate::fsio::stream::source_text(&path) {
             // A document that is not an object gains nothing: `add_missing`
             // answers no event for it, and the file is left as it is.
             Ok(raw) => match batten_facts::json::from_str::<batten_facts::json::Value>(&raw) {
@@ -1080,7 +1080,7 @@ pub(crate) fn disarm_in(
             || row.path.clone(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let state = match crate::fsio::read_to_string(&path) {
+        let state = match crate::fsio::stream::source_text(&path) {
             // Absent, or unreadable. Distinguished by `try_exists` rather than
             // collapsed: a file that is there and unreadable is a repair this
             // verb owes and could not perform, and reporting it as `absent`
@@ -1307,7 +1307,7 @@ fn link_hook(source: &Path, link: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        crate::durable::replace(link, crate::fsio::read(source)?)
+        crate::durable::replace(link, crate::fsio::stream::source_bytes(source)?)
     }
 }
 
@@ -1385,7 +1385,7 @@ mod tests {
     fn committed_session_start_wiring_bounds_only_a_bounded_engine() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let config: crate::config_model::Config = toml::from_str(
-            &crate::fsio::read_to_string(root.join("batten.toml")).expect("the authority"),
+            &crate::fsio::stream::source_text(root.join("batten.toml")).expect("the authority"),
         )
         .expect("the authority parses");
         // THE HARNESS'S OWN DECLARED SURFACE, never a spelled path: the core
@@ -1394,7 +1394,7 @@ mod tests {
             hook::WiringFile::Key { path, .. } | hook::WiringFile::Whole(path) => path,
         };
         let settings: batten_facts::json::Value = batten_facts::json::from_str(
-            &crate::fsio::read_to_string(root.join(surface)).expect("the committed surface"),
+            &crate::fsio::stream::source_text(root.join(surface)).expect("the committed surface"),
         )
         .expect("the surface parses");
         let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
@@ -1735,7 +1735,8 @@ mod tests {
         let done = register_user(&home, None, false).unwrap();
         assert_eq!(done.written, done.authoritative);
         let after: batten_facts::json::Value =
-            batten_facts::json::from_str(&crate::fsio::read_to_string(&path).unwrap()).unwrap();
+            batten_facts::json::from_str(&crate::fsio::stream::source_text(&path).unwrap())
+                .unwrap();
         assert!(after.get("permissions").is_some(), "{after}");
         let harness = crate::config_model::Harness::ClaudeCode;
         let owned = owned_events(
@@ -1888,7 +1889,7 @@ mod tests {
         let hooks = crate::doctor::hooks_dir(&dir).unwrap();
         for name in crate::doctor::COMMIT_HOOKS {
             assert_eq!(
-                crate::fsio::read_to_string(hooks.join(name)).unwrap(),
+                crate::fsio::stream::source_text(hooks.join(name)).unwrap(),
                 "#!/bin/sh\n"
             );
         }
@@ -2054,7 +2055,7 @@ mod tests {
         let dir = scratch("link-gate-hooks-path");
         crate::gitwrite::init_on_main(&dir).unwrap();
         let config = dir.join(".git").join("config");
-        let mut text = crate::fsio::read_to_string(&config).unwrap();
+        let mut text = crate::fsio::stream::source_text(&config).unwrap();
         text.push_str("[core]\n\thooksPath = githooks\n");
         std::fs::write(&config, text).unwrap();
         std::fs::write(

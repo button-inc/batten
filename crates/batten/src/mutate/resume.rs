@@ -1536,7 +1536,7 @@ pub fn unprobed_folds(
                 "" => "",
                 dir => dir.strip_suffix('/')?,
             };
-            let table = crate::fsio::read_to_string(root.join(path))
+            let table = crate::fsio::stream::source_text(root.join(path))
                 .ok()?
                 .parse::<toml::Table>()
                 .ok()?;
@@ -1681,7 +1681,7 @@ pub fn unprobed_packages_digest(
                 "" => "",
                 dir => dir.strip_suffix('/')?,
             };
-            let manifest = crate::fsio::read_to_string(root.join(path)).ok()?;
+            let manifest = crate::fsio::stream::source_text(root.join(path)).ok()?;
             manifest
                 .parse::<toml::Table>()
                 .ok()?
@@ -1926,7 +1926,7 @@ pub fn toolchain_digest(
 
 /// The root `Cargo.toml` as a table, empty where there is none.
 fn root_manifest(root: &Path) -> toml::Table {
-    crate::fsio::read_to_string(root.join("Cargo.toml"))
+    crate::fsio::stream::source_text(root.join("Cargo.toml"))
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
         .unwrap_or_default()
@@ -2031,7 +2031,7 @@ impl Lock {
     /// The lock at `root`, empty where there is none or it does not parse.
     fn read(root: &Path) -> Self {
         let mut lock = Self::default();
-        let Some(table) = crate::fsio::read_to_string(root.join("Cargo.lock"))
+        let Some(table) = crate::fsio::stream::source_text(root.join("Cargo.lock"))
             .ok()
             .and_then(|text| text.parse::<toml::Table>().ok())
         else {
@@ -3131,7 +3131,7 @@ pub fn failed(root: &Path) -> Option<Vec<(String, String)>> {
 
 /// The last journaled run's `JUnit` report in the checkout at `root`, as text.
 fn report_text(root: &Path) -> Option<String> {
-    crate::fsio::read_to_string(report_path(root)?).ok()
+    crate::fsio::stream::source_text(report_path(root)?).ok()
 }
 
 /// Every case a nextest `JUnit` report names as passed (no `<failure>`,
@@ -3307,7 +3307,7 @@ fn pending_from_xml(state: &Path, xml: &str) -> usize {
 #[must_use]
 pub fn flaky_suspects(tree: &crate::git::WorktreeRoot) -> Option<(Vec<(String, String)>, usize)> {
     let root = tree.path();
-    let report = crate::fsio::read_to_string(report_path(root)?).ok()?;
+    let report = crate::fsio::stream::source_text(report_path(root)?).ok()?;
     let held = schema::resource_ids(tree)
         .ok()
         .and_then(|resources| held_cases(root, &resources, "").ok())
@@ -3582,7 +3582,7 @@ fn bare_to_supervisor(root: &Path, step: &str, state: &Path) {
         Field::HeldStarts,
         u64::try_from(starts).unwrap_or(u64::MAX),
     );
-    let Some(xml) = report_path(root).and_then(|path| crate::fsio::read_to_string(path).ok())
+    let Some(xml) = report_path(root).and_then(|path| crate::fsio::stream::source_text(path).ok())
     else {
         return;
     };
@@ -3614,7 +3614,7 @@ pub fn restore_times(root: &Path, state: &Path) {
     let Some(report) = report_path(root) else {
         return;
     };
-    let Ok(xml) = crate::fsio::read_to_string(&report) else {
+    let Ok(xml) = crate::fsio::stream::source_text(&report) else {
         return;
     };
     if let Some(rewritten) = with_sealed_times(&xml, &times) {
@@ -3824,7 +3824,7 @@ fn another_journaled_step_leaves_a_steps_passes_to_its_seed() {
     assert!(census.unswept);
     assert!(!other.join(HIT).exists(), "a start clears its own state");
     assert_eq!(
-        crate::fsio::read_to_string(suite.join(PASS).join("uses_alpha")).unwrap(),
+        crate::fsio::stream::source_text(suite.join(PASS).join("uses_alpha")).unwrap(),
         "passed",
         "and leaves the other step's passes for its seed"
     );
@@ -4272,13 +4272,13 @@ mod tests {
             .unwrap()
             .flatten()
             .find(|entry| {
-                crate::fsio::read_to_string(entry.path())
+                crate::fsio::stream::source_text(entry.path())
                     .unwrap()
                     .ends_with(&after.0)
             })
             .unwrap()
             .path();
-        let stamped = crate::fsio::read_to_string(&entry).unwrap();
+        let stamped = crate::fsio::stream::source_text(&entry).unwrap();
         std::fs::write(&entry, stamped.strip_suffix(&after.0).unwrap()).unwrap();
         assert_eq!(
             digest(&same),
@@ -4332,7 +4332,7 @@ mod tests {
             (
                 parsed,
                 left,
-                crate::fsio::read_to_string(dir.join(super::PENDING).join(key)).ok(),
+                crate::fsio::stream::source_text(dir.join(super::PENDING).join(key)).ok(),
                 std::fs::read_dir(dir.join(super::PENDING)).map_or(0, Iterator::count),
             ),
             (
@@ -4439,7 +4439,8 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
         let ok_key = super::case_key(super::Key::Dep("k-ok"), &[]);
-        let took = crate::fsio::read_to_string(dir.join(super::PENDING).join(&ok_key)).unwrap();
+        let took =
+            crate::fsio::stream::source_text(dir.join(super::PENDING).join(&ok_key)).unwrap();
         assert_eq!(
             (recorded, pending, took),
             (1, vec![ok_key.clone()], String::from("2000")),
@@ -4829,12 +4830,12 @@ mod tests {
         std::fs::write(&fresh, "a rebuild")?;
         std::fs::rename(&fresh, &exe)?;
         assert_eq!(
-            crate::fsio::read_to_string(&pinned)?,
+            crate::fsio::stream::source_text(&pinned)?,
             "the build the run started with"
         );
         // A second run pins afresh, over the first run's.
         assert_eq!(
-            crate::fsio::read_to_string(pinned_wrapper(&state, &exe, &exe)?)?,
+            crate::fsio::stream::source_text(pinned_wrapper(&state, &exe, &exe)?)?,
             "a rebuild"
         );
         std::fs::remove_dir_all(&dir)?;
@@ -4856,7 +4857,7 @@ mod tests {
         let gone = dir.join("batten (deleted)");
         let pinned = pinned_wrapper(&state, &gone, &image)?;
         assert_eq!(
-            crate::fsio::read_to_string(pinned)?,
+            crate::fsio::stream::source_text(pinned)?,
             "the build this run is running"
         );
         Ok(())
@@ -5127,7 +5128,8 @@ mod tests {
         let test: Vec<String> = [program, "--exact", "a"].map(str::to_owned).to_vec();
         note_ran(&state, program, &test, 7);
         assert_eq!(
-            crate::fsio::read_to_string(state.join(RAN).join(expect_name("a", &binary))).unwrap(),
+            crate::fsio::stream::source_text(state.join(RAN).join(expect_name("a", &binary)))
+                .unwrap(),
             "tree-1\n--exact\x1fa\n7"
         );
     }

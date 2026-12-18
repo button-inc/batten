@@ -49,7 +49,7 @@ fn main() -> anyhow::Result<()> {
         .collect();
     let mut segments: Vec<Window> = Vec::new();
     for path in &paths {
-        let body = std::fs::read_to_string(path)?;
+        let body = batten::fsio::stream::source_text(path)?;
         let stream = parse(&body, path, RecordShape::Jsonl)?;
         segments.extend(windows(&stream, &routes).segments);
     }

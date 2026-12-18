@@ -60,7 +60,7 @@ fn run_impl_plan(out: &mut impl std::io::Write, src: Option<String>) -> std::io:
     let files: std::collections::BTreeMap<String, String> = walk(&root.join(&src))
         .into_iter()
         .filter_map(|path| {
-            let text = batten::fsio::read_to_string(&path).ok()?;
+            let text = batten::fsio::stream::source_text(&path).ok()?;
             let key = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
@@ -144,7 +144,7 @@ fn check_stream(verb: &[&str], units: &[&str], scope: &[String]) -> std::io::Res
 
 /// Plan and apply passes until one changes nothing; one count line per pass.
 fn run_fix(out: &mut impl std::io::Write, scope: &[String]) -> std::io::Result<()> {
-    let read = |path: &str| batten::fsio::read_to_string(path).ok();
+    let read = |path: &str| batten::fsio::stream::source_text(path).ok();
     // No package named means no stream is read, which printed "applied 0" as if
     // the workspace had been judged clean.
     if scope.is_empty() {
@@ -246,7 +246,7 @@ fn run_census(
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     let mut pointers = String::new();
     for path in walk(root) {
-        let Ok(source) = batten::fsio::read_to_string(&path) else {
+        let Ok(source) = batten::fsio::stream::source_text(&path) else {
             continue;
         };
         for (at, class) in
@@ -306,7 +306,7 @@ fn run_file(
     root: &std::path::Path,
 ) -> std::io::Result<()> {
     let spelled = recipe_path.to_string_lossy();
-    let text = batten::fsio::read_to_string(recipe_path)?;
+    let text = batten::fsio::stream::source_text(recipe_path)?;
     let chosen = match batten::codemod_recipe::parse(&spelled, &text) {
         Ok(chosen) => chosen,
         Err(refusal) => {
@@ -330,7 +330,7 @@ fn run_file(
         if batten::codemod_recipe::skips(&chosen, &path.to_string_lossy()) {
             continue;
         }
-        let Ok(source) = batten::fsio::read_to_string(&path) else {
+        let Ok(source) = batten::fsio::stream::source_text(&path) else {
             refused += 1;
             continue;
         };

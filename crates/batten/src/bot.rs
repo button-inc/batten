@@ -957,7 +957,7 @@ mod tests {
         .unwrap();
         assert_eq!(path, receipts.join("bot.renovate-x"));
         assert_eq!(
-            crate::fsio::read_to_string(&path).unwrap(),
+            crate::fsio::stream::source_text(&path).unwrap(),
             "CLOUD-700\nbot renovate[bot]\npr 7\nderived-at 2026-01-01T00:00:00Z\nbase -\n"
         );
         let _ = std::fs::remove_dir_all(&receipts);

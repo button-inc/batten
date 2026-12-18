@@ -196,7 +196,7 @@ fn a_measurement_builds_the_repository_it_was_asked_about() {
         return;
     }
 
-    let argv = std::fs::read_to_string(&recorded).expect("perf measure ran cargo");
+    let argv = batten::fsio::stream::source_text(&recorded).expect("perf measure ran cargo");
     let argv: Vec<&str> = argv.lines().collect();
     let manifest = repo
         .canonicalize()
@@ -396,7 +396,7 @@ fn every_path_perf_assert_budgets_is_paired() {
     // why this case survives the retirement rather than dying with the program:
     // every path the gate budgets must be a path the pair actually measures, or
     // the budget is enforced over a number nothing produces.
-    let budgets = std::fs::read_to_string(common::at_root("policy/perf-assert.rego"))
+    let budgets = batten::fsio::stream::source_text(common::at_root("policy/perf-assert.rego"))
         .expect("the budget table is where the gate says it is");
     // READ THE BLOCK, NOT THE LINES, which is the retired case's own measured
     // lesson and still applies for a different reason: `budgets := {` shares its
@@ -429,7 +429,7 @@ fn every_path_perf_assert_budgets_is_paired() {
         "the budget table must parse, or this case asserts nothing"
     );
 
-    let module = std::fs::read_to_string(common::at_root("crates/batten/src/perf.rs"))
+    let module = batten::fsio::stream::source_text(common::at_root("crates/batten/src/perf.rs"))
         .expect("the module is where the ledger says it is");
     for path in budgeted {
         assert!(
@@ -470,7 +470,7 @@ fn the_default_sample_is_at_least_what_the_null_was_remeasured_at() {
     /// threshold on this class of container.
     const MEASURED_AT: u32 = 300;
 
-    let module = std::fs::read_to_string(common::at_root("crates/batten/src/perf.rs"))
+    let module = batten::fsio::stream::source_text(common::at_root("crates/batten/src/perf.rs"))
         .expect("the module is where the ledger says it is");
 
     let declared = |name: &str| -> u32 {
@@ -608,7 +608,7 @@ exit $code
 
 /// Every argv the stubbed instruments were handed, in order.
 fn instrumented(repo: &std::path::Path) -> String {
-    std::fs::read_to_string(repo.join("instruments.log")).unwrap_or_default()
+    batten::fsio::stream::source_text(repo.join("instruments.log")).unwrap_or_default()
 }
 
 /// A checkout carrying what the arms are measured against: the pinned fixture
@@ -631,7 +631,8 @@ fn measurable(name: &str) -> std::path::PathBuf {
         let path = format!("crates/batten/tests/fixtures/repos/forbid-clean/{file}");
         fixture = fixture.file(
             &path,
-            &std::fs::read_to_string(fixtures.join("repos/forbid-clean").join(file)).unwrap(),
+            &batten::fsio::stream::source_text(fixtures.join("repos/forbid-clean").join(file))
+                .unwrap(),
         );
     }
     for entry in std::fs::read_dir(fixtures.join("hooks")).unwrap() {
@@ -642,7 +643,7 @@ fn measurable(name: &str) -> std::path::PathBuf {
         }
         fixture = fixture.file(
             &format!("crates/batten/tests/fixtures/hooks/{name}"),
-            &std::fs::read_to_string(entry.path()).unwrap(),
+            &batten::fsio::stream::source_text(entry.path()).unwrap(),
         );
     }
     fixture.git().base_commit().build()
@@ -849,7 +850,7 @@ fn only_a_clean_head_is_kept_as_a_base() {
 /// enforce` while the hook paid 5.5 s in the runner).
 #[test]
 fn a_commit_arm_times_the_row_the_hook_calls() {
-    let pkl = std::fs::read_to_string(common::at_root("hk.pkl")).unwrap_or_default();
+    let pkl = batten::fsio::stream::source_text(common::at_root("hk.pkl")).unwrap_or_default();
     assert!(!pkl.is_empty(), "hk.pkl reads");
     let arms = batten::perf::commit_arms("batten", "x.toml");
     let mut seen = 0;

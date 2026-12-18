@@ -677,7 +677,7 @@ fn record_path(store_dir: &Path, fingerprint: Fingerprint) -> PathBuf {
 /// from the *future* is still absent — that half stays fail-closed, because a
 /// field this binary cannot see is a field it would silently drop on write.
 fn read_record(path: &Path) -> Option<FindingRecord> {
-    let text = crate::fsio::read_to_string(path).ok()?;
+    let text = crate::fsio::stream::source_text(path).ok()?;
     let record: FindingRecord = batten_facts::json::from_str(&text).ok()?;
     (FINDINGS_SCHEMA_MIN..=FINDINGS_SCHEMA)
         .contains(&record.schema)

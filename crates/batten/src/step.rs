@@ -1798,7 +1798,7 @@ fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
     if !(fact.diverged.is_empty() && fact.untracked.is_empty()) || fact.entries.is_empty() {
         return None;
     }
-    let read = || crate::fsio::read_to_string(root.join(CONFIG_FILE)).ok();
+    let read = || crate::fsio::stream::source_text(root.join(CONFIG_FILE)).ok();
     // THE BLOB ID NAMES THE BYTES (CLOUD-2904): the file agrees with its
     // index entry, checked above, so the entry's id is its content key, and
     // a hit reads, parses and hashes none of its bytes (13M of the release
@@ -3170,7 +3170,7 @@ fn pin_moved_under_at(start: &Path, step: &str, err: &mut dyn Write) -> Option<R
     // 14, 7 Dec: `test:skill-contract` read /home/user/batten/batten.toml).
     let root = crate::git::worktree_root(start).ok()?;
     let path = Path::new(&root).join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::read_to_string(&path).ok()?;
+    let text = crate::fsio::stream::source_text(&path).ok()?;
     let refused = pin_refusal(&text, &path.display().to_string())?;
     let _ = writeln!(
         err,
@@ -4650,7 +4650,7 @@ async fn run_sharded(
             return (outcome, shard_traces);
         }
         let passed = crate::mutate::resume::report_path(root)
-            .and_then(|path| crate::fsio::read_to_string(path).ok())
+            .and_then(|path| crate::fsio::stream::source_text(path).ok())
             .and_then(|xml| passed_cases(&xml))
             .unwrap_or_default();
         let _ = writeln!(
@@ -7177,8 +7177,9 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
         }
         hasher.update(b"\n");
     }
-    let read =
-        |path: Option<std::path::PathBuf>| path.and_then(|path| crate::fsio::read(path).ok());
+    let read = |path: Option<std::path::PathBuf>| {
+        path.and_then(|path| crate::fsio::stream::source_bytes(path).ok())
+    };
     let mut hasher = blake3::Hasher::new();
     frame(
         &mut hasher,
@@ -7194,7 +7195,7 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            Some((name, crate::fsio::read(entry.path()).ok()?))
+            Some((name, crate::fsio::stream::source_bytes(entry.path()).ok()?))
         })
         .collect();
     records.sort();
@@ -7804,7 +7805,10 @@ mod tests {
             lint(&root, &file, &accessed),
             Linted::Wrote(1, listing.clone())
         );
-        assert_eq!(crate::fsio::read_to_string(&listing).unwrap(), "src/a.rs\n");
+        assert_eq!(
+            crate::fsio::stream::source_text(&listing).unwrap(),
+            "src/a.rs\n"
+        );
     }
 
     // Fails by: a worktree read outside the declaration passed as declared,
@@ -7822,7 +7826,10 @@ mod tests {
             lint(&root, &file, &accessed),
             Linted::Undeclared(1, listing.clone())
         );
-        assert_eq!(crate::fsio::read_to_string(&listing).unwrap(), "other\n");
+        assert_eq!(
+            crate::fsio::stream::source_text(&listing).unwrap(),
+            "other\n"
+        );
     }
 
     // Fails by: a `step config` row refused for probing the config it reads
@@ -7918,7 +7925,7 @@ mod tests {
             Linted::Undeclared(1, listing.clone())
         );
         assert_eq!(
-            crate::fsio::read_to_string(&listing).unwrap(),
+            crate::fsio::stream::source_text(&listing).unwrap(),
             "sub/runner.toml\n"
         );
     }

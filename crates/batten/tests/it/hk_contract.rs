@@ -201,8 +201,8 @@ fn task_body(mise: &toml::Table, command: &str) -> String {
 #[test]
 fn no_commit_time_hook_step_compiles() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let pkl = fs::read_to_string(root.join("hk.pkl")).expect("hk.pkl reads");
-    let mise: toml::Table = fs::read_to_string(root.join("mise.toml"))
+    let pkl = batten::fsio::stream::source_text(root.join("hk.pkl")).expect("hk.pkl reads");
+    let mise: toml::Table = batten::fsio::stream::source_text(root.join("mise.toml"))
         .expect("mise.toml reads")
         .parse()
         .expect("mise.toml parses");
@@ -399,9 +399,9 @@ fn resolved_hk() -> batten_facts::json::Value {
 #[test]
 fn no_resolved_commit_time_command_compiles_or_pays_mise_startup_unbudgeted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let budgets =
-        fs::read_to_string(root.join("policy/perf-assert.rego")).expect("perf-assert reads");
-    let mise: toml::Table = fs::read_to_string(root.join("mise.toml"))
+    let budgets = batten::fsio::stream::source_text(root.join("policy/perf-assert.rego"))
+        .expect("perf-assert reads");
+    let mise: toml::Table = batten::fsio::stream::source_text(root.join("mise.toml"))
         .expect("mise.toml reads")
         .parse()
         .expect("mise.toml parses");
@@ -450,7 +450,7 @@ fn staged_rustfmt(edition: &str) -> String {
 #[test]
 fn the_commit_time_formatter_reads_exactly_the_staged_rs_files() {
     let root = common::at_root(".");
-    let manifest: toml::Table = fs::read_to_string(root.join("Cargo.toml"))
+    let manifest: toml::Table = batten::fsio::stream::source_text(root.join("Cargo.toml"))
         .expect("Cargo.toml reads")
         .parse()
         .expect("Cargo.toml parses");
@@ -498,7 +498,7 @@ fn the_commit_time_formatter_reads_exactly_the_staged_rs_files() {
 #[test]
 fn schema_bound_toml_is_linted_at_landing_and_the_rest_at_the_commit() {
     let root = common::at_root(".");
-    let taplo: toml::Table = fs::read_to_string(root.join(".taplo.toml"))
+    let taplo: toml::Table = batten::fsio::stream::source_text(root.join(".taplo.toml"))
         .expect(".taplo.toml reads")
         .parse()
         .expect(".taplo.toml parses");
@@ -615,7 +615,7 @@ fn a_staged_crate_root_is_formatted_without_its_children() {
 #[test]
 fn every_nested_cargo_workspace_is_excluded_from_the_root_clippy_step() {
     let root = common::at_root(".");
-    let pkl = fs::read_to_string(root.join("hk.pkl")).expect("hk.pkl is committed");
+    let pkl = batten::fsio::stream::source_text(root.join("hk.pkl")).expect("hk.pkl is committed");
     let excludes =
         step_excludes(&pkl, "cargo-clippy").expect("hk.pkl still declares the cargo-clippy step");
     let manifests = common::git_in(&root, &["ls-files", "--", "*Cargo.toml"]);
@@ -623,7 +623,7 @@ fn every_nested_cargo_workspace_is_excluded_from_the_root_clippy_step() {
         .lines()
         .filter(|manifest| *manifest != "Cargo.toml")
         .filter(|manifest| {
-            fs::read_to_string(root.join(manifest))
+            batten::fsio::stream::source_text(root.join(manifest))
                 .is_ok_and(|text| text.lines().any(|line| line.trim() == "[workspace]"))
         })
         .collect();
@@ -653,8 +653,8 @@ fn every_nested_cargo_workspace_is_excluded_from_the_root_clippy_step() {
 /// gate with no case naming it.
 #[test]
 fn the_committed_artifact_reads_back_as_this_builds_shape() {
-    let text =
-        fs::read_to_string(common::at_root(hk::ARTIFACT)).expect("the artifact is committed");
+    let text = batten::fsio::stream::source_text(common::at_root(hk::ARTIFACT))
+        .expect("the artifact is committed");
     let contract = hk::Contract::parse(&text).expect("the artifact is this build's shape");
     assert_eq!(contract.version, hk::SHAPE);
     assert_eq!(
@@ -836,7 +836,8 @@ fn a_drifted_contract_exits_two_and_names_the_class() {
     );
 
     let artifact = root.join(hk::ARTIFACT);
-    let text = fs::read_to_string(&artifact).expect("the generator wrote the artifact");
+    let text =
+        batten::fsio::stream::source_text(&artifact).expect("the generator wrote the artifact");
     let mut contract = hk::Contract::parse(&text).expect("it reads back");
     let step = contract
         .surfaces
@@ -880,7 +881,8 @@ fn a_drifted_contract_exits_two_and_names_the_class() {
 #[test]
 fn the_committed_contract_is_the_one_the_binary_derives() {
     let committed = hk::Contract::parse(
-        &fs::read_to_string(common::at_root(hk::ARTIFACT)).expect("the contract is committed"),
+        &batten::fsio::stream::source_text(common::at_root(hk::ARTIFACT))
+            .expect("the contract is committed"),
     )
     .expect("the committed contract is this build's shape");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hk-plan");
@@ -888,7 +890,7 @@ fn the_committed_contract_is_the_one_the_binary_derives() {
         .iter()
         .map(|argv| {
             let name = argv.last().expect("a surface names itself");
-            let text = fs::read_to_string(fixtures.join(format!("{name}.json")))
+            let text = batten::fsio::stream::source_text(fixtures.join(format!("{name}.json")))
                 .unwrap_or_else(|_| panic!("the {name} plan fixture is committed"));
             let value: batten_facts::json::Value =
                 batten_facts::json::from_str(&text).expect("a plan is JSON");

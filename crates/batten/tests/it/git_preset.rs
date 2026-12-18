@@ -98,7 +98,7 @@ fn runnable(target: &str) -> String {
 /// vendored one, as `(class, route target)`.
 fn git_routes() -> Vec<(String, String)> {
     let mut routes = Vec::new();
-    let text = std::fs::read_to_string(common::committed_config_file("git_preset"))
+    let text = batten::fsio::stream::source_text(common::committed_config_file("git_preset"))
         .expect("read batten.toml");
     let config: toml::Value = toml::from_str(&text).expect("batten.toml parses");
     for verdict in config

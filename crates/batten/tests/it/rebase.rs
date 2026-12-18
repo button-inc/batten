@@ -91,7 +91,8 @@ fn init(name: &str) -> (PathBuf, gix::Repository) {
     // A commit needs an identity, and the ambient one is not this test's to
     // depend on — a container with no `user.email` would otherwise fail here for
     // a reason that has nothing to do with the replay.
-    let mut config = std::fs::read_to_string(dir.join(".git/config")).expect("read config");
+    let mut config =
+        batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
     config.push_str("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).expect("write config");
     let repo = gix::open(repo.path()).expect("reopen");
@@ -428,7 +429,7 @@ fn a_conflicting_replay_refuses() {
         .detach();
     assert_eq!(still, tip, "the branch is untouched after a refusal");
     assert_eq!(
-        std::fs::read_to_string(dir.join("shared.txt")).expect("read worktree"),
+        batten::fsio::stream::source_text(dir.join("shared.txt")).expect("read worktree"),
         "the branch's line\n",
         "the worktree is untouched after a refusal, and carries no conflict markers"
     );
@@ -510,7 +511,7 @@ fn a_commit_whose_change_is_already_on_the_base_is_dropped_rather_than_conflicti
     // The trunk's own later work survives: a drop must not take the base's
     // content with it.
     assert_eq!(
-        std::fs::read_to_string(dir.join("shared.txt")).expect("read worktree"),
+        batten::fsio::stream::source_text(dir.join("shared.txt")).expect("read worktree"),
         "changed\nand then more\n",
         "the worktree carries the base's content, not the dropped commit's"
     );
@@ -574,7 +575,7 @@ fn a_named_path_takes_its_resolution_from_the_worktree() {
     // THE RESOLUTION IS WHAT LANDED, not either side. A test asserting only that
     // the replay finished would pass over an engine that picked `ours`.
     assert_eq!(
-        std::fs::read_to_string(dir.join("shared.txt")).expect("read worktree"),
+        batten::fsio::stream::source_text(dir.join("shared.txt")).expect("read worktree"),
         "both lines, reconciled\n",
         "the caller's bytes are the ones that landed"
     );
@@ -632,11 +633,11 @@ fn a_chain_of_conflicts_at_different_paths_resolves_in_one_run() {
     // Each path kept ITS OWN resolution — a run that reused one set of bytes for
     // both merges would still land two files, so the content is the assertion.
     assert_eq!(
-        std::fs::read_to_string(dir.join("first.txt")).expect("read first"),
+        batten::fsio::stream::source_text(dir.join("first.txt")).expect("read first"),
         "first reconciled\n"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("second.txt")).expect("read second"),
+        batten::fsio::stream::source_text(dir.join("second.txt")).expect("read second"),
         "second reconciled\n"
     );
 }
@@ -709,7 +710,7 @@ fn a_chain_of_conflicts_at_the_same_path_resolves_with_one_entry_each() {
     // merge, so the tip carries it — a run that spent the first entry twice, or
     // spent them in the other order, lands `first merge` here.
     assert_eq!(
-        std::fs::read_to_string(dir.join("shared.txt")).expect("read shared"),
+        batten::fsio::stream::source_text(dir.join("shared.txt")).expect("read shared"),
         "second merge\n"
     );
 }

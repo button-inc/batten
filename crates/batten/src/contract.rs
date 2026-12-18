@@ -173,7 +173,7 @@ pub fn surface(root: &Path, tracked: &[String]) -> Result<Look<Manifest>> {
             if manifest.contains_key(path) {
                 continue;
             }
-            let contents = crate::fsio::read(root.join(path))?;
+            let contents = crate::fsio::stream::source_bytes(root.join(path))?;
             // The whole-set fingerprint over ONE entry: the path is hashed
             // alongside the bytes, and the same normalization every other
             // identity in the engine uses, so a CRLF checkout does not report

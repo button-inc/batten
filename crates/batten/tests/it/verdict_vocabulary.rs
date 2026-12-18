@@ -222,8 +222,8 @@ fn every_candidate_word_is_one_token_under_the_declared_pin() {
 #[test]
 fn the_measured_list_and_the_declared_table_are_the_same_set() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text =
-        std::fs::read_to_string(root.join("batten.toml")).expect("the authority is readable");
+    let text = batten::fsio::stream::source_text(root.join("batten.toml"))
+        .expect("the authority is readable");
     let config: toml::Value = toml::from_str(&text).expect("the authority parses");
     let vocabulary = config
         .get("vocabulary")
@@ -278,8 +278,8 @@ fn the_measured_list_and_the_declared_table_are_the_same_set() {
 fn the_space_form_is_the_cheapest_spelling_of_a_name() {
     let bpe = tiktoken_rs::o200k_base().expect("the pinned encoding is vendored with the crate");
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text =
-        std::fs::read_to_string(root.join("batten.toml")).expect("the authority is readable");
+    let text = batten::fsio::stream::source_text(root.join("batten.toml"))
+        .expect("the authority is readable");
     let config: toml::Value = toml::from_str(&text).expect("the authority parses");
 
     // Every name the grammar governs: the class tokens and the rule ids, which

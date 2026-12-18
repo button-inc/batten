@@ -613,7 +613,7 @@ fn the_census_is_byte_stable() {
 #[test]
 fn this_repositorys_ban_reads_the_census_declaration() {
     let authority: toml::Value = toml::from_str(
-        &std::fs::read_to_string(common::committed_config_file("census_shell")).unwrap(),
+        &batten::fsio::stream::source_text(common::committed_config_file("census_shell")).unwrap(),
     )
     .unwrap();
     let row = authority["rule"]

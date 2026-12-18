@@ -52,7 +52,7 @@ static MODULE: std::sync::LazyLock<String> =
 /// a row's pattern to the bytes as written, escapes included. Read at run
 /// time, so no build of the suite reads the config.
 fn shipped() -> String {
-    std::fs::read_to_string(
+    batten::fsio::stream::source_text(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml"),
     )
     .expect("this repository's batten.toml is readable")

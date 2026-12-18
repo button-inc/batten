@@ -1980,7 +1980,7 @@ fn say_follow_once(
 fn engine_update(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let root = git::worktree_root(root)?;
     let path = root.join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::read_to_string(&path).map_err(|why| {
+    let text = crate::fsio::stream::source_text(&path).map_err(|why| {
         UsageError::raise(format!(
             "engine update: cannot read {} ({why}), so there is no pin to move",
             path.display()
@@ -2026,7 +2026,7 @@ fn engine_update(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let mut published = std::collections::BTreeSet::new();
     let mut stale = Vec::new();
     for workflow in workflow_files(&root)? {
-        let body = crate::fsio::read_to_string(root.join(&workflow))?;
+        let body = crate::fsio::stream::source_text(root.join(&workflow))?;
         if !body.contains("BATTEN_") {
             continue;
         }
@@ -2288,7 +2288,7 @@ fn notice_enabled(root: &Path, text: &str) -> bool {
         return false;
     }
     let key = |text: &str| engine::top_level(text, "update_notice")?.as_bool();
-    let local = crate::fsio::read_to_string(root.join(resolve::LOCAL_CONFIG_FILE)).ok();
+    let local = crate::fsio::stream::source_text(root.join(resolve::LOCAL_CONFIG_FILE)).ok();
     local
         .as_deref()
         .and_then(key)
@@ -2305,7 +2305,7 @@ fn notice_enabled(root: &Path, text: &str) -> bool {
 /// [`NOTICE_RETRY`] after a failed lookup, so an offline session pays at most
 /// once an hour, and [`NOTICE_TTL`] after one that answered.
 fn notice_due(stamp: &Path, now: u64, tag: &str) -> bool {
-    let text = crate::fsio::read_to_string(stamp).unwrap_or_default();
+    let text = crate::fsio::stream::source_text(stamp).unwrap_or_default();
     let mut fields = text.split('\t').map(str::trim);
     let last = fields
         .next()
@@ -2375,7 +2375,7 @@ fn declared_release(
     root: &Path,
 ) -> Result<(std::path::PathBuf, String, Option<crate::config_model::Pin>)> {
     let root = git::worktree_root(root)?;
-    let text = crate::fsio::read_to_string(root.join(crate::config_model::CONFIG_FILE))
+    let text = crate::fsio::stream::source_text(root.join(crate::config_model::CONFIG_FILE))
         .unwrap_or_default();
     let pin = engine::declared(&text);
     Ok((root, text, pin))
@@ -2743,7 +2743,7 @@ fn release_bytes(tag: &str, exe: &Path, repository: &str) -> Result<Vec<u8>> {
     if crate::version::Tag::parse(tag).is_some_and(|tag| running.as_ref() == Some(&tag))
         && (exact || engine::stamp_of(exe).is_none())
     {
-        return Ok(crate::fsio::read(exe)?);
+        return Ok(crate::fsio::stream::source_bytes(exe)?);
     }
     match engine::fetch_published(repository, tag)? {
         engine::Release::Published(bytes) => Ok(bytes),
@@ -2901,7 +2901,9 @@ fn place_download(
         writable_dir,
     );
     let (tag, bytes) = match want {
-        Want::Running | Want::Source(_) => (engine::release(), crate::fsio::read(exe)?),
+        Want::Running | Want::Source(_) => {
+            (engine::release(), crate::fsio::stream::source_bytes(exe)?)
+        }
         Want::Release(tag) => {
             let bytes = release_bytes(&tag, exe, repository)?;
             (tag, bytes)
@@ -3232,7 +3234,7 @@ fn engine_pin(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let path = root.join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::read_to_string(&path)?;
+    let text = crate::fsio::stream::source_text(&path)?;
     let source = || -> Result<crate::config_model::Pin> {
         Ok(crate::config_model::Pin {
             release: None,
@@ -3356,7 +3358,7 @@ fn engine_gate(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let config_path = root.join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::read_to_string(&config_path)?;
+    let text = crate::fsio::stream::source_text(&config_path)?;
     let tag = match engine::declared(&text).map(crate::config_model::Pin::kind) {
         Some(engine::PinKind::Release(tag)) => tag,
         // A SOURCE PIN NEVER LANDS, AND LAPS STILL RUN ON IT (8 Dec, G3), as
@@ -3438,7 +3440,12 @@ fn engine_gate(
     };
     let lanes = lanes
         .iter()
-        .map(|lane| Ok((lane.clone(), crate::fsio::read_to_string(root.join(lane))?)))
+        .map(|lane| {
+            Ok((
+                lane.clone(),
+                crate::fsio::stream::source_text(root.join(lane))?,
+            ))
+        })
         .collect::<Result<Vec<_>>>()?;
     engine_gate_judged(&config_path, &text, tag, &lanes, &runs, out)
 }
@@ -3686,7 +3693,7 @@ fn bench_drift(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let existing = crate::fsio::read_to_string(committed).unwrap_or_default();
+    let existing = crate::fsio::stream::source_text(committed).unwrap_or_default();
 
     // THE HONESTY HALF RUNS FIRST, and over the COMMITTED bytes rather than
     // the fresh render. A generator bug that dropped a method line would
@@ -3933,7 +3940,7 @@ fn run_release(
     let root = Path::new(&root);
 
     let read = |path: &str| -> Result<String> {
-        crate::fsio::read_to_string(root.join(path)).map_err(|_| {
+        crate::fsio::stream::source_text(root.join(path)).map_err(|_| {
             UsageError::raise(format!(
                 "release install: cannot read {path}, so the install contract is unknown. That is \
                  a checkout problem, not a failing contract."
@@ -4622,7 +4629,7 @@ fn run_hk(
         // Answered above, before the probe they must not pay for.
         HkCommand::Observe { .. } | HkCommand::Plan { .. } => Ok(ExitCode::Success),
         HkCommand::Drift => {
-            let Ok(text) = crate::fsio::read_to_string(&artifact) else {
+            let Ok(text) = crate::fsio::stream::source_text(&artifact) else {
                 writeln!(
                     err,
                     "::error:: hk: no committed contract at {path}, so there is nothing to compare — run `batten hk contract`",
@@ -4894,7 +4901,7 @@ fn declared_ledger(
 /// Read and parse the declared ledger. An absent file is an empty ledger — the
 /// ordinary state before the first record.
 fn read_ledger(path: &Path) -> Result<Vec<defects::Record>> {
-    defects::parse(&crate::fsio::read_to_string(path).unwrap_or_default())
+    defects::parse(&crate::fsio::stream::source_text(path).unwrap_or_default())
 }
 
 /// List recorded defects, as pointers (CLOUD-52).
@@ -7085,7 +7092,7 @@ fn board_root(root: &Path) -> PathBuf {
 /// this cannot open has not supplied empty evidence, they have supplied evidence
 /// nobody read.
 fn evidence_file(path: &str, what: &str) -> Result<Vec<(String, Option<String>)>> {
-    let raw = crate::fsio::read_to_string(path).map_err(|_| {
+    let raw = crate::fsio::stream::source_text(path).map_err(|_| {
         UsageError::raise(format!(
             "landed: {what} names a file that cannot be read: {path}. That is a caller problem, not a clean board."
         ))
@@ -8423,7 +8430,7 @@ fn task_wake() -> Result<ExitCode> {
     // `BATTEN_PLAN` names, printed where the woken turn reads it.
     let step = host::var(WAKE_PLAN)
         .map(std::ffi::OsString::from)
-        .and_then(|plan| crate::fsio::read_to_string(plan).ok())
+        .and_then(|plan| crate::fsio::stream::source_text(plan).ok())
         .and_then(|text| plan_next_step(&text));
     let _ = writeln!(
         crate::exec::stdout(),
@@ -8467,7 +8474,7 @@ fn wake_state(root: &Path, plan: Option<&str>) -> String {
             .map_or_default(|(_, out)| out)
     };
     let step = plan
-        .and_then(|plan| crate::fsio::read_to_string(plan).ok())
+        .and_then(|plan| crate::fsio::stream::source_text(plan).ok())
         .and_then(|text| plan_next_step(&text))
         .unwrap_or_default();
     let head = git(&["rev-parse", "HEAD"]);
@@ -8967,7 +8974,7 @@ fn derive_row(
     };
     let repo_root = git::repo_root(root)?;
     let template =
-        crate::fsio::read_to_string(repo_root.join(&lane.body_template)).map_err(|err| {
+        crate::fsio::stream::source_text(repo_root.join(&lane.body_template)).map_err(|err| {
             UsageError::raise(format!(
                 "bot lane: cannot read body_template {}: {err}",
                 lane.body_template
@@ -11003,7 +11010,7 @@ fn run_claim_carry(
         git::BaseBlob::Found { text, .. } => text,
         git::BaseBlob::AbsentAtRef { .. } | git::BaseBlob::RefUnreachable { .. } => String::new(),
     };
-    let after = crate::fsio::read_to_string(repo.join(carry::TABLE)).unwrap_or_default();
+    let after = crate::fsio::stream::source_text(repo.join(carry::TABLE)).unwrap_or_default();
 
     // Every OTHER path this branch moved. `writes_in_range` answers per commit
     // over declared globs, so `**` is the whole tree and the table is filtered out
@@ -12420,7 +12427,7 @@ fn owning_row<'a>(
 ) -> Option<&'a crate::config_model::Rule> {
     config.rules.iter().find(|rule| {
         rule.module.as_deref().is_some_and(|module| {
-            crate::fsio::read_to_string(module)
+            crate::fsio::stream::source_text(module)
                 .is_ok_and(|text| policy::finding_ids(&text).contains(id))
         })
     })
@@ -12456,7 +12463,7 @@ fn run_policy_hooks(
         ))
     })?;
     let label = path.display().to_string();
-    let body = crate::fsio::read_to_string(&path)
+    let body = crate::fsio::stream::source_text(&path)
         .map_err(|_| UsageError::raise(format!("{}: {label}", transcript::UNREADABLE_NOTICE)))?;
     // A REFUSAL RATHER THAN A COULD-NOT-LOOK, and the difference is this verb's
     // subject (CLOUD-1624). `check` reads the transcript incidentally and must
@@ -15135,7 +15142,7 @@ fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
     // checkout into its `./target` (observed: `land` running `cargo build -p
     // batten` there, holding the checkout's lock).
     if release_pinned(
-        crate::fsio::read_to_string(root.join(config_model::CONFIG_FILE))
+        crate::fsio::stream::source_text(root.join(config_model::CONFIG_FILE))
             .ok()
             .as_deref(),
     ) {
@@ -18513,7 +18520,7 @@ fn change_share(root: &Path, last: &str, head: &str) -> Option<String> {
     let tracked: u64 = git::tracked_paths(root)
         .ok()?
         .iter()
-        .filter_map(|path| crate::fsio::read_to_string(root.join(path)).ok())
+        .filter_map(|path| crate::fsio::stream::source_text(root.join(path)).ok())
         .map(|text| u64::try_from(text.lines().count()).unwrap_or(u64::MAX))
         .sum();
     Some(format!("{changed}/{tracked}"))
@@ -23137,7 +23144,7 @@ fn commit_admissions(
             ))
         }
         (None, Some(message)) => {
-            let body = crate::fsio::read_to_string(message).map_err(|error| {
+            let body = crate::fsio::stream::source_text(message).map_err(|error| {
                 UsageError::raise(format!(
                     "commit check: cannot read the commit message file `{message}`: {error}"
                 ))
@@ -24671,7 +24678,7 @@ fn state_repo_hold(
 ) -> Option<batten_facts::json::Value> {
     let held = |status: u16| batten_facts::json::json!({ "state": "unattached", "status": status, "repository": value.trim() });
     let record = git_dir.join(STATE_REPO_RECORD);
-    let recorded = crate::fsio::read_to_string(&record).unwrap_or_default();
+    let recorded = crate::fsio::stream::source_text(&record).unwrap_or_default();
     let mut words = recorded.split_whitespace();
     match (words.next(), words.next(), words.next()) {
         (Some("granted"), None, None) => return None,
@@ -24928,7 +24935,7 @@ fn unread_history(envelope: &hook::Envelope) -> facts::Look<Vec<String>> {
     };
     let (Ok(head), Ok(current)) = (
         git::show(root, "HEAD", crate::config_model::CONFIG_FILE),
-        crate::fsio::read_to_string(root.join(crate::config_model::CONFIG_FILE)),
+        crate::fsio::stream::source_text(root.join(crate::config_model::CONFIG_FILE)),
     ) else {
         return facts::Look::CouldNotLook;
     };
@@ -27291,7 +27298,7 @@ fn snapshot_protected(policy: &hook::Policy, envelope: &hook::Envelope, decision
     let digests = protected_digest_cache(hook_authority_root());
     let prior: Option<std::collections::BTreeMap<String, String>> = digests
         .as_deref()
-        .and_then(|path| fsio::read_to_string(path).ok())
+        .and_then(|path| crate::fsio::stream::source_text(path).ok())
         .and_then(|text| batten_facts::json::from_str(&text).ok());
     let Some((root, patterns, state)) = policy.protected_snapshot(prior.as_ref()) else {
         return;
@@ -27343,13 +27350,15 @@ fn paths_at_head(root: &Path, paths: &[String]) -> std::collections::BTreeSet<St
     };
     paths
         .iter()
-        .filter(|path| match fsio::read(root.join(path.as_str())) {
-            Ok(bytes) => git::blob_id_of(&bytes).as_ref() == committed.get(path.as_str()),
-            Err(error) => {
-                error.kind() == std::io::ErrorKind::NotFound
-                    && !committed.contains_key(path.as_str())
-            }
-        })
+        .filter(
+            |path| match crate::fsio::stream::source_bytes(root.join(path.as_str())) {
+                Ok(bytes) => git::blob_id_of(&bytes).as_ref() == committed.get(path.as_str()),
+                Err(error) => {
+                    error.kind() == std::io::ErrorKind::NotFound
+                        && !committed.contains_key(path.as_str())
+                }
+            },
+        )
         .cloned()
         .collect()
 }
@@ -27442,7 +27451,7 @@ fn protected_escape(
     let Some(path) = protected_snapshot_path(hook_authority_root(), call) else {
         return Ok(None);
     };
-    let Ok(text) = fsio::read_to_string(&path) else {
+    let Ok(text) = crate::fsio::stream::source_text(&path) else {
         return Ok(None);
     };
     let _removed = std::fs::remove_file(&path);
@@ -28062,7 +28071,7 @@ fn adopt_engine_key(root: &Path, overrides: &Overrides) -> Result<Option<String>
     if engine::declared_file(&path)?.is_some() {
         return Ok(None);
     }
-    let text = crate::fsio::read_to_string(&path)?;
+    let text = crate::fsio::stream::source_text(&path)?;
     resolve::resolve(root, overrides)?;
     let tag = engine::release();
     if !adoptable(&tag) {
@@ -29820,7 +29829,7 @@ fn read_capped(path: &Path) -> std::io::Result<String> {
     if std::fs::metadata(path).is_ok_and(|meta| meta.len() > 1 << 20) {
         return Err(std::io::Error::other("over the read cap"));
     }
-    crate::fsio::read_to_string(path)
+    crate::fsio::stream::source_text(path)
 }
 
 fn prospective_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::ProspectiveFacts {
@@ -30504,7 +30513,7 @@ fn receipt_safe_key(key: &str) -> bool {
 
 /// One receipt's last non-empty line, split into its fields.
 fn receipt_fields(path: &Path) -> Option<Vec<String>> {
-    let text = crate::fsio::read_to_string(path).ok()?;
+    let text = crate::fsio::stream::source_text(path).ok()?;
     let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
     Some(line.split_whitespace().map(str::to_owned).collect())
 }
@@ -30958,8 +30967,13 @@ fn filed_rows_rung(
         return;
     };
     let read = |name: &str| {
-        crate::fsio::read_to_string(recorder::record_path(&git_dir, name, &branch, Some(&claim)))
-            .unwrap_or_default()
+        crate::fsio::stream::source_text(recorder::record_path(
+            &git_dir,
+            name,
+            &branch,
+            Some(&claim),
+        ))
+        .unwrap_or_default()
     };
     let closed = subagent_report::pr_closed_keys(&read("pr-closes"));
     let keys: Vec<String> = filed
@@ -31517,7 +31531,7 @@ fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<ad
     // the branch, kept by `record named corrections`. Each present one is a
     // count subject and a path subject; neither's text is emitted.
     let lines = |path: &Path| {
-        crate::fsio::read_to_string(path).map_or(0, |text| {
+        crate::fsio::stream::source_text(path).map_or(0, |text| {
             text.lines().filter(|line| !line.trim().is_empty()).count()
         })
     };
@@ -32048,7 +32062,7 @@ fn note_turn_wake(root: &Path, envelope: &hook::Envelope) {
     if !backgrounded || !is_wake_command(command) {
         // A CALL AFTER THE WAKE overtakes it: the wake's notice lands between
         // this turn's tool calls and starts no turn (8 Dec, measured).
-        let last = crate::fsio::read_to_string(&path).unwrap_or_default();
+        let last = crate::fsio::stream::source_text(&path).unwrap_or_default();
         if last
             .lines()
             .last()
@@ -32452,7 +32466,8 @@ fn spoken_key(entry: &task::Entry) -> String {
 /// Whether the claim `key` is already recorded in the marker at `seen`.
 fn already_marked(seen: Option<&Path>, key: &str) -> bool {
     seen.is_some_and(|path| {
-        crate::fsio::read_to_string(path).is_ok_and(|text| text.lines().any(|line| line == key))
+        crate::fsio::stream::source_text(path)
+            .is_ok_and(|text| text.lines().any(|line| line == key))
     })
 }
 
@@ -32696,7 +32711,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
     let claim = claim::claimed_token(&git_dir.join("batten-receipts"), &branch);
     let record = recorder::record_path(&git_dir, BOARD_RECORD, &branch, claim.as_deref());
     let mut seen = std::collections::BTreeSet::new();
-    let filed: Vec<String> = crate::fsio::read_to_string(record).map_or_default(|text| {
+    let filed: Vec<String> = crate::fsio::stream::source_text(record).map_or_default(|text| {
         text.lines()
             .filter_map(|line| {
                 let mut columns = line.split(' ');
@@ -33433,7 +33448,7 @@ fn whole_stdout(mut result: batten_facts::json::Value) -> batten_facts::json::Va
     let whole = result
         .get("persistedOutputPath")
         .and_then(batten_facts::json::Value::as_str)
-        .and_then(|path| crate::fsio::read_to_string(path).ok());
+        .and_then(|path| crate::fsio::stream::source_text(path).ok());
     if let (Some(whole), Some(object)) = (whole, result.as_object_mut()) {
         object.insert(
             String::from("stdout"),
@@ -33719,7 +33734,7 @@ fn defer_backgrounded(
 fn recover_spilled(result: &batten_facts::json::Value) -> Option<batten_facts::json::Value> {
     let text = result.as_str()?;
     let path = facts::spilled_path(text)?;
-    let bytes = crate::fsio::read_to_string(path).ok()?;
+    let bytes = crate::fsio::stream::source_text(path).ok()?;
     facts::payload_in(&batten_facts::json::from_str(&bytes).ok()?)
 }
 
@@ -33888,7 +33903,7 @@ fn mint_receipts(
         // this row is about to write into: the last line, field `n`, 1-based.
         let resolve_field = |source: &str, index: usize| -> Option<String> {
             let text =
-                crate::fsio::read_to_string(store.join(format!("{source}.{suffix}"))).ok()?;
+                crate::fsio::stream::source_text(store.join(format!("{source}.{suffix}"))).ok()?;
             let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
             line.split_whitespace()
                 .nth(index.checked_sub(1)?)
@@ -35825,7 +35840,7 @@ fn run_judges(
                 path: Some((*path).clone()),
                 line: None,
                 class: crate::config_model::PayloadClass::FileText,
-                bytes: crate::fsio::read(root.join(path)).unwrap_or_default(),
+                bytes: crate::fsio::stream::source_bytes(root.join(path)).unwrap_or_default(),
             });
         }
         let rule_text = judge::RuleText {
@@ -36650,7 +36665,7 @@ fn push_state(repo: &Path, landed_by: crate::config_model::LandedBy) -> completi
 /// This branch's recorded step and its claim fingerprint, if any.
 fn unlanded_step(git_dir: &Path, branch: &str) -> Option<(String, Step)> {
     let path = recorder::record_path(git_dir, UNLANDED_STEP, branch, None);
-    let text = crate::fsio::read_to_string(path).ok()?;
+    let text = crate::fsio::stream::source_text(path).ok()?;
     let (key, step) = text.trim().split_once(' ')?;
     Some((key.to_owned(), Step::parse(step)?))
 }
@@ -38815,7 +38830,7 @@ fn run_lint_brief(
                 UsageError::raise("the brief on stdin is not valid UTF-8".to_owned())
             })?
         }
-        Some(source) => crate::fsio::read_to_string(source).map_err(|err| {
+        Some(source) => crate::fsio::stream::source_text(source).map_err(|err| {
             UsageError::raise(format!("cannot read the brief at {source}: {err}"))
         })?,
     };
@@ -38882,7 +38897,7 @@ pub const LATEST_RELEASE: &str = "latest";
 /// history records the tag, or, with no lock, when no tag exists at all.
 fn release_baseline(root: &Path) -> Result<(String, String)> {
     let lock = crate::install::LOCK_FILE;
-    if let Ok(text) = crate::fsio::read_to_string(root.join(lock)) {
+    if let Ok(text) = crate::fsio::stream::source_text(root.join(lock)) {
         let tag = crate::install::Lock::parse(&text)?.tag;
         let changes = git::path_changes(root, lock).map_err(|_| {
             anyhow::anyhow!(
@@ -39427,7 +39442,7 @@ fn run_codemod(
             .then(|| codemod_recipe::Available {
                 name: name.clone(),
                 file: name.clone(),
-                text: fsio::read_to_string(root.join(name)).ok(),
+                text: crate::fsio::stream::source_text(root.join(name)).ok(),
             });
             let Some(recipe) = from_file
                 .as_ref()
@@ -39677,7 +39692,7 @@ fn run_ci_suites(
     let mut subjects: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         std::collections::BTreeMap::new();
     for suite in &suites {
-        let Ok(text) = crate::fsio::read_to_string(root.join(suite)) else {
+        let Ok(text) = crate::fsio::stream::source_text(root.join(suite)) else {
             return widest(&format!("{suite} could not be read"), out, err);
         };
         subjects.insert(suite.clone(), rules::declared_subject(&text, "# subject:"));
@@ -40727,7 +40742,8 @@ mod tests {
         };
         let tree = "bc821dde476aaa724ad087359158ebad20b0483981495d759c604966ccacd762";
         let attested = |binary: &Path| {
-            crate::fsio::read_to_string(binary).is_ok_and(|out| super::version_attests(&out, tree))
+            crate::fsio::stream::source_text(binary)
+                .is_ok_and(|out| super::version_attests(&out, tree))
         };
         let stale = tool("stale", "8876e79b68bc");
         let fresh = tool("fresh", "bc821dde476a");
@@ -41545,7 +41561,7 @@ mod tests {
             "ref: refs/remotes/origin/main\n",
         )
         .expect("remote head");
-        let config = crate::fsio::read_to_string(dot_git.join("config")).expect("config");
+        let config = crate::fsio::stream::source_text(dot_git.join("config")).expect("config");
         std::fs::write(
             dot_git.join("config"),
             format!("{config}[remote \"origin\"]\n\turl = .\n"),
@@ -41919,7 +41935,7 @@ mod tests {
         std::fs::remove_file(&exe).unwrap();
         std::fs::write(&exe, "relinked\n").unwrap();
         assert_eq!(
-            crate::fsio::read_to_string(&copy).unwrap(),
+            crate::fsio::stream::source_text(&copy).unwrap(),
             "built from a\n"
         );
         let modified =
@@ -41931,7 +41947,10 @@ mod tests {
         assert_eq!(crate::engine::stamp_of(&copy).as_deref(), Some("a"));
         let next = super::gate_copy_attested(&root, &exe, "b", &attested).expect("a second copy");
         assert!(!copy.exists(), "one engine kept");
-        assert_eq!(crate::fsio::read_to_string(&next).unwrap(), "relinked\n");
+        assert_eq!(
+            crate::fsio::stream::source_text(&next).unwrap(),
+            "relinked\n"
+        );
     }
 
     /// A LAP BUILDS A MOVED ENGINE ONCE, FOR EVERY GATE STEP (CLOUD-2783): an
@@ -42296,7 +42315,7 @@ mod tests {
             .expect("read HEAD")
             .expect("HEAD names a commit");
         let config = repo.join(".git").join("config");
-        let mut text = crate::fsio::read_to_string(&config).expect("read the config");
+        let mut text = crate::fsio::stream::source_text(&config).expect("read the config");
         for part in [
             "[remote \"",
             &crate::lease::remote_name(),
@@ -42599,7 +42618,7 @@ mod tests {
                 .iter()
                 .map(|bin| Path::new(bin).join(name))
                 .find(|path| path.is_file())
-                .and_then(|path| crate::fsio::read(path).ok())
+                .and_then(|path| crate::fsio::stream::source_bytes(path).ok())
         };
         let answers = program("true").expect("every unix host carries `true`");
         let refuses = program("false").expect("every unix host carries `false`");
@@ -43029,7 +43048,7 @@ mod tests {
             "the declared beat ran on the applied renewal"
         );
         let receipt = lease_receipt_path(&root, "claude/x").unwrap();
-        assert_eq!(crate::fsio::read_to_string(receipt).unwrap(), "42\n");
+        assert_eq!(crate::fsio::stream::source_text(receipt).unwrap(), "42\n");
         // And a consumer that declares no beat gets nothing spawned.
         let _ = std::fs::remove_file(&beat);
         lease_renewed(&root, "claude/x", 43, "");

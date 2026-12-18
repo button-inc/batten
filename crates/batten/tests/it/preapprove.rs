@@ -108,7 +108,7 @@ fn narrow_root() -> PathBuf {
             std::process::id()
         ));
         let config = dir.join("batten.toml");
-        let text = std::fs::read_to_string(&config).expect("read the fixture config");
+        let text = batten::fsio::stream::source_text(&config).expect("read the fixture config");
         let enabling = "id = \"plan write refused\"\n";
         let at = text.find(enabling).expect("the preset's enabling row");
         let row = "preset = \"claude-code-cloud\"\n";
@@ -1408,7 +1408,7 @@ fn a_plan_mode_session_attaches_its_state_repository() {
     ));
     // `git remote add`, as the config lines it writes.
     let config = dir.join(".git/config");
-    let mut text = std::fs::read_to_string(&config).expect("the fixture's git config");
+    let mut text = batten::fsio::stream::source_text(&config).expect("the fixture's git config");
     text.push_str(
         "[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n\
          \tfetch = +refs/heads/*:refs/remotes/origin/*\n",

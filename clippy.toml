@@ -158,6 +158,14 @@ disallowed-methods = [
   { path = "compio::time::sleep_until", reason = "the compio half of the same inventory (CLOUD-1177, CLOUD-2782): wait on `pr_watch::clock`, the crate's one clock" },
   { path = "compio::time::interval", reason = "the compio half of the same inventory (CLOUD-1177, CLOUD-2782): wait on `pr_watch::clock`, the crate's one clock" },
   { path = "compio::time::interval_at", reason = "the compio half of the same inventory (CLOUD-1177, CLOUD-2782): wait on `pr_watch::clock`, the crate's one clock" },
+  # NO UNBOUNDED WHOLE READ (S1, CLOUD-2904). A file is streamed
+  # (`fsio::stream::lines`, `byte_lines`, `each_chunk`, `same_contents`) or
+  # read whole under a stated bound (`bounded_text`/`bounded_bytes`, and
+  # `source_text`/`source_bytes` for a parser that needs it whole). Memory is
+  # bounded by the caller's statement, never by what is on disk.
+  { path = "std::fs::read", reason = "stream the file, or read it under a stated bound: `fsio::stream::lines`/`each_chunk`, or `bounded_bytes`/`source_bytes` (S1)" },
+  { path = "std::fs::read_to_string", reason = "stream the file, or read it under a stated bound: `fsio::stream::lines`, or `bounded_text`/`source_text` (S1)" },
+  { path = "compio::fs::read", reason = "stream the file, or read it under a stated bound through `fsio::stream` (S1)", allow-invalid = true },
   # NO BLOCKING LOCK WITHOUT A STOP (CLOUD-2789). A blocking `flock` has no way
   # back: `step run` waited on a second handle to a tree its own process held,
   # printed its result and never exited. Every lock goes through

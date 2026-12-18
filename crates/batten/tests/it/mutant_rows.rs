@@ -18,7 +18,8 @@ use crate::common;
 #[test]
 fn every_tracked_rust_source_is_owned_by_cargo_mutants() {
     let root = common::at_root(".");
-    let manifest = std::fs::read_to_string(root.join("mise.toml")).expect("the manifest reads");
+    let manifest =
+        batten::fsio::stream::source_text(root.join("mise.toml")).expect("the manifest reads");
     let declared = manifest
         .lines()
         .find_map(|line| line.strip_prefix("MUTANT_RUNNERS = \""))
@@ -43,7 +44,8 @@ fn files_naming(root: &Path, needle: &str) -> Vec<String> {
     let mut found: Vec<String> = tracked
         .into_iter()
         .filter(|path| {
-            std::fs::read_to_string(root.join(path)).is_ok_and(|text| text.contains(needle))
+            batten::fsio::stream::source_text(root.join(path))
+                .is_ok_and(|text| text.contains(needle))
         })
         .collect();
     found.sort();
@@ -58,7 +60,7 @@ fn files_naming(root: &Path, needle: &str) -> Vec<String> {
 fn the_overlay_reaches_the_batten_a_suite_spawns() {
     // The variable the sweep declares as its overlay, read from the task, so a
     // rename cannot leave this case asserting about a name nothing sets.
-    let tasks = std::fs::read_to_string(common::at_root("mise.toml")).expect("reads");
+    let tasks = batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("reads");
     let Some(name) = tasks.lines().find_map(|line| {
         let rest = line.split("MUTANT_OVERLAY_ENV = \"").nth(1)?;
         rest.split('"').next()
@@ -103,14 +105,15 @@ fn the_preset_overlay_is_enabled_by_the_sweep_alone() {
         stray.is_empty(),
         "preset-overlay named outside the sweep: {stray:?}"
     );
-    let manifest = std::fs::read_to_string(root.join("crates/batten/Cargo.toml")).expect("reads");
+    let manifest =
+        batten::fsio::stream::source_text(root.join("crates/batten/Cargo.toml")).expect("reads");
     assert!(
         !manifest
             .lines()
             .any(|line| line.trim_start().starts_with("default") && line.contains("preset-overlay")),
         "preset-overlay in the default feature set"
     );
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("reads");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("reads");
     let enabling: Vec<&str> = tasks
         .lines()
         .filter(|line| line.contains("preset-overlay") && !line.trim_start().starts_with('#'))

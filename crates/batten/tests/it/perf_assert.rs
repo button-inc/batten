@@ -528,8 +528,8 @@ fn the_committed_readme_publishes_the_budgets_this_module_enforces() {
     // than a fixture: the committed README, the committed module, and no record at
     // all — so the measurement half abstains and only the published column is
     // judged.
-    let committed =
-        std::fs::read_to_string(common::at_root("README.md")).expect("README.md is committed");
+    let committed = batten::fsio::stream::source_text(common::at_root("README.md"))
+        .expect("README.md is committed");
     let dir = repo("committed-readme", Some(&committed));
     let answer = findings(&dir);
     assert!(

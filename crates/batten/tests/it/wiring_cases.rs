@@ -172,11 +172,11 @@ mod reclaim {
         }
 
         fn surface_text(&self) -> String {
-            std::fs::read_to_string(self.surface()).expect("the surface is readable")
+            batten::fsio::stream::source_text(self.surface()).expect("the surface is readable")
         }
 
         fn record_text(&self) -> String {
-            std::fs::read_to_string(self.record()).expect("the record is readable")
+            batten::fsio::stream::source_text(self.record()).expect("the record is readable")
         }
 
         /// Drive `wiring reclaim` under an environment declared disposable,
@@ -541,7 +541,7 @@ mod reclaim {
         assert!(said.contains("0 surface(s) read"), "{said}");
 
         // Untouched, both of them.
-        let settings = std::fs::read_to_string(bench.home.join(".claude/settings.json"))
+        let settings = batten::fsio::stream::source_text(bench.home.join(".claude/settings.json"))
             .expect("still readable");
         assert!(
             settings.contains("session-start-git-identity"),

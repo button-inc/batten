@@ -274,7 +274,7 @@ fn a_named_keying_over_an_agent_sourced_fact_is_refused_at_load_not_at_decision(
     // nothing.
     let dir = fixture("fact-keying-named", "head", None);
     let path = dir.join("batten.toml");
-    let text = std::fs::read_to_string(&path).expect("read the fixture config");
+    let text = batten::fsio::stream::source_text(&path).expect("read the fixture config");
     std::fs::write(
         &path,
         text.replace("key = \"head\"", "key = \"named\"\nkey_from = \"input-id\""),

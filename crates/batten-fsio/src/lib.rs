@@ -28,26 +28,7 @@
 pub mod durable;
 pub mod stream;
 
-use std::io;
 use std::path::{Path, PathBuf};
-
-/// One file's text. See the module doc for why a lone read is synchronous.
-///
-/// # Errors
-///
-/// As [`std::fs::read_to_string`].
-pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
-    std::fs::read_to_string(path)
-}
-
-/// One file's bytes. See the module doc for why a lone read is synchronous.
-///
-/// # Errors
-///
-/// As [`std::fs::read`].
-pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    std::fs::read(path)
-}
 
 /// Whether two paths name the same file on disk.
 ///
@@ -73,10 +54,9 @@ pub fn same_file(one: &Path, two: &Path) -> bool {
 /// are the same file; an unreadable side is never "same".
 #[must_use]
 pub fn same_bytes(left: &Path, right: &Path) -> bool {
-    match (read(left), read(right)) {
-        (Ok(left_bytes), Ok(right_bytes)) => left_bytes == right_bytes,
-        _ => false,
-    }
+    // STREAMED (S1): both open, then chunk by chunk, since `same_contents`
+    // alone calls two unreadable files equal.
+    stream::open(left).is_ok() && stream::open(right).is_ok() && stream::same_contents(left, right)
 }
 
 /// The bytes of every one of `files`, each given with its size from a stat the
@@ -91,7 +71,7 @@ pub fn read_many(files: &[(PathBuf, u64)]) -> Vec<Option<Vec<u8>>> {
     let Ok(runtime) = compio::runtime::Runtime::new() else {
         return files
             .iter()
-            .map(|(path, _)| std::fs::read(path).ok())
+            .map(|(path, _)| stream::source_bytes(path).ok())
             .collect();
     };
     runtime.block_on(async {

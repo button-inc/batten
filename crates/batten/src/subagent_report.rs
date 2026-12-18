@@ -447,13 +447,13 @@ impl Store {
     /// The asked record; absent reads empty.
     #[must_use]
     pub fn asked(&self) -> AskedRecord {
-        AskedRecord::parse(&crate::fsio::read_to_string(&self.asked).unwrap_or_default())
+        AskedRecord::parse(&crate::fsio::stream::source_text(&self.asked).unwrap_or_default())
     }
 
     /// The review record; absent reads empty.
     #[must_use]
     pub fn review(&self) -> Vec<Verdict> {
-        parse_review(&crate::fsio::read_to_string(&self.review).unwrap_or_default())
+        parse_review(&crate::fsio::stream::source_text(&self.review).unwrap_or_default())
     }
 
     /// Append one line to the asked record.

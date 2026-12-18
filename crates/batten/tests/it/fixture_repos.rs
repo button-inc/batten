@@ -146,7 +146,8 @@ fn materialize_into(name: &str, slot: &str) -> PathBuf {
         let stripped = file_name.strip_suffix(INERT_SUFFIX).unwrap_or_else(|| {
             panic!("{name}: corpus file {file_name} is missing the {INERT_SUFFIX} suffix")
         });
-        let contents = fs::read_to_string(entry.path()).expect("read a fixture file");
+        let contents =
+            batten::fsio::stream::source_text(entry.path()).expect("read a fixture file");
         common::write(&dir, stripped, &contents);
     }
     dir
@@ -155,7 +156,7 @@ fn materialize_into(name: &str, slot: &str) -> PathBuf {
 /// The expectation `name` commits.
 fn expectation(name: &str) -> Expectation {
     let path = corpus_root().join(name).join(EXPECTED_FILE);
-    let text = fs::read_to_string(&path).unwrap_or_else(|_| {
+    let text = batten::fsio::stream::source_text(&path).unwrap_or_else(|_| {
         panic!("{name}: no {EXPECTED_FILE} — a fixture without one is an error, never a skip")
     });
     parse_expectation(&text, name)
@@ -310,7 +311,7 @@ fn cases_in(name: &str) -> Vec<Case> {
         let Some(stripped) = file_name.strip_suffix(INERT_SUFFIX) else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(&file) else {
+        let Ok(text) = batten::fsio::stream::source_text(&file) else {
             continue;
         };
         for (index, line) in text.lines().enumerate() {
@@ -539,8 +540,9 @@ fn the_corpus_covers_every_rule_kind() {
     // discipline as `rules.rs`'s `all_covers_every_kind`.
     let mut covered: Vec<RuleKind> = Vec::new();
     for name in fixture_names() {
-        let text = fs::read_to_string(corpus_root().join(&name).join("batten.toml.in"))
-            .unwrap_or_else(|_| panic!("{name}: no batten.toml.in"));
+        let text =
+            batten::fsio::stream::source_text(corpus_root().join(&name).join("batten.toml.in"))
+                .unwrap_or_else(|_| panic!("{name}: no batten.toml.in"));
         // A fixture may deliberately carry a config the loader refuses (the
         // exit-1 case); it contributes no kind rather than failing here.
         let Ok(config) = toml::from_str::<Config>(&text) else {

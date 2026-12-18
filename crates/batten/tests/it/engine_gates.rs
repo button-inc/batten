@@ -290,7 +290,7 @@ fn the_fixer_names_a_stale_source_pin_and_an_unstamped_engine_never_moves_it() {
     let checked = common::run_in(&dir, &["engine", "pin", "--check"]);
     assert_ne!(checked.code, 0, "--check names a stale pin");
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         stale,
         "--check writes nothing"
     );
@@ -299,7 +299,7 @@ fn the_fixer_names_a_stale_source_pin_and_an_unstamped_engine_never_moves_it() {
     assert_ne!(moved.code, 0, "{said}");
     assert!(said.contains("not stamped with source"), "{said}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         stale
     );
 }
@@ -311,7 +311,7 @@ fn the_fixer_leaves_a_release_pin_alone() {
     let output = run(&dir, &["engine", "pin"]);
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         pinned
     );
 }
@@ -460,7 +460,7 @@ fn engine_pin_version_pins_the_package_release_not_the_build() {
     );
     let output = run(&dir, &["engine", "pin", "version"]);
     assert!(output.status.success(), "{}", text(&output));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     let want = format!(
         "engine = {{ release = \"v{}\" }}",
         env!("CARGO_PKG_VERSION")

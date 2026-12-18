@@ -262,7 +262,7 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
         &record_at(&"2".repeat(64), declared()),
     )
     .unwrap();
-    let snapshot = fs::read_to_string(&shard).unwrap();
+    let snapshot = batten::fsio::stream::source_text(&shard).unwrap();
     assert_eq!(snapshot.lines().count(), 2);
 
     // A genuine append preserves the prefix.
@@ -272,7 +272,7 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
         &record_at(&"3".repeat(64), declared()),
     )
     .unwrap();
-    let grown = fs::read_to_string(&shard).unwrap();
+    let grown = batten::fsio::stream::source_text(&shard).unwrap();
     assert_eq!(verify_append_only(&snapshot, &grown), None);
 
     // Rewriting a landed row is refused, and named by line.

@@ -264,7 +264,7 @@ impl SessionRecord {
 /// is its own root, with no cursor", which re-syncs — the safe direction, since a
 /// half-read cursor would skip findings.
 fn read_record(path: &Path) -> Option<SessionRecord> {
-    let text = crate::fsio::read_to_string(path).ok()?;
+    let text = crate::fsio::stream::source_text(path).ok()?;
     let record: SessionRecord = batten_facts::json::from_str(&text).ok()?;
     (record.schema == SESSION_SCHEMA).then_some(record)
 }

@@ -188,16 +188,16 @@ impl Fixture {
     }
 
     fn calls(&self) -> u32 {
-        std::fs::read_to_string(self.dir.join("calls"))
+        batten::fsio::stream::source_text(self.dir.join("calls"))
             .map_or(0, |raw| raw.trim().parse().unwrap_or(0))
     }
 
     fn args(&self) -> String {
-        std::fs::read_to_string(self.dir.join("args")).unwrap_or_default()
+        batten::fsio::stream::source_text(self.dir.join("args")).unwrap_or_default()
     }
 
     fn signals(&self) -> Vec<String> {
-        std::fs::read_to_string(self.dir.join("signals"))
+        batten::fsio::stream::source_text(self.dir.join("signals"))
             .unwrap_or_default()
             .lines()
             .map(ToOwned::to_owned)

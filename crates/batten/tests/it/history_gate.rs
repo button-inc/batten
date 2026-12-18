@@ -246,7 +246,7 @@ fn a_new_commit_to_the_rule_invalidates_the_history_receipt() {
     // A commit that changes the row: the old receipt file stays in place, and
     // only its digest no longer matches.
     let path = repo.join("batten.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = batten::fsio::stream::source_text(&path).unwrap();
     std::fs::write(
         &path,
         text.replacen(ROW_LINE, &format!("# changed upstream\n{ROW_LINE}"), 1),
@@ -286,7 +286,7 @@ fn one_commit_over_two_rows_prints_its_message_once() {
     let repo = fixture("history-shared-commit");
     let other_line = "id = \"path write unsafe\"";
     let path = repo.join("batten.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = batten::fsio::stream::source_text(&path).unwrap();
     let text = text
         .replacen(ROW_LINE, &format!("# swept\n{ROW_LINE}"), 1)
         .replacen(other_line, &format!("# swept\n{other_line}"), 1);
@@ -343,7 +343,7 @@ fn a_message_the_cap_cut_is_not_pointed_at() {
     let sweep_body = "s".repeat(cap - measured(other) - 300);
     let filler_body = "f".repeat(cap - measured(ROW) - 300);
     let path = repo.join("batten.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = batten::fsio::stream::source_text(&path).unwrap();
     let text = text
         .replacen(ROW_LINE, &format!("# swept\n{ROW_LINE}"), 1)
         .replacen(other_line, &format!("# swept\n{other_line}"), 1);
@@ -399,7 +399,7 @@ fn a_message_the_cap_cut_is_not_pointed_at() {
 fn a_row_longer_than_the_cap_still_lists_its_changes() {
     let repo = fixture("history-long-row");
     let path = repo.join("batten.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = batten::fsio::stream::source_text(&path).unwrap();
     let block = "# a long rationale line for the cap to count\n".repeat(400);
     assert!(
         block.len() > batten::history::HISTORY_BYTES,

@@ -578,7 +578,7 @@ fn the_repair_writes_the_override_local_only_and_is_idempotent() {
         assert_eq!(local_gpgsign(&dir, &global), "false");
     }
     assert_eq!(
-        std::fs::read_to_string(&global).expect("read the global config"),
+        batten::fsio::stream::source_text(&global).expect("read the global config"),
         global_before,
         "the global scope is never written"
     );

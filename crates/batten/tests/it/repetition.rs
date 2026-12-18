@@ -179,8 +179,9 @@ fn fixture(name: &str, module_body: &str, transcript: &str) -> (PathBuf, PathBuf
     };
     write(&dir, "batten.toml", &config(module_name, extra));
     if shipped {
-        let body = std::fs::read_to_string(at_root("policy/repetition-without-progress.rego"))
-            .expect("the shipped module is committed");
+        let body =
+            batten::fsio::stream::source_text(at_root("policy/repetition-without-progress.rego"))
+                .expect("the shipped module is committed");
         write(&dir, module_name, &body);
     } else {
         write(&dir, module_name, module_body);

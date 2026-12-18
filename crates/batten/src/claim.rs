@@ -933,7 +933,7 @@ fn units_beside(receipts: &Path) -> Option<std::sync::Arc<batten_facts::unit_sto
 /// its file name (CLOUD-1544), which is how a claim minted in another
 /// container reads here after the store's rows are pulled.
 fn claim_text(receipt: &Path) -> Option<String> {
-    if let Ok(text) = crate::fsio::read_to_string(receipt) {
+    if let Ok(text) = crate::fsio::stream::source_text(receipt) {
         return Some(text);
     }
     let name = receipt.file_name()?.to_str()?;
@@ -944,7 +944,7 @@ fn claim_text(receipt: &Path) -> Option<String> {
     // it for a linked worktree, and its absence means the git dir is common.
     // Read off the file, not a repository discovery, which costs ~300k Ir.
     let git_dir = receipt.parent()?.parent()?;
-    let common = match crate::fsio::read_to_string(git_dir.join("commondir")) {
+    let common = match crate::fsio::stream::source_text(git_dir.join("commondir")) {
         Ok(text) => git_dir.join(text.trim_end()),
         Err(_) => git_dir.to_path_buf(),
     };
@@ -1053,7 +1053,7 @@ pub fn adopt(
         if !name.starts_with("claim.") {
             continue;
         }
-        let Ok(text) = crate::fsio::read_to_string(&path) else {
+        let Ok(text) = crate::fsio::stream::source_text(&path) else {
             continue;
         };
         // Read by KEY, never by line number: line 1 is the id list every existing
@@ -1353,7 +1353,7 @@ pub(crate) mod tests {
             "2026-09-01T00:00:00Z",
         )
         .unwrap();
-        crate::fsio::read_to_string(dest).unwrap()
+        crate::fsio::stream::source_text(dest).unwrap()
     }
 
     /// A CLAIM CROSSES CONTAINERS AS A UNIT-STORE ROW (CLOUD-1544): minted in a
@@ -1839,7 +1839,7 @@ pub(crate) mod tests {
             "2026-09-01T00:00:00Z",
         )
         .unwrap();
-        let body = crate::fsio::read_to_string(dest).unwrap();
+        let body = crate::fsio::stream::source_text(dest).unwrap();
         assert!(
             body.contains("takeover 1 refusal(s) overridden: CLOUD-1 assigned\n"),
             "{body}"
@@ -1865,7 +1865,7 @@ pub(crate) mod tests {
         let orphan = adopt(&receipts, "new", Some("old"), &|_| false).unwrap();
         assert_eq!(orphan.recorded, "old");
         assert_eq!(
-            crate::fsio::read_to_string(receipts.join(receipt_name("new"))).unwrap(),
+            crate::fsio::stream::source_text(receipts.join(receipt_name("new"))).unwrap(),
             "CLOUD-1\nbranch new\nadopted-from old\n"
         );
         assert!(!receipts.join(receipt_name("old")).exists());

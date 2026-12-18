@@ -357,14 +357,14 @@ fn every_remedy_the_hook_check_prints_names_something_that_resolves() {
     // `[[startup]]` row's `repair` argv must name a task the manifest declares and
     // a hook body present in the tree. A remedy naming a retired file is what
     // CLOUD-1398 is about; this makes the successor's remedy unable to become one.
-    let config =
-        std::fs::read_to_string(root.join("batten.toml")).expect("the authority is tracked");
+    let config = batten::fsio::stream::source_text(root.join("batten.toml"))
+        .expect("the authority is tracked");
     assert!(
         config.contains(r#"repair = ["mise", "run", "session:git-hooks"]"#),
         "the commit-gate row must repair through the installer that exists"
     );
     let manifest =
-        std::fs::read_to_string(root.join("mise.toml")).expect("the manifest is tracked");
+        batten::fsio::stream::source_text(root.join("mise.toml")).expect("the manifest is tracked");
     assert!(
         manifest.contains("[tasks.\"session:git-hooks\"]"),
         "the remedy names a task the manifest must declare"
@@ -395,7 +395,8 @@ fn the_engine_rows_repair_with_the_pinned_release() {
         .parent()
         .and_then(Path::parent)
         .expect("the workspace root is two levels above the crate");
-    let text = std::fs::read_to_string(root.join("batten.toml")).expect("the authority is tracked");
+    let text = batten::fsio::stream::source_text(root.join("batten.toml"))
+        .expect("the authority is tracked");
     let config: toml::Table = text.parse().expect("the authority parses");
     let rows = config["startup"].as_array().expect("[[startup]] rows");
     let repair_of = |id: &str| -> Vec<String> {
@@ -592,7 +593,7 @@ fn a_foreign_pre_push_survives_wiring_gate_and_check_names_it() {
     let linked = wiring_gate(&dir, &[]);
     assert_eq!(out_code(&linked), 0, "{}", common::stderr(&linked));
     assert_eq!(
-        std::fs::read_to_string(dir.join(".git/hooks/pre-push")).unwrap(),
+        batten::fsio::stream::source_text(dir.join(".git/hooks/pre-push")).unwrap(),
         body
     );
     let linked = linked_to_batten(&dir.join(".git").join("hooks"));
@@ -629,7 +630,7 @@ fn a_foreign_hook_in_a_shared_hooks_dir_is_never_taken_over() {
     let kept = wiring_gate(&dir, &[]);
     assert_eq!(out_code(&kept), 0, "{}", common::stderr(&kept));
     assert_eq!(
-        std::fs::read_to_string(shared.join("pre-commit")).unwrap(),
+        batten::fsio::stream::source_text(shared.join("pre-commit")).unwrap(),
         body
     );
 

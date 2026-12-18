@@ -5042,7 +5042,7 @@ fn host_fixture(stem: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/hooks")
         .join(format!("{stem}.json"));
-    fs::read_to_string(&path).unwrap_or_else(|_| panic!("read {}", path.display()))
+    batten::fsio::stream::source_text(&path).unwrap_or_else(|_| panic!("read {}", path.display()))
 }
 
 #[test]
@@ -7281,7 +7281,10 @@ fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
     let compat = repo
         .join(".git/batten-receipts")
         .join(format!("verify.{head}"));
-    assert_eq!(fs::read_to_string(&compat).expect("compat receipt"), base);
+    assert_eq!(
+        batten::fsio::stream::source_text(&compat).expect("compat receipt"),
+        base
+    );
 
     // Amend: a new HEAD the check never ran against → stale-head.
     git_in(
@@ -7361,9 +7364,10 @@ fn receipt_records_the_config_epoch_at_its_subject_commit() {
             .expect("one receipt")
             .expect("readable entry")
             .path();
-        let doc: batten_facts::json::Value =
-            batten_facts::json::from_str(&fs::read_to_string(file).expect("read receipt"))
-                .expect("receipt is JSON");
+        let doc: batten_facts::json::Value = batten_facts::json::from_str(
+            &batten::fsio::stream::source_text(file).expect("read receipt"),
+        )
+        .expect("receipt is JSON");
         doc["predicate"]["configEpoch"]
             .as_str()
             .expect("configEpoch is a string")
@@ -7447,7 +7451,7 @@ fn the_agent_context_statement_is_bounded_and_never_carries_free_text() {
         .map(|entry| entry.path())
         .find(|path| path.to_string_lossy().ends_with(".agent-context.json"))
         .expect("an agent-context statement beside the receipt");
-    let raw = fs::read_to_string(&agent_file).expect("read the statement");
+    let raw = batten::fsio::stream::source_text(&agent_file).expect("read the statement");
 
     // 3. NO FREE TEXT. The fixture's prompt body appears twice in the
     //    transcript and must appear nowhere in the emitted bytes.
@@ -7759,9 +7763,10 @@ fn the_receipt_statement_is_in_toto_shaped_and_never_printed() {
         .next()
         .expect("one receipt")
         .expect("readable entry");
-    let value: batten_facts::json::Value =
-        batten_facts::json::from_slice(&fs::read(entry.path()).expect("read receipt"))
-            .expect("receipt is JSON");
+    let value: batten_facts::json::Value = batten_facts::json::from_slice(
+        &batten::fsio::stream::source_bytes(entry.path()).expect("read receipt"),
+    )
+    .expect("receipt is JSON");
     assert_eq!(value["_type"], "https://in-toto.io/Statement/v1");
     assert_eq!(value["subject"][0]["digest"]["gitCommit"], head.as_str());
     assert_eq!(value["predicate"]["check"], "verify");
@@ -8270,7 +8275,7 @@ fn the_committed_example_config_loads_over_the_binary() {
     // DoD: `batten.example.toml` loads and round-trips — asserted against the
     // shipped file itself, so an example that drifts from the schema fails here.
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.example.toml");
-    let contents = fs::read_to_string(&example).expect("read batten.example.toml");
+    let contents = batten::fsio::stream::source_text(&example).expect("read batten.example.toml");
     let dir = repo_with_config("config-example", &contents);
     let output = crate::common::in_process()
         .args(["config", "show", "--json"])
@@ -8513,9 +8518,10 @@ fn committed_rules_pin_severity_and_scope_explicitly() {
     // per-field-pinned defaults — and the compiled binary accepts each file and
     // re-emits only the pinned vocabulary.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let own = fs::read_to_string(root.join("batten.toml")).expect("read batten.toml");
-    let example =
-        fs::read_to_string(root.join("batten.example.toml")).expect("read batten.example.toml");
+    let own =
+        batten::fsio::stream::source_text(root.join("batten.toml")).expect("read batten.toml");
+    let example = batten::fsio::stream::source_text(root.join("batten.example.toml"))
+        .expect("read batten.example.toml");
     for (label, contents) in [
         ("batten.toml", own.as_str()),
         ("batten.example.toml", example.as_str()),
@@ -9023,7 +9029,7 @@ fn this_repos_own_budget_is_pinned_so_raising_it_is_a_visible_diff() {
     // boundary — the shell gate failed AT 200 lines, so 199 is the same bar.
     // Changing either one means changing this test in the same diff, which is
     // what makes the change a decision rather than a drift.
-    let committed = fs::read_to_string(
+    let committed = batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("batten.toml"),
@@ -9484,7 +9490,7 @@ fn store_cmd(dir: &std::path::Path, home: &std::path::Path, args: &[&str]) -> Ou
 /// marker is the repository→store direction the design depends on: a test that
 /// scanned instead would pass even if the marker were never written.
 fn bound_store_id(dir: &std::path::Path) -> String {
-    fs::read_to_string(dir.join(".git").join("batten-store"))
+    batten::fsio::stream::source_text(dir.join(".git").join("batten-store"))
         .expect("the repository carries a store marker")
         .trim()
         .to_owned()
@@ -10006,7 +10012,8 @@ fn bound_store_dir(repo: &std::path::Path, home: &std::path::Path) -> PathBuf {
     let mut found = None;
     for entry in walk_dirs(&home.join("data")) {
         if entry.join("store.json").is_file()
-            && fs::read_to_string(entry.join("store.json")).is_ok_and(|text| text.contains(&id))
+            && batten::fsio::stream::source_text(entry.join("store.json"))
+                .is_ok_and(|text| text.contains(&id))
         {
             found = Some(entry);
             break;
@@ -10048,7 +10055,7 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
     let format_path = store_dir.join("journal").join("format.json");
 
     // Pin it back to the oldest version, as an older binary would have left it.
-    let format = fs::read_to_string(&format_path).expect("a format record");
+    let format = batten::fsio::stream::source_text(&format_path).expect("a format record");
     let mut parsed: batten_facts::json::Value =
         batten_facts::json::from_str(&format).expect("format is JSON");
     let current = parsed["findingsSchema"].as_u64().expect("a version");
@@ -10061,7 +10068,8 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
         Some(0)
     );
     let after_read: batten_facts::json::Value =
-        batten_facts::json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+        batten_facts::json::from_str(&batten::fsio::stream::source_text(&format_path).unwrap())
+            .unwrap();
     assert_eq!(
         after_read["findingsSchema"].as_u64(),
         Some(1),
@@ -10076,7 +10084,8 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
         "the migration reports what it did"
     );
     let after_migrate: batten_facts::json::Value =
-        batten_facts::json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+        batten_facts::json::from_str(&batten::fsio::stream::source_text(&format_path).unwrap())
+            .unwrap();
     assert_eq!(after_migrate["findingsSchema"].as_u64(), Some(current));
 
     // Idempotent: running it again is a no-op that still exits 0.
@@ -10099,7 +10108,8 @@ fn a_store_newer_than_the_binary_is_read_only_and_still_allows() {
     let store_dir = bound_store_dir(&repo, &home);
     let format_path = store_dir.join("journal").join("format.json");
     let mut parsed: batten_facts::json::Value =
-        batten_facts::json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+        batten_facts::json::from_str(&batten::fsio::stream::source_text(&format_path).unwrap())
+            .unwrap();
     let current = parsed["findingsSchema"].as_u64().expect("a version");
     parsed["findingsSchema"] = batten_facts::json::json!(current + 1);
     fs::write(&format_path, parsed.to_string()).expect("advance the format");
@@ -10189,8 +10199,10 @@ fn session_records(store_dir: &std::path::Path) -> Vec<batten_facts::json::Value
     paths
         .iter()
         .map(|path| {
-            batten_facts::json::from_str(&fs::read_to_string(path).expect("read a session record"))
-                .expect("a session record is JSON")
+            batten_facts::json::from_str(
+                &batten::fsio::stream::source_text(path).expect("read a session record"),
+            )
+            .expect("a session record is JSON")
         })
         .collect()
 }
@@ -10443,7 +10455,7 @@ fn repo_with_transcript(name: &str, transcript: Option<&str>) -> PathBuf {
 fn captured_sample() -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/transcripts/session.jsonl.in");
-    fs::read_to_string(path).expect("read the captured fixture")
+    batten::fsio::stream::source_text(path).expect("read the captured fixture")
 }
 
 #[test]
@@ -10711,7 +10723,7 @@ fn no_transcript_text_reaches_any_output_stream() {
 fn unprompted_pack() -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/transcripts/unprompted-memory-write.jsonl.in");
-    fs::read_to_string(path).expect("read the unprompted fixture")
+    batten::fsio::stream::source_text(path).expect("read the unprompted fixture")
 }
 
 /// The `-J` view of the scan, or `None` when the run reported no writes.
@@ -10964,7 +10976,8 @@ fn a_brief_arrives_on_stdin_when_no_path_is_given() {
     // A brief is composed in memory by whatever is dispatching; requiring a
     // temporary file would put a write on the path of a `read` verb's caller.
     let dir = common::scratch_repo("lint-brief-stdin");
-    let brief = fs::read_to_string(brief_fixture("complete.md")).expect("read fixture");
+    let brief =
+        batten::fsio::stream::source_text(brief_fixture("complete.md")).expect("read fixture");
     let output = batten()
         .args(["lint", "brief"])
         .current_dir(&dir)
@@ -11098,7 +11111,7 @@ fn a_declared_action_fires_on_its_event_with_the_substituted_argv() {
     );
     assert_eq!(output.status.code(), Some(0), "the answer is unchanged");
     assert_eq!(
-        std::fs::read_to_string(dir.join("fired.txt")).expect("the action ran"),
+        batten::fsio::stream::source_text(dir.join("fired.txt")).expect("the action ran"),
         "task-completed",
         "the child saw the expanded placeholder"
     );
@@ -11741,7 +11754,8 @@ fn wiring_golden(harness: &str) -> String {
     let path = common::at_root(&format!(
         "crates/batten/tests/fixtures/hooks/wiring/{harness}.json"
     ));
-    fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+    batten::fsio::stream::source_text(&path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
 }
 
 /// Every harness that declares a wiring row — derived from the binary's own
@@ -12127,7 +12141,7 @@ fn run_counted(repo: &std::path::Path, home: &std::path::Path, args: &[&str]) ->
 /// How many times the counter child has run.
 #[cfg(unix)]
 fn runs(repo: &std::path::Path) -> usize {
-    std::fs::read_to_string(repo.join("runs")).map_or(0, |text| text.len())
+    batten::fsio::stream::source_text(repo.join("runs")).map_or(0, |text| text.len())
 }
 
 /// `batten capture …` against the same isolated store.
@@ -12186,7 +12200,7 @@ fn capture_only_reports_handles_instead_of_the_childs_bytes() {
         |(_, path)| path.trim(),
     );
     assert!(
-        std::fs::read_to_string(view)
+        batten::fsio::stream::source_text(view)
             .unwrap_or_default()
             .contains("bravo warning here"),
         "the view holds the stream: {view}"
@@ -12967,7 +12981,7 @@ fn files_carrying(root: &std::path::Path, needle: &str) -> Vec<String> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if fs::read(&path)
+            } else if batten::fsio::stream::source_bytes(&path)
                 .is_ok_and(|body| String::from_utf8_lossy(&body).contains(needle))
             {
                 found.push(path.display().to_string());

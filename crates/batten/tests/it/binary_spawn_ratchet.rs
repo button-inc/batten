@@ -152,7 +152,7 @@ fn tree_census_with(dir: &Path, count: &dyn Fn(&str) -> (usize, usize)) -> (usiz
             // THIS FILE NAMES THE PATTERNS IT COUNTS, as data, never as calls.
             && path.file_name().is_none_or(|name| name != "binary_spawn_ratchet.rs")
         {
-            count(&fs::read_to_string(&path).unwrap())
+            count(&batten::fsio::stream::source_text(&path).unwrap())
         } else {
             continue;
         };
@@ -219,7 +219,7 @@ fn an_unannotated_binary_spawn_is_counted_and_a_boundary_one_is_not() {
 /// unmarked count without raising this one is to move the spawn in process.
 #[test]
 fn boundary_marks_only_ratchet_down() {
-    let committed: usize = fs::read_to_string(at_root(BOUNDARIES))
+    let committed: usize = batten::fsio::stream::source_text(at_root(BOUNDARIES))
         .expect("the boundary baseline is committed")
         .trim()
         .parse()
@@ -315,7 +315,7 @@ fn every_fake_is_proven_against_what_it_fakes() {
             {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).expect("read a case file");
+            let text = batten::fsio::stream::source_text(&path).expect("read a case file");
             if !text.contains("// CONTRACT: ") {
                 continue;
             }
@@ -402,7 +402,7 @@ fn every_fake_is_proven_against_what_it_fakes() {
 fn real_tool_count_only_ratchets_down() {
     let (bare, _) = tool_census("let x = command(&Program::Cargo);\nlet h = https_host(n, v);\n");
     assert_eq!(bare, 2, "each real-tool call counts");
-    let committed: usize = fs::read_to_string(at_root(TOOL_BASELINE))
+    let committed: usize = batten::fsio::stream::source_text(at_root(TOOL_BASELINE))
         .expect("the tool baseline is committed")
         .trim()
         .parse()
@@ -447,7 +447,7 @@ fn no_prose_licenses_a_binary_spawn() {
     }
     let mut hits = Vec::new();
     for file in &files {
-        let text = fs::read_to_string(file).unwrap();
+        let text = batten::fsio::stream::source_text(file).unwrap();
         for phrase in LICENSES {
             if text.contains(phrase) {
                 hits.push(format!("{}: {phrase}", file.display()));
@@ -464,7 +464,7 @@ fn no_prose_licenses_a_binary_spawn() {
 
 #[test]
 fn binary_spawn_count_only_ratchets_down() {
-    let committed: usize = fs::read_to_string(at_root(BASELINE))
+    let committed: usize = batten::fsio::stream::source_text(at_root(BASELINE))
         .expect("the spawn baseline is committed")
         .trim()
         .parse()

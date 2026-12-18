@@ -46,7 +46,7 @@ fn check(dir: &Path) -> Output {
 }
 
 fn ledger_text(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("defects.jsonl")).unwrap_or_default()
+    batten::fsio::stream::source_text(dir.join("defects.jsonl")).unwrap_or_default()
 }
 
 // --- a narrowing must not lower the gate (CLOUD-1186) ------------------------

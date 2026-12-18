@@ -362,7 +362,7 @@ fn fixture(name: &str, committed: &str, merged: Option<&str>) -> (PathBuf, PathB
     // THE REAL MODULES, read off the tree rather than restated. A fixture copy
     // would drift from the thing that ships, which is the whole failure this
     // second tier exists to catch one level up.
-    let module = std::fs::read_to_string(at_root("policy/harness-wiring.rego")).unwrap();
+    let module = batten::fsio::stream::source_text(at_root("policy/harness-wiring.rego")).unwrap();
     write(&repo, "harness-wiring.rego", &module);
     write(&repo, ".claude/settings.json", committed);
     crate::common::init_main(&repo);
@@ -516,7 +516,7 @@ fn a_tree_with_no_wiring_surface_is_clean() {
     // over one is a finding about a tree nobody judged.
     let repo = scratch("harness-wiring-no-surface");
     write(&repo, "batten.toml", &config());
-    let module = std::fs::read_to_string(at_root("policy/harness-wiring.rego")).unwrap();
+    let module = batten::fsio::stream::source_text(at_root("policy/harness-wiring.rego")).unwrap();
     write(&repo, "harness-wiring.rego", &module);
     crate::common::init_main(&repo);
     git_in(&repo, &["add", "-A"]);

@@ -379,7 +379,7 @@ fn the_binary_task_produces_and_its_check_task_decides() {
     // workflow calls them by id.
     // BY ITS HEADER, NOT A PARSE (CLOUD-3129): a task is declared by its
     // `[tasks.<name>]` line, and parsing the whole manifest cost the budget.
-    let manifest = fs::read_to_string(at_root("mise.toml")).expect("the manifest");
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml")).expect("the manifest");
     for task in ["sbom-binary", "sbom-binary-check"] {
         assert!(
             !manifest
@@ -431,7 +431,7 @@ fn the_release_workflow_uploads_the_binary_sbom_only_after_the_task_passes() {
     // reads the task's own output, and neither step lets a failure through.
     use yaml_rust2::{Yaml, YamlLoader};
     // The release legs are `dist.yml`'s since CLOUD-2554, called by the release.
-    let text = fs::read_to_string(at_root(".github/workflows/dist.yml"))
+    let text = batten::fsio::stream::source_text(at_root(".github/workflows/dist.yml"))
         .expect("the release legs' workflow");
     let docs = YamlLoader::load_from_str(&text).expect("the workflow parses as YAML");
     let field = |step: &Yaml, key: &str| step[key].as_str().unwrap_or_default().to_owned();

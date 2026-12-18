@@ -103,7 +103,8 @@ fn glob_repo(name: &str, config_body: &str, hooks_body: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/glob-containment.rego",
-        &std::fs::read_to_string(common::at_root("policy/glob-containment.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/glob-containment.rego"))
+            .unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

@@ -1131,7 +1131,7 @@ pub fn observation_path(git_dir: &Path, session: &str, contract_digest: &str) ->
 #[must_use]
 pub fn observed(git_dir: &Path, session: &str, contract_digest: &str) -> Look<Observation> {
     let path = observation_path(git_dir, session, contract_digest);
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = crate::fsio::stream::source_text(path) else {
         return Look::CouldNotLook;
     };
     match batten_facts::json::from_str::<Observation>(&text) {
@@ -1214,7 +1214,7 @@ pub fn observe(
         return Ok(Look::Is(already));
     }
 
-    let committed = crate::fsio::read_to_string(root.join(ARTIFACT))
+    let committed = crate::fsio::stream::source_text(root.join(ARTIFACT))
         .ok()
         .and_then(|text| Contract::parse(&text).ok());
     let current = match resolve(root) {

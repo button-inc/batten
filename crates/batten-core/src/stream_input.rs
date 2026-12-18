@@ -89,7 +89,7 @@ impl Raw {
         match self {
             Self::Held(bytes) => String::from_utf8(bytes.clone())
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err)),
-            Self::Spooled(path) => std::fs::read_to_string(path),
+            Self::Spooled(path) => crate::fsio::stream::source_text(path),
         }
     }
 
@@ -193,7 +193,7 @@ pub fn restore(value: &Value, spilled: &[Spilled]) -> Value {
         .iter()
         .filter(|spill| spill.bytes <= RESTORE_MAX_BYTES)
     {
-        if let Ok(text) = crate::fsio::read_to_string(&spill.path) {
+        if let Ok(text) = crate::fsio::stream::source_text(&spill.path) {
             put(&mut restored, &marker(&spill.pointer), &text);
         }
     }
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(read.spilled.len(), 1, "{:?}", read.spilled);
         assert_eq!(read.spilled[0].pointer, "/file/content");
         assert_eq!(
-            crate::fsio::read_to_string(&read.spilled[0].path).expect("leaf"),
+            crate::fsio::stream::source_text(&read.spilled[0].path).expect("leaf"),
             big,
             "the leaf file holds the whole text"
         );
@@ -597,7 +597,7 @@ mod tests {
         let super::Raw::Spooled(path) = &read.raw else {
             panic!("a payload past the held size is spooled");
         };
-        assert_eq!(std::fs::read_to_string(path).expect("spool"), sent);
+        assert_eq!(crate::fsio::stream::source_text(path).expect("spool"), sent);
         assert_eq!(read.raw.text().expect("raw"), sent);
     }
 

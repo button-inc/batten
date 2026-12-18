@@ -848,7 +848,7 @@ fn checkout(name: &str) -> (std::path::PathBuf, String, std::path::PathBuf) {
     git.point("refs/remotes/origin/main", head);
     git.checkout("main", head);
     let git_config = repo.join(".git/config");
-    let mut text = std::fs::read_to_string(&git_config).expect("the fixture's config");
+    let mut text = batten::fsio::stream::source_text(&git_config).expect("the fixture's config");
     {
         use std::fmt::Write as _;
         let _ = write!(

@@ -367,8 +367,9 @@ target = "policy/release-tag-shape.rego"
 fn minted(name: &str, tag: &str) -> std::process::Output {
     let dir = scratch_outside_tree("history-mint", name);
     write(&dir, "batten.toml", MINT);
-    let module = std::fs::read_to_string(common::at_root("policy/release-tag-shape.rego"))
-        .expect("the committed module");
+    let module =
+        batten::fsio::stream::source_text(common::at_root("policy/release-tag-shape.rego"))
+            .expect("the committed module");
     write(&dir, "policy/release-tag-shape.rego", &module);
     crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);

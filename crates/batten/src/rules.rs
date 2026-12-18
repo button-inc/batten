@@ -3631,8 +3631,9 @@ fn acquire_reading(
             Err(_) => Acquired::No(NotAcquired::Unreadable),
         };
     }
-    let read = read
-        .get_or_insert_with(|| crate::fsio::read(root.join(rel_path)).map_err(|err| err.kind()));
+    let read = read.get_or_insert_with(|| {
+        crate::fsio::stream::source_bytes(root.join(rel_path)).map_err(|err| err.kind())
+    });
     let bytes = match read {
         Ok(bytes) => bytes.clone(),
         Err(std::io::ErrorKind::NotFound) => {
@@ -5912,7 +5913,7 @@ fn ejected_behind(rule: &Rule, root: &Path, registry: &Registry<'_>, findings: &
         (None, None) => return,
     };
     for path in paths {
-        let Ok(source) = crate::fsio::read_to_string(root.join(&path)) else {
+        let Ok(source) = crate::fsio::stream::source_text(root.join(&path)) else {
             continue;
         };
         let Some((preset, module, recorded)) = crate::preset::ejected_from(&source) else {
@@ -7083,7 +7084,7 @@ fn ratchet_rule(
     let admits_with = rule.admits_with.as_deref();
     let mut working_declared: BTreeSet<&str> = BTreeSet::new();
     for path in matched {
-        let text = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
+        let text = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
         reads.count(text.len());
         let count = tally(&text);
         working_count += count;
@@ -7705,7 +7706,7 @@ fn claimed_cases_counted(
     }
     let mut claimed = ClaimedCases::default();
     for path in files.iter().filter(|path| selector.matches(path)) {
-        let Ok(text) = crate::fsio::read_to_string(root.join(path)) else {
+        let Ok(text) = crate::fsio::stream::source_text(root.join(path)) else {
             continue;
         };
         reads.count(text.len());
@@ -8112,7 +8113,7 @@ fn conserve_case_names(
         // The head copy, if the file survived. A PARTIAL deletion owes a mapping
         // for the cases it dropped and nothing for the ones still standing, so
         // the surviving names have to be read rather than assumed absent.
-        let survivors = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
+        let survivors = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
         reads.count(survivors.len());
         let mapping = Mapping {
             conserves,
@@ -9385,7 +9386,7 @@ fn forbid_in_files_counted(
     let mode = span_mode(rule);
     for rel_path in paths {
         let rel_path = rel_path.as_str();
-        let contents = match crate::fsio::read(root.join(rel_path)) {
+        let contents = match crate::fsio::stream::source_bytes(root.join(rel_path)) {
             Ok(bytes) => bytes,
             // A path the walk listed and the read cannot find is a tree that
             // moved under us, not a finding — the same silence as before, per
@@ -10483,7 +10484,7 @@ mod tests {
                 if path.extension() != Some(std::ffi::OsStr::new("rs")) {
                     continue;
                 }
-                let source = crate::fsio::read_to_string(&path).unwrap();
+                let source = crate::fsio::stream::source_text(&path).unwrap();
                 sources.push((path, source));
             }
         }
@@ -10989,7 +10990,7 @@ mod tests {
         let root = std::env::temp_dir();
         let emitted = emitted_tree_keys(&root);
 
-        let source = crate::fsio::read_to_string(
+        let source = crate::fsio::stream::source_text(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("src")
                 .join("policy.rs"),

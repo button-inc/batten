@@ -84,7 +84,7 @@ fn receipt(dir: &Path) -> Option<String> {
         .join(".git")
         .join("batten-receipts")
         .join("carry.sbom-actions-carry-probe");
-    std::fs::read_to_string(path).ok()
+    batten::fsio::stream::source_text(path).ok()
 }
 
 /// THE PREMISE: the engine reads both tables and the other paths, and mints.

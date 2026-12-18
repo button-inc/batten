@@ -93,7 +93,7 @@ fn alive(pid: i32) -> bool {
 /// case's timing before CLOUD-2936. Answers as well once the process is gone.
 fn await_in_wait(pid: u32) {
     let wchan = PathBuf::from(format!("/proc/{pid}/wchan"));
-    while fs::read_to_string(&wchan).is_ok_and(|now| now.trim() != "do_wait") {
+    while batten::fsio::stream::source_text(&wchan).is_ok_and(|now| now.trim() != "do_wait") {
         std::thread::yield_now();
     }
 }
@@ -523,7 +523,7 @@ fn newest_capture(home: &Path) -> Vec<u8> {
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, found);
-            } else if let Ok(bytes) = fs::read(&path)
+            } else if let Ok(bytes) = batten::fsio::stream::source_bytes(&path)
                 && !bytes.is_empty()
             {
                 found.push(bytes);
@@ -555,7 +555,7 @@ fn reporting_child(dir: &Path) -> (PathBuf, PathBuf) {
 
 /// `(pid, pgid, marker)` out of a [`reporting_child`]'s note.
 fn topology_in(note: &Path) -> (String, String, String) {
-    let seen = fs::read_to_string(note).expect("the child wrote its topology");
+    let seen = batten::fsio::stream::source_text(note).expect("the child wrote its topology");
     let mut fields = seen.split_whitespace();
     (
         fields.next().expect("a pid").to_owned(),
@@ -659,7 +659,7 @@ fn a_session_leader_declines_even_with_the_opt_in_on() {
     assert!(status.success(), "the wrapped child itself succeeds");
 
     // `--wait` returned, so the child has exited and written this.
-    let seen = fs::read_to_string(&note).expect("the child wrote its topology");
+    let seen = batten::fsio::stream::source_text(&note).expect("the child wrote its topology");
     let mut fields = seen.split_whitespace();
     let own = fields.next().expect("a pid");
     let group = fields.next().expect("a pgid");
@@ -756,7 +756,7 @@ fn group_records(home: &Path) -> Vec<String> {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("group."))
             {
-                found.push(fs::read_to_string(&path).expect("read the note"));
+                found.push(batten::fsio::stream::source_text(&path).expect("read the note"));
             }
         }
     }

@@ -310,7 +310,7 @@ pub fn drop_subscription(
     else {
         return give_up(out, pr, "no credential file declared");
     };
-    let Ok(token) = crate::fsio::read_to_string(&token_file) else {
+    let Ok(token) = crate::fsio::stream::source_text(&token_file) else {
         return give_up(out, pr, "the credential file will not read");
     };
     let token = token.trim_end();
@@ -528,7 +528,7 @@ mod tests {
         let digest = mint(&dir, &host, "cse_a", 489, b"secret answer", "agent").unwrap();
         assert_eq!(digest.len(), 12);
         let stored =
-            crate::fsio::read_to_string(dir.join("batten-receipts/pr-unsubscribed.cse_a.489"))
+            crate::fsio::stream::source_text(dir.join("batten-receipts/pr-unsubscribed.cse_a.489"))
                 .unwrap();
         assert!(stored.starts_with("pr 489\nsession cse_a\nvia agent\n"));
         assert!(!stored.contains("secret"), "never the answer");

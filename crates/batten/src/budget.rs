@@ -405,7 +405,7 @@ fn find_line_anchored(haystack: &str, needle: &str) -> Option<usize> {
 /// one, which is the same false green a dead glob produced (CLOUD-298).
 fn embedded_value(root: &Path, name: &str, decl: &EmbeddedDecl) -> Result<Option<String>> {
     let full = root.join(&decl.path);
-    let text = match crate::fsio::read_to_string(&full) {
+    let text = match crate::fsio::stream::source_text(&full) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(UsageError::raise(format!(
@@ -527,7 +527,7 @@ pub fn measure(root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
     let mut lines = 0;
     // `BTreeSet` iterates in sorted order, which is the fixed reporting order.
     for path in selected {
-        let text = crate::fsio::read_to_string(root.join(&path))?;
+        let text = crate::fsio::stream::source_text(root.join(&path))?;
         let loaded = loaded(&text);
         let file = FileCount {
             path,

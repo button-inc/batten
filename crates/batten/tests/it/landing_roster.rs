@@ -141,7 +141,7 @@ fn rules_fired(root: &Path) -> Vec<String> {
 /// this refuses.
 #[test]
 fn the_committed_landing_workflow_is_guarded() {
-    let committed = fs::read_to_string(common::at_root(LANDING))
+    let committed = batten::fsio::stream::source_text(common::at_root(LANDING))
         .expect("the committed landing workflow is where the row says it is");
     let root = repo("landing-roster-committed", Some(&committed));
     assert!(

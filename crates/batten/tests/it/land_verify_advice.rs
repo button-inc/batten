@@ -559,5 +559,5 @@ fn gate_log_view(said: &str) -> String {
         || panic!("the line names its view: {line}"),
         |(_, path)| path.trim(),
     );
-    std::fs::read_to_string(view).unwrap_or_else(|err| panic!("read {view}: {err}"))
+    batten::fsio::stream::source_text(view).unwrap_or_else(|err| panic!("read {view}: {err}"))
 }

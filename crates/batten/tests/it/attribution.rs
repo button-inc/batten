@@ -726,7 +726,7 @@ fn a_commit_made_after_the_fixer_passes_the_gate() {
 /// stand in for this one's. Its own identity is accountable.
 fn stamp_bench(name: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let module = std::fs::read_to_string(root.join("policy/commit-stamp.rego"))
+    let module = batten::fsio::stream::source_text(root.join("policy/commit-stamp.rego"))
         .expect("the module is readable");
     let dir = scratch(name);
     // THE TEMPLATE, NOT A FORK (CLOUD-1419's ratchet): `main` set after it.

@@ -362,7 +362,7 @@ fn vendor_findings(root: &Path, authored: &str) -> Vec<String> {
 fn generic_findings(root: &Path, max_lines: usize) -> Vec<String> {
     let mut findings = Vec::new();
     for authored in authored_skills(root) {
-        let text = fs::read_to_string(root.join(&authored)).unwrap_or_default();
+        let text = batten::fsio::stream::source_text(root.join(&authored)).unwrap_or_default();
         findings.extend(budget_findings(&authored, &text, max_lines));
         findings.extend(vendor_findings(root, &authored));
     }
@@ -383,7 +383,7 @@ fn authored_verb_findings(
 ) -> Vec<String> {
     let mut findings = Vec::new();
     for skill in authored_skills(root) {
-        let text = fs::read_to_string(root.join(&skill)).unwrap_or_default();
+        let text = batten::fsio::stream::source_text(root.join(&skill)).unwrap_or_default();
         findings.extend(verb_findings(&skill, &text, paths, parents));
     }
     findings
@@ -453,14 +453,14 @@ impl Fixture {
 
     fn append(&self, name: &str, text: &str) -> &Self {
         let path = self.root.join(AUTHORED).join(name).join("SKILL.md");
-        let mut body = fs::read_to_string(&path).expect("read the skill");
+        let mut body = batten::fsio::stream::source_text(&path).expect("read the skill");
         body.push_str(text);
         fs::write(&path, body).expect("rewrite the skill");
         self
     }
 
     fn text(&self, name: &str) -> String {
-        fs::read_to_string(self.root.join(AUTHORED).join(name).join("SKILL.md"))
+        batten::fsio::stream::source_text(self.root.join(AUTHORED).join(name).join("SKILL.md"))
             .expect("read the skill")
     }
 }
@@ -493,7 +493,8 @@ fn the_repository_as_it_stands_is_clean() {
     let mut findings = generic_findings(&root, MAX_LINES);
     findings.extend(authored_verb_findings(&root, &paths, &parents));
     let skill = format!("{AUTHORED}/batten/SKILL.md");
-    let text = fs::read_to_string(root.join(&skill)).expect("the shipped skill is readable");
+    let text = batten::fsio::stream::source_text(root.join(&skill))
+        .expect("the shipped skill is readable");
     findings.extend(exit_table_findings(&skill, &text, &table));
     assert!(
         findings.is_empty(),
@@ -532,7 +533,8 @@ fn numbered_steps(text: &str, heading: &str) -> Vec<String> {
 #[test]
 fn the_workflow_contract_lands_without_prescribing_its_parts() {
     const CONTRACT: &str = "## Workflow contract";
-    let text = fs::read_to_string(at_root("AGENTS.md")).expect("AGENTS.md is readable");
+    let text =
+        batten::fsio::stream::source_text(at_root("AGENTS.md")).expect("AGENTS.md is readable");
     let steps = numbered_steps(&text, CONTRACT);
     assert!(
         steps.iter().any(|step| step.contains("`mise run land`")),
@@ -553,7 +555,7 @@ fn the_workflow_contract_lands_without_prescribing_its_parts() {
 /// the pre-1050 example it carried taught a format no refusal had used since.
 #[test]
 fn the_skill_carries_the_engines_legend_verbatim() {
-    let text = fs::read_to_string(at_root(&format!("{AUTHORED}/batten/SKILL.md")))
+    let text = batten::fsio::stream::source_text(at_root(&format!("{AUTHORED}/batten/SKILL.md")))
         .expect("the shipped skill is readable");
     let legend = batten::sighting::LEGEND;
     assert!(
@@ -946,7 +948,7 @@ fn the_skill_contract_is_wired_into_the_hk_gate() {
     // The retired suite asserted `hk.pkl` still carried `mise run skill-check`.
     // The step survives the retirement and its check now names the task that runs
     // THIS file, so the property is unchanged and the literal is not.
-    let hk = fs::read_to_string(at_root("hk.pkl")).expect("read hk.pkl");
+    let hk = batten::fsio::stream::source_text(at_root("hk.pkl")).expect("read hk.pkl");
     let at = hk
         .find("[\"skill-check\"]")
         .expect("hk.pkl declares a skill-check step");

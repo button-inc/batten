@@ -21,7 +21,8 @@ fn templated(command: &str, dep: &str, old: &str, new: &str) -> String {
 
 /// The single `postUpgradeTasks` block on the rule for `manager`.
 fn post_upgrade_task(manager: &str) -> batten_facts::json::Value {
-    let text = std::fs::read_to_string(at_root("renovate.json5")).expect("read renovate.json5");
+    let text =
+        batten::fsio::stream::source_text(at_root("renovate.json5")).expect("read renovate.json5");
     let config: batten_facts::json::Value = json5::from_str(&text).expect("renovate.json5 parses");
     let rules = config["packageRules"].as_array().expect("packageRules");
     let tasks: Vec<&batten_facts::json::Value> = rules
@@ -52,7 +53,7 @@ fn carry_command() -> String {
 
 /// `renovate.yml`'s one job, parsed.
 fn renovate_job() -> yaml_rust2::Yaml {
-    let text = std::fs::read_to_string(at_root(".github/workflows/renovate.yml"))
+    let text = batten::fsio::stream::source_text(at_root(".github/workflows/renovate.yml"))
         .expect("read renovate.yml");
     let docs = yaml_rust2::YamlLoader::load_from_str(&text).expect("renovate.yml parses");
     docs[0]["jobs"]["renovate"].clone()

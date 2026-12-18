@@ -452,7 +452,7 @@ fn named_debuginfo(deps: &Path, owner: &str) -> std::collections::BTreeSet<Strin
         if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
             continue;
         }
-        if let Ok(contents) = crate::fsio::read(&path) {
+        if let Ok(contents) = crate::fsio::stream::source_bytes(&path) {
             named.extend(
                 pattern
                     .find_iter(&contents)
@@ -750,7 +750,7 @@ struct GraphNode {
 /// was ever old enough to go (`disk-collected 0 0`, free space to 0 MB).
 fn read_keeping_atime(path: &Path) -> std::io::Result<String> {
     let accessed = std::fs::metadata(path)?.accessed().ok();
-    let text = crate::fsio::read_to_string(path)?;
+    let text = crate::fsio::stream::source_text(path)?;
     if let Some(accessed) = accessed
         && let Ok(handle) = crate::durable::open_handle(path)
     {
@@ -1020,7 +1020,7 @@ pub fn sampler(
 /// there is no override for this read to miss.
 #[must_use]
 pub fn declared_alone(dir: &Path) -> Option<Prune> {
-    let text = crate::fsio::read_to_string(dir.join(crate::config_model::CONFIG_FILE)).ok()?;
+    let text = crate::fsio::stream::source_text(dir.join(crate::config_model::CONFIG_FILE)).ok()?;
     let table: toml::Table = toml::from_str(&text).ok()?;
     let declared = table.get("prune")?.as_table()?;
     let prune: Prune = toml::from_str(&toml::to_string(declared).ok()?).ok()?;

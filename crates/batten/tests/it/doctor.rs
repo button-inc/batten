@@ -952,7 +952,7 @@ fn the_readme_documents_every_code_the_binary_renders() {
     // table is exactly what renumbering (CLOUD-226) left silently wrong across
     // every issue body that had restated it; this makes the same mistake in the
     // README a failing test instead.
-    let readme = fs::read_to_string(at_root("README.md")).expect("read README.md");
+    let readme = batten::fsio::stream::source_text(at_root("README.md")).expect("read README.md");
     for (code, meaning) in EXPECTED {
         assert!(
             readme.contains(meaning),
@@ -1477,7 +1477,7 @@ fn the_verdict_never_carries_the_values_it_read() {
 /// `.claude/rules/scanning.md` records for its own suitability axis.
 #[test]
 fn agents_md_does_not_promise_that_this_verb_answers_whether_the_work_works() {
-    let agents = std::fs::read_to_string(
+    let agents = batten::fsio::stream::source_text(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("AGENTS.md"),
@@ -1539,7 +1539,7 @@ fn read_all(path: &Path, into: &mut String) {
         for entry in fs::read_dir(path).expect("a store directory") {
             read_all(&entry.expect("an entry").path(), into);
         }
-    } else if let Ok(text) = fs::read_to_string(path) {
+    } else if let Ok(text) = batten::fsio::stream::source_text(path) {
         into.push_str(&text);
     }
 }

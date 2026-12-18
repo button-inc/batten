@@ -107,7 +107,7 @@ const RULE: &str = "rule watch other";
 /// nothing like the predicate being wrong.
 fn fixture(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = scratch(name);
-    let module = std::fs::read_to_string(
+    let module = batten::fsio::stream::source_text(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("policy/rules-drift.rego"),
@@ -844,7 +844,7 @@ fn the_two_anchors_this_gate_keys_on_are_still_one_line_in_the_committed_files()
     // pass over a repository whose anchors had already been reflowed away, which
     // is precisely the state that must be red.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let toolchain = std::fs::read_to_string(root.join("rules/toolchain.md"))
+    let toolchain = batten::fsio::stream::source_text(root.join("rules/toolchain.md"))
         .expect("the committed toolchain rules");
     assert!(
         toolchain
@@ -853,7 +853,7 @@ fn the_two_anchors_this_gate_keys_on_are_still_one_line_in_the_committed_files()
         "the arm-count claim must survive on one line or `restated-arm-count` \
          silently stops judging it"
     );
-    let modules = std::fs::read_to_string(root.join("rules/policy-modules.md"))
+    let modules = batten::fsio::stream::source_text(root.join("rules/policy-modules.md"))
         .expect("the committed module rules");
     assert!(
         modules
@@ -1038,7 +1038,7 @@ fn a_hyphen_spelled_id_is_the_same_row_as_the_space_form() {
 #[test]
 fn no_comment_or_module_names_a_step_row_that_does_not_exist() {
     let root = common::at_root(".");
-    let config = std::fs::read_to_string(root.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(root.join("batten.toml")).unwrap();
     let parsed: toml::Value = toml::from_str(&config).unwrap();
     let declared: std::collections::BTreeSet<String> = parsed
         .get("step")
@@ -1065,7 +1065,7 @@ fn no_comment_or_module_names_a_step_row_that_does_not_exist() {
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "rego") {
             let name = format!("policy/{}", entry.file_name().to_string_lossy());
-            sources.push((name, std::fs::read_to_string(&path).unwrap()));
+            sources.push((name, batten::fsio::stream::source_text(&path).unwrap()));
         }
     }
     let quoted = &quoted;

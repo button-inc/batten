@@ -1437,7 +1437,7 @@ fn completed(repo: &Path, tool: &str, response: &str) {
 
 /// What the receipt store holds for `name`, or `None` when nothing minted.
 fn receipt(repo: &Path, name: &str) -> Option<String> {
-    std::fs::read_to_string(repo.join(".git/batten-receipts").join(name)).ok()
+    batten::fsio::stream::source_text(repo.join(".git/batten-receipts").join(name)).ok()
 }
 
 /// A `get_issue` result carrying the declared field set and both optional arms.

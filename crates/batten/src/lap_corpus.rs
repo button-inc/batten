@@ -765,7 +765,7 @@ pub fn spawn_runner(root: &Path, runner: &[String], ids: &[String]) -> Option<St
 #[must_use]
 pub fn said(ran: &anyhow::Result<crate::ExitCode>, file: &Path) -> Option<String> {
     matches!(ran, Ok(crate::ExitCode::Success))
-        .then(|| crate::fsio::read_to_string(file).unwrap_or_default())
+        .then(|| crate::fsio::stream::source_text(file).unwrap_or_default())
 }
 
 /// A triggered lap's verdict: unread inputs first, then the fixtures.
@@ -790,7 +790,7 @@ fn triggered(
     }
     let Some(text) = ask
         .cases
-        .and_then(|cases| crate::fsio::read_to_string(root.join(cases)).ok())
+        .and_then(|cases| crate::fsio::stream::source_text(root.join(cases)).ok())
     else {
         return Verdict::Unread(String::from("cases"));
     };

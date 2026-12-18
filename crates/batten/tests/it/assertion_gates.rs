@@ -39,7 +39,6 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::common;
@@ -193,7 +192,7 @@ fn every_conformance_claim_names_its_gate() {
     let marker = marker();
     let mut found = Vec::new();
     for path in engine_sources() {
-        let text = fs::read_to_string(&path).expect("readable source");
+        let text = batten::fsio::stream::source_text(&path).expect("readable source");
         found.extend(ungated_claims(&path, &text, &phrases, &marker));
     }
     assert!(

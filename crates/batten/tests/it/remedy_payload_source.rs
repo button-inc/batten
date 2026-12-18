@@ -29,8 +29,9 @@ use crate::common;
 /// The `reason` of the one config row whose `id` is `id`, from whichever
 /// array of tables carries it. `None` when no row carries one as a string.
 fn reason(id: &str) -> Option<String> {
-    let text = std::fs::read_to_string(common::committed_config_file("remedy_payload_source"))
-        .expect("the config");
+    let text =
+        batten::fsio::stream::source_text(common::committed_config_file("remedy_payload_source"))
+            .expect("the config");
     let config: toml::Value = toml::from_str(&text).expect("batten.toml parses");
     let mut found = config
         .as_table()

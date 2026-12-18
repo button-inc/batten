@@ -132,7 +132,10 @@ fn snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
                     .expect("under the fixture")
                     .to_string_lossy()
                     .into_owned();
-                found.push((name, std::fs::read(&path).expect("read the file")));
+                found.push((
+                    name,
+                    batten::fsio::stream::source_bytes(&path).expect("read the file"),
+                ));
             }
         }
     }

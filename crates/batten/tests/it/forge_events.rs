@@ -50,7 +50,7 @@ fn repo(name: &str, code: i32, extra: &str) -> PathBuf {
 
 /// How many times the handler ran.
 fn dispatched(dir: &Path) -> usize {
-    std::fs::read_to_string(dir.join("dispatched"))
+    batten::fsio::stream::source_text(dir.join("dispatched"))
         .unwrap_or_default()
         .lines()
         .count()
@@ -268,7 +268,7 @@ fn poll_repo(name: &str, sources: &str) -> PathBuf {
 
 /// The `<event>.<action>` of every dispatched event, in order.
 fn polled(dir: &Path) -> Vec<String> {
-    std::fs::read_to_string(dir.join("events"))
+    batten::fsio::stream::source_text(dir.join("events"))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| batten_facts::json::from_str::<batten_facts::json::Value>(line).ok())
@@ -440,8 +440,10 @@ fn a_round_resumes_from_its_cursor() {
         "only the cursor can keep this round silent"
     );
     let cursor: batten_facts::json::Value = batten_facts::json::from_str(
-        &std::fs::read_to_string(common_dir.join("batten-forge-events").join("events.json"))
-            .unwrap(),
+        &batten::fsio::stream::source_text(
+            common_dir.join("batten-forge-events").join("events.json"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(cursor["last_id"], "102");

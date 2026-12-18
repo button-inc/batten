@@ -110,7 +110,7 @@ fn every_rule_in_this_repository_declares_its_remedy() {
     // authority — the consumer this gate exists for is first of all this one.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = root.join("batten.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
+    let text = batten::fsio::stream::source_text(&config).unwrap();
     let found: Vec<_> = smells_from(&text, &config.to_string_lossy())
         .into_iter()
         .filter(|id| *id == "remedy-undeclared" || *id == "fix-reason-unclassed")

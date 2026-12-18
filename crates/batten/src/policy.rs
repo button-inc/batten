@@ -1778,7 +1778,7 @@ fn read_sources(
                     "rule `{rule_id}` registers `{path}`, which is absent at {reference}"
                 ))
             })?,
-            None => crate::fsio::read_to_string(root.join(path)).map_err(|_| {
+            None => crate::fsio::stream::source_text(root.join(path)).map_err(|_| {
                 UsageError::raise(format!(
                     "rule `{rule_id}` registers `{path}`, which cannot be read"
                 ))
@@ -8806,7 +8806,7 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
     // every other row compiles to, and the load below was all of a miss's
     // cost. A module that will not parse here goes on to the load, which
     // reports it as it always did.
-    if let Ok(text) = crate::fsio::read_to_string(root.join(module)) {
+    if let Ok(text) = crate::fsio::stream::source_text(root.join(module)) {
         let mut engine = new_engine();
         let name = format!("test_{case}");
         if engine.add_policy(module.to_owned(), text).is_ok()
@@ -8894,7 +8894,7 @@ pub(crate) fn policy_rule_verdict(
         let copy = mutated
             .and_then(|(source, copy)| (source == relative).then_some(copy))
             .filter(|copy| copy.is_file());
-        let text = crate::fsio::read_to_string(copy.unwrap_or(path))?;
+        let text = crate::fsio::stream::source_text(copy.unwrap_or(path))?;
         if let Some(copy) = copy {
             let mut receipt = copy.as_os_str().to_owned();
             receipt.push(crate::preset::OVERLAY_READ);

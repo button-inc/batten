@@ -1471,7 +1471,8 @@ pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u6
 /// be read.
 pub fn read(repo_root: &Path, capture: &Capture) -> Result<Vec<u8>> {
     let path = captures_dir(repo_root)?.join(format!("{}-{}", capture.stream, capture.digest));
-    crate::fsio::read(&path).with_context(|| format!("read the capture {}", path.display()))
+    crate::fsio::stream::source_bytes(&path)
+        .with_context(|| format!("read the capture {}", path.display()))
 }
 
 /// One top-level field of a stored JSON document, located in its view.
@@ -1881,7 +1882,7 @@ pub fn view_field(repo_root: &Path, digest: &str, pointer: &str) -> Option<Vec<u
         .find(|field| field["pointer"] == pointer)?;
     let from = usize::try_from(field["from"].as_u64()?).ok()?;
     let to = usize::try_from(field["to"].as_u64()?).ok()?;
-    let view = crate::fsio::read_to_string(Path::new(document["view"].as_str()?)).ok()?;
+    let view = crate::fsio::stream::source_text(Path::new(document["view"].as_str()?)).ok()?;
     let lines: Vec<&str> = view.split('\n').collect();
     Some(lines.get(from.checked_sub(1)?..to)?.join("\n").into_bytes())
 }
@@ -1929,7 +1930,7 @@ fn pretty_json(source: &Path) -> Result<Option<String>> {
     if bytes > crate::stream_input::RESTORE_MAX_BYTES {
         return Ok(None);
     }
-    let raw = crate::fsio::read(source)
+    let raw = crate::fsio::stream::source_bytes(source)
         .with_context(|| format!("read the spilled leaf {}", source.display()))?;
     let Ok(text) = std::str::from_utf8(&raw) else {
         return Ok(None);
@@ -3833,7 +3834,7 @@ fn find_in_filtered(dir: &Path, selector: &Selector<'_>, by_tool: bool) -> Optio
         // log outlives an evicted capture by design, so a missing file is an
         // ordinary state of the store and not a failure to look.
         let path = dir.join(format!("{}-{digest}", Stream::Response.as_str()));
-        let Ok(bytes) = crate::fsio::read(&path) else {
+        let Ok(bytes) = crate::fsio::stream::source_bytes(&path) else {
             continue;
         };
         let Ok(value) = batten_facts::json::from_slice::<batten_facts::json::Value>(&bytes) else {
@@ -4602,7 +4603,7 @@ mod tests {
         std::fs::write(&path, b"torn").unwrap();
         store_in(&dir, Stream::Stdout, b"").unwrap();
         assert_eq!(
-            crate::fsio::read(&path).unwrap(),
+            crate::fsio::stream::source_bytes(&path).unwrap(),
             b"",
             "a differing record is repaired"
         );
@@ -5062,7 +5063,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            crate::fsio::read_to_string(path).unwrap(),
+            crate::fsio::stream::source_text(path).unwrap(),
             "## /a/b\none\ntwo\n## /a/e\n{}\n## /a/k\n[]\n## /s\nx\ny\nz\n## /t\nplain\n"
         );
     }
@@ -5077,7 +5078,7 @@ mod tests {
         let result = batten_facts::json::json!({"c": ["one", {"y": "two"}]});
         let (path, _) = result_view_spilled(&repo, &pointer("r1"), &result, &[]).unwrap();
         assert_eq!(
-            crate::fsio::read_to_string(path).unwrap(),
+            crate::fsio::stream::source_text(path).unwrap(),
             "## /c/0\none\n## /c/1/y\ntwo\n"
         );
     }

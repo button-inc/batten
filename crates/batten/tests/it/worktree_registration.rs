@@ -49,7 +49,7 @@ fn module() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("policy/worktree-registration.rego");
-    std::fs::read_to_string(&path)
+    batten::fsio::stream::source_text(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 

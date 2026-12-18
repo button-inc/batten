@@ -59,7 +59,8 @@ fn decision(dir: &std::path::Path, command: &str) -> String {
 #[test]
 fn opaque_reach_from_an_untracked_script_is_refused_and_a_tracked_one_runs() {
     let module =
-        std::fs::read_to_string(common::at_root("policy/script-spawn-opaque.rego")).unwrap();
+        batten::fsio::stream::source_text(common::at_root("policy/script-spawn-opaque.rego"))
+            .unwrap();
     let dir = common::Fixture::new("script-spawn-opaque")
         .config(&config())
         .file("policy/script-spawn-opaque.rego", &module)
@@ -91,7 +92,8 @@ fn opaque_reach_from_an_untracked_script_is_refused_and_a_tracked_one_runs() {
 /// and `tools/reviewed.py` (an opaque spawn) tracked and unchanged.
 fn staged(name: &str) -> std::path::PathBuf {
     let module =
-        std::fs::read_to_string(common::at_root("policy/script-spawn-opaque.rego")).unwrap();
+        batten::fsio::stream::source_text(common::at_root("policy/script-spawn-opaque.rego"))
+            .unwrap();
     common::Fixture::new(name)
         .config(&config())
         .file("policy/script-spawn-opaque.rego", &module)

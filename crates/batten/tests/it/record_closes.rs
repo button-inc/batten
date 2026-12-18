@@ -59,7 +59,7 @@ fn record(root: &Path, body: &str) -> std::process::Output {
 fn recorded(root: &Path) -> Option<String> {
     let git_dir = common::git_in(root, &["rev-parse", "--absolute-git-dir"]);
     let path = batten::recorder::record_path(Path::new(git_dir.trim()), "pr-closes", "work", None);
-    std::fs::read_to_string(path).ok()
+    batten::fsio::stream::source_text(path).ok()
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn a_body_that_closes_rows_records_them_in_the_readers_own_shape() {
 /// nothing.
 fn body_recorder_config() -> String {
     let committed: toml::Table =
-        std::fs::read_to_string(common::committed_config_file("record_closes"))
+        batten::fsio::stream::source_text(common::committed_config_file("record_closes"))
             .expect("read the committed authority")
             .parse()
             .expect("the committed authority parses");

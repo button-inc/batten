@@ -899,7 +899,7 @@ fn an_existing_shell_file_that_grows_under_migrate_is_refused() {
 #[test]
 fn the_exemption_set_is_exactly_the_files_that_must_be_shell() {
     let authority: toml::Value = toml::from_str(
-        &std::fs::read_to_string(common::committed_config_file("shell_banned")).unwrap(),
+        &batten::fsio::stream::source_text(common::committed_config_file("shell_banned")).unwrap(),
     )
     .unwrap();
     let exempt: BTreeSet<&str> = authority["census"]["shell"]["exempt"]
@@ -929,7 +929,7 @@ fn the_exemption_set_is_exactly_the_files_that_must_be_shell() {
 #[test]
 fn this_repositorys_ban_reads_every_declared_home() {
     let authority: toml::Value = toml::from_str(
-        &std::fs::read_to_string(common::committed_config_file("shell_banned")).unwrap(),
+        &batten::fsio::stream::source_text(common::committed_config_file("shell_banned")).unwrap(),
     )
     .unwrap();
     let row = authority["rule"]
@@ -974,7 +974,8 @@ fn this_repositorys_ban_reads_every_declared_home() {
 fn this_repositorys_own_tree_passes() {
     let root = common::committed_repo().to_path_buf();
     let authority: toml::Value =
-        toml::from_str(&std::fs::read_to_string(root.join("batten.toml")).unwrap()).unwrap();
+        toml::from_str(&batten::fsio::stream::source_text(root.join("batten.toml")).unwrap())
+            .unwrap();
     let row = authority["rule"]
         .as_array()
         .unwrap()

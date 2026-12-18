@@ -9,7 +9,8 @@ use crate::common;
 const VERDICT: &str = "call ask loose";
 
 fn fixture(name: &str) -> std::path::PathBuf {
-    let module = std::fs::read_to_string(common::at_root("policy/admit-ask.rego")).unwrap();
+    let module =
+        batten::fsio::stream::source_text(common::at_root("policy/admit-ask.rego")).unwrap();
     common::Fixture::new(name)
         .config(
             "version = 1\n\n\

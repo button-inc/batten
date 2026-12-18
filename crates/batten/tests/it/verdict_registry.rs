@@ -604,7 +604,7 @@ fn raisers_over_the_tree() {
     let sources: Vec<(String, String)> = common::engine_sources()
         .into_iter()
         .map(|path| {
-            let body = std::fs::read_to_string(&path).expect("a source file");
+            let body = batten::fsio::stream::source_text(&path).expect("a source file");
             (path.display().to_string(), body)
         })
         .collect();

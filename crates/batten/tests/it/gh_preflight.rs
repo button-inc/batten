@@ -118,7 +118,7 @@ impl Forge {
 
     /// Every request the forge was asked, one per line.
     fn asked(&self) -> String {
-        std::fs::read_to_string(self.answers.join("args")).unwrap_or_default()
+        batten::fsio::stream::source_text(self.answers.join("args")).unwrap_or_default()
     }
 }
 

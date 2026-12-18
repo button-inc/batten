@@ -330,7 +330,7 @@ fn every_added_target_is_named() {
 #[test]
 fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
     let group = common::at_root("crates/batten/tests/it");
-    let main = fs::read_to_string(group.join("main.rs")).expect("the group harness");
+    let main = batten::fsio::stream::source_text(group.join("main.rs")).expect("the group harness");
 
     let declared: std::collections::BTreeSet<String> = main
         .lines()
@@ -352,7 +352,7 @@ fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
         if path.extension().is_none_or(|ext| ext != "rs") {
             continue;
         }
-        let text = fs::read_to_string(&path).expect("a sibling test binary");
+        let text = batten::fsio::stream::source_text(&path).expect("a sibling test binary");
         compiled_elsewhere.extend(text.lines().filter_map(|line| {
             let inner = line.trim().strip_prefix("#[path = \"it/")?;
             let module = inner.strip_suffix(".rs\"]")?;

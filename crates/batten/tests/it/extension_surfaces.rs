@@ -24,7 +24,6 @@
 use crate::common;
 use batten::rules::RuleKindExt as _;
 
-use std::fs;
 use std::path::PathBuf;
 
 use common::{Fixture, StateHome, at_root, batten, scratch};
@@ -33,7 +32,7 @@ use common::{Fixture, StateHome, at_root, batten, scratch};
 const SECTION: &str = "## Extending Batten: twelve rule kinds, and which to reach for";
 
 fn readme() -> String {
-    fs::read_to_string(at_root("README.md")).expect("read README.md")
+    batten::fsio::stream::source_text(at_root("README.md")).expect("read README.md")
 }
 
 /// The README's table row containing `needle`, with its column padding collapsed.
@@ -304,8 +303,8 @@ fn only_exec_claims_a_channel_carrying_codes_batten_did_not_choose() {
     // restated here, the idiom `config.rs`'s
     // `every_typed_config_table_has_a_validation_call_site` already uses: a
     // second verb quietly claiming a passthrough channel fails here.
-    let exit_rs =
-        fs::read_to_string(at_root("crates/batten-base/src/exit.rs")).expect("read exit.rs");
+    let exit_rs = batten::fsio::stream::source_text(at_root("crates/batten-base/src/exit.rs"))
+        .expect("read exit.rs");
     let section = {
         let start = exit_rs
             .find("## The one verb whose code is not in this table")
@@ -438,8 +437,8 @@ fn the_extension_headings_count_matches_the_enum() {
 #[test]
 fn the_starter_config_names_every_shipped_preset() {
     for file in ["crates/batten/src/starter.toml", "batten.example.toml"] {
-        let text =
-            fs::read_to_string(at_root(file)).unwrap_or_else(|_| panic!("{file} is readable"));
+        let text = batten::fsio::stream::source_text(at_root(file))
+            .unwrap_or_else(|_| panic!("{file} is readable"));
         let missing: Vec<&str> = batten::preset_catalog::MANIFESTS
             .iter()
             .filter(|manifest| manifest.suggested)

@@ -1411,7 +1411,7 @@ pub fn resolve(root: &Path, configured: Option<&str>, harness: Option<Harness>) 
         TranscriptShape::Unsurveyed(owes) => return Capability::Unsurveyed(owes),
     };
     let path = root.join(relative);
-    let Ok(body) = crate::fsio::read_to_string(&path) else {
+    let Ok(body) = crate::fsio::stream::source_text(&path) else {
         // Unopenable and absent are one answer on purpose: both mean the file
         // yielded nothing, and distinguishing a missing file from a permission
         // failure would report an access problem as a parse failure. A file that

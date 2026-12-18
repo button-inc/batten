@@ -179,7 +179,7 @@ fn the_retired_program_is_not_tracked_and_no_row_names_it() {
             "{path} is retired and must not be back"
         );
     }
-    let config = std::fs::read_to_string(root.join("batten.toml")).expect("batten.toml");
+    let config = batten::fsio::stream::source_text(root.join("batten.toml")).expect("batten.toml");
     assert!(
         !config.contains(r#"path = "mise-tasks/board-diff-overlap.sh""#),
         "no `[program]` row RESOLVES the retired file — a prose mention in the \

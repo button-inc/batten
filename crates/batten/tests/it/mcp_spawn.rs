@@ -160,7 +160,7 @@ fn capture(
 }
 
 fn ledger_lines(ledger: &Path) -> Vec<Vec<String>> {
-    let Ok(text) = std::fs::read_to_string(ledger) else {
+    let Ok(text) = batten::fsio::stream::source_text(ledger) else {
         return Vec::new();
     };
     text.lines()
@@ -220,7 +220,7 @@ fn a_launch_program_missing_from_path_is_provisioned_then_becomes_the_launch_lin
         return;
     }
     let (dir, launcher, ledger) = bench("provisioned-launch");
-    let bytes = std::fs::read(&launcher).unwrap();
+    let bytes = batten::fsio::stream::source_bytes(&launcher).unwrap();
     let artifacts = common::scratch_outside_tree("batten-mcp-spawn", "provisioned-artifacts");
     let artifact = artifacts.join("demo-server");
     std::fs::write(&artifact, &bytes).unwrap();
@@ -270,9 +270,10 @@ fn a_launch_program_missing_from_path_is_provisioned_then_becomes_the_launch_lin
 // the repoint landed and this case pins it.
 #[test]
 fn the_committed_config_launches_serena_through_the_verb() {
-    let config: batten_facts::json::Value =
-        batten_facts::json::from_str(&std::fs::read_to_string(at_root(".mcp.json")).unwrap())
-            .unwrap();
+    let config: batten_facts::json::Value = batten_facts::json::from_str(
+        &batten::fsio::stream::source_text(at_root(".mcp.json")).unwrap(),
+    )
+    .unwrap();
     let serena = &config["mcpServers"]["serena"];
     assert_eq!(serena["command"], "batten", "{serena}");
     let args: Vec<&str> = serena["args"]
@@ -298,7 +299,7 @@ fn the_pinned_launch_args_are_still_in_the_committed_config() {
     // `mise-pin-agreement` reads the pin out of `.mcp.json`, so the args have to
     // stay there. Asserted here rather than only in the pin gate's own cases
     // because this tier is the one that runs over the committed file.
-    let config = std::fs::read_to_string(at_root(".mcp.json")).unwrap();
+    let config = batten::fsio::stream::source_text(at_root(".mcp.json")).unwrap();
     assert!(config.contains("pipx:serena-agent@"), "{config}");
     assert!(config.contains("start-mcp-server"), "{config}");
 }
@@ -345,7 +346,7 @@ fn argv(row: &toml::Value, field: &str) -> Vec<String> {
 #[test]
 fn the_agent_toolchain_is_installed_before_any_client_launches() {
     let config: toml::Value = toml::from_str(
-        &std::fs::read_to_string(common::committed_config_file("mcp_spawn")).unwrap(),
+        &batten::fsio::stream::source_text(common::committed_config_file("mcp_spawn")).unwrap(),
     )
     .unwrap();
     let rows = config
@@ -372,9 +373,10 @@ fn the_agent_toolchain_is_installed_before_any_client_launches() {
 /// absent from Serena's `env`, or the agent environment dropped beside it.
 #[test]
 fn the_committed_launch_never_installs_on_demand() {
-    let config: batten_facts::json::Value =
-        batten_facts::json::from_str(&std::fs::read_to_string(at_root(".mcp.json")).unwrap())
-            .unwrap();
+    let config: batten_facts::json::Value = batten_facts::json::from_str(
+        &batten::fsio::stream::source_text(at_root(".mcp.json")).unwrap(),
+    )
+    .unwrap();
     let env = &config["mcpServers"]["serena"]["env"];
     assert_eq!(env["MISE_EXEC_AUTO_INSTALL"], "false", "{env}");
     assert_eq!(env["MISE_ENV"], "agent", "{env}");

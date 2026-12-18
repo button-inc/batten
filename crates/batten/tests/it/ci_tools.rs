@@ -135,12 +135,12 @@ fn tools_repo(name: &str, manifest: &str, policy: &str, workflows: &[(&str, &str
     // key appended after the rule tables would attach to the last one and be a
     // load error rather than the verdict these cases are about.
     let config_path = dir.join("batten.toml");
-    let existing = std::fs::read_to_string(&config_path).unwrap();
+    let existing = batten::fsio::stream::source_text(&config_path).unwrap();
     std::fs::write(&config_path, format!("{existing}\n# {policy}")).unwrap();
     common::write(
         &dir,
         "policy/ci-tools.rego",
-        &std::fs::read_to_string(common::at_root("policy/ci-tools.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/ci-tools.rego")).unwrap(),
     );
     dir
 }
@@ -781,7 +781,7 @@ fn rule_checks() -> &'static [(String, Facts)] {
     READING.with(|reading| reading.set(true));
     CHECKS.get_or_init(|| {
         let config: toml::Value = toml::from_str(
-            &std::fs::read_to_string(common::committed_config_file("ci_tools")).unwrap(),
+            &batten::fsio::stream::source_text(common::committed_config_file("ci_tools")).unwrap(),
         )
         .unwrap();
         config
@@ -1022,7 +1022,7 @@ fn script_facts(path: &str) -> (bool, Vec<String>) {
     {
         return (false, Vec::new());
     }
-    let facts = std::fs::read_to_string(root.join(relative))
+    let facts = batten::fsio::stream::source_text(root.join(relative))
         .map_or_else(|_| (false, Vec::new()), |text| suite_facts(&text));
     READING.with(|reading| reading.borrow_mut().remove(relative));
     facts
@@ -1184,7 +1184,7 @@ fn required_tools() -> (BTreeSet<String>, Vec<(String, PathBuf)>) {
     let mut required = BTreeSet::new();
     let mut spawned = Vec::new();
     for path in common::rust_sources() {
-        let source = std::fs::read_to_string(&path).unwrap();
+        let source = batten::fsio::stream::source_text(&path).unwrap();
         // LAZY BEFORE THE PARSE: the census counts only `require_tool`,
         // `require_bin`, `Command::new` and a `which` literal, so a file that
         // spells none of them has nothing to count and is never parsed.
@@ -1373,7 +1373,8 @@ fn ci_tools_over_the_tree() {
         );
     }
     let manifest: toml::Value =
-        toml::from_str(&std::fs::read_to_string(common::at_root("mise.toml")).unwrap()).unwrap();
+        toml::from_str(&batten::fsio::stream::source_text(common::at_root("mise.toml")).unwrap())
+            .unwrap();
     let workflows: Vec<(String, String)> = std::fs::read_dir(common::at_root(".github/workflows"))
         .unwrap()
         .flatten()
@@ -1384,7 +1385,7 @@ fn ci_tools_over_the_tree() {
         })
         .map(|path| {
             let file = path.file_name().unwrap().to_string_lossy().into_owned();
-            (file, std::fs::read_to_string(&path).unwrap())
+            (file, batten::fsio::stream::source_text(&path).unwrap())
         })
         .collect();
     let (suite_jobs, problems) = judge(&required, &spawned, &manifest, &workflows);
@@ -1494,13 +1495,14 @@ fn judge(
 #[test]
 fn a_suite_step_is_a_suite_task_or_a_suite_command() {
     let manifest: toml::Value =
-        toml::from_str(&std::fs::read_to_string(common::at_root("mise.toml")).unwrap()).unwrap();
+        toml::from_str(&batten::fsio::stream::source_text(common::at_root("mise.toml")).unwrap())
+            .unwrap();
     let suite = suite_tasks(&manifest);
     for task in ["ci", "test:musl", "coverage", "hooks", "mutant"] {
         assert!(suite.contains(task), "{task} runs the suite: {suite:?}");
     }
     // hk's own test step is what makes `hk check --all` a suite run.
-    let hk = std::fs::read_to_string(common::at_root("hk.pkl")).unwrap();
+    let hk = batten::fsio::stream::source_text(common::at_root("hk.pkl")).unwrap();
     assert!(hk.contains(r#"check = "\(batten) step run test:cargo""#));
     for run in [
         "mise run ci",

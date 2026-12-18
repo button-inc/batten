@@ -226,7 +226,7 @@ fn a_drain_finding_another_scanning_does_not_scan() {
 /// The parent pids the shim recorded.
 fn spawners(repo: &Path) -> Vec<u32> {
     let log = repo.parent().expect("fixture root").join("spawns.log");
-    fs::read_to_string(log)
+    batten::fsio::stream::source_text(log)
         .unwrap_or_default()
         .lines()
         .filter_map(|line| line.trim().parse().ok())
@@ -252,7 +252,7 @@ fn the_mediated_verb_spawns_nothing_on_any_event() {
         "claude-code-posttool.json",
         "claude-code-stop.json",
     ] {
-        let payload = fs::read_to_string(hooks.join(event)).expect("read payload");
+        let payload = batten::fsio::stream::source_text(hooks.join(event)).expect("read payload");
         let pid = run(
             &repo,
             &shims,

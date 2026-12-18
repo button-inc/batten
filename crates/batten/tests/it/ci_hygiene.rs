@@ -761,7 +761,7 @@ fn cached_paths(node: &yaml_rust2::Yaml, out: &mut Vec<String>) {
 /// Fails by: a restore, save or mirror of `mutate/schema/verdicts` in any job.
 #[test]
 fn no_ci_step_carries_the_mutant_verdict_journal() {
-    let text = std::fs::read_to_string(common::at_root(".github/workflows/ci.yml"))
+    let text = batten::fsio::stream::source_text(common::at_root(".github/workflows/ci.yml"))
         .expect("ci.yml is committed");
     let docs = yaml_rust2::YamlLoader::load_from_str(&text).expect("ci.yml parses");
     let mut paths = Vec::new();
@@ -789,7 +789,7 @@ fn no_ci_step_carries_the_mutant_verdict_journal() {
 #[test]
 fn the_shards_survive_any_reach_result_and_the_release_path_step_always_grades() {
     use yaml_rust2::YamlLoader;
-    let text = std::fs::read_to_string(common::at_root(".github/workflows/ci.yml"))
+    let text = batten::fsio::stream::source_text(common::at_root(".github/workflows/ci.yml"))
         .expect("the ci workflow");
     let docs = YamlLoader::load_from_str(&text).expect("the workflow parses as YAML");
     let jobs = &docs[0]["jobs"];

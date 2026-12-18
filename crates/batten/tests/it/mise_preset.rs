@@ -191,11 +191,12 @@ fn a_drifted_version_in_this_repository_is_refused() {
     // this process and must not be edited.
     let real = common::committed_repo();
     let root = common::scratch_repo("mise-preset-real-drift");
-    let pins = std::fs::read_to_string(real.join("batten.toml")).expect("the committed authority");
+    let pins = batten::fsio::stream::source_text(real.join("batten.toml"))
+        .expect("the committed authority");
     common::write(&root, "batten.toml", &pins);
 
     let from = real.join(".github/workflows/ci.yml");
-    let workflow = std::fs::read_to_string(&from).expect("the committed workflow");
+    let workflow = batten::fsio::stream::source_text(&from).expect("the committed workflow");
     // The pin the sweep landed, moved to a version the provision row does not
     // name. Asserted rather than assumed: if the committed spelling ever
     // changes, this case must fail loudly rather than silently replacing nothing

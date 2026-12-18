@@ -78,7 +78,7 @@ fn rust_prose_names_no_row_that_does_not_exist() {
             .extension()
             .is_some_and(|ext| ext == "rs" || ext == "md" || ext == "jsonl")
     }) {
-        let Ok(text) = std::fs::read_to_string(root.join(path)) else {
+        let Ok(text) = batten::fsio::stream::source_text(root.join(path)) else {
             continue;
         };
         for line in text.lines() {
@@ -95,7 +95,7 @@ fn rust_prose_names_no_row_that_does_not_exist() {
         Path::new(path).extension().is_some_and(|ext| ext == "rs")
             && !HARNESS.iter().any(|skip| path.starts_with(skip))
     }) {
-        let text = std::fs::read_to_string(root.join(path)).expect("read a tracked file");
+        let text = batten::fsio::stream::source_text(root.join(path)).expect("read a tracked file");
         let mut lines = BTreeSet::new();
         for (at, _) in text.match_indices("//MUTANT") {
             lines.insert(line_of(&text, at));

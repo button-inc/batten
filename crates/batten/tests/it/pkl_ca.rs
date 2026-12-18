@@ -63,7 +63,8 @@ fn the_ca_selection_matches_vars_pkl_ca() {
 
     // THE AUTHORITY'S ORDER, so the helper and `vars.pkl_ca` cannot drift.
     let manifest: toml::Value = toml::from_str(
-        &std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml is readable"),
+        &batten::fsio::stream::source_text(common::at_root("mise.toml"))
+            .expect("mise.toml is readable"),
     )
     .expect("mise.toml is TOML");
     let template = manifest
@@ -236,7 +237,7 @@ fn every_pkl_spawn_carries_the_ca_selection() {
         .into_iter()
         .filter(|path| *path != helper)
         .filter_map(|path| {
-            let text = std::fs::read_to_string(&path).ok()?;
+            let text = batten::fsio::stream::source_text(&path).ok()?;
             let hit = spellings
                 .iter()
                 .find(|spelling| text.contains(spelling.as_str()))?;

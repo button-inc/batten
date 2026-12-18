@@ -672,7 +672,7 @@ fn conditional_get(git_dir: &Path, path: &str, fetch: Transport<'_>) -> Option<(
     let answer = fetch(path, etag.as_deref().map(str::trim))?;
 
     if answer.status == 304 {
-        let cached = crate::fsio::read_to_string(stored.join("body")).ok()?;
+        let cached = crate::fsio::stream::source_text(stored.join("body")).ok()?;
         return Some((200, cached));
     }
     if !answer.is_reading() {

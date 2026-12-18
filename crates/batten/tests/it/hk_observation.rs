@@ -233,7 +233,7 @@ fn no_record_carries_the_raw_session_or_a_path() {
         panic!("the observation records")
     };
     let path = hk::observation_path(&git_dir, raw, &record.contract_digest);
-    let bytes = fs::read_to_string(&path).expect("the record reads back");
+    let bytes = batten::fsio::stream::source_text(&path).expect("the record reads back");
 
     assert!(!bytes.contains(raw), "the raw session token is not stored");
     assert!(
@@ -303,7 +303,8 @@ fn the_store_is_per_checkout_and_never_committed() {
 #[test]
 fn this_session_can_observe_the_pinned_runner() {
     let committed = hk::Contract::parse(
-        &fs::read_to_string(common::at_root(hk::ARTIFACT)).expect("the contract is committed"),
+        &batten::fsio::stream::source_text(common::at_root(hk::ARTIFACT))
+            .expect("the contract is committed"),
     )
     .expect("the committed contract is this build's shape");
     assert_eq!(

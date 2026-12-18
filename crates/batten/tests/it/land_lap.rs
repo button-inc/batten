@@ -440,7 +440,7 @@ fn a_dead_end_wait_stops_the_lap_where_an_unanswered_one_laps() {
 #[test]
 fn the_landings_own_stop_note_is_still_declared() {
     let manifest =
-        std::fs::read_to_string("../../mise.toml").expect("read the consumer's manifest");
+        batten::fsio::stream::source_text("../../mise.toml").expect("read the consumer's manifest");
     let declared: Vec<&str> = manifest
         .lines()
         .filter(|line| line.trim_start().starts_with("LEASE_STOP_NOTE"))
@@ -1143,7 +1143,7 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
 #[test]
 fn the_hook_holds_a_write_into_a_live_laps_tree() {
     let (owner, lap) = live_lap_bench("land-lap-held-hook");
-    let module = std::fs::read_to_string(common::at_root("policy/lap-tree-held.rego"))
+    let module = batten::fsio::stream::source_text(common::at_root("policy/lap-tree-held.rego"))
         .expect("the module is readable");
     std::fs::create_dir_all(lap.join("policy")).expect("the policy directory");
     std::fs::write(lap.join("policy/lap-tree-held.rego"), module).expect("the module");
@@ -1405,13 +1405,14 @@ fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
         ),
         (
             String::from(".git/index"),
-            std::fs::read(dir.join(".git/index")).expect("read the index"),
+            batten::fsio::stream::source_bytes(dir.join(".git/index")).expect("read the index"),
         ),
     ];
     for file in ["tracked.txt", "work.txt", "untracked.txt", "trunk.txt"] {
         taken.push((
             file.to_owned(),
-            std::fs::read(dir.join(file)).unwrap_or_else(|_| b"<absent>".to_vec()),
+            batten::fsio::stream::source_bytes(dir.join(file))
+                .unwrap_or_else(|_| b"<absent>".to_vec()),
         ));
     }
     taken
@@ -1432,7 +1433,7 @@ fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     // THE FIXTURE'S REFS ARE LOOSE FILES IT WROTE ITSELF: read as text, not
     // through an open, which cost more than the copy.
     let read = |reference: &str| {
-        std::fs::read_to_string(dir.join(".git").join(reference))
+        batten::fsio::stream::source_text(dir.join(".git").join(reference))
             .expect("the ref exists")
             .trim()
             .to_owned()
@@ -1770,7 +1771,7 @@ fn a_tree_relinked_over_a_running_one_opens() {
         "the relinked tree is at the commit asked for"
     );
     assert_eq!(
-        std::fs::read_to_string(relinked.dir.join("tracked.txt")).expect("read"),
+        batten::fsio::stream::source_text(relinked.dir.join("tracked.txt")).expect("read"),
         "base\n",
         "the relink checks out the commit, not what the old tree held"
     );
@@ -1887,7 +1888,7 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
     )
     .expect("gate");
     assert!(matches!(verified, land::Verified::Clean(_)), "{verified:?}");
-    let saw = std::fs::read_to_string(&out).expect("the gate wrote what it saw");
+    let saw = batten::fsio::stream::source_text(&out).expect("the gate wrote what it saw");
     let lines: Vec<&str> = saw.lines().collect();
     assert_eq!(
         std::path::Path::new(lines[0]),
@@ -1951,13 +1952,13 @@ fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
 fn a_dirty_checkout_does_not_stop_a_lap() {
     let (dir, tip) = lap_fixture("land-lap-tree-dirty");
     assert_eq!(
-        std::fs::read_to_string(dir.join("tracked.txt")).expect("read"),
+        batten::fsio::stream::source_text(dir.join("tracked.txt")).expect("read"),
         "edited, not committed\n",
         "the premise: the checkout carries an edit"
     );
     let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("a dirty checkout provisions");
     assert_eq!(
-        std::fs::read_to_string(tree.dir.join("tracked.txt")).expect("read"),
+        batten::fsio::stream::source_text(tree.dir.join("tracked.txt")).expect("read"),
         "base\n"
     );
     assert!(!tree.dir.join("untracked.txt").exists());
@@ -2223,7 +2224,7 @@ fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
 fn lap_record_entries(clone: &std::path::Path, prefix: &str) -> usize {
     fn walk(path: &std::path::Path, prefix: &str) -> usize {
         let Ok(entries) = std::fs::read_dir(path) else {
-            return std::fs::read_to_string(path).map_or(0, |text| {
+            return batten::fsio::stream::source_text(path).map_or(0, |text| {
                 text.lines().filter(|line| line.starts_with(prefix)).count()
             });
         };

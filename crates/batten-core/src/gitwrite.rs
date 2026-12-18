@@ -1096,7 +1096,7 @@ fn unedited_since(repo: &gix::Repository, was: gix::ObjectId, to: gix::ObjectId)
         let location = change.location().to_string();
         let on_disk = std::fs::symlink_metadata(workdir.join(&location))
             .ok()
-            .map(|_| std::fs::read(workdir.join(&location)).ok());
+            .map(|_| crate::fsio::stream::source_bytes(workdir.join(&location)).ok());
         let held = before
             .lookup_entry_by_path(&location)
             .ok()
@@ -2627,12 +2627,12 @@ pub fn stage_paths(dir: &Path, paths: &[String]) -> Result<()> {
         .map_err(|err| anyhow::anyhow!("gitwrite: no index in {}: {err}", dir.display()))?;
     for path in paths {
         let full = dir.join(path);
-        let body = crate::fsio::read(&full)
-            .map_err(|err| anyhow::anyhow!("gitwrite: cannot read {}: {err}", full.display()))?;
-        let id = repo
-            .write_blob(&body)
-            .map_err(|err| anyhow::anyhow!("gitwrite: {path} will not write: {err}"))?
-            .detach();
+        let id = blob_from_file(&repo, &full).map_err(|why| match why {
+            BlobFrom::Read(err) => {
+                anyhow::anyhow!("gitwrite: cannot read {}: {err}", full.display())
+            }
+            BlobFrom::Write(err) => anyhow::anyhow!("gitwrite: {path} will not write: {err}"),
+        })?;
         let landed = gix::index::fs::Metadata::from_path_no_follow(&full)
             .map_err(|err| anyhow::anyhow!("gitwrite: {path} will not stat: {err}"))?;
         let entry = index
@@ -2824,15 +2824,14 @@ fn tree_from_dir(repo: &gix::Repository, dir: &Path) -> Result<gix::ObjectId> {
                 tree_from_dir(repo, &path)?,
             )
         } else {
-            let body = crate::fsio::read(&path).map_err(|err| {
-                anyhow::anyhow!("gitwrite: cannot read {}: {err}", path.display())
-            })?;
-            let id = repo
-                .write_blob(&body)
-                .map_err(|err| {
+            let id = blob_from_file(repo, &path).map_err(|why| match why {
+                BlobFrom::Read(err) => {
+                    anyhow::anyhow!("gitwrite: cannot read {}: {err}", path.display())
+                }
+                BlobFrom::Write(err) => {
                     anyhow::anyhow!("gitwrite: {} will not write: {err}", path.display())
-                })?
-                .detach();
+                }
+            })?;
             (executable_kind(&meta), id)
         };
         entries.push(gix::objs::tree::Entry {
@@ -3123,7 +3122,7 @@ mod tests {
         let dir = crate::scratch::scratch("gitwrite-refs");
         init_on_main(&dir).unwrap_or_else(|err| panic!("init: {err}"));
         assert_eq!(
-            crate::fsio::read_to_string(dir.join(".git/HEAD")).unwrap_or_default(),
+            crate::fsio::stream::source_text(dir.join(".git/HEAD")).unwrap_or_default(),
             "ref: refs/heads/main\n"
         );
         let head = || {
@@ -3211,7 +3210,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&copy);
         clone_shared(&source, &copy).unwrap_or_else(|err| panic!("clone: {err}"));
         assert_eq!(
-            crate::fsio::read_to_string(copy.join("dir/b.txt"))
+            crate::fsio::stream::source_text(copy.join("dir/b.txt"))
                 .ok()
                 .as_deref(),
             Some("b\n")
@@ -3731,7 +3730,8 @@ mod tests {
         let dir = crate::scratch::scratch("gitwrite-bare-main");
         init_bare_on_main(&dir).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            crate::fsio::read_to_string(dir.join("HEAD")).unwrap_or_else(|err| panic!("{err}")),
+            crate::fsio::stream::source_text(dir.join("HEAD"))
+                .unwrap_or_else(|err| panic!("{err}")),
             "ref: refs/heads/main\n"
         );
     }
@@ -3802,7 +3802,8 @@ mod tests {
         assert!(follow_branch(&top, "main", &first, &second).unwrap_or_else(|err| panic!("{err}")));
         assert_eq!(crate::git::uncommitted(&top).ok(), Some(0));
         assert_eq!(
-            std::fs::read_to_string(top.join("plain")).unwrap_or_else(|err| panic!("{err}")),
+            crate::fsio::stream::source_text(top.join("plain"))
+                .unwrap_or_else(|err| panic!("{err}")),
             "two\n"
         );
     }
@@ -3839,7 +3840,8 @@ mod tests {
             !follow_branch(&top, "main", &first, &second).unwrap_or_else(|err| panic!("{err}"))
         );
         assert_eq!(
-            std::fs::read_to_string(top.join("plain")).unwrap_or_else(|err| panic!("{err}")),
+            crate::fsio::stream::source_text(top.join("plain"))
+                .unwrap_or_else(|err| panic!("{err}")),
             "edited\n"
         );
         assert_eq!(crate::git::head_commit(&top).ok(), Some(first));
@@ -3894,7 +3896,7 @@ mod tests {
             head
         );
         assert_eq!(
-            crate::fsio::read_to_string(common.join("worktrees/batten-lap-0/HEAD"))
+            crate::fsio::stream::source_text(common.join("worktrees/batten-lap-0/HEAD"))
                 .unwrap_or_else(|err| panic!("{err}")),
             format!("{head}\n")
         );
@@ -3954,7 +3956,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(before, after);
         assert_eq!(
-            std::fs::read_to_string(dir.join("run")).unwrap_or_else(|err| panic!("{err}")),
+            crate::fsio::stream::source_text(dir.join("run")).unwrap_or_else(|err| panic!("{err}")),
             "#!/bin/sh\nexit 0\n"
         );
     }
@@ -4003,7 +4005,7 @@ mod tests {
     fn replay_detached_moves_no_branch_ref() {
         let (top, base) = seeded("gitwrite-replay-detached");
         let common = top.join(".git");
-        let config = crate::fsio::read_to_string(common.join("config")).unwrap_or_default();
+        let config = crate::fsio::stream::source_text(common.join("config")).unwrap_or_default();
         std::fs::write(
             common.join("config"),
             format!("{config}[user]\n\tname = t\n\temail = t@localhost\n"),
@@ -4024,7 +4026,7 @@ mod tests {
         with_feature.push("feature".to_owned());
         commit_paths(&top, &with_feature, "feature").unwrap_or_else(|err| panic!("{err}"));
         let tip = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
-        let branch_ref = crate::fsio::read_to_string(common.join("refs/heads/main"))
+        let branch_ref = crate::fsio::stream::source_text(common.join("refs/heads/main"))
             .unwrap_or_else(|err| panic!("{err}"));
         let dir = top.with_extension("lap");
         link_detached(&common, &dir, &tip, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
@@ -4044,7 +4046,7 @@ mod tests {
             tip
         );
         assert_eq!(
-            crate::fsio::read_to_string(common.join("refs/heads/main"))
+            crate::fsio::stream::source_text(common.join("refs/heads/main"))
                 .unwrap_or_else(|err| panic!("{err}")),
             branch_ref
         );

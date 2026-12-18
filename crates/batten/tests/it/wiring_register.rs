@@ -60,7 +60,7 @@ fn user_surface(home: &Path) -> PathBuf {
 }
 
 fn registers_batten(file: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|text| text.contains("batten adjudicate"))
+    batten::fsio::stream::source_text(file).is_ok_and(|text| text.contains("batten adjudicate"))
 }
 
 /// What `register_committed` writes for Claude Code, as `generate hooks` derives it.
@@ -74,7 +74,7 @@ fn derived_hooks(repo: &Path) -> batten_facts::json::Value {
 }
 
 fn read_json(path: &Path) -> batten_facts::json::Value {
-    batten_facts::json::from_str(&std::fs::read_to_string(path).expect("the file"))
+    batten_facts::json::from_str(&batten::fsio::stream::source_text(path).expect("the file"))
         .expect("it parses")
 }
 
@@ -227,10 +227,10 @@ fn a_disposable_repair_leaves_exactly_battens_identical_registration() {
     assert!(!after.to_string().contains("/opt/tool/hook.sh"), "{after}");
     assert_eq!(after["model"], "kept", "{after}");
 
-    let first = std::fs::read(user_surface(&home)).expect("the surface");
+    let first = batten::fsio::stream::source_bytes(user_surface(&home)).expect("the surface");
     let _ = run(&home, &home, &["startup", "--repair"], &remote);
     assert_eq!(
-        std::fs::read(user_surface(&home)).expect("the surface"),
+        batten::fsio::stream::source_bytes(user_surface(&home)).expect("the surface"),
         first,
         "a second run changes nothing"
     );
@@ -253,10 +253,10 @@ fn a_developer_machine_repair_writes_only_the_repository_and_warns_of_user_level
 
     let (home, repo) = layout("developer-machine");
     common::write(&home, ".claude/settings.json", FOREIGN);
-    let before = std::fs::read(user_surface(&home)).expect("seeded");
+    let before = batten::fsio::stream::source_bytes(user_surface(&home)).expect("seeded");
     let one = run(&home, &repo, &["startup", "--repair"], &[]);
     assert_eq!(
-        std::fs::read(user_surface(&home)).expect("the user surface"),
+        batten::fsio::stream::source_bytes(user_surface(&home)).expect("the user surface"),
         before,
         "the user surface is left byte for byte"
     );
@@ -465,7 +465,8 @@ fn register_all_writes_every_committed_surface() {
                 .expect("the binary runs");
         let generated: batten_facts::json::Value =
             batten_facts::json::from_slice(&generated.stdout).expect("generate hooks parses");
-        let file = std::fs::read_to_string(repo.join(surface)).expect("the surface was written");
+        let file =
+            batten::fsio::stream::source_text(repo.join(surface)).expect("the surface was written");
         let file: batten_facts::json::Value =
             batten_facts::json::from_str(&file).expect("the surface parses");
         assert_eq!(
@@ -489,7 +490,7 @@ fn register_all_writes_flat_hosts_flat() {
     let written = register_all(&home, &repo, &[]);
     assert_eq!(written.status.code(), Some(0), "{}", stderr(&written));
     let path = repo.join(".github/hooks/batten.json");
-    let first = std::fs::read(&path).expect("the surface");
+    let first = batten::fsio::stream::source_bytes(&path).expect("the surface");
     let file: batten_facts::json::Value =
         batten_facts::json::from_slice(&first).expect("the surface parses");
     assert_eq!(file["version"], 1, "{file}");
@@ -501,7 +502,7 @@ fn register_all_writes_flat_hosts_flat() {
     }
     assert_eq!(register_all(&home, &repo, &[]).status.code(), Some(0));
     assert_eq!(
-        std::fs::read(&path).expect("the surface"),
+        batten::fsio::stream::source_bytes(&path).expect("the surface"),
         first,
         "idempotent"
     );

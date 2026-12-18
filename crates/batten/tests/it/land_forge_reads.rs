@@ -41,7 +41,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 
 /// Everything the fixture recorded about the requests that went out.
 fn requests(dir: &std::path::Path) -> String {
-    std::fs::read_to_string(dir.join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(dir.join("args")).unwrap_or_default()
 }
 
 /// Run `batten land fast-forward` against the fixture.
@@ -119,7 +119,7 @@ fn poll_entries(dir: &std::path::Path) -> usize {
 fn entry_lines(dir: &std::path::Path, prefix: &str) -> usize {
     fn walk(path: &std::path::Path, prefix: &str, found: &mut usize) {
         let Ok(entries) = std::fs::read_dir(path) else {
-            if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(text) = batten::fsio::stream::source_text(path) {
                 *found += text.lines().filter(|line| line.starts_with(prefix)).count();
             }
             return;

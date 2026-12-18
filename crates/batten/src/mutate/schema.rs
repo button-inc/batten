@@ -191,7 +191,7 @@ pub fn forbidden_lints(manifest: &str) -> std::collections::BTreeSet<String> {
 /// The forbids of the workspace manifest at `root` (CLOUD-2904): never lowered
 /// by the prelude. An unreadable manifest forbids nothing it can name.
 fn workspace_forbids(root: &std::path::Path) -> std::collections::BTreeSet<String> {
-    crate::fsio::read(root.join("Cargo.toml")).map_or_else(
+    crate::fsio::stream::source_bytes(root.join("Cargo.toml")).map_or_else(
         |_| std::collections::BTreeSet::new(),
         |bytes| forbidden_lints(&String::from_utf8_lossy(&bytes)),
     )
@@ -9039,7 +9039,7 @@ const WHOLE_READ_BYTES: u64 = 64 << 20;
 pub(crate) fn content_id(path: &std::path::Path) -> Option<String> {
     let len = std::fs::metadata(path).ok()?.len();
     if len <= WHOLE_READ_BYTES {
-        let bytes = crate::fsio::read(path).ok()?;
+        let bytes = crate::fsio::stream::source_bytes(path).ok()?;
         return Some(
             std::str::from_utf8(&bytes)
                 .ok()
@@ -10946,7 +10946,7 @@ fn parsed_file<'p>(
     parsed
         .entry(file.to_owned())
         .or_insert_with(|| {
-            let bytes = crate::fsio::read(root.join(file)).ok()?;
+            let bytes = crate::fsio::stream::source_bytes(root.join(file)).ok()?;
             // THE REPOSITORY'S STORE FIRST, then the machine's it stands beside
             // (CLOUD-2904): a file's tests' own texts are this module's code's
             // alone, so a fixture process with a fresh store reads what
@@ -11603,7 +11603,7 @@ fn include_key(
     } else {
         // NO ID, SO ITS CONTENT (CLOUD-2927 item 2): an ignored file the
         // index holds no id for is in the snapshot all the same.
-        match crate::fsio::read(root.join(target)) {
+        match crate::fsio::stream::source_bytes(root.join(target)) {
             Ok(bytes) => hasher.update(blake3::hash(&bytes).to_hex().as_bytes()),
             Err(_) => hasher.update(b"-"),
         };

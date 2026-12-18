@@ -957,7 +957,7 @@ mod tests {
             "an unlisted env was installed"
         );
         assert_eq!(
-            crate::fsio::read_to_string(dir.join("locked"))
+            crate::fsio::stream::source_text(dir.join("locked"))
                 .unwrap()
                 .trim(),
             "1"

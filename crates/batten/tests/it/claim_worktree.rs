@@ -138,7 +138,7 @@ fn claim_check_in_a_worktree_reads_the_worktrees_trunk() {
     // questions (the module doc), so any claim receipt under the shared git dir
     // is read rather than one path asserted.
     let receipt = find_named(&main.join(".git"), "claim.")
-        .map(|path| std::fs::read_to_string(path).expect("read the claim receipt"))
+        .map(|path| batten::fsio::stream::source_text(path).expect("read the claim receipt"))
         .expect("the claim receipt is minted");
     assert!(
         receipt.contains(&format!("\nbase {}", trunk.trim())),

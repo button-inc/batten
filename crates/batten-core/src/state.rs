@@ -260,8 +260,9 @@ pub fn recorded_session_authority(session: &str, file: &str) -> Option<PathBuf> 
 /// directory that no longer governs anything.
 #[must_use]
 pub fn recorded_session_authority_in(state: &Path, session: &str, file: &str) -> Option<PathBuf> {
-    let root =
-        PathBuf::from(crate::fsio::read_to_string(session_authority_file(state, session)).ok()?);
+    let root = PathBuf::from(
+        crate::fsio::stream::source_text(session_authority_file(state, session)).ok()?,
+    );
     (root.is_absolute() && root.join(file).is_file()).then_some(root)
 }
 

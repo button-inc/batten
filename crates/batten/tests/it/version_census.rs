@@ -441,14 +441,14 @@ fn versions_over_the_tree() {
     let rust: Vec<(String, String)> = rust
         .into_iter()
         .map(|file| {
-            let source = std::fs::read_to_string(common::at_root(&file)).unwrap();
+            let source = batten::fsio::stream::source_text(common::at_root(&file)).unwrap();
             (file, source)
         })
         .collect();
     let shell: Vec<(String, String)> = shell_corpus()
         .into_iter()
         .filter_map(|file| {
-            let text = std::fs::read_to_string(common::at_root(&file)).ok()?;
+            let text = batten::fsio::stream::source_text(common::at_root(&file)).ok()?;
             Some((file, text))
         })
         .collect();

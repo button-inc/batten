@@ -315,12 +315,13 @@ fn a_shimmed_bare_exec_is_still_refused() {
 // not start its server.
 #[test]
 fn the_committed_launch_is_fronted_scoped_and_pinned() {
-    let manifest =
-        fs::read_to_string(common::at_root(".mcp.json")).expect("the committed manifest");
-    let pins = fs::read_to_string(common::at_root("mise.toml")).expect("the committed pins");
+    let manifest = batten::fsio::stream::source_text(common::at_root(".mcp.json"))
+        .expect("the committed manifest");
+    let pins = batten::fsio::stream::source_text(common::at_root("mise.toml"))
+        .expect("the committed pins");
     // Serena's pin is the agent toolchain's since CLOUD-2553.
-    let agent =
-        fs::read_to_string(common::at_root("mise.agent.toml")).expect("the agent toolchain");
+    let agent = batten::fsio::stream::source_text(common::at_root("mise.agent.toml"))
+        .expect("the agent toolchain");
     let root = fixture(
         "committed",
         &[

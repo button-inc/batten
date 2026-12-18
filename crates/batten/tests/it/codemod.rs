@@ -1169,12 +1169,12 @@ fn doctor_names_a_pending_codemod_until_it_is_applied() {
     assert_eq!(check.reason, Some("codemod-pending"));
     assert!(format!("{check:?}").contains("draw-sample:1"), "{check:?}");
 
-    let text = std::fs::read_to_string(root.join("recipes/draw.toml")).unwrap();
+    let text = batten::fsio::stream::source_text(root.join("recipes/draw.toml")).unwrap();
     let recipe = batten::codemod_recipe::parse("recipes/draw.toml", &text).unwrap();
     let ran = batten::codemod_recipe::run(&recipe, &root, true).unwrap();
     assert_eq!(ran.rewritten, 1);
     assert_eq!(
-        std::fs::read_to_string(root.join("tools/c.rs")).unwrap(),
+        batten::fsio::stream::source_text(root.join("tools/c.rs")).unwrap(),
         "fn f(r: R) -> u32 { r.draw() }\n",
         "outside `roots`, nothing is rewritten"
     );
@@ -1205,7 +1205,7 @@ fn an_unregistered_recipe_file_runs_by_its_path() {
     assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
     assert!(ran.out.contains("one-off.toml rewrote 1"), "{}", ran.out);
     assert_eq!(
-        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("src/lib.rs")).unwrap(),
         "fn f() { new(); }\n"
     );
 }

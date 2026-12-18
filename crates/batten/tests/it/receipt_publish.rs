@@ -292,7 +292,8 @@ fn a_published_receipt_under_another_epoch_is_missing() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "json") {
             let mut statement: batten_facts::json::Value =
-                batten_facts::json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).unwrap())
+                    .unwrap();
             statement["predicate"]["configEpoch"] = "0".repeat(64).into();
             std::fs::write(
                 &path,
@@ -1021,7 +1022,8 @@ fn a_deleted_claim_stays_deleted() {
 #[test]
 fn the_session_row_is_withheld_until_a_release_ships_the_verb() {
     let config: toml::Value = toml::from_str(
-        &std::fs::read_to_string(crate::common::committed_config_file("receipt_publish")).unwrap(),
+        &batten::fsio::stream::source_text(crate::common::committed_config_file("receipt_publish"))
+            .unwrap(),
     )
     .unwrap();
     let handlers = config["hook"]["handler"].as_array().unwrap();
@@ -1031,15 +1033,17 @@ fn the_session_row_is_withheld_until_a_release_ships_the_verb() {
             .any(|row| row["id"].as_str() == Some("session-receipts")),
         "the session-receipts row is withheld"
     );
-    let manifest: toml::Value =
-        toml::from_str(&std::fs::read_to_string(crate::common::at_root("mise.toml")).unwrap())
-            .unwrap();
+    let manifest: toml::Value = toml::from_str(
+        &batten::fsio::stream::source_text(crate::common::at_root("mise.toml")).unwrap(),
+    )
+    .unwrap();
     assert!(
         manifest["tasks"].get("session:receipts").is_none(),
         "the session:receipts task is withheld with its row"
     );
     let authority =
-        std::fs::read_to_string(crate::common::committed_config_file("receipt_publish")).unwrap();
+        batten::fsio::stream::source_text(crate::common::committed_config_file("receipt_publish"))
+            .unwrap();
     assert!(
         authority.contains("# id = \"session-receipts\"")
             && authority.contains("# [tasks.\"session:receipts\"]"),
@@ -1172,7 +1176,7 @@ fn a_second_container_hits_the_step_the_first_ran() {
     );
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     assert_eq!(
-        std::fs::read_to_string(one.join("bin/ran.log"))
+        batten::fsio::stream::source_text(one.join("bin/ran.log"))
             .unwrap_or_default()
             .lines()
             .count(),
@@ -1298,8 +1302,8 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         "every line held, B's own kept"
     );
     assert_eq!(
-        std::fs::read(b.join("reach/one/depends")).ok(),
-        std::fs::read(a.join("reach/one/depends")).ok(),
+        batten::fsio::stream::source_bytes(b.join("reach/one/depends")).ok(),
+        batten::fsio::stream::source_bytes(a.join("reach/one/depends")).ok(),
         "A's proven record reaches B"
     );
     assert!(
@@ -1310,7 +1314,7 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
     let c = mutate_state(&format!("{case}-c"), "", Some(&"b".repeat(64)));
     receipts::pull_mutate(REMOTE, &two.join(".git"), &name, &c).expect("pull over a record");
     assert_eq!(
-        std::fs::read_to_string(c.join("reach/sealed")).unwrap(),
+        batten::fsio::stream::source_text(c.join("reach/sealed")).unwrap(),
         "b".repeat(64),
         "a reach record already here is never displaced"
     );

@@ -176,7 +176,7 @@ fn tree_ids(root: &std::path::Path) -> std::collections::BTreeMap<String, String
             let path = entry.path();
             if path.is_dir() {
                 walk(root, &path, ids);
-            } else if let Ok(text) = std::fs::read_to_string(&path) {
+            } else if let Ok(text) = batten::fsio::stream::source_text(&path) {
                 let rel = path.strip_prefix(root).expect("under the tree");
                 ids.insert(rel.to_string_lossy().replace('\\', "/"), text);
             }
@@ -619,7 +619,8 @@ fn key_another_label_over_the_same_digests_moves_nothing() {
 #[test]
 fn key_a_package_outside_every_closure_reruns_nothing() {
     let repo = selected_tree("step-key-outside");
-    let manifest = std::fs::read_to_string(repo.join("Cargo.toml")).expect("the manifest");
+    let manifest =
+        batten::fsio::stream::source_text(repo.join("Cargo.toml")).expect("the manifest");
     common::write(
         &repo,
         "Cargo.toml",
@@ -635,7 +636,8 @@ fn key_a_package_outside_every_closure_reruns_nothing() {
             &format!("[package]\nname = \"other\"\nversion = \"{version}\"\nedition = \"2024\"\n"),
         );
         common::write(&repo, "other/src/lib.rs", "pub fn four() -> u8 { 4 }\n");
-        let lock = std::fs::read_to_string(repo.join("Cargo.lock")).expect("the lockfile");
+        let lock =
+            batten::fsio::stream::source_text(repo.join("Cargo.lock")).expect("the lockfile");
         let kept: String = lock
             .split("\n[[package]]\nname = \"other\"")
             .next()
@@ -1040,7 +1042,7 @@ fn the_census_reaches_the_lap_record() {
         .flatten()
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("lap."))
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|entry| batten::fsio::stream::source_text(entry.path()).ok())
         .collect();
     assert!(
         recorded

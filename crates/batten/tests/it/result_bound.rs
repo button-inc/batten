@@ -155,7 +155,7 @@ fn an_oversized_result_becomes_a_pointer_to_a_view_of_its_text() {
     );
     // THE VIEW HOLDS THE TEXT ON ITS OWN LINES, so a line range re-reads a slice.
     let view = view_named(&posted.stdout);
-    let text = std::fs::read_to_string(&view).expect("the view exists");
+    let text = batten::fsio::stream::source_text(&view).expect("the view exists");
     assert!(
         text.lines()
             .any(|line| line == "payload line 01999 of the log"),
@@ -293,7 +293,7 @@ fn following_the_pointer_returns_text_not_another_pointer() {
     let dir = repo("result-bound-follow");
     let first = post_tool(&dir, &read_result(&payload(2000)));
     let view = view_named(&first.stdout);
-    let text = std::fs::read_to_string(&view).expect("the view exists");
+    let text = batten::fsio::stream::source_text(&view).expect("the view exists");
     let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("bound"),
@@ -328,7 +328,7 @@ fn a_shell_read_of_the_view_returns_text_not_another_pointer() {
     let dir = repo("result-bound-follow-shell");
     let first = post_tool(&dir, &read_result(&payload(2000)));
     let view = view_named(&first.stdout);
-    let text = std::fs::read_to_string(&view).expect("the view exists");
+    let text = batten::fsio::stream::source_text(&view).expect("the view exists");
     let shell = |command: String| {
         batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
@@ -694,7 +694,7 @@ fn spilled_subjects(note: &str) -> Vec<Spilled> {
 
 /// Lines `from..=to` of the view, joined with `\n`.
 fn section(view: &str, subject: &Spilled) -> String {
-    let text = std::fs::read_to_string(view).expect("the view exists");
+    let text = batten::fsio::stream::source_text(view).expect("the view exists");
     let lines: Vec<&str> = text.split('\n').collect();
     lines[subject.from - 1..subject.to].join("\n")
 }
@@ -785,7 +785,7 @@ fn a_second_over_bound_result_in_one_session_is_rewritten() {
     );
     let view = view_named(&homed.stdout);
     assert!(
-        std::fs::read_to_string(&view)
+        batten::fsio::stream::source_text(&view)
             .expect("the view exists")
             .contains("payload line 00149 of the log"),
         "{view}"
@@ -933,7 +933,7 @@ fn resolves(posted: &std::process::Output, pointer: &str, body: &str) -> (PathBu
     assert_eq!(posted.status.code(), Some(0), "{}", common::stderr(posted));
     let note = note_of(&posted.stdout);
     let view = view_named(&posted.stdout);
-    let text = std::fs::read_to_string(&view).expect("the pointer names a real file");
+    let text = batten::fsio::stream::source_text(&view).expect("the pointer names a real file");
     assert!(
         !text.contains("batten-spilled"),
         "the view holds a spill marker, not the bytes: {view}"
@@ -952,7 +952,7 @@ fn resolves(posted: &std::process::Output, pointer: &str, body: &str) -> (PathBu
         .expect("a view sits in the store's views/");
     let leaf = store.join(format!("response-{digest}"));
     assert_eq!(
-        std::fs::read_to_string(&leaf).expect("the stored leaf is a real file"),
+        batten::fsio::stream::source_text(&leaf).expect("the stored leaf is a real file"),
         body,
         "the stored leaf is the field's own bytes"
     );

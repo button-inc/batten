@@ -536,7 +536,7 @@ pub fn for_rule_cached(
     // names, so the entry stores that path and the module's digest, and a hit
     // re-reads the module alone — never the config it was projected from.
     if let Some(entry) = entry.as_deref()
-        && let Ok(stored) = crate::fsio::read_to_string(entry)
+        && let Ok(stored) = crate::fsio::stream::source_text(entry)
         && let Some((value, rest)) = stored.split_once('\n')
         && let Some((module, digest)) = rest.split_once('\n')
         && module_digest(dir, (!module.is_empty()).then_some(module)) == digest
@@ -544,7 +544,7 @@ pub fn for_rule_cached(
         return Ok(value.to_owned());
     }
     let value = for_rule(dir, None, rule, verdict)?;
-    let module = crate::fsio::read(dir.join(crate::config_model::CONFIG_FILE))
+    let module = crate::fsio::stream::source_bytes(dir.join(crate::config_model::CONFIG_FILE))
         .ok()
         .and_then(|text| project(&text, rule, verdict, &|_| Ok(None)).ok())
         .and_then(|(_, module)| module);
@@ -567,7 +567,7 @@ pub fn for_rule_cached(
 /// digest of a present one equals.
 fn module_digest(dir: &Path, module: Option<&str>) -> String {
     let bytes = module
-        .and_then(|module| crate::fsio::read(dir.join(module)).ok())
+        .and_then(|module| crate::fsio::stream::source_bytes(dir.join(module)).ok())
         .unwrap_or_default();
     surface_fingerprint(&[(String::from("module"), bytes)]).to_hex()
 }
@@ -950,7 +950,7 @@ fn rego_code(source: &str) -> String {
 fn read_tracked(dir: &Path, path: &str, base_ref: Option<&str>) -> Result<Vec<u8>> {
     match base_ref {
         Some(reference) => git::show(dir, reference, path).map(String::into_bytes),
-        None => crate::fsio::read(dir.join(path)).map_err(|err| {
+        None => crate::fsio::stream::source_bytes(dir.join(path)).map_err(|err| {
             UsageError::raise(format!(
                 "cannot read tracked config-surface path {path}: {err}"
             ))
@@ -1364,7 +1364,7 @@ mod rule_surface_tests {
             .map(|entry| entry.unwrap().path())
             .collect();
         assert_eq!(entries.len(), 1, "one entry for one rule");
-        let stored = crate::fsio::read_to_string(&entries[0]).unwrap();
+        let stored = crate::fsio::stream::source_text(&entries[0]).unwrap();
         let (value, rest) = stored.split_once('\n').unwrap();
         assert_eq!(value, cold);
         assert!(
@@ -1468,7 +1468,7 @@ mod rule_surface_tests {
     #[test]
     fn the_filed_here_module_is_narrowed() {
         let path = "policy/filed-here.rego";
-        let source = crate::fsio::read_to_string(
+        let source = crate::fsio::stream::source_text(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join(path),

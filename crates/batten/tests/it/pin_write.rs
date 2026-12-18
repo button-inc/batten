@@ -19,7 +19,7 @@ const VERDICT: &str = "batten deny pin write refused";
 /// A bench registering ONLY `pin write refused`, from its committed bytes.
 fn bench(name: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let module = std::fs::read_to_string(root.join("policy/pin-is-the-dispatchers.rego"))
+    let module = batten::fsio::stream::source_text(root.join("policy/pin-is-the-dispatchers.rego"))
         .expect("the module is readable");
     common::Fixture::new(name)
         .config(
@@ -116,7 +116,7 @@ fn refused_calls(dir: &Path) -> Vec<(&'static str, String)> {
                 // has a reason to refuse the write.
                 &batten_facts::json::json!({
                     "file_path": path,
-                    "content": std::fs::read_to_string(dir.join("batten.toml"))
+                    "content": batten::fsio::stream::source_text(dir.join("batten.toml"))
                         .expect("the bench config"),
                 }),
             ),

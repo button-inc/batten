@@ -126,7 +126,7 @@ fn a_half_written_append_is_not_a_record() {
         .map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
         .expect("one shard");
-    let mut text = std::fs::read_to_string(&shard).expect("readable shard");
+    let mut text = batten::fsio::stream::source_text(&shard).expect("readable shard");
     text.push_str("x 1001 boot-a");
     std::fs::write(&shard, &text).expect("writable shard");
 

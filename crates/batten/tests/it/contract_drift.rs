@@ -397,7 +397,7 @@ fn the_notice_names_paths_and_never_a_byte_of_one() {
     // Nor may it reach anything under the state root.
     let snapshot = dir.join(".git/batten-contract");
     for entry in std::fs::read_dir(&snapshot).unwrap() {
-        let body = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let body = batten::fsio::stream::source_text(entry.unwrap().path()).unwrap();
         assert!(!body.contains(planted), "the snapshot stores hashes only");
     }
 }

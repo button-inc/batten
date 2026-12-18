@@ -34,13 +34,11 @@
 
 use crate::common;
 
-use std::fs;
-
 use batten::outcome::{self, Class, Signature};
 
 /// The measured, sanitized failing payload this repository commits.
 fn measured() -> batten_facts::json::Value {
-    let text = fs::read_to_string(common::at_root(
+    let text = batten::fsio::stream::source_text(common::at_root(
         "crates/batten/tests/fixtures/hooks/claude-code-posttool-failure.json",
     ))
     .expect("the measured failure payload is committed");
@@ -50,7 +48,7 @@ fn measured() -> batten_facts::json::Value {
 /// The signatures the committed config declares, read from it rather than
 /// restated: a copy here would pass while the config said something else.
 fn declared() -> Vec<Signature> {
-    let text = fs::read_to_string(common::committed_config_file("outcome_advice"))
+    let text = batten::fsio::stream::source_text(common::committed_config_file("outcome_advice"))
         .expect("the config is committed");
     let config: toml::Value = toml::from_str(&text).expect("the config parses");
     let rows = config

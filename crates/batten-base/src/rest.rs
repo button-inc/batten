@@ -1011,7 +1011,7 @@ pub fn routed(case: &str, routes: &[(&str, u16, &str)]) -> std::path::PathBuf {
 #[cfg(any(test, debug_assertions))]
 #[must_use]
 pub fn asked(dir: &std::path::Path) -> String {
-    crate::fsio::read_to_string(dir.join("args")).unwrap_or_default()
+    crate::fsio::stream::source_text(dir.join("args")).unwrap_or_default()
 }
 
 /// One request as the fixture seam sees it.
@@ -1053,7 +1053,7 @@ fn from_fixture(
             if let Some(body) = request.body {
                 let _ = crate::durable::replace(dir.join(format!("{file}.request")), body);
             }
-            let raw = crate::fsio::read_to_string(dir.join(&file)).ok()?;
+            let raw = crate::fsio::stream::source_text(dir.join(&file)).ok()?;
             return Some(canned(&raw, now));
         }
     }
@@ -1083,8 +1083,8 @@ fn from_fixture(
             }
         }
     }
-    let raw = crate::fsio::read_to_string(dir.join(format!("resp.{n}")))
-        .or_else(|_| crate::fsio::read_to_string(dir.join("resp.last")))
+    let raw = crate::fsio::stream::source_text(dir.join(format!("resp.{n}")))
+        .or_else(|_| crate::fsio::stream::source_text(dir.join("resp.last")))
         .ok()?;
     Some(canned(&raw, now))
 }

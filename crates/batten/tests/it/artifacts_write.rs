@@ -57,7 +57,8 @@ fn completions_are_the_bytes_generate_emits() {
     );
     for shell in ["bash", "zsh", "fish"] {
         assert_eq!(
-            fs::read(dir.join(format!("out/batten.{shell}"))).expect("the script was written"),
+            batten::fsio::stream::source_bytes(dir.join(format!("out/batten.{shell}")))
+                .expect("the script was written"),
             generated(&dir, &["generate", "completions", "--shell", shell]),
             "the {shell} script is byte-identical to `generate completions`"
         );
@@ -77,7 +78,8 @@ fn every_schema_surface_is_the_bytes_generate_emits() {
         ("policy-call.schema.json", "policy-call"),
     ] {
         assert_eq!(
-            fs::read(dir.join("out").join(file)).expect("the schema was written"),
+            batten::fsio::stream::source_bytes(dir.join("out").join(file))
+                .expect("the schema was written"),
             generated(&dir, &["generate", "schema", "--surface", surface]),
             "{file} is byte-identical to `generate schema --surface {surface}`"
         );
@@ -130,11 +132,12 @@ fn one_page_per_command_plus_the_root_and_each_is_generates_bytes() {
 
     // Byte identity, sampled at the root and at a nested command.
     assert_eq!(
-        fs::read(dir.join("out/batten.1")).expect("root page"),
+        batten::fsio::stream::source_bytes(dir.join("out/batten.1")).expect("root page"),
         generated(&dir, &["generate", "man"]),
     );
     assert_eq!(
-        fs::read(dir.join("out/batten-config-show.1")).expect("a nested page"),
+        batten::fsio::stream::source_bytes(dir.join("out/batten-config-show.1"))
+            .expect("a nested page"),
         generated(&dir, &["generate", "man", "config show"]),
     );
 }
@@ -169,7 +172,8 @@ fn the_reference_is_written_and_named_on_one_line() {
         "reference=reference/cli.md\n",
         "the KEY=VALUE line is the only thing on stdout"
     );
-    let written = fs::read(dir.join("reference/cli.md")).expect("the reference");
+    let written =
+        batten::fsio::stream::source_bytes(dir.join("reference/cli.md")).expect("the reference");
     assert!(!written.is_empty(), "the reference is not empty");
     assert_eq!(written, generated(&dir, &["generate", "markdown"]));
 }

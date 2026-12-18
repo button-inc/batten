@@ -177,7 +177,7 @@ fn every_spawn_scrubs_the_host_session_the_engine_reads() {
     let named: std::collections::BTreeSet<String> = common::rust_sources()
         .into_iter()
         .filter(|path| path.components().any(|part| part.as_os_str() == "src"))
-        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|path| batten::fsio::stream::source_text(path).ok())
         .flat_map(|text| host_session_names(&text))
         .filter(|name| !NEVER_READ.contains(&name.as_str()))
         .collect();
@@ -347,7 +347,7 @@ fn the_at_root_list_only_names_live_cases_in_order() {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-        .map(|path| std::fs::read_to_string(path).expect("a source"))
+        .map(|path| batten::fsio::stream::source_text(path).expect("a source"))
         .collect();
     for case in listed {
         let name = case.rsplit("::").next().expect("a case name");

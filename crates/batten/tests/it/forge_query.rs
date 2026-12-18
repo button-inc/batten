@@ -157,7 +157,7 @@ fn query(dir: &Path, forge: &Path) -> Output {
 
 /// What the fixture recorded about the requests that went out.
 fn requests(forge: &Path) -> String {
-    std::fs::read_to_string(forge.join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn a_declared_query_is_walked_reduced_and_decided_over() {
     // title the forge sent is NOT recorded (rule 4, decided at the declaration)
     // — and one closing line a module can hold the row count to.
     let branch = git_in(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let record = std::fs::read_to_string(batten::recorder::record_path(
+    let record = batten::fsio::stream::source_text(batten::recorder::record_path(
         &dir.join(".git"),
         "runs",
         &branch,

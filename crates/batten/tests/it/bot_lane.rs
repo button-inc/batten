@@ -256,7 +256,7 @@ fn lane_run(repo: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 
 /// The `body` field a write sent, or empty where none was sent.
 fn sent_body(recorded: &Path, route: &str) -> String {
-    std::fs::read_to_string(recorded.join(format!("{route}.request")))
+    batten::fsio::stream::source_text(recorded.join(format!("{route}.request")))
         .ok()
         .and_then(|raw| batten_facts::json::from_str::<batten_facts::json::Value>(&raw).ok())
         .and_then(|sent| sent["body"].as_str().map(str::to_owned))
@@ -579,8 +579,9 @@ fn closes_writes_nothing() {
 #[test]
 fn the_derived_block_passes_ready_lint() {
     let (repo, _) = lane("lane-ready-lint", &Forge::default());
-    let template = std::fs::read_to_string(crate::common::at_root(".github/bot-lane-row.md"))
-        .expect("the committed body template");
+    let template =
+        batten::fsio::stream::source_text(crate::common::at_root(".github/bot-lane-row.md"))
+            .expect("the committed body template");
     write(&repo, "row.md", &template);
     let (code, payload, err) = lane_run(&repo, &["pr", "derive", "7"]);
     assert_eq!(code, Some(0), "{err}");
@@ -608,7 +609,7 @@ fn a_bot_branch_whose_facts_hold_earns_the_receipt() {
     crate::common::branch_here(&repo, "renovate/cargo");
     let (code, _, err) = lane_run(&repo, &["claim", "bot"]);
     assert_eq!(code, Some(0), "{err}");
-    let recorded = std::fs::read_to_string(
+    let recorded = batten::fsio::stream::source_text(
         repo.join(".git")
             .join("batten-receipts")
             .join("bot.renovate-cargo"),

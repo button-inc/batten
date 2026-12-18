@@ -659,7 +659,8 @@ pub(crate) fn declared_board() -> String {
 }
 
 fn scan_declared_board() -> String {
-    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
+    let text =
+        batten::fsio::stream::source_text(at_root("batten.toml")).expect("the committed config");
     // A table closes at the NEXT header of any kind ([`tables`]).
     let rows = tables(&text, "[board]");
     assert!(
@@ -726,7 +727,8 @@ fn the_found_tables_are_the_walked_ones() {
         }
         rows
     }
-    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
+    let text =
+        batten::fsio::stream::source_text(at_root("batten.toml")).expect("the committed config");
     for header in ["[[pattern]]", "[board]"] {
         assert_eq!(tables(&text, header), walked(&text, header), "{header}");
     }
@@ -753,12 +755,13 @@ fn scan_declared_patterns() -> String {
     let home = scratch_parent();
     let home = home.parent().unwrap_or(&home).to_path_buf();
     let cache = home.join("declared-patterns.txt");
-    if let Ok(body) = fs::read_to_string(&cache)
+    if let Ok(body) = batten::fsio::stream::source_text(&cache)
         && let Some(rows) = body.strip_prefix(stamp.as_str())
     {
         return rows.to_owned();
     }
-    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
+    let text =
+        batten::fsio::stream::source_text(at_root("batten.toml")).expect("the committed config");
     let rows = scan_patterns_now(&text);
     // A RENAME, so a concurrent reader sees the old file or the new one.
     let partial = home.join(format!("declared-patterns.{}.tmp", std::process::id()));
@@ -781,7 +784,8 @@ pub(crate) const COMMITTED_CONFIG_DIGEST: &str =
 /// committed config last changed.
 #[test]
 fn the_build_time_config_key_is_the_committed_texts() {
-    let text = std::fs::read(at_root("batten.toml")).expect("the committed config");
+    let text =
+        batten::fsio::stream::source_bytes(at_root("batten.toml")).expect("the committed config");
     assert_eq!(
         COMMITTED_CONFIG_DIGEST,
         blake3::hash(&text).to_hex().as_str()
@@ -903,7 +907,7 @@ pub(crate) fn declaring_files_unread(rule: &batten::config_model::Rule) -> Vec<S
 /// The committed `dist-workspace.toml`, parsed: cargo-dist's config, which the
 /// release, its installers and the package channels all read.
 pub(crate) fn dist_config() -> toml::Table {
-    std::fs::read_to_string(at_root("dist-workspace.toml"))
+    batten::fsio::stream::source_text(at_root("dist-workspace.toml"))
         .expect("dist-workspace.toml")
         .parse()
         .expect("dist-workspace.toml parses")
@@ -928,8 +932,8 @@ pub(crate) fn task_block(name: &str) -> Option<String> {
 /// [`task_block`] as the manifest spells it, `{{vars.batten}}` unrendered: for
 /// a pin on HOW a task names the engine rather than on what it runs.
 pub(crate) fn task_block_template(name: &str) -> Option<String> {
-    let manifest =
-        std::fs::read_to_string(at_root("mise.toml")).expect("the task manifest is readable");
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml"))
+        .expect("the task manifest is readable");
     let lines: Vec<String> = manifest.lines().map(str::to_owned).collect();
     batten::mutate::task_block(&lines, name).map(|block| block.join("\n"))
 }
@@ -941,8 +945,8 @@ pub(crate) fn task_block_template(name: &str) -> Option<String> {
 /// tier asserting what a task runs asserts the argv mise hands the shell, not
 /// the template.
 pub(crate) fn rendered(text: &str) -> String {
-    let workflow =
-        fs::read_to_string(at_root(".github/workflows/ci.yml")).expect("the CI workflow");
+    let workflow = batten::fsio::stream::source_text(at_root(".github/workflows/ci.yml"))
+        .expect("the CI workflow");
     let engine = workflow
         .lines()
         .find_map(|line| line.strip_prefix("  BATTEN_BIN: "))
@@ -987,7 +991,7 @@ pub(crate) fn task_value(block: &str, key: &str) -> String {
 /// asserts against rather than reading as a pass.
 #[must_use]
 pub(crate) fn task_commands(name: &str) -> Vec<String> {
-    let manifest = fs::read_to_string(at_root("mise.toml")).expect("the manifest");
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
     let Some(run) = parsed
         .get("tasks")
@@ -1026,7 +1030,7 @@ pub(crate) fn task_commands(name: &str) -> Vec<String> {
 /// The committed `[[step]]` row `id`'s `run`, joined into the one command it
 /// spawns, or `None` where no row of that id carries a `run`.
 fn step_row_command(id: &str) -> Option<String> {
-    let text = fs::read_to_string(at_root("batten.toml")).ok()?;
+    let text = batten::fsio::stream::source_text(at_root("batten.toml")).ok()?;
     let parsed: toml::Value = toml::from_str(&text).ok()?;
     let run = parsed
         .get("step")?
@@ -1048,7 +1052,7 @@ fn step_row_command(id: &str) -> Option<String> {
 /// same here; an absent key is the empty list.
 #[must_use]
 pub(crate) fn task_depends(name: &str) -> Vec<String> {
-    let manifest = fs::read_to_string(at_root("mise.toml")).expect("the manifest");
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
     match parsed
         .get("tasks")
@@ -1157,7 +1161,7 @@ impl GroupRow {
 /// Every `[[step]]` row in `group`, in the order the committed `batten.toml`
 /// lists them.
 pub(crate) fn group_rows(group: &str) -> Vec<GroupRow> {
-    let text = fs::read_to_string(at_root("batten.toml")).expect("the authority");
+    let text = batten::fsio::stream::source_text(at_root("batten.toml")).expect("the authority");
     let parsed: toml::Value = toml::from_str(&text).expect("batten.toml parses as TOML");
     let words = |value: Option<&toml::Value>| -> Vec<String> {
         value
@@ -2211,7 +2215,7 @@ pub(crate) fn pinned_mise_data_dir() -> Option<&'static Path> {
 /// rather than a copy of it.
 #[must_use]
 pub(crate) fn task_body(name: &str) -> String {
-    let manifest = fs::read_to_string(at_root("mise.toml")).expect("the manifest");
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
     // A `run` ARRAY is a body too (CLOUD-843): mise runs its entries in order, so
     // the text a tier reads is those entries, one per line — the shape the
@@ -2240,7 +2244,7 @@ pub(crate) fn task_body(name: &str) -> String {
 /// `[env].<name>` from the committed `mise.toml` — the one declaration a task
 /// body and its tier both read, so a tier never restates a shared name.
 pub(crate) fn task_env(name: &str) -> String {
-    let manifest = fs::read_to_string(at_root("mise.toml")).expect("the manifest");
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
     parsed["env"][name]
         .as_str()
@@ -2401,7 +2405,7 @@ pub(crate) fn produce(dir: &Path, task: &str, stdin: &str) -> Output {
 /// does not name it.
 #[must_use]
 pub(crate) fn committed_protected_declared() -> bool {
-    let authority = std::fs::read_to_string(
+    let authority = batten::fsio::stream::source_text(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml"),
     )
     .expect("read the committed config");
@@ -2451,7 +2455,7 @@ pub(crate) fn require_tool(name: &str) -> PathBuf {
 #[must_use]
 pub(crate) fn traced() -> bool {
     let traced = cfg!(target_os = "linux")
-        && !fs::read_to_string("/proc/self/status").is_ok_and(|status| {
+        && !batten::fsio::stream::source_text("/proc/self/status").is_ok_and(|status| {
             status
                 .lines()
                 .find_map(|line| line.strip_prefix("TracerPid:"))
@@ -2577,7 +2581,7 @@ reason = \"Use the structured surface this session offers: a range of one file, 
 pub(crate) fn committed_fixture_with_substitution(name: &str) -> PathBuf {
     let dir = committed_fixture_with_protected(name);
     let path = dir.join("batten.toml");
-    let mut config = std::fs::read_to_string(&path).expect("read the fixture config");
+    let mut config = batten::fsio::stream::source_text(&path).expect("read the fixture config");
     config.push_str(SUBSTITUTION_ROW);
     std::fs::write(&path, config).expect("write the fixture config");
     recommit_all(&dir, "declare the substitution row");
@@ -2626,8 +2630,8 @@ pub(crate) fn committed_fixture_with_protected(name: &str) -> PathBuf {
 /// config, as text, for an in-process decision over it.
 pub(crate) fn protected_config() -> String {
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let authority =
-        std::fs::read_to_string(committed.join("batten.toml")).expect("read the committed config");
+    let authority = batten::fsio::stream::source_text(committed.join("batten.toml"))
+        .expect("read the committed config");
     // The owner's three classes, UNIONED into whatever set is declared rather
     // than injected only when none is. Since CLOUD-1078 a narrower set is live —
     // just the asked ledger — and reading "a set is declared" as "the owner's
@@ -3155,7 +3159,7 @@ pub(crate) fn stderr(output: &Output) -> String {
 /// the collision would turn a crashed case green.
 #[must_use]
 pub(crate) fn unassignable_pid() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/pid_max")
+    batten::fsio::stream::source_text("/proc/sys/kernel/pid_max")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .map_or_else(|| "4194304".to_owned(), |max| max.to_string())
@@ -3838,7 +3842,7 @@ pub(crate) fn pin_origin_main(dir: &Path) {
         "{} has packed refs, so a loose-ref write would pin nothing",
         dir.display()
     );
-    let head = fs::read_to_string(git.join("refs/heads/main"))
+    let head = batten::fsio::stream::source_text(git.join("refs/heads/main"))
         .expect("the fixture's own branch ref, written by the commit above");
     let sha = head.trim();
     assert!(
@@ -3953,7 +3957,7 @@ impl Fixture {
     /// suite — [`declared_patterns`] is the case this exists for.
     pub(crate) fn config_append(self, contents: &str) -> Self {
         let path = self.dir.join("batten.toml");
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let existing = batten::fsio::stream::source_text(&path).unwrap_or_default();
         write(&self.dir, "batten.toml", &format!("{existing}\n{contents}"));
         self
     }
@@ -4040,7 +4044,7 @@ impl Fixture {
     pub(crate) fn base_commit(self) -> Self {
         let config = self.dir.join("batten.toml");
         if !self.undeclared_trunk
-            && let Ok(text) = fs::read_to_string(&config)
+            && let Ok(text) = batten::fsio::stream::source_text(&config)
             && !text.contains("must_land_on")
         {
             fs::write(&config, format!("must_land_on = \"origin/main\"\n{text}"))
@@ -4230,7 +4234,7 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerd
         {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(root.join(&relative)) else {
+        let Ok(text) = batten::fsio::stream::source_text(root.join(&relative)) else {
             continue;
         };
         found.extend(tokens_in(&text));
@@ -4290,7 +4294,7 @@ pub(crate) fn verdicts_raised_by(
 ) -> Vec<batten::config_model::DeclaredVerdict> {
     let raised: std::collections::BTreeSet<String> = modules
         .iter()
-        .filter_map(|module| std::fs::read_to_string(root.join(module)).ok())
+        .filter_map(|module| batten::fsio::stream::source_text(root.join(module)).ok())
         .flat_map(|text| tokens_in(&text))
         .collect();
     verdicts_in(root)
@@ -4388,7 +4392,7 @@ fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
             .extension()
             .is_some_and(|ext| ext == "rego")
         {
-            texts.push(fs::read_to_string(at_root("policy").join(&path)).unwrap());
+            texts.push(batten::fsio::stream::source_text(at_root("policy").join(&path)).unwrap());
         }
     }
     assert!(texts.len() > 50, "the committed modules were read");
@@ -4829,7 +4833,7 @@ pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
                     .next()
                     .unwrap_or("")
                     .trim_start_matches('/');
-                let response = match fs::read(root.join(path)) {
+                let response = match batten::fsio::stream::source_bytes(root.join(path)) {
                     Ok(body) => {
                         let mut response = format!(
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -4885,14 +4889,15 @@ pub(crate) fn link_file(target: impl AsRef<Path>, link: impl AsRef<Path>) {
 )]
 pub(crate) fn committed_config_text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    std::fs::read_to_string(&path).expect("this repository's batten.toml is readable")
+    batten::fsio::stream::source_text(&path).expect("this repository's batten.toml is readable")
 }
 
 /// [`committed_config_text`]'s view: the pin and scheduling removed.
 #[allow(dead_code, reason = "not every test binary reads the view")]
 pub(crate) fn committed_config() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let text = std::fs::read_to_string(&path).expect("this repository's batten.toml is readable");
+    let text = batten::fsio::stream::source_text(&path)
+        .expect("this repository's batten.toml is readable");
     batten::step::config_view(&text).expect("this repository's batten.toml parses")
 }
 
@@ -4928,7 +4933,8 @@ pub(crate) fn declare_land_gate(repo: &Path, command: &str) {
         return;
     }
     let path = repo.join("batten.toml");
-    let config = std::fs::read_to_string(&path).unwrap_or_else(|_| String::from("version = 1\n"));
+    let config =
+        batten::fsio::stream::source_text(&path).unwrap_or_else(|_| String::from("version = 1\n"));
     // ONE DECLARATION, REPLACED: an earlier gate's row and groups line go, so
     // a second call never writes a second table.
     let base = config.split(ROW).next().unwrap_or(&config);
@@ -5015,7 +5021,8 @@ pub(crate) fn lap_rows() -> Vec<(String, Vec<String>)> {
 #[allow(dead_code, reason = "not every test binary reads the step table")]
 pub(crate) fn committed_steps() -> Vec<toml::Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let text = std::fs::read_to_string(&path).expect("this repository's batten.toml is readable");
+    let text = batten::fsio::stream::source_text(&path)
+        .expect("this repository's batten.toml is readable");
     // ONLY THE STEP BLOCKS ARE PARSED (CLOUD-3129): the whole file is over the
     // trophy budget on its own. A table header sits at column 0, so a block runs
     // from `[[step]]` (or a `[step.…]` / `[[step.…]]` subtable) to the next
@@ -5152,7 +5159,8 @@ pub(crate) fn policy_module(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../policy")
         .join(name);
-    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    batten::fsio::stream::source_text(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 /// The data homes this process's environment names explicitly: the XDG one,
@@ -5476,7 +5484,8 @@ const BATTEN_VAR: &str = "\u{0}batten";
 /// `line` with every `{{vars.NAME}}` resolved from the committed `[vars]`.
 fn mise_vars(line: &str, env: &[(&str, &str)]) -> String {
     static VARS: std::sync::LazyLock<toml::Table> = std::sync::LazyLock::new(|| {
-        let manifest = std::fs::read_to_string(at_root("mise.toml")).expect("the task manifest");
+        let manifest =
+            batten::fsio::stream::source_text(at_root("mise.toml")).expect("the task manifest");
         let parsed: toml::Table = toml::from_str(&manifest).expect("the task manifest is TOML");
         parsed
             .get("vars")
@@ -5843,7 +5852,7 @@ pub(crate) fn policy_repo_with(
                 .expect("a file name")
                 .to_string_lossy()
                 .into_owned();
-            let body = std::fs::read_to_string(&path).expect("a policy module");
+            let body = batten::fsio::stream::source_text(&path).expect("a policy module");
             files.push((format!("policy/{name}"), body));
         }
     }
@@ -6096,7 +6105,8 @@ pub(crate) fn committed_rows(selected: &[(&str, &str, &str)]) -> String {
     // every step that compiles the suite refused the build's read of it.
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let text = TEXT.get_or_init(|| {
-        std::fs::read_to_string(at_root("batten.toml")).expect("the committed config reads")
+        batten::fsio::stream::source_text(at_root("batten.toml"))
+            .expect("the committed config reads")
     });
     // THE LINE SCAN RUNS ONCE PER CONFIG, NOT ONCE PER CASE (CLOUD-2904): any
     // whole-text scan is ~20M instructions at this profile's opt-level 0
@@ -6278,7 +6288,7 @@ fn line_index(text: &str) -> LineIndex {
     let home = home.parent().unwrap_or(&home).to_path_buf();
     let cache = home.join("committed-rows.idx");
     if let Some(stamp) = &stamp
-        && let Ok(body) = fs::read(&cache)
+        && let Ok(body) = batten::fsio::stream::source_bytes(&cache)
         && let Some(rest) = body.strip_prefix(stamp.as_bytes())
         && let Some(index) = LineIndex::over(rest.to_vec(), text)
     {
@@ -6986,7 +6996,7 @@ pub(crate) fn run_in_with_disk(dir: &Path, args: &[&str], (free, temp): (&str, &
 #[cfg(unix)]
 pub(crate) fn descendants(pid: i32) -> Vec<i32> {
     let parent_of = |of: i32| -> Option<i32> {
-        let stat = std::fs::read_to_string(format!("/proc/{of}/stat")).ok()?;
+        let stat = batten::fsio::stream::source_text(format!("/proc/{of}/stat")).ok()?;
         let after = stat.rsplit_once(')')?.1;
         after.split_whitespace().nth(1)?.parse().ok()
     };
@@ -7481,12 +7491,12 @@ fn a_lock_child_holds_then_acts() {
                 .unwrap_or(0),
         );
         let read_into = parts.next().expect("an out path");
-        let upto: usize = fs::read_to_string(watermark)
+        let upto: usize = batten::fsio::stream::source_text(watermark)
             .expect("read the watermark")
             .trim()
             .parse()
             .expect("a watermark offset");
-        let bytes = fs::read(data).expect("read the spool");
+        let bytes = batten::fsio::stream::source_bytes(data).expect("read the spool");
         fs::write(read_into, bytes.get(from..upto).unwrap_or_default())
             .expect("write what the spool held");
         return;

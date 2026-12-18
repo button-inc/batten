@@ -54,8 +54,8 @@ impl Shown {
             if crate::fsio::stream::same_contents(&at, root.join(file)) {
                 continue;
             }
-            let rendered = crate::fsio::read(&at)?;
-            let original = crate::fsio::read(root.join(file))?;
+            let rendered = crate::fsio::stream::source_bytes(&at)?;
+            let original = crate::fsio::stream::source_bytes(root.join(file))?;
             let modified = std::fs::metadata(&at)?.modified()?;
             // RECORDED BEFORE THE WRITE: a failure on it still puts this one back.
             shown.restore.push((at.clone(), rendered, modified));
@@ -132,7 +132,7 @@ mod tests {
 
         let shown = Shown::originals(&root, &work, &files).unwrap();
         assert_eq!(
-            crate::fsio::read_to_string(work.join("src/lib.rs")).unwrap(),
+            crate::fsio::stream::source_text(work.join("src/lib.rs")).unwrap(),
             "fn f() {}\n"
         );
         assert_eq!(modified(&work.join("src/lib.rs")), built);
@@ -143,7 +143,7 @@ mod tests {
         );
         drop(shown);
         assert_eq!(
-            crate::fsio::read_to_string(work.join("src/lib.rs")).unwrap(),
+            crate::fsio::stream::source_text(work.join("src/lib.rs")).unwrap(),
             "fn f() { probe(); }\n"
         );
         assert_eq!(modified(&work.join("src/lib.rs")), built);
@@ -171,7 +171,7 @@ mod tests {
         let missing = BTreeSet::from([String::from("b.rs")]);
         assert!(Shown::originals(&root, &work, &missing).is_err());
         assert_eq!(
-            crate::fsio::read_to_string(work.join("b.rs")).unwrap(),
+            crate::fsio::stream::source_text(work.join("b.rs")).unwrap(),
             "rendered\n"
         );
     }

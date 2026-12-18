@@ -295,7 +295,7 @@ fn digest(repo: &gix::Repository, top: &Path) -> Option<String> {
         {
             continue;
         }
-        let Ok(bytes) = std::fs::read(top.join(path)) else {
+        let Ok(bytes) = batten_fsio::stream::source_bytes(top.join(path)) else {
             println!(
                 "cargo:warning=batten's build identity carries no source digest: {path} is tracked and will not read"
             );
@@ -322,7 +322,7 @@ fn digest_of_directory(top: &Path) -> Option<String> {
             .map(|part| part.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        inputs.insert(relative, std::fs::read(&path).ok()?);
+        inputs.insert(relative, batten_fsio::stream::source_bytes(&path).ok()?);
     }
     identity::source_digest(&inputs)
 }
@@ -374,7 +374,7 @@ fn refuse_hand_rolled_mutation(manifest: &Path) -> Built {
     let mut markers = Vec::new();
     let mut argv_sites = Vec::new();
     for path in &sources {
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = batten_fsio::stream::source_text(path) else {
             continue;
         };
         // `/`-joined on every host: `display()` renders `src\mutate.rs` on
@@ -460,7 +460,7 @@ fn compiler_digest(manifest: &Path, out: &Path) -> Built {
     ] {
         let source = manifest.join(file);
         println!("cargo:rerun-if-changed={}", source.display());
-        hasher.update(&std::fs::read(&source)?);
+        hasher.update(&batten_fsio::stream::source_bytes(&source)?);
     }
     let digest = hasher.finalize();
     let bytes: Vec<String> = digest
@@ -482,7 +482,7 @@ fn compiler_digest(manifest: &Path, out: &Path) -> Built {
 fn schema_digest(manifest: &Path, out: &Path) -> Built {
     let source = manifest.join("src/mutate/schema.rs");
     println!("cargo:rerun-if-changed={}", source.display());
-    let digest = blake3::hash(&std::fs::read(&source)?);
+    let digest = blake3::hash(&batten_fsio::stream::source_bytes(&source)?);
     let bytes: Vec<String> = digest
         .as_bytes()
         .iter()
@@ -506,7 +506,7 @@ fn committed_patterns(manifest: &Path, out: &Path) -> Built {
         .unwrap_or(manifest)
         .join("batten.toml");
     println!("cargo:rerun-if-changed={}", config.display());
-    let text = std::fs::read_to_string(&config).ok();
+    let text = batten_fsio::stream::source_text(&config).ok();
     // THE AUTHORITY'S BLAKE3, the key a test's on-disk `[[pattern]]` scan is kept
     // under (CLOUD-2904): taken here, once per build, rather than over 1.1 MB in
     // every case process (3.7M Ir a case). As stale as the table below, and no

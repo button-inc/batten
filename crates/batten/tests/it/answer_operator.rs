@@ -157,7 +157,7 @@ fn fixture(name: &str, records: &[batten_facts::json::Value]) -> (PathBuf, PathB
     let dir = scratch(&format!("answer-operator-{name}"));
     let home = scratch(&format!("answer-operator-home-{name}"));
     write(&dir, "batten.toml", &config());
-    let body = std::fs::read_to_string(at_root("policy/answer-the-operator.rego"))
+    let body = batten::fsio::stream::source_text(at_root("policy/answer-the-operator.rego"))
         .expect("the shipped module is committed");
     write(&dir, "answer-the-operator.rego", &body);
     init_repo(&dir);

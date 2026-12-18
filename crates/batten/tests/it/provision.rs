@@ -118,7 +118,7 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
         } else if let Ok(rel) = path.strip_prefix(root) {
             out.push((
                 rel.display().to_string(),
-                fs::read(&path).unwrap_or_default(),
+                batten::fsio::stream::source_bytes(&path).unwrap_or_default(),
             ));
         }
     }
@@ -188,7 +188,10 @@ fn apply_installs_out_of_tree_and_leaves_the_repository_untouched() {
         installed.is_file(),
         "the binary is cached at the version-encoded path"
     );
-    assert_eq!(fs::read(&installed).unwrap(), BINARY);
+    assert_eq!(
+        batten::fsio::stream::source_bytes(&installed).unwrap(),
+        BINARY
+    );
     assert_eq!(
         git_in(&env.repo, &["status", "--porcelain"]),
         before,
@@ -256,7 +259,7 @@ fn a_reinstall_replaces_the_cached_binary_rather_than_writing_through_it() {
     );
 
     assert_eq!(
-        fs::read(&installed).unwrap(),
+        batten::fsio::stream::source_bytes(&installed).unwrap(),
         SECOND,
         "the path carries the new bytes"
     );
@@ -490,7 +493,10 @@ fn a_tar_gz_artifact_yields_the_named_binary_from_a_nested_path() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        fs::read(env.state_dir().join(exe("provision/demo/1.2.3/bin/demo"))).unwrap(),
+        batten::fsio::stream::source_bytes(
+            env.state_dir().join(exe("provision/demo/1.2.3/bin/demo"))
+        )
+        .unwrap(),
         BINARY
     );
 }
@@ -515,7 +521,10 @@ fn a_zip_artifact_yields_the_named_binary_from_a_nested_path() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        fs::read(env.state_dir().join(exe("provision/demo/1.2.3/bin/demo"))).unwrap(),
+        batten::fsio::stream::source_bytes(
+            env.state_dir().join(exe("provision/demo/1.2.3/bin/demo"))
+        )
+        .unwrap(),
         BINARY
     );
 }
@@ -542,7 +551,10 @@ fn a_platform_row_names_its_own_unpack() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        fs::read(env.state_dir().join(exe("provision/demo/1.2.3/bin/demo"))).unwrap(),
+        batten::fsio::stream::source_bytes(
+            env.state_dir().join(exe("provision/demo/1.2.3/bin/demo"))
+        )
+        .unwrap(),
         BINARY
     );
 }
@@ -853,7 +865,10 @@ fn a_reinstalled_subtree_replaces_the_old_tree() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(fs::read(env.entry().join("tree/lib/data")).unwrap(), b"two");
+    assert_eq!(
+        batten::fsio::stream::source_bytes(env.entry().join("tree/lib/data")).unwrap(),
+        b"two"
+    );
     let leftovers: Vec<String> = fs::read_dir(env.entry())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -884,8 +899,14 @@ fn a_platform_row_names_its_own_strip_and_bin() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(fs::read(env.entry().join("tree/tool")).unwrap(), TOOL);
-    assert_eq!(fs::read(env.entry().join("tree/data")).unwrap(), b"data");
+    assert_eq!(
+        batten::fsio::stream::source_bytes(env.entry().join("tree/tool")).unwrap(),
+        TOOL
+    );
+    assert_eq!(
+        batten::fsio::stream::source_bytes(env.entry().join("tree/data")).unwrap(),
+        b"data"
+    );
 }
 
 /// In process: the load-time refusal is `config::parse`'s, a usage error (exit
@@ -1162,7 +1183,10 @@ fn host_ca_configuration_reaches_the_fetch() {
         String::from_utf8_lossy(&trusted.stderr)
     );
     assert_eq!(
-        fs::read(env.state_dir().join(exe("provision/demo/1.2.3/bin/demo"))).unwrap(),
+        batten::fsio::stream::source_bytes(
+            env.state_dir().join(exe("provision/demo/1.2.3/bin/demo"))
+        )
+        .unwrap(),
         BINARY,
         "the artifact fetched over https is what was installed"
     );
@@ -1237,7 +1261,7 @@ fn an_entry_declaring_no_environment_is_still_a_plain_copy() {
     let out = env.run(&["provision", "apply"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(
-        fs::read(dest.join(exe("demo"))).unwrap(),
+        batten::fsio::stream::source_bytes(dest.join(exe("demo"))).unwrap(),
         b"#not-a-launcher\n",
         "an entry with no `env` rows must be linked byte-for-byte, as it always was"
     );
@@ -1261,7 +1285,7 @@ fn a_launcher_hands_the_tool_an_environment_a_manifest_could_not() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
 
     let linked = dest.join(exe("demo"));
-    let text = fs::read_to_string(&linked).unwrap();
+    let text = batten::fsio::stream::source_text(&linked).unwrap();
     assert!(
         text.starts_with("#!") && text.lines().next().unwrap().ends_with(" provision-exec"),
         "a row declaring an environment is linked as a launcher"
@@ -1319,7 +1343,7 @@ fn a_launcher_reached_through_a_symlink_hands_the_tool_that_name() {
         .expect("bash: every unix leg this suite runs on carries it");
     let env = Env::new("provision-launcher-argv0");
     let dest = env.repo.parent().unwrap().join("bin-argv0");
-    let bytes = fs::read(&bash).unwrap();
+    let bytes = batten::fsio::stream::source_bytes(&bash).unwrap();
     let (url, sha) = env.artifact("demo.bin", &bytes);
     env.config(&linking_manifest(&url, &sha, &dest, ENV_ROWS));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
@@ -1717,7 +1741,7 @@ fn the_engine_names_no_consumer_of_its_own() {
     let fragments = forbidden_fragments();
     let mut findings = Vec::new();
     for path in engine_sources() {
-        let text = fs::read_to_string(&path).expect("readable source");
+        let text = batten::fsio::stream::source_text(&path).expect("readable source");
         findings.extend(findings_in(&path, &text, &fragments));
     }
     assert!(

@@ -211,7 +211,7 @@ fn respond(forge: &Path, n: u32, status: u16, body: &str) {
 /// What the fixture forge recorded about the requests that went out.
 #[cfg(unix)]
 fn requests(forge: &Path) -> String {
-    std::fs::read_to_string(forge.join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
 }
 
 /// A gzipped tarball at `path` carrying `entries` as `(path, bytes)`.
@@ -323,7 +323,7 @@ impl World {
     }
 
     fn stub_calls(&self) -> String {
-        std::fs::read_to_string(self.log()).unwrap_or_default()
+        batten::fsio::stream::source_text(self.log()).unwrap_or_default()
     }
 }
 

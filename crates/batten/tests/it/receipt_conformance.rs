@@ -641,7 +641,7 @@ fn case_c7(case: &Case) -> Outcome {
             "tools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"]",
             "tools = [[\"rustc\", \"-vV\"]",
         );
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     commit_file(&dir, "batten.toml", &format!("{config}{row}"));
     let first = lap(&dir, &case.id);
     assert!(first.status.success(), "{}", stderr(&first));
@@ -750,7 +750,7 @@ fn units_into(dir: &Path, ledger: &Path) {
 
 /// `ran`: the units the ledger says executed, counted from `from` lines on.
 fn ran(ledger: &Path, from: usize) -> Vec<String> {
-    std::fs::read_to_string(ledger)
+    batten::fsio::stream::source_text(ledger)
         .unwrap_or_default()
         .lines()
         .skip(from)
@@ -1057,7 +1057,7 @@ fn marked_pids(case: &str) -> Vec<i32> {
                 .all(|b| b.is_ascii_digit())
         })
         .filter(|entry| {
-            std::fs::read(entry.path().join("environ")).is_ok_and(|environ| {
+            batten::fsio::stream::source_bytes(entry.path().join("environ")).is_ok_and(|environ| {
                 environ
                     .split(|byte| *byte == 0)
                     .any(|var| var == needle.as_bytes())
@@ -1760,7 +1760,7 @@ fn case_c15(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let first = lap(&dir, "C15");
     assert!(first.status.success(), "{}", stderr(&first));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     common::write(&dir, LATE_UNIT.file, "c.txt\n");
     commit_file(
         &dir,
@@ -1786,7 +1786,7 @@ fn case_c1(case: &Case) -> Outcome {
     let version = ledger.with_file_name("judge-version");
     std::fs::write(&version, "judge 1.0\n").expect("write the version");
     let judge = version_tool(&root, &version);
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     let probe = r#"tools = [["batten", "step", "config", "--", "version"]"#;
     let declaring = format!(
         r#"tools = [["batten", "step", "config", "--", "version"], [{:?}, "--version"]"#,
@@ -1813,7 +1813,7 @@ fn case_b18(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let first = lap(&dir, "B18");
     assert!(first.status.success(), "{}", stderr(&first));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     common::write(&dir, LATE_UNIT.file, "c.txt\n");
     commit_file(
         &dir,
@@ -1837,7 +1837,8 @@ fn case_b18(case: &Case) -> Outcome {
 fn case_a11(_case: &Case) -> Outcome {
     let pool = Pool::new("a11");
     common::write(&pool.one, ".gitignore", "ignored.txt\n");
-    let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
+    let config =
+        batten::fsio::stream::source_text(pool.one.join("batten.toml")).expect("the config");
     commit_file(
         &pool.one,
         "batten.toml",
@@ -2037,7 +2038,7 @@ fn case_d8(case: &Case) -> Outcome {
 // runs. `update_notice` is a part no verb's verdict reads.
 fn case_c3(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     let probe = r#"tools = [["batten", "step", "config", "--", "version"]"#;
     let reading = r#"tools = [["batten", "step", "config", "--", "version", "update_notice"]"#;
     assert!(config.contains(probe), "the fixture's rows carry the probe");
@@ -2066,7 +2067,7 @@ fn case_c3(case: &Case) -> Outcome {
 // fails rather than recording a receipt blind to it.
 fn case_c6b(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     commit_file(
         &dir,
         "batten.toml",
@@ -2168,7 +2169,7 @@ fn case_c12b(case: &Case) -> Outcome {
 // C5: a variable one step declares changes value; that step alone runs.
 fn case_c5(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     let probe = r#"tools = [["batten", "step", "config", "--", "version"]"#;
     let declaring = r#"tools = [["batten", "step", "config", "--", "version"], ["batten", "step", "env", "--", "CONFORMANCE_DECLARED"]"#;
     assert!(config.contains(probe), "the fixture's rows carry the probe");
@@ -2391,7 +2392,8 @@ fn case_b16(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let first = lap(&dir, "B16");
     assert!(first.status.success(), "{}", stderr(&first));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the fixture's config");
+    let config =
+        batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the fixture's config");
     common::write(&dir, LATE_UNIT.file, "c.txt\n");
     commit_file(
         &dir,
@@ -2443,7 +2445,7 @@ fn case_b9b(case: &Case) -> Outcome {
     for (path, text) in [("ptr.txt", "x.txt\n"), ("x.txt", "x\n"), ("y.txt", "y\n")] {
         common::write(&dir, path, text);
     }
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     commit_file(
         &dir,
         "batten.toml",
@@ -2556,7 +2558,7 @@ fn case_x11(case: &Case) -> Outcome {
     let (killed, ()) = batten_ambient::thread::both(
         || lap_held_out(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]),
         || {
-            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+            let pid = batten::fsio::stream::source_text(&report).expect("the held unit reports");
             let pid =
                 rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
             rustix::process::kill_process(pid, rustix::process::Signal::KILL)
@@ -3077,7 +3079,7 @@ fn cheaper_than_keyed(case: &Case) -> Outcome {
     if code != Some(2) || said.lines().collect::<Vec<_>>() != ["cheaper f-a"] {
         outcome.broken.insert(String::from("behaviour"));
     }
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     commit_file(
         &dir,
         "batten.toml",
@@ -3334,7 +3336,7 @@ fn green_then_edit(dir: &Path, mark: &str) {
 
 /// `[records] budget = bytes` committed, as T9's retention hold commits it.
 fn budget_committed(dir: &Path, bytes: u64) {
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     commit_file(
         dir,
         "batten.toml",
@@ -3551,7 +3553,7 @@ const TARGET_FETCH_ATTEMPTS: u64 = 1;
 /// A `[commit]` subject convention committed on `dir`'s current branch:
 /// `commit check` refuses to judge without one (no subject to judge by).
 fn commit_policy(dir: &Path) {
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     common::write(
         dir,
         "batten.toml",
@@ -3756,7 +3758,7 @@ fn laps_at_once(case: &Case) -> Outcome {
             out
         },
         || {
-            std::fs::read_to_string(&report).expect("the held unit reports");
+            batten::fsio::stream::source_text(&report).expect("the held unit reports");
             let (two, two_state) = pool.container();
             let out = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
             release_hold(&go);
@@ -3832,7 +3834,7 @@ fn unread_compiles_nothing(case: &Case) -> Outcome {
 /// of unreceipted steps: one per row.
 fn unreceipted_laps(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     commit_file(
         &dir,
         "batten.toml",
@@ -3863,7 +3865,8 @@ fn reads_turn(case: &Case) -> Outcome {
     // A REAL HOST (17 Dec): the held lap is another process, and an in-memory
     // host answers only this one, so the held lap reached no store and went red.
     let pool = Pool::real("a10");
-    let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
+    let config =
+        batten::fsio::stream::source_text(pool.one.join("batten.toml")).expect("the config");
     commit_file(
         &pool.one,
         "batten.toml",
@@ -3890,7 +3893,7 @@ fn reads_turn(case: &Case) -> Outcome {
     )
     .spawn()
     .expect("start the held lap");
-    std::fs::read_to_string(&report).expect("the held unit reports");
+    batten::fsio::stream::source_text(&report).expect("the held unit reports");
     std::fs::write(&sentinel, "").expect("turn the unit");
     let (two, two_state) = pool.container();
     let second = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
@@ -4131,7 +4134,7 @@ fn scale_into(dir: &Path, ledger: &Path) {
         template.contains(&inputs),
         "the template row's inputs: {template}"
     );
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     let mut rows = String::new();
     for index in 0..SCALE_STEPS - UNITS.len() {
         let file = format!("s/{index}.txt");
@@ -4370,7 +4373,7 @@ pub(crate) fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
         common::write(dir, &format!("units/u/{unit}.txt"), &format!("{unit}\n"));
     }
     common::write(dir, "units/tests/u.rs", &tests);
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     // F6'S SERIAL RUN IS DECLARED: a unit's child sees only its declared
     // variables (C6b), so an undeclared `NEXTEST_TEST_THREADS` never reached
     // nextest and the units ran in parallel. The lap was then killed with the
@@ -4458,7 +4461,7 @@ fn packages_into(dir: &Path, ledger: &Path) {
         "",
         "/// `c`'s answer.\n#[must_use]\npub fn value() -> u32 {\n    3\n}\n",
     );
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     let row = format!(
         "[[step]]\nid = \"f-p\"\ngroup = \"lap\"\njournal = \"nextest\"\n\
          run = [\"env\", \"CONFORMANCE_LEDGER={}\", \"CARGO_TARGET_DIR={}\", \"cargo\", \
@@ -4600,7 +4603,7 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
         .filter_map(|line| line.split("stderr:").nth(1))
         .filter_map(|rest| rest.split([',', ' ']).next())
         .filter_map(|handle| find_file(&states.1, &format!("stderr-{handle}")))
-        .map(|file| std::fs::read_to_string(file).unwrap_or_default())
+        .map(|file| batten::fsio::stream::source_text(file).unwrap_or_default())
         .flat_map(|text| {
             text.lines()
                 .filter(|line| line.contains("batten note"))
@@ -4643,13 +4646,13 @@ fn held_or_ended(child: std::process::Child, report: &Path, record: &Path) -> u3
                 .open(&wake);
         });
     assert!(armed, "a reactor runs to watch the lap");
-    let held = std::fs::read_to_string(report).unwrap_or_default();
+    let held = batten::fsio::stream::source_text(report).unwrap_or_default();
     if !held.trim().is_empty() {
         return pid;
     }
     panic!(
         "the lap ended before its unit held: {}",
-        std::fs::read_to_string(record).unwrap_or_default()
+        batten::fsio::stream::source_text(record).unwrap_or_default()
     );
 }
 
@@ -4898,7 +4901,7 @@ fn held_store_call(_: &str) -> Outcome {
 /// line starting `wait `, which only the lap record carries.
 #[cfg(target_os = "linux")]
 fn lap_record_last(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(lap_record_path(dir)?).ok()?;
+    let text = batten::fsio::stream::source_text(lap_record_path(dir)?).ok()?;
     text.lines().last().map(str::to_owned)
 }
 
@@ -4908,7 +4911,7 @@ fn lap_record_last(dir: &Path) -> Option<String> {
 fn lap_record_path(dir: &Path) -> Option<PathBuf> {
     fn walk(path: &Path) -> Option<PathBuf> {
         let Ok(entries) = std::fs::read_dir(path) else {
-            let text = std::fs::read_to_string(path).ok()?;
+            let text = batten::fsio::stream::source_text(path).ok()?;
             return text
                 .lines()
                 .any(|line| line.starts_with("wait "))
@@ -4980,8 +4983,8 @@ fn disk_fills(case: &Case) -> Outcome {
     let (child_ran, ()) = batten_ambient::thread::both(
         || lap_held_out(&dir, &mark, ("f-a", false), (&report, &go), None, None, &[]),
         || {
-            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+            let pid = batten::fsio::stream::source_text(&report).expect("the held unit reports");
+            let stat = batten::fsio::stream::source_text(format!("/proc/{}/stat", pid.trim()))
                 .expect("the held unit's stat");
             let parent: i32 = stat
                 .rsplit_once(')')
@@ -5023,7 +5026,7 @@ fn pin_moves(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let mark = format!("{}-{}", case.id, std::process::id());
     stopped_at_f_b_unit(&dir, &mark);
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     // THE PIN NAMES THE BUILD UNDER TEST (#1276): no variable makes a dev
     // build answer its package's release, so a pin of that release would be
     // followed to a fetch and the second lap would run nothing.
@@ -5064,7 +5067,7 @@ fn lock_held(case: &Case) -> Outcome {
     let (first_ran, named) = batten_ambient::thread::both(
         || lap_held_out(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]),
         || {
-            std::fs::read_to_string(&report).expect("the held unit reports");
+            batten::fsio::stream::source_text(&report).expect("the held unit reports");
             let mut second = crate::receipt_conformance_traced::second_runner(&dir, (MARK, &mark));
             let named = await_record_last(&dir, "wait step-lock f-b", &mut second);
             second.kill().expect("SIGKILL the waiting runner");
@@ -5213,7 +5216,7 @@ fn output_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
 /// again proceeds.
 #[cfg(target_os = "linux")]
 fn retention_held(dir: &Path, mark: &str, _: (&Path, &Path)) -> bool {
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     commit_file(
         dir,
         "batten.toml",
@@ -5394,7 +5397,7 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
         .filter_map(|line| line.split("stderr:").nth(1))
         .filter_map(|rest| rest.split([',', ' ']).next())
         .filter_map(|handle| find_file(common::scratch_state_root(), &format!("stderr-{handle}")))
-        .map(|file| std::fs::read_to_string(file).unwrap_or_default())
+        .map(|file| batten::fsio::stream::source_text(file).unwrap_or_default())
         .collect();
     let said_flaky = format!("{}{}{captured}", stdout(&out), stderr(&out)).contains("flaky");
     let units = open(&store).expect("open the lap's store");
@@ -5425,7 +5428,8 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
 fn opposite_verdicts(case: &Case) -> Outcome {
     let pool = Pool::new(&case.id.to_lowercase());
     common::write(&pool.one, "x.txt", "x\n");
-    let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
+    let config =
+        batten::fsio::stream::source_text(pool.one.join("batten.toml")).expect("the config");
     commit_file(
         &pool.one,
         "batten.toml",
@@ -5683,7 +5687,8 @@ impl Pool {
 
     /// A unit added in one commit, its file and its row, at the origin clone.
     fn add_late_unit(&self) {
-        let config = std::fs::read_to_string(self.one.join("batten.toml")).expect("the config");
+        let config =
+            batten::fsio::stream::source_text(self.one.join("batten.toml")).expect("the config");
         common::write(&self.one, LATE_UNIT.file, "c.txt\n");
         commit_file(
             &self.one,
@@ -5788,7 +5793,7 @@ fn scenario_p9(this: &Case) -> Outcome {
             out
         },
         || {
-            let _ = std::fs::read_to_string(&report).expect("the held unit reports");
+            let _ = batten::fsio::stream::source_text(&report).expect("the held unit reports");
             let pooled = pool.share((1, 2), true);
             release_hold(&go);
             pooled
@@ -5881,14 +5886,15 @@ fn scenario_p7(case: &Case) -> Outcome {
             out
         },
         || {
-            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+            let pid = batten::fsio::stream::source_text(&report).expect("the held unit reports");
             let pidfd = rustix::process::pidfd_open(
                 rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
                 rustix::process::PidfdFlags::empty(),
             )
             .expect("a pidfd on the held unit");
             common::git_in(&dir, &["checkout", "-qb", "cur", "main"]);
-            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            let config =
+                batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
             common::write(
                 &dir,
                 "batten.toml",
@@ -5967,7 +5973,7 @@ fn add_ran_captures(outcome: &mut Outcome, out: &Output, state: &Path) {
         let Some(capture) = find_file(state, &format!("stderr-{handle}")) else {
             continue;
         };
-        let captured = std::fs::read_to_string(capture).unwrap_or_default();
+        let captured = batten::fsio::stream::source_text(capture).unwrap_or_default();
         // A CAPTURE THE LAP ALREADY STREAMED IS NOT COUNTED AGAIN: where a run
         // node's counter lines reach the lap's own stream, `engine_counters`
         // summed them there, and adding the capture doubled every one.
@@ -6339,7 +6345,7 @@ fn pruned_to_cur_at(
         )
     };
     common::git_in(&dir, &["checkout", "-qb", "cur", "main"]);
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     common::write(
         &dir,
         "batten.toml",
@@ -6471,7 +6477,7 @@ fn cut_from_pruned(case: &Case) -> Outcome {
 fn aged_a_year(case: &Case) -> Outcome {
     const YEAR_AGO: &str = "2025-12-05T00:00:00Z";
     let (dir, ledger) = fixture(&own(case, ""));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     common::write(
         &dir,
         "batten.toml",
@@ -6604,7 +6610,7 @@ fn three_idle_laps(case: &Case) -> Outcome {
     let size = open(&store).expect("open").stored_bytes().expect("size");
     let before = open(&store).expect("open").groups().expect("groups");
     common::git_in(&dir, &["checkout", "-qb", "c", "main"]);
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     common::write(
         &dir,
         "batten.toml",
@@ -6754,7 +6760,7 @@ fn verdict_lines(stderr: &str) -> String {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
         })
-        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|path| batten::fsio::stream::source_text(path).ok())
         .flat_map(|view| {
             view.lines()
                 .filter(|line| {
@@ -6883,7 +6889,7 @@ fn tooled(case: &Case) -> (PathBuf, PathBuf, PathBuf) {
     let value = ledger.with_file_name("judge-value");
     std::fs::write(&value, "value 1\n").expect("write the value");
     let judge = version_tool(&ledger.with_file_name("judge-root"), &value);
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     let probe = r#"tools = [["batten", "step", "config", "--", "version"]"#;
     let declaring = format!(
         r#"tools = [["batten", "step", "config", "--", "version"], [{:?}, "--version"]"#,
@@ -6984,7 +6990,7 @@ fn with_unit_then(
     for (path, text) in seed {
         common::write(&dir, path, text);
     }
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     commit_file(
         &dir,
         "batten.toml",
@@ -7007,7 +7013,8 @@ fn with_unit_then(
 /// `batten.toml`, committed.
 fn after_config(case: &Case, edit: impl FnOnce(&str) -> String) -> Outcome {
     after_change(case, |dir| {
-        let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+        let config =
+            batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
         commit_file(dir, "batten.toml", &edit(&config));
     })
 }
@@ -7028,7 +7035,7 @@ fn commit_file(dir: &Path, path: &str, text: &str) {
 
 /// How many invocations the `rustc` shim's ledger holds.
 fn shim_lines(ledger: &Path) -> usize {
-    std::fs::read_to_string(ledger).map_or(0, |text| text.lines().count())
+    batten::fsio::stream::source_text(ledger).map_or(0, |text| text.lines().count())
 }
 
 // --- the harness's own cases ---------------------------------------------
@@ -9083,7 +9090,7 @@ fn torn_store_refetched(case: &Case) -> Outcome {
     // In process the open store is cached; a tear is seen only on a fresh open.
     batten::land::receipts::join();
     batten_facts::unit_store::forget_all_shared();
-    let bytes = std::fs::read(&store).expect("the local store");
+    let bytes = batten::fsio::stream::source_bytes(&store).expect("the local store");
     std::fs::write(&store, &bytes[..bytes.len() / 2]).expect("tear the local store");
     let from = ran(&ledger, 0).len();
     let out = lap_wired(&one, "X7", (&host, &state), &["land", "verify"]);
@@ -9125,7 +9132,7 @@ fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String>
             out
         },
         || {
-            let pid = std::fs::read_to_string(report).expect("the stop reports");
+            let pid = batten::fsio::stream::source_text(report).expect("the stop reports");
             if pid.trim().is_empty() {
                 return None;
             }
@@ -9240,7 +9247,7 @@ fn stopped_retention(case: &Case) -> Outcome {
         let out = lap(&dir, &mark);
         assert!(out.status.success(), "{}", stderr(&out));
     }
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     common::write(
         &dir,
         "batten.toml",
@@ -9421,7 +9428,7 @@ fn worktree_stop_cleared(case: &Case, kind: &str, _: (&Path, &Path)) -> Result<(
     );
     let branch = common::git_in(&dir, &["branch", "--show-current"]);
     let point = if kind == "k16" { "WT1" } else { "K17" };
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("config");
     if kind == "k17" {
         // A RED LAP REMOVES ITS WORKTREE: a step that always fails.
         common::write(
@@ -9481,7 +9488,7 @@ fn worktree_stop_cleared(case: &Case, kind: &str, _: (&Path, &Path)) -> Result<(
 /// zombie's (`Z`) or a dead one's (`X`).
 #[cfg(unix)]
 fn running(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+    batten::fsio::stream::source_text(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|stat| {
             stat.rsplit_once(')')
@@ -9557,7 +9564,8 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
                 let mut held = lap_command(common::spawned_batten(), &dir, &mark, None, &envs)
                     .spawn()
                     .expect("start the lap");
-                let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+                let pid =
+                    batten::fsio::stream::source_text(&report).expect("the held unit reports");
                 held_pid = pid.trim().parse::<i32>().ok();
                 for pid in marked_pids(&mark) {
                     if Some(pid) != held_pid
@@ -9648,7 +9656,7 @@ fn two_laps_at_once(case: &Case) -> Outcome {
         )
         .spawn()
         .expect("start the first lap");
-        let _ = std::fs::read_to_string(&report).expect("the first lap holds");
+        let _ = batten::fsio::stream::source_text(&report).expect("the first lap holds");
         if kind == "k20b" {
             commit_file(&dir, UNITS[1].file, "a new commit, the old lap alive\n");
         }
@@ -9740,7 +9748,7 @@ fn torn_store_unreachable(case: &Case) -> Outcome {
     let store = one.join(".git").join("batten-records").join("units.redb");
     batten::land::receipts::join();
     batten_facts::unit_store::forget_all_shared();
-    let bytes = std::fs::read(&store).expect("the local store");
+    let bytes = batten::fsio::stream::source_bytes(&store).expect("the local store");
     std::fs::write(&store, &bytes[..bytes.len() / 2]).expect("tear the local store");
     for _ in 0..256 {
         host.fault_on("git-upload-pack", Fault::Fail);
@@ -10013,7 +10021,7 @@ fn recorded_in_process(
     envs: &[(&str, &str)],
 ) {
     let config: toml::Value = toml::from_str(
-        &std::fs::read_to_string(dir.join("batten.toml")).expect("the fixture's config"),
+        &batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the fixture's config"),
     )
     .expect("the fixture's config parses");
     let ids: Vec<String> = config
@@ -10462,7 +10470,7 @@ fn case_b20(case: &Case) -> Outcome {
 // C16: `f-a`'s inputs pattern widens; `f-a` alone runs, 0 elsewhere.
 fn case_c16(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     let narrow = r#"inputs = ["a.txt"]"#;
     assert!(
         config.contains(narrow),
@@ -10489,7 +10497,7 @@ fn case_c16(case: &Case) -> Outcome {
 // it runs once, 0 elsewhere.
 fn case_c17(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     // AN UNRECEIPTED ROW DECLARES NEITHER `inputs` NOR `tools`: a row with
     // one alone is refused at load.
     // The `inputs` line and the whole `tools` line after it, whatever tools
@@ -10542,7 +10550,8 @@ fn case_c17(case: &Case) -> Outcome {
         {
             outcome.counters.insert(
                 String::from("gate_log"),
-                std::fs::read_to_string(path).unwrap_or_else(|error| format!("{path}: {error}")),
+                batten::fsio::stream::source_text(path)
+                    .unwrap_or_else(|error| format!("{path}: {error}")),
             );
         }
     }
@@ -11242,7 +11251,7 @@ fn wrapped_under(state: &Path) -> usize {
 /// report is removed before each measured lap.
 fn started_under(state: &Path) -> usize {
     find_file(state, "journal-junit.xml")
-        .and_then(|report| std::fs::read_to_string(report).ok())
+        .and_then(|report| batten::fsio::stream::source_text(report).ok())
         .map_or(0, |xml| xml.matches("<testcase ").count())
 }
 
@@ -11296,7 +11305,7 @@ fn bare_ran(dir: &Path, ledger: &Path) -> usize {
         .streamed_output()
         .expect("run bare nextest");
     assert!(status.status.success(), "{}", stderr(&status));
-    std::fs::read_to_string(bare).map_or(0, |text| text.lines().count())
+    batten::fsio::stream::source_text(bare).map_or(0, |text| text.lines().count())
 }
 
 /// A wired journaled fixture of [`PROMISE_UNITS`] units for `case`: its

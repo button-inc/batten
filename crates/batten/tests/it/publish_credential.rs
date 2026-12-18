@@ -90,7 +90,8 @@ fn publish_repo(name: &str, config: &str, workflows: &[(&str, &str)]) -> PathBuf
     common::write(
         &dir,
         "policy/publish-credential.rego",
-        &std::fs::read_to_string(common::at_root("policy/publish-credential.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/publish-credential.rego"))
+            .unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

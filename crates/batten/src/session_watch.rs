@@ -395,7 +395,7 @@ impl Cache {
     /// The kept reduction, or `None` on any miss — absent, evicted, torn.
     #[must_use]
     pub fn load(&self, session: &str) -> Option<Inventory> {
-        let bytes = crate::fsio::read(&self.file(session)?).ok()?;
+        let bytes = crate::fsio::stream::source_bytes(&self.file(session)?).ok()?;
         batten_facts::json::from_slice(&bytes).ok()
     }
 

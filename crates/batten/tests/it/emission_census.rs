@@ -39,8 +39,6 @@
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
 /// The renderer spellings that reached `out` before the funnel existed.
@@ -93,7 +91,7 @@ fn inline_finding_renderings(source: &str) -> Vec<(usize, String)> {
 }
 
 fn lib_source() -> String {
-    fs::read_to_string(at_root("crates/batten/src/lib.rs")).expect("read lib.rs")
+    batten::fsio::stream::source_text(at_root("crates/batten/src/lib.rs")).expect("read lib.rs")
 }
 
 #[test]
@@ -219,7 +217,7 @@ fn no_finding_label_is_spelled_outside_the_projection() {
     assert!(files.len() > 10, "the census reads the source tree");
     let mut spelled = Vec::new();
     for path in &files {
-        let source = fs::read_to_string(path).expect("a source file is readable");
+        let source = batten::fsio::stream::source_text(path).expect("a source file is readable");
         for retired in RETIRED {
             assert!(
                 !source.contains(retired),
@@ -395,7 +393,7 @@ fn every_refusal_id_the_engine_raises_resolves() {
             };
             (
                 module.to_owned(),
-                fs::read_to_string(path).expect("a source file is readable"),
+                batten::fsio::stream::source_text(path).expect("a source file is readable"),
             )
         })
         .collect();
@@ -549,7 +547,7 @@ fn every_advisory_push_carries_a_class() {
         if path.ends_with("advisory.rs") {
             continue;
         }
-        let source = fs::read_to_string(path).expect("a source file is readable");
+        let source = batten::fsio::stream::source_text(path).expect("a source file is readable");
         for (line, text) in unclassed_advice(&source) {
             found.push(format!("{}:{line} {text}", path.display()));
         }

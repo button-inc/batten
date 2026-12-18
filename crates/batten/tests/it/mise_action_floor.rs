@@ -90,7 +90,8 @@ fn floor_repo(name: &str, workflows: &[(&str, &str)]) -> PathBuf {
     common::write(
         &dir,
         "policy/mise-action-floor.rego",
-        &std::fs::read_to_string(common::at_root("policy/mise-action-floor.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/mise-action-floor.rego"))
+            .unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

@@ -47,7 +47,7 @@ fn transcript(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/transcripts")
         .join(format!("{name}.jsonl.in"));
-    std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("read {}", path.display()))
+    batten::fsio::stream::source_text(&path).unwrap_or_else(|_| panic!("read {}", path.display()))
 }
 
 /// Run any `batten` subcommand against the fixture's own state home.

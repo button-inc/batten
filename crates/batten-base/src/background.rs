@@ -201,7 +201,7 @@ pub fn resolve(git_dir: &Path, transcript: Option<&Path>, now: u64) -> Vec<(Pend
         else {
             continue;
         };
-        let Some(pending) = crate::fsio::read(&path)
+        let Some(pending) = crate::fsio::stream::source_bytes(&path)
             .ok()
             .and_then(|bytes| batten_facts::json::from_slice::<Pending>(&bytes).ok())
         else {
@@ -215,7 +215,7 @@ pub fn resolve(git_dir: &Path, transcript: Option<&Path>, now: u64) -> Vec<(Pend
     }
     let wanted: HashSet<String> = waiting.keys().cloned().collect();
     let answered = transcript
-        .and_then(|path| crate::fsio::read_to_string(path).ok())
+        .and_then(|path| crate::fsio::stream::source_text(path).ok())
         .map_or_default(|text| exits(&text, &wanted));
     let mut resolved = Vec::new();
     for (id, (path, pending)) in waiting {
@@ -223,7 +223,7 @@ pub fn resolve(git_dir: &Path, transcript: Option<&Path>, now: u64) -> Vec<(Pend
             Some(exit) => {
                 let _ = std::fs::remove_file(&path);
                 if exit.completed
-                    && let Ok(text) = crate::fsio::read_to_string(&exit.output)
+                    && let Ok(text) = crate::fsio::stream::source_text(&exit.output)
                 {
                     resolved.push((pending, text));
                 }

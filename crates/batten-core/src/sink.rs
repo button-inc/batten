@@ -238,7 +238,7 @@ pub fn store(
 ) -> std::io::Result<BTreeMap<String, String>> {
     let mut records = BTreeMap::new();
     for entry in declared.iter().filter(|entry| entry.kind.reads_back()) {
-        match crate::fsio::read_to_string(path(
+        match crate::fsio::stream::source_text(path(
             git_dir,
             entry.kind,
             &entry.rule,

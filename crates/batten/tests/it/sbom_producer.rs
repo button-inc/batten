@@ -350,7 +350,8 @@ impl Fixture {
     }
 
     fn read(&self, name: &str) -> Value {
-        let text = fs::read_to_string(self.repo().join("out").join(name)).expect("a document");
+        let text = batten::fsio::stream::source_text(self.repo().join("out").join(name))
+            .expect("a document");
         batten_facts::json::from_str(&text).expect("the document parses")
     }
 }
@@ -543,7 +544,7 @@ fn names_answer_without_scanning() {
 fn the_scan_passes_the_declared_exclusions_subject_and_version() {
     let fixture = Fixture::new("argv");
     fixture.documents_produced();
-    let args = fs::read_to_string(fixture.dir.join("syft.args")).expect("syft ran");
+    let args = batten::fsio::stream::source_text(fixture.dir.join("syft.args")).expect("syft ran");
     assert!(
         args.starts_with(
             "scan dir:. --exclude ./tests/bats --exclude ./target --source-name batten --source-version 9.9.9 --output spdx-json="
@@ -975,7 +976,7 @@ fn no_sbom_table_is_a_usage_error_never_a_guess() {
 fn recorded(fixture: &Fixture) -> Option<Vec<String>> {
     let store = fixture.repo().join(".git/batten-tools");
     let entry = fs::read_dir(&store).ok()?.next()?.ok()?;
-    let text = fs::read_to_string(entry.path()).ok()?;
+    let text = batten::fsio::stream::source_text(entry.path()).ok()?;
     Some(text.lines().map(str::to_owned).collect())
 }
 
@@ -1057,7 +1058,7 @@ fn row() -> Rule {
 }
 
 fn patterns() -> Vec<batten::pattern::NamedPattern> {
-    let config = fs::read_to_string(common::committed_config_file("sbom_producer"))
+    let config = batten::fsio::stream::source_text(common::committed_config_file("sbom_producer"))
         .expect("the committed config");
     let parsed: toml::Value = toml::from_str(&config).expect("batten.toml parses");
     let found: Vec<_> = parsed["pattern"]
@@ -1118,7 +1119,8 @@ fn judged(name: &str, rows: &[&str]) -> Vec<(String, Option<usize>)> {
 
 #[test]
 fn the_committed_table_is_whole_and_pinned() {
-    let committed = fs::read_to_string(common::at_root(TABLE)).expect("the committed table");
+    let committed =
+        batten::fsio::stream::source_text(common::at_root(TABLE)).expect("the committed table");
     let rows: Vec<&str> = committed.lines().collect();
     assert_eq!(judged("committed", &rows), vec![]);
 }

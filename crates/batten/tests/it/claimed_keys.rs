@@ -118,7 +118,7 @@ fn repo(name: &str, branch: &str) -> std::path::PathBuf {
     // WITHOUT THE ENGINE PIN: it is `enter`'s to follow, and an in-process run
     // starts past it (`Entry::in_process`), so a pin naming another build would
     // refuse the load. The grammar under test is the `[[pattern]]` rows.
-    let committed: String = std::fs::read_to_string(&config)
+    let committed: String = batten::fsio::stream::source_text(&config)
         .expect("the committed config is readable")
         .lines()
         .filter(|line| !line.starts_with("engine = "))

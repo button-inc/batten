@@ -6251,7 +6251,7 @@ pub fn prospective_facts(root: &std::path::Path, envelope: &Envelope) -> Prospec
     if std::fs::metadata(&target).is_ok_and(|meta| meta.len() > MAX_PROSPECTIVE_BYTES) {
         return crate::facts::Look::CouldNotLook;
     }
-    let Ok(current) = crate::fsio::read_to_string(&target) else {
+    let Ok(current) = crate::fsio::stream::source_text(&target) else {
         return crate::facts::Look::CouldNotLook;
     };
     landed_from(&current, &envelope.input)
@@ -6338,7 +6338,7 @@ pub fn shell_introduced(root: &std::path::Path, envelope: &Envelope) -> ShellInt
     let current = match std::fs::metadata(&on_disk) {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
         Ok(meta) if meta.is_file() && meta.len() <= MAX_PROSPECTIVE_BYTES => {
-            let Ok(bytes) = crate::fsio::read(&on_disk) else {
+            let Ok(bytes) = crate::fsio::stream::source_bytes(&on_disk) else {
                 return Look::CouldNotLook;
             };
             Some(bytes)
@@ -11639,7 +11639,7 @@ fn script_file_text(operand: &str) -> Option<String> {
     if std::fs::metadata(path).ok()?.len() > SCRIPT_FILE_MAX {
         return None;
     }
-    crate::fsio::read_to_string(path).ok()
+    crate::fsio::stream::source_text(path).ok()
 }
 
 /// The shell text a program file runs when its shebang names a shell: the
@@ -12396,7 +12396,7 @@ fn default_binary(manifest: Option<&str>) -> Option<String> {
 
 /// [`default_binary`]'s reading of one manifest.
 fn manifest_binary(path: &Path) -> Option<String> {
-    let text = crate::fsio::read_to_string(path).ok()?;
+    let text = crate::fsio::stream::source_text(path).ok()?;
     let doc: toml::Table = toml::from_str(&text).ok()?;
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
     let mut binaries: Vec<String> = Vec::new();
@@ -13249,7 +13249,7 @@ fn protected_tool_write(policy: &Policy, envelope: &Envelope) -> Decision {
 fn proposed_write(envelope: &Envelope) -> Option<(String, String)> {
     let input = &envelope.input;
     let file = input.get("file_path")?.as_str()?;
-    let before = crate::fsio::read_to_string(Path::new(file)).unwrap_or_default();
+    let before = crate::fsio::stream::source_text(Path::new(file)).unwrap_or_default();
     if let Some(content) = input.get("content").and_then(Value::as_str) {
         return Some((before, content.to_owned()));
     }
@@ -13986,7 +13986,7 @@ fn fingerprint(meta: &std::fs::Metadata) -> String {
 /// A file's bytes as a BLAKE3 hex digest; an unreadable file is its own
 /// marker, which differs from every digest, so it can only read as changed.
 fn content_digest(path: &Path) -> String {
-    crate::fsio::read(path).map_or_else(
+    crate::fsio::stream::source_bytes(path).map_or_else(
         |_| String::from("unreadable"),
         |bytes| blake3::hash(&bytes).to_hex().to_string(),
     )
@@ -15754,7 +15754,7 @@ mod tests {
     /// killable mutant excluded unread (CLOUD-2789).
     #[test]
     fn entry_timeout_is_excluded_only_while_unbounded() {
-        let config = crate::fsio::read_to_string(
+        let config = crate::fsio::stream::source_text(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cargo/mutants.toml"),
         )
         .unwrap();

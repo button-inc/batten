@@ -33,8 +33,6 @@
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
 /// The always-loaded instruction surface the record has to live on.
@@ -44,7 +42,8 @@ const INSTRUCTIONS: &str = "AGENTS.md";
 const DETAIL: &str = "rules/commits.md";
 
 fn read(path: &str) -> String {
-    fs::read_to_string(at_root(path)).unwrap_or_else(|error| panic!("read {path}: {error}"))
+    batten::fsio::stream::source_text(at_root(path))
+        .unwrap_or_else(|error| panic!("read {path}: {error}"))
 }
 
 #[test]

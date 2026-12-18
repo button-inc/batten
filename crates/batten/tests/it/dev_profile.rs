@@ -78,7 +78,7 @@ const ADOPTED_DEPENDENCY_OPT_LEVEL: i64 = 2;
 const DEPENDENCY_GLOB: &str = "*";
 
 fn manifest() -> toml::Value {
-    let text = std::fs::read_to_string(common::at_root("Cargo.toml"))
+    let text = batten::fsio::stream::source_text(common::at_root("Cargo.toml"))
         .expect("the workspace manifest is where the profiles are declared");
     toml::from_str(&text).expect("Cargo.toml parses as TOML")
 }
@@ -205,7 +205,7 @@ fn no_workspace_member_is_optimised_in_the_dev_loop() {
     let members: Vec<String> = std::fs::read_dir(common::at_root("crates"))
         .expect("crates/ is readable")
         .filter_map(Result::ok)
-        .filter_map(|entry| std::fs::read_to_string(entry.path().join("Cargo.toml")).ok())
+        .filter_map(|entry| batten::fsio::stream::source_text(entry.path().join("Cargo.toml")).ok())
         .filter_map(|text| {
             let member: toml::Value = toml::from_str(&text).ok()?;
             Some(member.get("package")?.get("name")?.as_str()?.to_owned())

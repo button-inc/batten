@@ -284,7 +284,9 @@ struct Command {
 /// containing it is declined whole, every ref refused, as git declines a push
 /// its pre-receive hook exits non-zero on. Its message goes to `said`.
 fn refused_by_pre_receive(bare: &Path, commands: &[Command], said: &mut Vec<String>) -> bool {
-    let Ok(needle) = std::fs::read(bare.join("hooks").join("pre-receive-refuses")) else {
+    let Ok(needle) =
+        batten::fsio::stream::source_bytes(bare.join("hooks").join("pre-receive-refuses"))
+    else {
         return false;
     };
     let repo = open(bare);
@@ -856,7 +858,8 @@ fn the_smart_http_fake_answers_as_git_does() {
         .expect("real git builds the contract fixture");
     let root = root.path();
     let (origin, real) = (root.join("origin.git"), root.join("real.git"));
-    let saved = |name: &str| std::fs::read(root.join(name)).expect("a saved exchange");
+    let saved =
+        |name: &str| batten::fsio::stream::source_bytes(root.join(name)).expect("a saved exchange");
     for service in ["git-upload-pack", "git-receive-pack"] {
         let real_advert = saved(&format!(
             "advertise-{}",

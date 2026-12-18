@@ -563,7 +563,7 @@ fn lap_record(repo: &Path, branch: &str) -> String {
         .join(dir.trim())
         .join("batten-receipts")
         .join(format!("lap.{}", branch.replace('/', "-")));
-    std::fs::read_to_string(path).unwrap_or_default()
+    batten::fsio::stream::source_text(path).unwrap_or_default()
 }
 
 /// `batten land verify`, with the consumer's gate named in the environment.
@@ -687,7 +687,7 @@ fn script(repo: &Path, name: &str, body: &str) -> String {
 
 /// Whether `pid` is a live process (a zombie is not).
 fn alive(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|body| {
+    batten::fsio::stream::source_text(format!("/proc/{pid}/stat")).is_ok_and(|body| {
         body.rfind(')')
             .and_then(|end| body[end + 1..].split_whitespace().next())
             .is_some_and(|state| state != "Z")
@@ -1048,7 +1048,7 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         record.contains("gate-stalled 2 true"),
         "the cancel reclaimed the gate's group: {record}"
     );
-    let gate_pid = std::fs::read_to_string(&marker).expect("the gate started");
+    let gate_pid = batten::fsio::stream::source_text(&marker).expect("the gate started");
     if cfg!(target_os = "linux") {
         assert!(
             !Path::new(&format!("/proc/{}", gate_pid.trim())).exists(),
@@ -1096,13 +1096,14 @@ fn a_cancelled_gate_leaves_nothing_in_the_laps_cgroup() {
     );
     let (code, out) = land_verify_supervised(&repo, &gate, "424242", "2");
     assert_eq!(code, 3, "the stall cancelled the gate: {out}");
-    let pid = std::fs::read_to_string(&escaped)
+    let pid = batten::fsio::stream::source_text(&escaped)
         .expect("the escaped child started")
         .trim()
         .to_owned();
-    let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    let groups =
+        batten::fsio::stream::source_text(format!("/proc/{pid}/cgroup")).unwrap_or_default();
     let in_lap = groups.contains("batten-lap-");
-    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+    let alive = batten::fsio::stream::source_text(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
         stat.rfind(')')
             .and_then(|end| stat[end + 1..].split_whitespace().next())
             .is_some_and(|state| state != "Z")
@@ -1297,7 +1298,7 @@ fn known_red_gate_stops(name: &str, task: &str, beats: &str, beat_ms: &str) {
         record.contains("gate-red red true"),
         "the receipt's failure cancelled and reclaimed the gate: {record}"
     );
-    let gate_pid = std::fs::read_to_string(&marker).expect("the gate reached its wedge");
+    let gate_pid = batten::fsio::stream::source_text(&marker).expect("the gate reached its wedge");
     if cfg!(target_os = "linux") {
         assert!(
             !Path::new(&format!("/proc/{}", gate_pid.trim())).exists(),
@@ -1586,7 +1587,7 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
         "no dirty-tree refusal: {err}"
     );
     assert_eq!(
-        std::fs::read_to_string(repo.join("lib.rs")).unwrap(),
+        batten::fsio::stream::source_text(repo.join("lib.rs")).unwrap(),
         "edited\n",
         "the checkout's edit survives the lap"
     );
@@ -1660,7 +1661,7 @@ fn land_ends_when_its_parent_is_killed(
     let child: String = std::fs::read_dir(format!("/proc/{}/task", parent.id()))
         .expect("read the parent's tasks")
         .flatten()
-        .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+        .filter_map(|task| batten::fsio::stream::source_text(task.path().join("children")).ok())
         .collect::<Vec<_>>()
         .join(" ");
     let land = rustix::process::pidfd_open(
@@ -1879,7 +1880,7 @@ fn the_conflict_stop_and_its_gate_name_a_route_that_exists() {
     // precisely so a case that cannot stand up a serving remote can still assert
     // the text. Reading the arm would leave this asserting about a `writeln!`
     // loop and passing for nothing.
-    let source = std::fs::read_to_string(common::at_root("crates/batten/src/lib.rs"))
+    let source = batten::fsio::stream::source_text(common::at_root("crates/batten/src/lib.rs"))
         .expect("the module is readable");
     let after = source
         .split_once("pub fn land_conflict_stop")
@@ -1906,7 +1907,7 @@ fn the_conflict_stop_and_its_gate_name_a_route_that_exists() {
         "the refusal must say why there is nothing to continue, or its absence reads as a defect"
     );
 
-    let config = std::fs::read_to_string(common::committed_config_file("land"))
+    let config = batten::fsio::stream::source_text(common::committed_config_file("land"))
         .expect("the committed authority is readable");
     let row = config
         .split_once("id = \"patch run loose\"")
@@ -2339,7 +2340,7 @@ fn an_invalid_composition_refuses_before_any_stage() {
 #[test]
 fn a_step_run_is_the_lap_filtered_to_one_step() {
     let clone = feature_clone_asserted("step-run-as-lap", false);
-    let config = std::fs::read_to_string(clone.join("batten.toml"))
+    let config = batten::fsio::stream::source_text(clone.join("batten.toml"))
         .unwrap_or_else(|_| String::from("version = 1\n"));
     std::fs::write(
         clone.join("batten.toml"),
@@ -2368,7 +2369,7 @@ fn a_step_run_is_the_lap_filtered_to_one_step() {
         || panic!("the log names its view: {log}"),
         |(_, path)| path.trim(),
     );
-    let stored = std::fs::read_to_string(view).expect("the view reads");
+    let stored = batten::fsio::stream::source_text(view).expect("the view reads");
     assert!(stored.contains("committed"), "{stored}");
     assert!(!stored.contains("edited"), "{stored}");
 }

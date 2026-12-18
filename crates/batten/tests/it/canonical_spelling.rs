@@ -59,7 +59,8 @@ fn bare_calls(root: &Path) -> BTreeMap<String, usize> {
                 && Path::new(path).extension().is_some_and(|ext| ext == "rs")
         })
         .map(|path| {
-            let text = std::fs::read_to_string(root.join(path)).expect("read a tracked source");
+            let text =
+                batten::fsio::stream::source_text(root.join(path)).expect("read a tracked source");
             (path.clone(), text)
         })
         .collect();

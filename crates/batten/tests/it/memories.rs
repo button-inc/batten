@@ -58,7 +58,7 @@ const RULE: &str = "memory point missing";
 /// module the engine can no longer load.
 fn fixture(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = scratch(name);
-    let module = std::fs::read_to_string(
+    let module = batten::fsio::stream::source_text(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("policy/memories.rego"),

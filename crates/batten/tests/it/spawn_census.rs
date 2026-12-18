@@ -58,7 +58,8 @@ fn census_attributes(source: &str) -> Vec<(usize, String)> {
 /// The workspace manifest as a parsed document, through the fact the engine
 /// already owns (CLOUD-772) rather than a second TOML reader.
 fn manifest() -> Node {
-    let text = fs::read_to_string(at_root("Cargo.toml")).expect("the workspace manifest is here");
+    let text = batten::fsio::stream::source_text(at_root("Cargo.toml"))
+        .expect("the workspace manifest is here");
     match Format::Toml.read(&text) {
         Look::Is(node) => node,
         other => panic!("the workspace manifest did not parse: {other:?}"),
@@ -120,7 +121,8 @@ fn clippy_toml_names_the_spawn_type_and_says_why() {
     // The other half: the manifest carries the severity, this file carries the
     // subject. Split because they are different questions and clippy reads them
     // from different places — but neither alone is the gate, so both are asserted.
-    let text = fs::read_to_string(at_root("clippy.toml")).expect("clippy.toml is committed");
+    let text = batten::fsio::stream::source_text(at_root("clippy.toml"))
+        .expect("clippy.toml is committed");
     assert!(
         text.contains("disallowed-types"),
         "clippy.toml must carry a `disallowed-types` table"
@@ -165,7 +167,8 @@ fn the_signal_ban_is_declared_and_coupled_to_the_bound_that_holds_today() {
     // list to buy something else, when they resolve again and become the live
     // bound. Enabling the features now so the lint could see them would add the
     // surface in order to police it, which is backwards.
-    let clippy = fs::read_to_string(at_root("clippy.toml")).expect("clippy.toml is committed");
+    let clippy = batten::fsio::stream::source_text(at_root("clippy.toml"))
+        .expect("clippy.toml is committed");
     assert!(
         clippy.contains("tokio::signal::unix::Signal"),
         "clippy.toml must carry the `tokio::signal` ban — the posture in \
@@ -329,7 +332,8 @@ fn shown_tree() -> Vec<(String, String)> {
     rust_sources()
         .into_iter()
         .map(|path| {
-            let source = fs::read_to_string(&path).expect("read a crate source file");
+            let source =
+                batten::fsio::stream::source_text(&path).expect("read a crate source file");
             (path.display().to_string(), source)
         })
         .collect()
@@ -388,7 +392,8 @@ fn claps_command_needs_no_annotation() {
     // module's `Command` sites need no annotation, and `mise run lint:clippy`
     // being green over a `surface.rs` that carries none is the proof. A fixture
     // would prove it about a fixture.
-    let source = fs::read_to_string(at_root("crates/batten/src/surface.rs")).expect("read surface");
+    let source = batten::fsio::stream::source_text(at_root("crates/batten/src/surface.rs"))
+        .expect("read surface");
     assert!(
         source.contains("use clap::{Arg, ArgAction, Command};"),
         "surface.rs must still import clap's `Command` bare — that bare import IS the case \
@@ -431,7 +436,7 @@ fn every_member_crate_inherits_the_workspace_lints() {
     );
     let inherits = Node::Bool(true);
     for manifest in members {
-        let text = fs::read_to_string(&manifest).expect("a member manifest");
+        let text = batten::fsio::stream::source_text(&manifest).expect("a member manifest");
         let node = match Format::Toml.read(&text) {
             Look::Is(node) => node,
             other => panic!("{} did not parse: {other:?}", manifest.display()),

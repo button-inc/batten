@@ -325,8 +325,9 @@ struct Row {
 /// scan actually found rows, so a header this repository re-spells cannot turn
 /// every case below vacuous.
 fn handler_rows() -> Vec<Row> {
-    let text = std::fs::read_to_string(common::committed_config_file("session_provisioning"))
-        .expect("the committed authority is readable");
+    let text =
+        batten::fsio::stream::source_text(common::committed_config_file("session_provisioning"))
+            .expect("the committed authority is readable");
 
     let mut rows = Vec::new();
     for block in text.split("\n[[hook.handler]]\n").skip(1) {
@@ -387,7 +388,7 @@ fn the_steps_run_in_declaration_order() {
     assert_eq!(door.code, Some(0), "session start allows: {}", door.err);
     let _ = bench.settled();
 
-    let ran = std::fs::read_to_string(&log).expect("every step ran");
+    let ran = batten::fsio::stream::source_text(&log).expect("every step ran");
     assert_eq!(
         ran.lines().collect::<Vec<_>>(),
         ["zulu", "alpha", "mike"],
@@ -422,7 +423,7 @@ fn a_session_start_writes_the_stamp_before_any_row_runs() {
     );
     let _ = bench.settled();
     assert_eq!(
-        std::fs::read_to_string(bench.repo.join("observed")).expect("the step ran"),
+        batten::fsio::stream::source_text(bench.repo.join("observed")).expect("the step ran"),
         "present\n",
         "the stamp exists before the first declared row runs"
     );
@@ -572,7 +573,7 @@ fn a_step_that_hangs_is_killed_at_its_declared_bound() {
         said.contains("hook.handler.hanging timed-out-300ms"),
         "the declared bound is imposed by the parent, not hoped for: {said}"
     );
-    let grandchild: i32 = std::fs::read_to_string(&pid_file)
+    let grandchild: i32 = batten::fsio::stream::source_text(&pid_file)
         .expect("the step recorded the pid it started")
         .trim()
         .parse()
@@ -1083,7 +1084,8 @@ fn the_reclaim_itself_stays_dependency_free_and_the_surfaces_are_not_empty() {
 /// whatever the lap hands it.
 #[test]
 fn every_task_reaches_batten_through_its_var() {
-    let manifest = std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml");
+    let manifest =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("mise.toml");
     let mut table = "";
     let literal: Vec<String> = manifest
         .lines()
@@ -1171,7 +1173,7 @@ fn no_by_path_registration_survives_on_the_session_start_surface() {
     // (CLOUD-893) and it stays undeclared while `run-shape-guard` is registered
     // on `pre-tool` (CLOUD-856). This is that predicate for the one event this
     // change clears, which is what makes the clearing durable.
-    let text = std::fs::read_to_string(at_root(".claude/settings.json"))
+    let text = batten::fsio::stream::source_text(at_root(".claude/settings.json"))
         .expect("the wiring file is readable");
     let settings: batten_facts::json::Value =
         batten_facts::json::from_str(&text).expect("the wiring file is JSON");

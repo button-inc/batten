@@ -57,7 +57,7 @@ impl Bench {
     }
 
     fn body(&self, name: &str) -> String {
-        std::fs::read_to_string(self.script(name)).expect("the script is readable")
+        batten::fsio::stream::source_text(self.script(name)).expect("the script is readable")
     }
 
     fn reclaim(&self, args: &[&str]) -> (i32, String) {

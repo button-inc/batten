@@ -46,7 +46,7 @@ fn ratchet(dir: &Path, extra: &[&str]) -> Output {
 }
 
 fn record(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("modules.lock")).expect("read the record")
+    batten::fsio::stream::source_text(dir.join("modules.lock")).expect("read the record")
 }
 
 /// Fails by: a percentage printed instead of basis points, a rounding that
@@ -200,7 +200,8 @@ fn a_record_that_does_not_parse_is_could_not_look() {
 #[test]
 fn the_workspace_records_no_split_impl_and_no_shim() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(workspace.join("modules.lock")).expect("read modules.lock");
+    let text = batten::fsio::stream::source_text(workspace.join("modules.lock"))
+        .expect("read modules.lock");
     let lines: Vec<&str> = text
         .lines()
         .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))

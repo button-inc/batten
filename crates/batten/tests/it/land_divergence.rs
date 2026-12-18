@@ -443,7 +443,7 @@ fn measure(dir: &std::path::Path, forge: &std::path::Path) -> std::process::Outp
 
 /// What the fixture forge was asked, one request per line.
 fn asked(forge: &std::path::Path) -> String {
-    std::fs::read_to_string(forge.join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
 }
 
 /// One run row in the Actions API's shape: `[created, started, updated]` times.

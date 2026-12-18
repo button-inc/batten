@@ -344,7 +344,7 @@ fn the_committed_report_is_what_this_tree_renders() {
     // task reads, so a renderer or registry change that moves the numbers reddens
     // `test:cargo` instead of leaving a stale table in the tree.
     let path = root().join("bench/refusal-render/RESULTS.md");
-    let committed = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+    let committed = batten::fsio::stream::source_text(&path).unwrap_or_else(|error| {
         panic!(
             "{} is the benchmark's committed record; run `mise run refusal-render-bench` ({error})",
             Path::new("bench/refusal-render/RESULTS.md").display()

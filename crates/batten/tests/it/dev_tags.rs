@@ -174,7 +174,7 @@ fn a_dev_tag_is_never_under_the_release_tag_ruleset() {
 /// the dev tag never has that shape.
 #[test]
 fn a_dev_tag_is_never_release_plzs_baseline() {
-    let text = std::fs::read_to_string(
+    let text = batten::fsio::stream::source_text(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../release-plz.toml"),
     )
     .unwrap();

@@ -164,7 +164,7 @@ const DISPOSITIONS: &[Disposition] = &[
 /// workspace-relative path, and the test process's working directory is not the
 /// workspace root.
 fn this_file() -> String {
-    fs::read_to_string(
+    batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/it/acceptance_corpus.rs"),
     )
     .expect("read this suite's own source")
@@ -199,7 +199,7 @@ fn copy_inert(from: &Path, to: &Path) {
         let stripped = file_name
             .strip_suffix(".in")
             .unwrap_or_else(|| panic!("{file_name} is committed without the .in suffix"));
-        let contents = fs::read_to_string(&path).expect("read a fixture file");
+        let contents = batten::fsio::stream::source_text(&path).expect("read a fixture file");
         let target = to.join(stripped);
         fs::write(&target, contents).expect("write a fixture file");
         if to.file_name().and_then(|n| n.to_str()) == Some("bin") {
@@ -219,7 +219,8 @@ fn make_executable(_path: &Path) {}
 
 /// The materialized ruleset, parsed.
 fn materialized_config(dir: &Path) -> Config {
-    let text = fs::read_to_string(dir.join("batten.toml")).expect("read the materialized config");
+    let text = batten::fsio::stream::source_text(dir.join("batten.toml"))
+        .expect("read the materialized config");
     toml::from_str(&text).expect("the materialized fixture is a valid batten.toml")
 }
 
@@ -388,7 +389,8 @@ fn the_materialized_fixture_validates_against_the_derived_schema() {
         batten_facts::json::from_slice(&output.stdout).expect("the schema is JSON");
     let validator = jsonschema::validator_for(&schema).expect("the schema compiles");
 
-    let text = fs::read_to_string(dir.join("batten.toml")).expect("read the materialized config");
+    let text = batten::fsio::stream::source_text(dir.join("batten.toml"))
+        .expect("read the materialized config");
     let document: batten_facts::json::Value =
         toml::from_str(&text).expect("the fixture is valid TOML");
     let errors: Vec<String> = validator

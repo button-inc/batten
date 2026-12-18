@@ -34,7 +34,7 @@ fn local_build() -> String {
 
 /// The committed `[[startup]]` rows.
 fn startup_rows() -> Vec<toml::Value> {
-    let text = std::fs::read_to_string(common::committed_config_file("install_local"))
+    let text = batten::fsio::stream::source_text(common::committed_config_file("install_local"))
         .expect("the committed authority");
     let table: toml::Table = text.parse().expect("the committed authority parses");
     table["startup"]
@@ -104,7 +104,8 @@ fn a_row_that_builds_locally_is_refused() {
 
 /// The committed local-build task's `depends` and `run` steps.
 fn local_build_task() -> (Vec<String>, Vec<String>) {
-    let text = std::fs::read_to_string(common::at_root("mise.toml")).expect("the task manifest");
+    let text =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("the task manifest");
     let table: toml::Table = text.parse().expect("the task manifest parses");
     let task = table["tasks"]
         .get(local_build().as_str())

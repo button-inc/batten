@@ -741,7 +741,7 @@ pub fn run(dir: &Path, base_ref: Option<&str>) -> Result<Vec<Smell>> {
     let base = base_ref
         .map(|reference| trust_pin::load_base(dir, reference, crate::config::parse_base))
         .transpose()?;
-    let text = match crate::fsio::read_to_string(&path) {
+    let text = match crate::fsio::stream::source_text(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             // THE MAXIMAL WEAKENING IS A VERDICT, NOT A USAGE ERROR. Deleting
@@ -920,7 +920,7 @@ pub fn host_drift(
     let payload = if source == "-" {
         input.read_to_string()?
     } else {
-        crate::fsio::read_to_string(source).map_err(|err| {
+        crate::fsio::stream::source_text(source).map_err(|err| {
             crate::UsageError::raise(format!("cannot read host rules from {source}: {err}"))
         })?
     };
@@ -1027,7 +1027,7 @@ fn workspace_rust_version(source: &str) -> Option<String> {
         .parent()
         .unwrap_or(std::path::Path::new("."))
         .join("Cargo.toml");
-    let manifest = crate::fsio::read_to_string(beside).ok()?;
+    let manifest = crate::fsio::stream::source_text(beside).ok()?;
     // `toml::from_str`, never `str::parse`: the `FromStr` impl reads a single
     // VALUE and rejects a document at its first table header, so parsing a
     // manifest that way silently yields `None` and the gate reports nothing.

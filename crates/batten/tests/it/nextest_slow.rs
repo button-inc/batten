@@ -149,7 +149,7 @@ fn rules_fired(root: &Path) -> Vec<String> {
 /// `#MUTANT declaration-unread` reddens exactly here.
 #[test]
 fn the_committed_config_declares_a_terminating_slow_timeout() {
-    let committed = fs::read_to_string(common::at_root(CONFIG))
+    let committed = batten::fsio::stream::source_text(common::at_root(CONFIG))
         .expect("the committed runner config is where the row says it is");
     let root = repo("nextest-slow-committed", Some(&committed));
     assert!(

@@ -194,7 +194,7 @@ fn the_policy_input_is_stored_and_pointed_at() {
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_else(|| panic!("no pointer: {said}"));
-    let text = std::fs::read_to_string(view).expect("the view reads");
+    let text = batten::fsio::stream::source_text(view).expect("the view reads");
     assert!(
         text.contains("## /call/programs/0/subcommand\ncommit"),
         "{text}"

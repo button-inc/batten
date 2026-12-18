@@ -128,7 +128,7 @@ fn every_committed_row_decides_as_it_did() {
     fixtures.sort();
     for path in fixtures {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let raw = std::fs::read_to_string(&path).expect("read a fixture");
+        let raw = batten::fsio::stream::source_text(&path).expect("read a fixture");
         lines.push(line(&format!("fixture {name}"), &raw));
     }
     for command in COMMANDS {

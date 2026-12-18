@@ -58,7 +58,8 @@ fn adjudicate(command: &str, hatch: bool) -> (Option<i32>, String) {
             "a row other than `hook name dead` names the hatch"
         );
         for source in ["crates/batten/src/lib.rs", "crates/batten/src/hook.rs"] {
-            let text = std::fs::read_to_string(common::at_root(source)).expect("read the source");
+            let text = batten::fsio::stream::source_text(common::at_root(source))
+                .expect("read the source");
             assert!(
                 !text.contains("BATTEN_HOOK_BYPASS"),
                 "{source} reads the hatch"

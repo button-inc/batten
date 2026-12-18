@@ -55,7 +55,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
     let declared = config.codemods().iter().map(|row| Available {
         name: row.name.clone(),
         file: row.file.clone(),
-        text: crate::fsio::read_to_string(root.join(&row.file)).ok(),
+        text: crate::fsio::stream::source_text(root.join(&row.file)).ok(),
     });
     shipped.chain(declared).collect()
 }
@@ -1012,7 +1012,7 @@ pub fn run(recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
 /// A file read whole: the one whole-file read of a codemod run (owner-admitted
 /// 16 Dec), reached only for a candidate or a tree recipe's inputs.
 fn read_whole(path: &Path) -> Option<String> {
-    crate::fsio::read_to_string(path).ok()
+    crate::fsio::stream::source_text(path).ok()
 }
 
 /// [`run`] over an [`Available`] recipe: parsed from its text first.
@@ -1095,7 +1095,7 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         )
         .expect("the recipe");
         assert_eq!(run(&recipe, &root, true).expect("a run").rewritten, 2);
-        let read = |path: &str| crate::fsio::read_to_string(root.join(path)).expect("read");
+        let read = |path: &str| crate::fsio::stream::source_text(root.join(path)).expect("read");
         assert_eq!(
             read("k/src/a.rs"),
             "fn f() { let t = crate::fsio::read_to_string(p); }\n"
@@ -1120,13 +1120,13 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         let dry = run(&recipe, &root, false).expect("a dry run");
         assert_eq!((dry.scanned, dry.parsed, dry.rewritten), (2, 1, 1));
         assert_eq!(
-            crate::fsio::read_to_string(root.join("hit.rs")).expect("read"),
+            crate::fsio::stream::source_text(root.join("hit.rs")).expect("read"),
             "fn f() { a::host::v(); }\n",
             "a dry run writes nothing"
         );
         assert_eq!(run(&recipe, &root, true).expect("a run").rewritten, 1);
         assert_eq!(
-            crate::fsio::read_to_string(root.join("hit.rs")).expect("read"),
+            crate::fsio::stream::source_text(root.join("hit.rs")).expect("read"),
             "fn f() { z::host::v(); }\n"
         );
         assert_eq!(run(&recipe, &root, false).expect("again").rewritten, 0);

@@ -138,7 +138,7 @@ fn manifest(tools: &str) -> String {
 /// token no row declares.
 fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = scratch(name);
-    let module = std::fs::read_to_string(
+    let module = batten::fsio::stream::source_text(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("policy/lock-complete.rego"),

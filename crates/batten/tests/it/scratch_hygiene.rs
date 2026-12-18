@@ -216,7 +216,7 @@ fn free_elsewhere(lock: &std::path::Path) -> bool {
 /// MUTANT: deleting `fail-fast = false` from `[profile.default]` reds this case.
 #[test]
 fn the_default_profile_never_fails_fast() {
-    let text = std::fs::read_to_string(crate::common::at_root(".config/nextest.toml"))
+    let text = batten::fsio::stream::source_text(crate::common::at_root(".config/nextest.toml"))
         .expect("nextest.toml");
     let config: toml::Table = text.parse().expect("nextest.toml parses");
     assert_eq!(
@@ -238,7 +238,7 @@ fn the_default_profile_never_fails_fast() {
 /// retry count above 0.
 #[test]
 fn no_profile_retries_a_failure() {
-    let text = std::fs::read_to_string(crate::common::at_root(".config/nextest.toml"))
+    let text = batten::fsio::stream::source_text(crate::common::at_root(".config/nextest.toml"))
         .expect("nextest.toml");
     let config: toml::Table = text.parse().expect("nextest.toml parses");
     let profiles = config["profile"].as_table().expect("a profile table");
@@ -255,7 +255,7 @@ fn no_profile_retries_a_failure() {
         );
     }
     for file in ["mise.toml", ".github/workflows/ci.yml"] {
-        let text = std::fs::read_to_string(crate::common::at_root(file)).expect(file);
+        let text = batten::fsio::stream::source_text(crate::common::at_root(file)).expect(file);
         assert!(
             !text.contains("NEXTEST_RETRIES") && !text.contains("--retries"),
             "{file} raises nextest's retry count"
@@ -296,7 +296,7 @@ fn only_the_door_reads_the_target_tmpdir() {
         .into_iter()
         .filter(|path| !allowed.iter().any(|door| path.ends_with(door)))
         .filter(|path| {
-            std::fs::read_to_string(path).is_ok_and(|text| reads_the_target_tmpdir(&text))
+            batten::fsio::stream::source_text(path).is_ok_and(|text| reads_the_target_tmpdir(&text))
         })
         .map(|path| path.display().to_string())
         .collect();
@@ -358,7 +358,7 @@ fn the_suite_tmpdir_is_this_runs_and_held() {
 /// No setup script: collection is the lock scheme's, and a script is shell.
 #[test]
 fn nextest_declares_no_setup_script() {
-    let config = std::fs::read_to_string(
+    let config = batten::fsio::stream::source_text(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.config/nextest.toml"),
     )
     .expect("read nextest config");
@@ -448,7 +448,7 @@ fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
     .env(GO, &go)
     .spawn()
     .expect("start the waiter");
-    let held_at = std::fs::read_to_string(&report).expect("the helper reports at W1");
+    let held_at = batten::fsio::stream::source_text(&report).expect("the helper reports at W1");
     assert!(!held_at.trim().is_empty(), "the helper named its pid");
     std::fs::remove_file(&lock).expect("the reaper unlinks the lock");
     drop(reaper);

@@ -915,7 +915,7 @@ fn a_run_that_reaches_a_verdict_records_the_config_it_was_judged_by() {
     let output = run_stateful(&repo, &state, &["check", "--config-from", "origin/main"]);
     assert_eq!(output.status.code(), Some(0));
     let pin = pin_path(&state).expect("a run that reached a verdict records its pin");
-    let text = fs::read_to_string(&pin).expect("read the pin");
+    let text = batten::fsio::stream::source_text(&pin).expect("read the pin");
     assert!(
         text.contains("offline_fallback"),
         "the pin carries the config's bytes, not a digest of them: {text}"
@@ -1003,7 +1003,7 @@ fn an_unreachable_ref_is_served_from_the_pin_when_the_key_is_on() {
     );
 
     let pin = pin_path(&state).expect("the first run minted a pin");
-    let before = fs::read_to_string(&pin).expect("read the pin");
+    let before = batten::fsio::stream::source_text(&pin).expect("read the pin");
 
     unfetch_base(&repo);
     let served = run_stateful(&repo, &state, &["check", "--config-from", "origin/main"]);
@@ -1030,7 +1030,7 @@ fn an_unreachable_ref_is_served_from_the_pin_when_the_key_is_on() {
     // And a served run does not refresh what served it: one validation cannot
     // keep re-attesting to itself while the ref stays unreachable.
     assert_eq!(
-        fs::read_to_string(&pin).expect("read the pin"),
+        batten::fsio::stream::source_text(&pin).expect("read the pin"),
         before,
         "a run served from the pin must not rewrite the pin"
     );
@@ -1083,7 +1083,7 @@ fn a_pin_whose_bytes_do_not_match_its_digest_refuses() {
     assert_eq!(minted.status.code(), Some(0));
     let pin = pin_path(&state).expect("the first run minted a pin");
 
-    let text = fs::read_to_string(&pin).expect("read the pin");
+    let text = batten::fsio::stream::source_text(&pin).expect("read the pin");
     fs::write(
         &pin,
         text.replace("offline_fallback = true", "offline_fallback = false"),

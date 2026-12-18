@@ -302,7 +302,7 @@ owner = "CLOUD-2224"
         .stderr(std::process::Stdio::piped())
         .output_with_stdin(payload)
         .expect("wait for batten");
-    let received = std::fs::read_to_string(&got).unwrap_or_else(|_| {
+    let received = batten::fsio::stream::source_text(&got).unwrap_or_else(|_| {
         panic!(
             "the handler ran: {}",
             String::from_utf8_lossy(&outcome.stderr)
@@ -371,7 +371,7 @@ fn a_write_inside_the_tree_is_selected() {
 #[test]
 fn this_repositorys_filed_row_settled_is_tree_only() {
     use batten::facts::{Format, Look, Node};
-    let text = std::fs::read_to_string(common::committed_config_file("handler_dispatch"))
+    let text = batten::fsio::stream::source_text(common::committed_config_file("handler_dispatch"))
         .expect("read the authority");
     let Look::Is(config) = Format::Toml.read(&text) else {
         panic!("the authority did not parse");

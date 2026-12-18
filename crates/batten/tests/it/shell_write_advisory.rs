@@ -98,7 +98,7 @@ fn bash_payload(command: &str) -> String {
 /// `update-ref ... not a git repository` under the full parallel run. Per case is
 /// also what every other fixture in this suite already does.
 fn bench(name: &str) -> PathBuf {
-    let module = std::fs::read_to_string(root().join("policy/shell-write-advisory.rego"))
+    let module = batten::fsio::stream::source_text(root().join("policy/shell-write-advisory.rego"))
         .expect("the advisory module is readable");
     Fixture::new(name)
         .config(
@@ -360,9 +360,9 @@ fn the_two_authorities_agree_on_what_is_governed() {
     // Read the tree module's own predicate out of its source rather than
     // restating it a THIRD time here, which would make this gate part of the
     // drift it exists to catch.
-    let owner = std::fs::read_to_string(root().join("policy/shell-retirement.rego"))
+    let owner = batten::fsio::stream::source_text(root().join("policy/shell-retirement.rego"))
         .expect("the tree module is readable");
-    let mirror = std::fs::read_to_string(root().join("policy/shell-write-advisory.rego"))
+    let mirror = batten::fsio::stream::source_text(root().join("policy/shell-write-advisory.rego"))
         .expect("the advisory module is readable");
 
     for clause in [
@@ -416,7 +416,7 @@ fn the_two_authorities_agree_on_what_is_governed() {
 /// advisory module governs the same path. Both fire, from config the test owns.
 #[test]
 fn an_advised_and_denied_call_emits_only_the_refusal() {
-    let module = std::fs::read_to_string(root().join("policy/shell-write-advisory.rego"))
+    let module = batten::fsio::stream::source_text(root().join("policy/shell-write-advisory.rego"))
         .expect("the advisory module is readable");
     let bench = Fixture::new("swa-advise-and-deny")
         .config(

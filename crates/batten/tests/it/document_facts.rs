@@ -14,8 +14,6 @@
 
 use crate::common;
 
-use std::fs;
-
 use batten::facts::{Format, Look, Node};
 use common::Fixture;
 
@@ -787,7 +785,7 @@ fn no_artifact_name_reaches_the_core() {
             .map(|part| part.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
-        let source = fs::read_to_string(&path).expect("read source");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         for (index, line) in source.lines().enumerate() {
             for artifact in CONSUMER_ARTIFACTS {
                 if line.contains(artifact)
@@ -814,7 +812,7 @@ fn the_stated_residue_is_a_ratchet_and_not_a_suppression() {
     // each row must still be live: remove the last mention of an artifact from a
     // module and this fails until the row goes too.
     for (module, artifact) in STATED_RESIDUE {
-        let source = fs::read_to_string(common::at_root(module))
+        let source = batten::fsio::stream::source_text(common::at_root(module))
             .unwrap_or_else(|_| panic!("{module} is named by the residue but does not exist"));
         assert!(
             source.contains(artifact),

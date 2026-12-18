@@ -89,7 +89,7 @@ severity = "deny"
 /// stand-in would be one more `with input as` wearing a different costume.
 fn repo_with(name: &str, tasks: &[&str], programs: &[&str], workflow: &str) -> std::path::PathBuf {
     let dir = scratch(&format!("task-callable-{name}"));
-    let module = std::fs::read_to_string("../../policy/task-callable.rego")
+    let module = batten::fsio::stream::source_text("../../policy/task-callable.rego")
         .expect("the module this tier exists for");
     write(&dir, "policy/task-callable.rego", &module);
 
@@ -302,7 +302,7 @@ fn a_comment_naming_an_absent_task_is_not_judged() {
 /// caller populations, which a workflow-shaped fixture cannot reach.
 fn repo_files(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = scratch(&format!("task-callable-{name}"));
-    let module = std::fs::read_to_string("../../policy/task-callable.rego")
+    let module = batten::fsio::stream::source_text("../../policy/task-callable.rego")
         .expect("the module this tier exists for");
     write(&dir, "policy/task-callable.rego", &module);
     write(&dir, "batten.toml", CONFIG);

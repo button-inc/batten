@@ -68,7 +68,7 @@ fn doctest_repo(name: &str, source: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/no-doctests.rego",
-        &std::fs::read_to_string(common::at_root("policy/no-doctests.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/no-doctests.rego")).unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

@@ -614,7 +614,7 @@ fn generated_on_disk(
             .iter()
             .map(|entry| (entry.path.as_str(), entry.check.as_deref())),
         &mut tracked.iter().map(String::as_str),
-        &|file| crate::fsio::read_to_string(root.join(file)).ok(),
+        &|file| crate::fsio::stream::source_text(root.join(file)).ok(),
     )
 }
 
@@ -684,7 +684,7 @@ fn spawns_on_disk(root: &Path, tracked: &BTreeSet<String>) -> Vec<SpawnEntry> {
         .iter()
         .filter(|path| engine_source(path))
         .filter_map(|path| {
-            let bytes = crate::fsio::read(root.join(path)).ok()?;
+            let bytes = crate::fsio::stream::source_bytes(root.join(path)).ok()?;
             Some(spawn_sites(path, &String::from_utf8_lossy(&bytes)))
         })
         .flatten()
@@ -1123,7 +1123,7 @@ pub fn take(root: &Path, declared: &ShellCensus, tracked: &BTreeSet<String>) -> 
     let mut set_apart: BTreeMap<String, usize> = BTreeMap::new();
 
     for manifest in &declared.manifests {
-        let text = crate::fsio::read_to_string(root.join(&manifest.path)).map_err(|err| {
+        let text = crate::fsio::stream::source_text(root.join(&manifest.path)).map_err(|err| {
             anyhow::anyhow!(
                 "census shell: the declared manifest {} cannot be read: {err}",
                 manifest.path
@@ -1150,7 +1150,7 @@ pub fn take(root: &Path, declared: &ShellCensus, tracked: &BTreeSet<String>) -> 
         let is_workflow = workflows.iter().any(|selector| selector.matches(path));
         // A path that is not a file — a submodule's gitlink, a file deleted from
         // the working tree — has no lines to count.
-        let Ok(bytes) = crate::fsio::read(root.join(path)) else {
+        let Ok(bytes) = crate::fsio::stream::source_bytes(root.join(path)) else {
             continue;
         };
         // Decoding every tracked file to ask about its first two bytes would

@@ -63,7 +63,7 @@ fn root() -> PathBuf {
 
 /// The committed `batten.toml`, parsed.
 fn authority() -> toml::Value {
-    let text = fs::read_to_string(common::committed_config_file("commit_wiring"))
+    let text = batten::fsio::stream::source_text(common::committed_config_file("commit_wiring"))
         .expect("the committed config");
     toml::from_str(&text).expect("batten.toml parses as TOML")
 }
@@ -86,7 +86,8 @@ fn attribution_list(authority: &toml::Value, key: &str) -> Vec<String> {
 /// Asserted on the step block rather than on the whole file: the surrounding
 /// comments name the tasks too, and a comment is not a call site.
 fn hk_step(step: &str) -> Vec<String> {
-    let config = fs::read_to_string(common::at_root("hk.pkl")).expect("the hook config");
+    let config =
+        batten::fsio::stream::source_text(common::at_root("hk.pkl")).expect("the hook config");
     let opener = format!("[\"{step}\"] {{");
     config
         .lines()
@@ -225,7 +226,7 @@ fn the_policy_is_data_no_configured_pattern_appears_under_crates() {
     let mut hits = Vec::new();
     for path in tracked_under_crates(&root) {
         // A binary fixture is not text a pattern can be compiled into.
-        let Ok(text) = fs::read_to_string(root.join(&path)) else {
+        let Ok(text) = batten::fsio::stream::source_text(root.join(&path)) else {
             continue;
         };
         for (index, line) in text.lines().enumerate() {
@@ -253,7 +254,8 @@ fn the_accountable_identity_is_config_too_and_not_compiled_in() {
     let hits: Vec<String> = tracked_under_crates(&root)
         .into_iter()
         .filter(|path| {
-            fs::read_to_string(root.join(path)).is_ok_and(|text| text.contains(name.as_str()))
+            batten::fsio::stream::source_text(root.join(path))
+                .is_ok_and(|text| text.contains(name.as_str()))
         })
         .collect();
     assert!(hits.is_empty(), "the identity is compiled in: {hits:?}");
@@ -281,13 +283,14 @@ fn this_repos_posture_is_silent_the_allow_set_is_empty() {
 fn the_variable_is_gone_no_conventional_re_survives_in_mise_toml() {
     // THE ASSERTION THAT KEEPS THIS DONE. A re-added variable read by a re-added
     // grep passes every other check in this repo.
-    let manifest = fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
+    let manifest =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("the manifest");
     assert!(!manifest.contains("CONVENTIONAL_RE"));
 }
 
 #[test]
 fn the_pattern_lives_in_batten_toml_and_exactly_once() {
-    let text = fs::read_to_string(common::committed_config_file("commit_wiring"))
+    let text = batten::fsio::stream::source_text(common::committed_config_file("commit_wiring"))
         .expect("the committed config");
     let declared = text
         .lines()
@@ -352,7 +355,10 @@ fn no_task_greps_a_subject_pattern_of_its_own() {
     );
     let hits: Vec<String> = sources
         .into_iter()
-        .filter(|path| fs::read_to_string(root.join(path)).is_ok_and(|text| inline.is_match(&text)))
+        .filter(|path| {
+            batten::fsio::stream::source_text(root.join(path))
+                .is_ok_and(|text| inline.is_match(&text))
+        })
         .collect();
     assert!(
         hits.is_empty(),

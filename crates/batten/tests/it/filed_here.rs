@@ -1055,7 +1055,8 @@ fn an_edit_is_refused_while_a_filed_row_is_unrefined() {
 /// the lap's check names both.
 #[test]
 fn the_guard_task_runs_the_unrefined_rule() {
-    let text = fs::read_to_string(common::at_root("mise.toml")).expect("read mise.toml");
+    let text =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("read mise.toml");
     let tasks: toml::Table = toml::from_str(&text).expect("mise.toml parses");
     let run = |name: &str| -> String {
         match &tasks["tasks"][name]["run"] {

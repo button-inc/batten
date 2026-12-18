@@ -395,7 +395,7 @@ fn a_torn_stop_does_not_answer_for_its_boot() {
         .map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
         .expect("one shard");
-    let mut text = std::fs::read_to_string(&shard).expect("readable shard");
+    let mut text = batten::fsio::stream::source_text(&shard).expect("readable shard");
     write!(text, "x 1600 {PRIOR_BOOT} land-stopped").expect("a String takes a write");
     std::fs::write(&shard, &text).expect("writable shard");
     let (code, out) = c.run(&["report"]);
@@ -435,12 +435,13 @@ fn the_declared_notes_are_argv_for_the_census_verb() {
 /// The two retired tasks are gone, and the session-start row names the verb.
 #[test]
 fn the_census_tasks_are_retired_onto_the_verb() {
-    let manifest = std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml");
+    let manifest =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("mise.toml");
     let manifest: toml::Value = toml::from_str(&manifest).expect("mise.toml parses");
     for task in ["reclaim-census", "session:census"] {
         assert!(manifest["tasks"].get(task).is_none(), "[tasks.{task:?}]");
     }
-    let config = std::fs::read_to_string(common::committed_config_file("reclaim_census"))
+    let config = batten::fsio::stream::source_text(common::committed_config_file("reclaim_census"))
         .expect("batten.toml");
     let parsed: toml::Value = toml::from_str(&config).expect("batten.toml parses");
     let handlers = parsed["hook"]["handler"].as_array().expect("handler rows");

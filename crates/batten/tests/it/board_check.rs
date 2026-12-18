@@ -1342,7 +1342,8 @@ mod graph_check {
         let output = check(&dir, &config, &board);
         assert_eq!(code(&output), 0, "{}", text(&output));
         for id in ["CLOUD-1", "CLOUD-2"] {
-            let body = std::fs::read_to_string(receipt(&dir, id)).expect("one receipt per id");
+            let body =
+                batten::fsio::stream::source_text(receipt(&dir, id)).expect("one receipt per id");
             let epoch = body.split_whitespace().next().unwrap_or_default();
             assert!(
                 !epoch.is_empty() && epoch.bytes().all(|b| b.is_ascii_digit()),
@@ -1406,7 +1407,8 @@ mod graph_check {
         second.issue("CLOUD-6", "Done", "", "", &[]);
         assert_eq!(code(&check(&dir, &config, &second)), 0);
         assert!(receipt(&dir, "CLOUD-5").exists());
-        let body = std::fs::read_to_string(receipt(&dir, "CLOUD-6")).expect("the receipt");
+        let body =
+            batten::fsio::stream::source_text(receipt(&dir, "CLOUD-6")).expect("the receipt");
         assert_eq!(body.lines().count(), 1, "{body}");
     }
 
@@ -1416,7 +1418,8 @@ mod graph_check {
         let mut board = Board::default();
         board.issue("CLOUD-7", "Done", "", "", &[]);
         assert_eq!(code(&check(&dir, &config, &board)), 0);
-        let body = std::fs::read_to_string(receipt(&dir, "CLOUD-7")).expect("the receipt");
+        let body =
+            batten::fsio::stream::source_text(receipt(&dir, "CLOUD-7")).expect("the receipt");
         assert!(!body.contains("Source of truth"), "{body}");
         assert!(!body.contains("Refinement"), "{body}");
     }
@@ -1687,7 +1690,7 @@ mod ready_cites {
             "a_snapshot_captures_a_dirty_tree", "_and_nothing_else"
         );
         let worktree = format!("{}{}", "the_worktree_listing_reads", "_gits_own_attributes");
-        let payload = std::fs::read_to_string(common::at_root(
+        let payload = batten::fsio::stream::source_text(common::at_root(
             "tests/fixtures/ready-cites-check/CLOUD-740-superseded.json",
         ))
         .expect("the fetched fixture");
@@ -1716,7 +1719,7 @@ mod ready_cites {
             "{}{}",
             "a_snapshot_captures_a_dirty_tree", "_and_nothing_else"
         );
-        let payload = std::fs::read_to_string(common::at_root(
+        let payload = batten::fsio::stream::source_text(common::at_root(
             "tests/fixtures/ready-cites-check/CLOUD-740-superseded.json",
         ))
         .expect("the fetched fixture");
@@ -1731,7 +1734,7 @@ mod ready_cites {
 
     #[test]
     fn a_body_with_a_superseded_block_and_a_live_one_is_judged_on_the_live_one() {
-        let payload = std::fs::read_to_string(common::at_root(
+        let payload = batten::fsio::stream::source_text(common::at_root(
             "tests/fixtures/ready-cites-check/CLOUD-740-live.json",
         ))
         .expect("the fetched fixture");

@@ -113,7 +113,7 @@ fn stub(root: &Path, emits: &str, code: i32) {
 }
 
 fn calls(root: &Path) -> usize {
-    fs::read_to_string(root.join("calls")).map_or(0, |text| text.lines().count())
+    batten::fsio::stream::source_text(root.join("calls")).map_or(0, |text| text.lines().count())
 }
 
 fn install_module(root: &Path) {
@@ -455,7 +455,7 @@ fn the_committed_row_is_the_one_these_cases_exercise() {
 /// byte-identical to one dispatched with it delivered, which is exactly why the
 /// defect this case exists for survived being tested.
 fn last_call(root: &Path) -> String {
-    fs::read_to_string(root.join("calls")).unwrap_or_default()
+    batten::fsio::stream::source_text(root.join("calls")).unwrap_or_default()
 }
 
 fn row_with(root: &Path, extra: &batten_facts::json::Value) -> Rule {

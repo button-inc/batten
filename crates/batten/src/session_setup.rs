@@ -725,7 +725,7 @@ mod tests {
         };
         let pid = pid.to_string();
         let exited = || {
-            crate::fsio::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            crate::fsio::stream::source_text(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
                 stat.rsplit_once(')')
                     .and_then(|(_, rest)| rest.split_whitespace().next())
                     == Some("Z")
@@ -999,7 +999,7 @@ mod tests {
         let git_dir = crate::scratch::scratch("session-setup-prepare");
         assert!(prepare(&git_dir, "{}", "s1"), "never dispatched: owed");
         assert_eq!(
-            crate::fsio::read_to_string(payload_path(&git_dir))
+            crate::fsio::stream::source_text(payload_path(&git_dir))
                 .ok()
                 .as_deref(),
             Some("{}"),

@@ -64,7 +64,7 @@ fn repo(name: &str, kind: &str, key: &str) -> PathBuf {
 /// test that computes the path with the code under test asserts nothing about
 /// where the record actually went.
 fn record(dir: &Path, kind: &str, rule: &str, discriminator: &str) -> Option<String> {
-    fs::read_to_string(
+    batten::fsio::stream::source_text(
         dir.join(".git/batten-sinks")
             .join(kind)
             .join(rule)

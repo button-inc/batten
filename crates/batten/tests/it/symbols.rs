@@ -221,7 +221,7 @@ fn byte_scan(root: &Path) -> std::collections::BTreeSet<&'static str> {
         if path.extension().and_then(std::ffi::OsStr::to_str) != Some("rs") {
             continue;
         }
-        let source = std::fs::read_to_string(&path).expect("read a source file");
+        let source = batten::fsio::stream::source_text(&path).expect("read a source file");
         if source.contains(needle.as_str()) {
             let name = path
                 .file_name()

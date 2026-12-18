@@ -20,7 +20,8 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 fn init(name: &str) -> (PathBuf, gix::Repository) {
     let dir = common::scratch(name);
     let repo = gix::init(&dir).expect("init");
-    let mut config = std::fs::read_to_string(dir.join(".git/config")).expect("read config");
+    let mut config =
+        batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
     config.push_str("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).expect("write config");
     let repo = gix::open(repo.path()).expect("reopen");
@@ -113,7 +114,7 @@ fn a_list_both_sides_grew_is_proposed_in_trunk_order_and_nothing_moves() {
     let (file, shapes) = candidate.proposal.as_ref().expect("a list-union candidate");
     assert_eq!(shapes, &vec![Shape::ListUnion]);
     assert_eq!(
-        std::fs::read_to_string(file).expect("the candidate is written"),
+        batten::fsio::stream::source_text(file).expect("the candidate is written"),
         "GATES = \"b,a,trunk,branch\"\n",
         "trunk's order, the branch's item appended — never sorted"
     );

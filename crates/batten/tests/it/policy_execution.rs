@@ -342,7 +342,7 @@ fn answers_alike(repo: Option<&std::path::Path>, bundles: &[policy::Bundle], hal
             .unwrap_or_else(|| panic!("{}: its case inputs are readable", bundle.id()));
         if let Some(repo) = repo {
             let writes_cases = bundle.modules().iter().any(|module| {
-                std::fs::read_to_string(repo.join(module.path()))
+                batten::fsio::stream::source_text(repo.join(module.path()))
                     .is_ok_and(|text| text.contains("with input as"))
             });
             assert!(

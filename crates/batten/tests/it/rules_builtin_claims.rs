@@ -96,7 +96,8 @@ const DENIALS: &[&str] = &[
 /// TOML reader rather than a second parser — the same route `spawn_census.rs`
 /// takes to the `tokio` list.
 fn enabled_features() -> Vec<String> {
-    let text = fs::read_to_string(at_root("Cargo.toml")).expect("the workspace manifest is here");
+    let text = batten::fsio::stream::source_text(at_root("Cargo.toml"))
+        .expect("the workspace manifest is here");
     let manifest = match Format::Toml.read(&text) {
         Look::Is(node) => node,
         other => panic!("the workspace manifest did not parse: {other:?}"),
@@ -127,7 +128,7 @@ fn rules_files() -> Vec<(String, String)> {
                 .and_then(|name| name.to_str())
                 .unwrap_or_default()
                 .to_owned();
-            let text = fs::read_to_string(&path).expect("a rules file reads");
+            let text = batten::fsio::stream::source_text(&path).expect("a rules file reads");
             (format!("{RULES_DIR}/{name}"), text)
         })
         .collect();

@@ -773,7 +773,7 @@ pub fn load(repo_root: &Path, admission: &str) -> Option<Record> {
     let path = record_path(repo_root, admission).ok()?;
     // THE FILE, ELSE THE SPENT ROW (CLOUD-1544): a record spent in another
     // container arrives as a unit-store row, and reads spent here.
-    let bytes = crate::fsio::read(path).ok().or_else(|| {
+    let bytes = crate::fsio::stream::source_bytes(path).ok().or_else(|| {
         crate::record::open_units(repo_root)?
             .get(
                 batten_facts::unit_store::OVERRIDE,
@@ -1032,7 +1032,7 @@ pub fn chain_head(repo_root: &Path, rule: &str, subject: &str) -> Result<Option<
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let Ok(bytes) = crate::fsio::read(&path) else {
+        let Ok(bytes) = crate::fsio::stream::source_bytes(&path) else {
             continue;
         };
         let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {
@@ -1124,7 +1124,7 @@ pub fn admitted(
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let Ok(bytes) = crate::fsio::read(&path) else {
+        let Ok(bytes) = crate::fsio::stream::source_bytes(&path) else {
             continue;
         };
         let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {
@@ -1207,7 +1207,7 @@ pub fn admitted_path(
         if file.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let Ok(bytes) = crate::fsio::read(&file) else {
+        let Ok(bytes) = crate::fsio::stream::source_bytes(&file) else {
             continue;
         };
         let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {

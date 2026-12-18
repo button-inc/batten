@@ -346,7 +346,7 @@ fn a_pre_call_snapshot_writes_its_digest_cache() {
     let (code, said) = around_with(&dir, "call-cache", "ls", |_| {});
     assert_eq!(code, Some(0), "{said}");
     let digests: batten_facts::json::Value = batten_facts::json::from_str(
-        &std::fs::read_to_string(&cache).expect("the cache is written"),
+        &batten::fsio::stream::source_text(&cache).expect("the cache is written"),
     )
     .unwrap();
     assert!(digests.get(GUARDED).is_some(), "{digests}");
@@ -446,7 +446,7 @@ fn snapshot_at(dir: &Path, call: &str) -> i64 {
     let path = dir
         .join(".git/batten-facts/protected-watch")
         .join(format!("{call}.json"));
-    let text = std::fs::read_to_string(&path).expect("the pre-call snapshot is pending");
+    let text = batten::fsio::stream::source_text(&path).expect("the pre-call snapshot is pending");
     let snapshot: batten_facts::json::Value =
         batten_facts::json::from_str(&text).expect("a snapshot is JSON");
     snapshot["at"].as_i64().expect("the snapshot records `at`")
@@ -906,7 +906,7 @@ fn a_protected_looking_write_in_another_repository_is_admitted() {
         "a write in another repository is not the governed checkout's: {said}"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join(GUARDED)).expect("the governed file"),
+        batten::fsio::stream::source_text(dir.join(GUARDED)).expect("the governed file"),
         "guarded\n",
         "premise: the governed checkout was never touched"
     );

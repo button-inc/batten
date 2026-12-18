@@ -445,7 +445,7 @@ fn changed_fields(recorded: &KeyMaterial, observed: &KeyMaterial) -> Vec<String>
 /// `None` routes it through the same path as "no store here", which ends in a
 /// loud fresh-mint or a stranger report rather than a silent half-read.
 fn read_record(dir: &Path) -> Option<StoreRecord> {
-    let text = crate::fsio::read_to_string(dir.join(STORE_FILE)).ok()?;
+    let text = crate::fsio::stream::source_text(dir.join(STORE_FILE)).ok()?;
     let record: StoreRecord = batten_facts::json::from_str(&text).ok()?;
     (record.schema == STORE_SCHEMA).then_some(record)
 }
@@ -489,7 +489,7 @@ fn refresh_marker(common_dir: &str, id: &StoreId) -> Result<()> {
 
 /// The store id this repository's marker names, if any.
 fn read_marker(common_dir: &str) -> Option<StoreId> {
-    let text = crate::fsio::read_to_string(Path::new(common_dir).join(MARKER_FILE)).ok()?;
+    let text = crate::fsio::stream::source_text(Path::new(common_dir).join(MARKER_FILE)).ok()?;
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| StoreId(trimmed.to_owned()))
 }
@@ -921,7 +921,7 @@ pub fn resolve_address(
         // symlink at an address is a store that has been damaged in a way reading
         // cannot repair, and it is not the same as a wrong digest.
         Ok(meta) if !meta.is_file() => Resolution::Corrupt,
-        Ok(_) => match crate::fsio::read(&at) {
+        Ok(_) => match crate::fsio::stream::source_bytes(&at) {
             Err(_) => Resolution::Unavailable,
             Ok(bytes) => verified(domain, address, bytes),
         },
@@ -1661,7 +1661,7 @@ mod tests {
 
         // A remote added is a migration, recorded and described by field name.
         let config = repo.join(".git/config");
-        let mut text = crate::fsio::read_to_string(&config).unwrap();
+        let mut text = crate::fsio::stream::source_text(&config).unwrap();
         text.push_str("[remote \"origin\"]\n\turl = https://h/o/r\n");
         std::fs::write(&config, text).unwrap();
         let opened = resolve(&repo).unwrap();
@@ -1716,7 +1716,7 @@ mod tests {
         // A second root, reachable from a ref: a walk would now find two. HEAD
         // on an unborn branch makes the next commit one with no parent.
         let head = repo.join(".git/HEAD");
-        let was = crate::fsio::read_to_string(&head).unwrap();
+        let was = crate::fsio::stream::source_text(&head).unwrap();
         std::fs::write(&head, "ref: refs/heads/other\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &[], "another root").unwrap();
         std::fs::write(&head, was).unwrap();

@@ -175,7 +175,8 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> Hooked {
 /// answer when the config will not resolve. `None` where the file cannot be
 /// read or is not TOML, which keeps the refusal.
 fn declared_raw(root: &Path, name: &str) -> Option<bool> {
-    let text = crate::fsio::read_to_string(root.join(crate::config_model::CONFIG_FILE)).ok()?;
+    let text =
+        crate::fsio::stream::source_text(root.join(crate::config_model::CONFIG_FILE)).ok()?;
     let table: toml::Table = toml::from_str(&text).ok()?;
     let git = table
         .get("hook")

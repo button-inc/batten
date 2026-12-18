@@ -85,7 +85,8 @@ use crate::common;
 /// no step re-parses a manifest, downloads, or caches on its own.
 #[test]
 fn the_action_runs_the_committed_bootstrap() {
-    let action = std::fs::read_to_string(common::at_root("action.yml")).expect("read action.yml");
+    let action =
+        batten::fsio::stream::source_text(common::at_root("action.yml")).expect("read action.yml");
     let steps = action
         .split_once("\nruns:\n")
         .map(|(_, steps)| steps)
@@ -137,11 +138,12 @@ fn install_sh_is_the_released_dist_installer() {
         );
     }
 
-    let workflow =
-        std::fs::read_to_string(common::at_root(".github/workflows/release-artifacts.yml"))
-            .expect("read release-artifacts.yml");
+    let workflow = batten::fsio::stream::source_text(common::at_root(
+        ".github/workflows/release-artifacts.yml",
+    ))
+    .expect("read release-artifacts.yml");
     // The matrix is `dist.yml`'s since CLOUD-2554; the global steps stay here.
-    let legs = std::fs::read_to_string(common::at_root(".github/workflows/dist.yml"))
+    let legs = batten::fsio::stream::source_text(common::at_root(".github/workflows/dist.yml"))
         .expect("read dist.yml");
     assert_eq!(
         listed("targets"),
@@ -160,7 +162,8 @@ fn install_sh_is_the_released_dist_installer() {
         );
     }
 
-    let mise = std::fs::read_to_string(common::at_root("mise.toml")).expect("read mise.toml");
+    let mise =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("read mise.toml");
     let pinned = format!(
         "\"aqua:axodotdev/cargo-dist\" = \"{}\"",
         dist["cargo-dist-version"]
@@ -179,13 +182,13 @@ fn install_sh_is_the_generated_bootstrap() {
     // FROM THE COMMITTED LOCK (CLOUD-2287): the release bakes `install.lock` and
     // regenerates this file in one commit, so the two can never disagree.
     let lock = batten::install::Lock::parse(
-        &std::fs::read_to_string(common::at_root(batten::install::LOCK_FILE))
+        &batten::fsio::stream::source_text(common::at_root(batten::install::LOCK_FILE))
             .expect("read install.lock"),
     )
     .expect("install.lock parses");
     let generated =
         batten::install::render_bootstrap("batten", env!("CARGO_PKG_REPOSITORY"), &lock);
-    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    let committed = batten::fsio::stream::source_text(&path).unwrap_or_default();
     if committed != generated {
         std::fs::write(&path, &generated).expect("rewrite install.sh");
         panic!(

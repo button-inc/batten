@@ -7765,7 +7765,7 @@ mod tests {
             "work",
             claim.as_deref(),
         );
-        let mut torn = crate::fsio::read_to_string(&path).unwrap();
+        let mut torn = crate::fsio::stream::source_text(&path).unwrap();
         torn.push_str("engine us");
         std::fs::write(&path, torn).unwrap();
         super::record_line(&root, "work", "engine used y").unwrap();

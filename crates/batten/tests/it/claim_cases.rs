@@ -261,7 +261,7 @@ mod claim {
 
         /// The claim receipt this branch's pull would mint.
         fn claim_receipt(&self) -> Option<String> {
-            std::fs::read_to_string(self.store().join("claim.feature-claim")).ok()
+            batten::fsio::stream::source_text(self.store().join("claim.feature-claim")).ok()
         }
 
         fn check(&self, payload: &batten_facts::json::Value, flags: &[&str]) -> Ran {
@@ -1141,7 +1141,7 @@ mod claim {
         // here would cost the 10 ms budget nothing about this question.
         let pulled = check_checkout(&sibling, &moved, &["--bypass-sequence"]);
         assert_eq!(pulled.code, 0, "{}", pulled.err);
-        let receipt = std::fs::read_to_string(
+        let receipt = batten::fsio::stream::source_text(
             sibling
                 .join(".git")
                 .join("batten-receipts")

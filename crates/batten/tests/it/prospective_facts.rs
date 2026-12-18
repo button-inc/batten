@@ -323,7 +323,7 @@ fn a_planted_secret_in_the_content_reaches_no_output_and_nothing_on_disk() {
     // Nor anywhere under the repository's own state, which is where a cache or a
     // journal would put it if one were tempted to.
     for found in walk(&dir) {
-        let body = std::fs::read(&found).unwrap_or_default();
+        let body = batten::fsio::stream::source_bytes(&found).unwrap_or_default();
         assert!(
             !String::from_utf8_lossy(&body).contains(&planted),
             "{} carries the planted value",

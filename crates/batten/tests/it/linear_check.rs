@@ -197,7 +197,7 @@ fn a_trunk_requiring_linear_history_refuses_a_merge_commit() {
     git(&["commit", "-q", "--allow-empty", "-m", "work"]);
     git(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
 
-    let recorded = std::fs::read_to_string(
+    let recorded = batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/ci/rules-required-checks.json"),
     )

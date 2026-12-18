@@ -1398,7 +1398,7 @@ fn the_committed_lane_reserves_a_slot_a_freeze_cannot_consume() {
     // THE COMMITTED FILE, not a fixture. Every other renovate case here drives a
     // synthetic `RENOVATE` const, and a synthetic config cannot go stale in
     // production. This one asserts the lane this repository actually runs.
-    let text = fs::read_to_string(common::at_root("renovate.json5"))
+    let text = batten::fsio::stream::source_text(common::at_root("renovate.json5"))
         .expect("renovate.json5 is committed at the repository root");
 
     // Only a composition is refused, so a lane with no freeze label keeps its
@@ -2303,8 +2303,9 @@ fn a_publish_or_draft_without_its_flag_is_refused() {
 
 /// A workflow under `.github/workflows`, parsed.
 fn workflow_doc(name: &str) -> yaml_rust2::Yaml {
-    let text = fs::read_to_string(common::at_root(&format!(".github/workflows/{name}")))
-        .expect("the workflow reads");
+    let text =
+        batten::fsio::stream::source_text(common::at_root(&format!(".github/workflows/{name}")))
+            .expect("the workflow reads");
     yaml_rust2::YamlLoader::load_from_str(&text)
         .expect("the workflow parses")
         .remove(0)
@@ -2379,9 +2380,10 @@ fn the_dev_prerelease_builds_exactly_what_the_release_builds() {
     let release = build_legs("release-artifacts.yml", "dist");
     let dev = build_legs("dev-prerelease.yml", "build");
     assert_eq!(dev, release, "the dev pre-release forks the release build");
-    let plan: toml::Table =
-        toml::from_str(&fs::read_to_string(common::at_root("dist-workspace.toml")).unwrap())
-            .unwrap();
+    let plan: toml::Table = toml::from_str(
+        &batten::fsio::stream::source_text(common::at_root("dist-workspace.toml")).unwrap(),
+    )
+    .unwrap();
     let mut planned: Vec<&str> = plan["dist"]["targets"]
         .as_array()
         .unwrap()

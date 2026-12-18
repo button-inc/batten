@@ -211,7 +211,7 @@ fn an_unmethodical_table_is_refused() {
     let copy = bench_copy("bench-tokens-unmethodical");
 
     let published = copy.join("bench/tokens/RESULTS.md");
-    let original = std::fs::read_to_string(&published).expect("the copied table");
+    let original = batten::fsio::stream::source_text(&published).expect("the copied table");
     let mut stripped = String::new();
     for line in original
         .lines()
@@ -250,7 +250,7 @@ fn the_retired_programs_are_not_tracked() {
             "{path} is retired and must not be back"
         );
     }
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     assert!(
         !tasks.contains("token-bench.sh") && !tasks.contains("token-bench-check.sh"),
         "no caller resolves a retired program by path"
@@ -264,7 +264,7 @@ fn the_retired_programs_are_not_tracked() {
 #[test]
 fn the_benchmark_reads_its_inputs_without_a_shell_toolchain() {
     let root = repo();
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     let body = tasks
         .split("[tasks.\"token-bench\"]")
         .nth(1)

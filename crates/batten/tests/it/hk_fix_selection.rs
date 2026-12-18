@@ -500,7 +500,8 @@ fn the_pkl_predicate_refuses_a_check_only_step_in_the_fix_hook() {
 /// `stash` on another hook would answer for this one.
 #[test]
 fn this_repositorys_hk_pkl_declares_stash_on_the_pre_commit_hook() {
-    let source = fs::read_to_string(common::at_root("hk.pkl")).expect("read the committed gate");
+    let source = batten::fsio::stream::source_text(common::at_root("hk.pkl"))
+        .expect("read the committed gate");
     let mut inside = false;
     let mut declared = false;
     for line in source.lines() {
@@ -648,7 +649,7 @@ fn the_unstaged_change_survives_the_fixer_byte_for_byte() {
 
     run_fixture_gate(&dir);
     assert_eq!(
-        fs::read_to_string(dir.join("b.txt")).expect("read b.txt"),
+        batten::fsio::stream::source_text(dir.join("b.txt")).expect("read b.txt"),
         "b-changed\n"
     );
     let dirty = common::git_in(&dir, &["diff", "--name-only"]);
@@ -669,7 +670,7 @@ fn shown_able_to_fail_without_the_setting_the_fixer_clobbers_the_unstaged_change
 
     run_fixture_gate(&dir);
     assert_eq!(
-        fs::read_to_string(dir.join("b.txt")).expect("read b.txt"),
+        batten::fsio::stream::source_text(dir.join("b.txt")).expect("read b.txt"),
         "STAMPED b-changed\n",
         "without `stash` the whole-tree fixer stamps a file the author never staged"
     );

@@ -18,7 +18,6 @@
 
 use crate::common;
 
-use std::fs;
 use std::path::PathBuf;
 
 use batten::facts::{Format, Look, Node};
@@ -94,8 +93,10 @@ fn bound_two_no_ambient_crate_reaches_the_shipped_closure() {
     // SECOND HTTP stack beside the one `fetch.rs` adapts. The first stack is
     // vendored on purpose (CLOUD-745) and its bound is reachability rather than
     // absence — see the list above for what carries it now.
-    let text = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-        .expect("read the crate manifest");
+    let text = batten::fsio::stream::source_text(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+    )
+    .expect("read the crate manifest");
     let Look::Is(manifest) = Format::Toml.read(&text) else {
         panic!("the crate manifest did not parse");
     };
@@ -127,8 +128,10 @@ fn the_dev_only_exception_is_real_and_not_an_empty_allowance() {
     // and an allowance nobody exercises is one nobody notices going stale. This
     // asserts the interesting half is live: `jsonschema` IS vendored, and it is
     // vendored where the binary does not link it.
-    let text = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-        .expect("read the crate manifest");
+    let text = batten::fsio::stream::source_text(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+    )
+    .expect("read the crate manifest");
     let Look::Is(manifest) = Format::Toml.read(&text) else {
         panic!("the crate manifest did not parse");
     };
@@ -214,8 +217,9 @@ fn bound_four_the_policy_authority_is_a_protected_path() {
     //
     // Fails by: dropping the authority from the protected set — the maximal
     // weakening, since it disarms every gate at once including this one.
-    let text = fs::read_to_string(common::committed_config_file("ambient_authority"))
-        .expect("read the authority");
+    let text =
+        batten::fsio::stream::source_text(common::committed_config_file("ambient_authority"))
+            .expect("read the authority");
     let Look::Is(config) = Format::Toml.read(&text) else {
         panic!("the authority did not parse");
     };
@@ -311,7 +315,7 @@ fn the_evaluation_path_reads_no_wall_clock() {
     // Pointer-only per non-negotiable rule 4: a path and a line, never the source.
     let mut problems: Vec<String> = Vec::new();
     for path in EVALUATION_PATH {
-        let source = std::fs::read_to_string(at_root(path))
+        let source = batten::fsio::stream::source_text(at_root(path))
             .unwrap_or_else(|_| panic!("{path} is committed and readable"));
         for (index, line) in source.lines().enumerate() {
             if calls_the_clock(line) {
@@ -336,7 +340,7 @@ fn the_clock_sweep_reaches_the_files_it_claims_to() {
     // exist and over a predicate that never matches: an empty sweep and a clean one
     // are byte-identical on the decision surface.
     for path in EVALUATION_PATH {
-        let source = std::fs::read_to_string(at_root(path))
+        let source = batten::fsio::stream::source_text(at_root(path))
             .unwrap_or_else(|_| panic!("{path} is committed and readable"));
         assert!(
             source.lines().count() > 100,
@@ -368,7 +372,8 @@ fn the_boundary_still_reads_a_clock_somewhere() {
                 .any(|part| part.as_os_str() == std::ffi::OsStr::new("src"))
         })
         .map(|path| {
-            let source = std::fs::read_to_string(&path).expect("read a crate source file");
+            let source =
+                batten::fsio::stream::source_text(&path).expect("read a crate source file");
             source.lines().filter(|line| calls_the_clock(line)).count()
         })
         .sum();
@@ -397,7 +402,7 @@ fn ambient_authority_is_waived_nowhere_but_its_one_owner() {
         .parent()
         .and_then(std::path::Path::parent)
         .expect("the workspace root");
-    let workspace: toml::Table = batten::fsio::read_to_string(root.join("Cargo.toml"))
+    let workspace: toml::Table = batten::fsio::stream::source_text(root.join("Cargo.toml"))
         .expect("the workspace manifest")
         .parse()
         .expect("it parses");
@@ -418,7 +423,7 @@ fn ambient_authority_is_waived_nowhere_but_its_one_owner() {
         {
             continue;
         }
-        let Ok(source) = batten::fsio::read_to_string(root.join(&path)) else {
+        let Ok(source) = batten::fsio::stream::source_text(root.join(&path)) else {
             continue;
         };
         for lint in ["clippy::disallowed_types", "clippy::disallowed_methods"] {
@@ -441,7 +446,7 @@ fn ambient_authority_is_waived_nowhere_but_its_one_owner() {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_owned();
-        let Ok(text) = batten::fsio::read_to_string(dir.join("Cargo.toml")) else {
+        let Ok(text) = batten::fsio::stream::source_text(dir.join("Cargo.toml")) else {
             continue;
         };
         let manifest: toml::Table = text.parse().expect("a crate manifest parses");
@@ -479,7 +484,7 @@ fn every_manifest_forbids_unsafe_but_fuzz() {
         .and_then(std::path::Path::parent)
         .expect("the workspace root");
     let read = |path: &str| -> toml::Table {
-        batten::fsio::read_to_string(root.join(path))
+        batten::fsio::stream::source_text(root.join(path))
             .unwrap_or_else(|err| panic!("{path}: {err}"))
             .parse()
             .unwrap_or_else(|err| panic!("{path}: {err}"))

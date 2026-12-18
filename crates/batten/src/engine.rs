@@ -1851,7 +1851,7 @@ pub fn asset_of(url: &str) -> &str {
 /// As [`release_sums`], and an internal error when the cache cannot be written.
 pub fn pinned_sums(state_dir: &Path, repository: &str, tag: &str) -> Result<String> {
     let path = release_dir(state_dir, tag).join("SHA256SUMS");
-    if let Ok(body) = crate::fsio::read_to_string(&path) {
+    if let Ok(body) = crate::fsio::stream::source_text(&path) {
         return Ok(body);
     }
     let body = release_sums(repository, tag)?;

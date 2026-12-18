@@ -245,7 +245,7 @@ fn the_retired_programs_are_gone_and_their_task_names_survive() {
             "{path} is retired and must not be back"
         );
     }
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     for declared in [r#"[tasks."perf"]"#, r#"[tasks."perf-record"]"#] {
         assert!(
             tasks.contains(declared),

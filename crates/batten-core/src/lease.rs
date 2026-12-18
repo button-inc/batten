@@ -2978,7 +2978,7 @@ impl Local {
     /// the two-holders bug arriving through the identity rather than the CAS.
     pub fn holder(&self) -> Result<String> {
         let path = self.dir.join("holder");
-        if let Ok(existing) = crate::fsio::read_to_string(&path) {
+        if let Ok(existing) = crate::fsio::stream::source_text(&path) {
             let existing = existing.trim();
             if !existing.is_empty() {
                 return Ok(existing.to_owned());
@@ -4757,7 +4757,7 @@ mod tests {
         let dir = crate::scratch::scratch(&format!("lease-{name}"));
         crate::gitwrite::commit_paths(&dir, &[], "base").expect("a repository with a commit");
         let config = dir.join(".git").join("config");
-        let text = crate::fsio::read_to_string(&config).expect("config");
+        let text = crate::fsio::stream::source_text(&config).expect("config");
         std::fs::write(
             &config,
             format!("{text}[remote \"origin\"]\n\turl = {REMOTE}\n"),
@@ -5782,8 +5782,8 @@ mod tests {
         // pins what that target answers, so the vacuity is declared instead of
         // being reported as a failure nobody could act on.
         let mine = std::process::id();
-        let raw =
-            crate::fsio::read(format!("/proc/{mine}/cmdline")).expect("this process has a cmdline");
+        let raw = crate::fsio::stream::source_bytes(format!("/proc/{mine}/cmdline"))
+            .expect("this process has a cmdline");
         let command = String::from_utf8_lossy(&raw).replace('\0', " ");
         let word = command.split_whitespace().next().expect("argv0").to_owned();
         assert!(holder_alive(mine, &word));

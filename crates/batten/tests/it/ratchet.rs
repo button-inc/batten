@@ -2140,8 +2140,8 @@ fn removing_an_inline_body_never_violates_either_row() {
 /// The committed `symbol skip unused` row's pattern, read from `batten.toml`,
 /// so the case drives the row this repository ships and not a copy of it.
 fn committed_pattern(id: &str) -> String {
-    let text =
-        std::fs::read_to_string(common::committed_config_file("ratchet")).expect("batten.toml");
+    let text = batten::fsio::stream::source_text(common::committed_config_file("ratchet"))
+        .expect("batten.toml");
     let parsed: toml::Value = toml::from_str(&text).expect("batten.toml parses as TOML");
     parsed["rule"]
         .as_array()
@@ -2195,8 +2195,8 @@ fn committed_rule(id: &str) -> (String, String) {
 
 /// [`committed_rule`] with the row's `kind`.
 fn committed_row(id: &str) -> (String, String, String) {
-    let text =
-        std::fs::read_to_string(common::committed_config_file("ratchet")).expect("batten.toml");
+    let text = batten::fsio::stream::source_text(common::committed_config_file("ratchet"))
+        .expect("batten.toml");
     let parsed: toml::Value = toml::from_str(&text).expect("batten.toml parses as TOML");
     let rule = parsed["rule"]
         .as_array()
@@ -2266,7 +2266,7 @@ fn exception_repo(id: &str, before: &str) -> (PathBuf, String, String) {
 /// Appends `text` to `path`, keeping what is there (the config file included).
 fn plant(dir: &Path, path: &str, text: &str) {
     let full = dir.join(path);
-    let existing = std::fs::read_to_string(&full).unwrap_or_default();
+    let existing = batten::fsio::stream::source_text(&full).unwrap_or_default();
     common::write(dir, path, &format!("{existing}{text}"));
 }
 
@@ -2463,8 +2463,8 @@ fn a_removed_exception_lowers_its_count_and_passes() {
 /// counts itself and the rule refuses its own landing.
 #[test]
 fn no_rule_row_contains_its_own_literal() {
-    let text =
-        std::fs::read_to_string(common::committed_config_file("ratchet")).expect("batten.toml");
+    let text = batten::fsio::stream::source_text(common::committed_config_file("ratchet"))
+        .expect("batten.toml");
     for id in [
         "gate skip silent",
         "hook skip loose",

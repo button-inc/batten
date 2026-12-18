@@ -107,7 +107,7 @@ fn locked(repo: &str) -> String {
 /// pinning `tools`, with `home` holding a global config that pins a tool the
 /// project's lock does not hold.
 fn project(home: &Path, tools: &[&str]) -> PathBuf {
-    let committed: toml::Table = std::fs::read_to_string(common::at_root("mise.toml"))
+    let committed: toml::Table = batten::fsio::stream::source_text(common::at_root("mise.toml"))
         .expect("read mise.toml")
         .parse()
         .expect("mise.toml parses");

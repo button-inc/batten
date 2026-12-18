@@ -425,7 +425,7 @@ fn the_fetched_reading_is_the_named_commits() {
     assert!(stdout.contains("checks green: green"), "{stdout}");
     // THE REQUEST, NOT ONLY THE ANSWER: the fixture serves any path, so a verb
     // that read some other commit would still print green over this body.
-    let asked = std::fs::read_to_string(dir.join("args")).expect("the forge was asked");
+    let asked = batten::fsio::stream::source_text(dir.join("args")).expect("the forge was asked");
     assert!(
         asked.contains(&format!(
             "repos/{FETCH_REPO}/commits/{FETCH_SHA}/check-runs"

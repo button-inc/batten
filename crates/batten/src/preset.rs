@@ -93,7 +93,7 @@ pub fn read_overlay(dir: Option<&Path>, relative: &str) -> Overlaid {
         return Overlaid::Embedded;
     };
     let copy = dir.join(relative);
-    if let Ok(text) = crate::fsio::read_to_string(&copy) {
+    if let Ok(text) = crate::fsio::stream::source_text(&copy) {
         let mut receipt = copy.into_os_string();
         receipt.push(OVERLAY_READ);
         // A receipt that cannot be written leaves the sweep holding none, which it
@@ -1074,7 +1074,7 @@ mod tests {
 
         let refused = |rules: &[Rule]| {
             assert!(eject(&root, &config, rules, target).is_err());
-            assert_eq!(crate::fsio::read_to_string(&config).unwrap(), text);
+            assert_eq!(crate::fsio::stream::source_text(&config).unwrap(), text);
         };
         refused(&[rule(GIT_ROW), rule(&GIT_ROW.replace("git calls", "again"))]);
         refused(&[
@@ -1124,9 +1124,9 @@ mod tests {
             ),
             ("git calls", true, "git ejected", true)
         );
-        let copy = crate::fsio::read_to_string(root.join(&done.written[0])).unwrap();
+        let copy = crate::fsio::stream::source_text(root.join(&done.written[0])).unwrap();
         assert!(copy.starts_with("# batten-ejected: git/git-call-is-preapproved version "));
-        let edited = crate::fsio::read_to_string(&config).unwrap();
+        let edited = crate::fsio::stream::source_text(&config).unwrap();
         assert!(
             !edited.contains("id = \"git calls\"") && !edited.contains("except"),
             "the emptied preset row is gone: {edited}"

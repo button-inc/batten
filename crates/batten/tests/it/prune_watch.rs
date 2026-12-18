@@ -363,7 +363,9 @@ fn the_least_recently_used_live_unit_goes_first() {
 /// process is gone, it answers at once.
 fn await_reading_a_pipe(pid: u32) {
     let wchan = PathBuf::from(format!("/proc/{pid}/wchan"));
-    while std::fs::read_to_string(&wchan).is_ok_and(|now| !now.trim().ends_with("pipe_read")) {
+    while batten::fsio::stream::source_text(&wchan)
+        .is_ok_and(|now| !now.trim().ends_with("pipe_read"))
+    {
         std::thread::yield_now();
     }
 }
@@ -1626,7 +1628,7 @@ fn a_collection_is_never_charged_to_the_step_it_runs_beneath() {
         .expect("the binary runs");
     let said = common::stderr(&ran);
     assert_eq!(ran.status.code(), Some(0), "{said}");
-    let recorded = std::fs::read_to_string(&record).expect("the command ran");
+    let recorded = batten::fsio::stream::source_text(&record).expect("the command ran");
     if traced {
         assert!(
             recorded.contains(&rustc.display().to_string()),
@@ -1864,7 +1866,7 @@ fn a_collection_after_a_rebuild_keeps_the_rebuilt_graph() {
         "THE PREMISE"
     );
     let manifest = dir.join("top/Cargo.toml");
-    let bumped = std::fs::read_to_string(&manifest)
+    let bumped = batten::fsio::stream::source_text(&manifest)
         .unwrap()
         .replace("version = \"0.1.0\"", "version = \"0.2.0\"");
     std::fs::write(&manifest, bumped).unwrap();
@@ -2029,7 +2031,7 @@ fn a_wrapped_compile_collects_under_pressure() {
                 stderr: false,
             })
             .expect("the binary runs");
-        let seen = std::fs::read_to_string(bin.join("ran")).unwrap_or_default();
+        let seen = batten::fsio::stream::source_text(bin.join("ran")).unwrap_or_default();
         (dir, ran, seen)
     };
     let (dir, ran, seen) = compile("rustc-wrapped", "50");
@@ -2223,7 +2225,7 @@ fn a_workspace_wrapper_between_is_run_with_the_compiler() {
         common::stderr(&ran)
     );
     assert!(bin.join("wrapped").is_file(), "the workspace wrapper ran");
-    let seen = std::fs::read_to_string(bin.join("ran")).unwrap_or_default();
+    let seen = batten::fsio::stream::source_text(bin.join("ran")).unwrap_or_default();
     assert_eq!(seen.trim(), "-vV", "the compiler's own argv");
     // A BARE NAME, as `RUSTC_WORKSPACE_WRAPPER=sccache` reaches it: no path
     // separator, so only the environment naming it marks it a wrapper.
@@ -2393,7 +2395,7 @@ fn chained(name: &str, compiler: &str, registry: bool, next: Option<&str>) -> Ch
     ran_marker.push(".ran");
     Chained {
         exit: ran.status.code(),
-        next_argv: std::fs::read_to_string(dir.join("next.argv")).unwrap_or_default(),
+        next_argv: batten::fsio::stream::source_text(dir.join("next.argv")).unwrap_or_default(),
         compiled: Path::new(&ran_marker).exists(),
         compiler,
         out_dir,

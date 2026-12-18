@@ -247,7 +247,7 @@ fn the_job_durations_are_the_producers_subtraction() {
     forge_answers(&forge, &matrix(5, 120));
     produce(&dir, &forge);
     let branch = git_in(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let jobs = std::fs::read_to_string(batten::recorder::record_path(
+    let jobs = batten::fsio::stream::source_text(batten::recorder::record_path(
         &dir.join(".git"),
         "drift-jobs",
         &branch,
@@ -265,7 +265,7 @@ fn the_job_durations_are_the_producers_subtraction() {
         "{jobs}"
     );
     assert!(!jobs.contains("example.invalid"), "rule 4: {jobs}");
-    let asked = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+    let asked = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
     assert!(
         asked.contains(&format!(
             "repos/{REPO}/actions/workflows/7/runs?page=1&status=success&per_page=25"

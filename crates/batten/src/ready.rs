@@ -1126,7 +1126,7 @@ fn first_line(pattern: &Rule, lines: &[&str]) -> Option<usize> {
 /// regime must not guess, because guessing either way manufactures a violation
 /// or launders one.
 pub fn workspace_version(root: &Path) -> Result<String> {
-    let manifest = crate::fsio::read_to_string(root.join("Cargo.toml")).map_err(|_| {
+    let manifest = crate::fsio::stream::source_text(root.join("Cargo.toml")).map_err(|_| {
         UsageError::raise(format!(
             "ready: cannot read the workspace version from {}/Cargo.toml — §6 needs it to know \
              which SemVer arrows fire",

@@ -1229,7 +1229,7 @@ impl Cites {
         }
         let contents: Vec<String> = paths
             .iter()
-            .filter_map(|path| crate::fsio::read(declared.root.join(path)).ok())
+            .filter_map(|path| crate::fsio::stream::source_bytes(declared.root.join(path)).ok())
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .collect();
         let history = !crate::git::is_shallow(declared.root).unwrap_or(true);

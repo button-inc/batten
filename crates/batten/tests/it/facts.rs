@@ -7,7 +7,6 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::expect_used)]
 
-use std::fs;
 use std::path::PathBuf;
 
 #[test]
@@ -267,7 +266,7 @@ fn every_class_arm_names_its_own_const() {
     // So this asserts the arm by the NAME it writes, which is the thing that
     // actually has to stay paired. Fails by: pointing any arm of `Fact::class`
     // at any other `const`, value-identical or not.
-    let source = fs::read_to_string(
+    let source = batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../batten-facts")
             .join("src")
@@ -446,7 +445,7 @@ fn no_axis_match_carries_a_wildcard_arm() {
     // Fails by: replacing any arm in `facts.rs` with `_ =>` or `_ if`.
     let source_path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../batten-facts/src/facts.rs");
-    let source = fs::read_to_string(&source_path).expect("read src/facts.rs");
+    let source = batten::fsio::stream::source_text(&source_path).expect("read src/facts.rs");
     // Collected rather than panicked on at the first hit: a wildcard introduced
     // in one axis is usually introduced in both, and one offender per run turns
     // one fix into one CI round trip each.

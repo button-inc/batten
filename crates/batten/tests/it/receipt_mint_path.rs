@@ -84,7 +84,7 @@ pub(crate) fn off_path_mints() -> Vec<String> {
     let sources: Vec<(String, String)> = common::rust_sources()
         .into_iter()
         .filter_map(|path| {
-            let source = std::fs::read_to_string(&path).ok()?;
+            let source = batten::fsio::stream::source_text(&path).ok()?;
             Some((path.display().to_string(), source))
         })
         .collect();

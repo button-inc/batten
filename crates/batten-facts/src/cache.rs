@@ -899,7 +899,7 @@ mod tests {
         let root = own
             .parent()
             .expect("the partition sits in the tagged directory");
-        let tag = crate::fsio::read_to_string(root.join("CACHEDIR.TAG")).expect("tag");
+        let tag = crate::fsio::stream::source_text(root.join("CACHEDIR.TAG")).expect("tag");
         assert!(tag.starts_with("Signature: 8a477f597d28d172789f06886806bc55"));
     }
 

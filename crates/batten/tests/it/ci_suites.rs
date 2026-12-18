@@ -314,7 +314,7 @@ fn the_retired_program_is_not_tracked_and_its_caller_moved() {
             "{path} is retired and must not be back"
         );
     }
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     assert!(
         !tasks.contains("suite-select.sh"),
         "no caller resolves the retired program by path"

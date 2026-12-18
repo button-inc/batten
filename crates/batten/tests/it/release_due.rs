@@ -53,7 +53,7 @@ const LATEST: &str = "release-due-latest";
 /// `since.seconds`, and a fixture carrying its own copy would test a window
 /// nobody ships.
 fn committed_queries() -> String {
-    let text = std::fs::read_to_string(common::committed_config_file("release_due"))
+    let text = batten::fsio::stream::source_text(common::committed_config_file("release_due"))
         .expect("the authority");
     let parsed: toml::Value = toml::from_str(&text).expect("batten.toml parses");
     let rows: Vec<toml::Value> = parsed["forge"]["query"]
@@ -79,7 +79,8 @@ fn committed_queries() -> String {
 /// the two families declared.
 fn repo(name: &str) -> PathBuf {
     let dir = scratch(&format!("release-due-{name}"));
-    let module = std::fs::read_to_string(at_root("policy/release-due.rego")).expect("the module");
+    let module =
+        batten::fsio::stream::source_text(at_root("policy/release-due.rego")).expect("the module");
     write(&dir, "policy/release-due.rego", &module);
     let verdict = |id: &str| {
         format!(

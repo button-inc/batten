@@ -83,7 +83,7 @@ fn map_repo(name: &str, map: Option<&str>, modules: &[(&str, &str)]) -> PathBuf 
     common::write(
         &dir,
         "policy/module-map.rego",
-        &std::fs::read_to_string(common::at_root("policy/module-map.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/module-map.rego")).unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

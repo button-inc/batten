@@ -232,7 +232,7 @@ fn stubs_over_the_tree() {
     let sources: Vec<(String, String)> = common::test_sources()
         .iter()
         .map(|path| {
-            let source = std::fs::read_to_string(path).expect("read a test source");
+            let source = batten::fsio::stream::source_text(path).expect("read a test source");
             let label = path
                 .strip_prefix(&root)
                 .unwrap_or(path)

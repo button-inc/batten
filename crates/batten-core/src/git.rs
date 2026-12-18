@@ -1937,7 +1937,7 @@ fn read_by_open(git_dir: &Path) -> Vec<Option<Vec<u8>>> {
         read.push(common.join("config"));
     }
     read.iter()
-        .map(|path| crate::fsio::read(path).ok())
+        .map(|path| crate::fsio::stream::source_bytes(path).ok())
         .collect()
 }
 
@@ -2657,7 +2657,7 @@ fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
             std::fs::read_link(&absolute)
                 .map(|target| target.to_string_lossy().into_owned().into_bytes())
         } else {
-            crate::fsio::read(&absolute)
+            crate::fsio::stream::source_bytes(&absolute)
         };
         let Ok(content) = content else {
             changed.insert(path.to_owned());
@@ -4050,7 +4050,7 @@ fn git_dir_off_files(dir: &Path) -> Option<PathBuf> {
 pub fn remote_names_off_files(dir: &Path) -> Option<Vec<String>> {
     let common = common_dir_off_files(&git_dir_off_files(dir)?);
     let path = common.join("config");
-    let text = crate::fsio::read_to_string(&path).ok()?;
+    let text = crate::fsio::stream::source_text(&path).ok()?;
     if text.contains("[include") {
         return None;
     }
@@ -5549,7 +5549,7 @@ pub fn base_delta_within(
         // and the path would fall through to the text comparison below — which is
         // exactly what the previous, always-reading version concluded for it too.
         // So this can cost an extra read; it cannot manufacture a verdict.
-        let now = crate::fsio::read(dir.join(&path)).unwrap_or_default();
+        let now = crate::fsio::stream::source_bytes(dir.join(&path)).unwrap_or_default();
         let unchanged = was.is_some_and(|was| {
             gix::objs::compute_hash(hash, gix::object::Kind::Blob, &now).is_ok_and(|now| now == was)
         });
@@ -8948,7 +8948,7 @@ fn entry_diverges(
         if stat_unchanged((&absolute, &metadata), entry, index) {
             return filemode && mode_diverges(&metadata, entry.mode == Mode::FILE_EXECUTABLE);
         }
-        crate::fsio::read(&absolute)
+        crate::fsio::stream::source_bytes(&absolute)
     } else {
         // A directory where the index records a file is a type change.
         return true;
@@ -9491,7 +9491,7 @@ mod tests {
         opens.remember(key.clone(), &repo, read_by_open(&key.git_dir));
         assert!(opens.get(&key).is_some(), "the premise: it was remembered");
         let config = dir.join(".git/config");
-        let text = crate::fsio::read_to_string(&config).expect("config");
+        let text = crate::fsio::stream::source_text(&config).expect("config");
         let edited = text.replacen("bare = false", "bare = fals0", 1);
         assert_ne!(text, edited, "the premise: the edit changes a byte");
         fs::write(&config, edited).expect("edit");
@@ -9592,7 +9592,7 @@ mod tests {
             .flatten()
             .expect("one key");
         let config = dir.join(".git/config");
-        let text = crate::fsio::read_to_string(&config).expect("config");
+        let text = crate::fsio::stream::source_text(&config).expect("config");
         let edited = text.replacen("bare = false", "bare = fals0", 1);
         assert_ne!(text, edited, "the premise: the edit changes a byte");
         fs::write(&config, edited).expect("edit");
@@ -9697,7 +9697,8 @@ mod tests {
     fn the_memos_read_list_was_audited_against_this_gix() {
         let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
         let lock: toml::Value =
-            toml::from_str(&crate::fsio::read_to_string(lock).expect("Cargo.lock")).expect("toml");
+            toml::from_str(&crate::fsio::stream::source_text(lock).expect("Cargo.lock"))
+                .expect("toml");
         let packages = lock
             .get("package")
             .and_then(toml::Value::as_array)
@@ -10299,7 +10300,7 @@ mod tests {
         let (dir, _) = history("blank-remote");
         set_config_local(&dir, "remote.blank.url", "").expect("write a blank url");
         // And a remote with no name at all, which no config key can spell.
-        let mut config = crate::fsio::read_to_string(dir.join(".git/config")).expect("config");
+        let mut config = crate::fsio::stream::source_text(dir.join(".git/config")).expect("config");
         config.push_str("[remote \"\"]\n\turl = https://example.invalid/unnamed.git\n");
         fs::write(dir.join(".git/config"), config).expect("config");
         assert_eq!(
@@ -10319,11 +10320,11 @@ mod tests {
         let dest = scratch("materialize-dest");
         materialize_rev(&dir, &first, &dest).expect("materialise");
         assert_eq!(
-            crate::fsio::read_to_string(dest.join("a.txt")).unwrap(),
+            crate::fsio::stream::source_text(dest.join("a.txt")).unwrap(),
             "one\n"
         );
         assert_eq!(
-            crate::fsio::read_to_string(dest.join("b.txt")).unwrap(),
+            crate::fsio::stream::source_text(dest.join("b.txt")).unwrap(),
             "b\n"
         );
         assert!(!dest.join("c.txt").exists());
@@ -11678,7 +11679,7 @@ mod tests {
                 if path.is_dir() {
                     pending.push(path);
                 } else if path.extension() == Some(OsStr::new("rs")) {
-                    let source = crate::fsio::read_to_string(&path).unwrap();
+                    let source = crate::fsio::stream::source_text(&path).unwrap();
                     sources.push((path, source));
                 }
             }
@@ -12839,7 +12840,7 @@ impl Marker {
 /// The marker held in `git_dir`, a per-worktree git directory, if any.
 #[must_use]
 pub fn marker_in(git_dir: &Path) -> Option<Marker> {
-    crate::fsio::read_to_string(git_dir.join(MARKER))
+    crate::fsio::stream::source_text(git_dir.join(MARKER))
         .ok()
         .and_then(|line| Marker::parse(&line))
 }

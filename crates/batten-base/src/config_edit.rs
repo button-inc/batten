@@ -154,7 +154,7 @@ pub fn apply(format: Format, source: &str, edits: &[Edit]) -> Result<String> {
 /// When the file cannot be read or written, or for any reason [`apply`]
 /// refuses. A refused edit writes nothing.
 pub fn apply_file(format: Format, path: &Path, edits: &[Edit]) -> Result<bool> {
-    let source = crate::fsio::read_to_string(path)
+    let source = crate::fsio::stream::source_text(path)
         .with_context(|| format!("reading `{}`", path.display()))?;
     let edited = apply(format, &source, edits)?;
     if edited == source {

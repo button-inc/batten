@@ -47,7 +47,7 @@ fn carrying(marker: &str) -> Vec<String> {
                 .all(|b| b.is_ascii_digit())
         })
         .filter(|entry| {
-            std::fs::read(entry.path().join("cmdline"))
+            batten::fsio::stream::source_bytes(entry.path().join("cmdline"))
                 .is_ok_and(|line| String::from_utf8_lossy(&line).contains(marker))
         })
         .map(|entry| entry.file_name().to_string_lossy().into_owned())

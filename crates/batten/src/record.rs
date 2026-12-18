@@ -803,7 +803,7 @@ fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) ->
     if committed.is_none() && !write {
         return Ok(ExitCode::Success);
     }
-    let config = crate::fsio::read_to_string(root.join(CONFIG)).unwrap_or_default();
+    let config = crate::fsio::stream::source_text(root.join(CONFIG)).unwrap_or_default();
     let Some(period) = crate::suites::slow_period(&config, profile) else {
         return Err(UsageError::raise(format!(
             "record suites: {CONFIG} declares no slow-timeout period for profile `{profile}` \
@@ -815,7 +815,7 @@ fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) ->
         crate::suites::NEXTEST_REPORT_DIR,
         crate::suites::NEXTEST_REPORT_FILE
     );
-    let report = crate::fsio::read_to_string(root.join(&relative))
+    let report = crate::fsio::stream::source_text(root.join(&relative))
         .with_context(|| format!("record suites: read {relative}"))?;
     let now = crate::suites::flagged(&report, period);
     // STDERR, so the printed table stays the bytes its readers compare.
@@ -1094,7 +1094,7 @@ pub fn run_plan(
     let held = if replace {
         String::new()
     } else {
-        crate::fsio::read_to_string(&path).unwrap_or_default()
+        crate::fsio::stream::source_text(&path).unwrap_or_default()
     };
     let merged = plan_merged(&held, &raw);
     store(root, &path, &merged.body)?;
@@ -1477,7 +1477,7 @@ pub fn plan_mechanisms(git_dir: &Path, branch: &str, rows: &[(&str, &str)]) -> R
     }
     let claim = claim_of(git_dir, branch);
     let path = crate::recorder::record_path(git_dir, "plan", branch, claim.as_deref());
-    let held = crate::fsio::read_to_string(&path).unwrap_or_default();
+    let held = crate::fsio::stream::source_text(&path).unwrap_or_default();
     let held_ids: std::collections::BTreeSet<&str> = held
         .lines()
         .filter_map(|line| line.split_whitespace().next())
@@ -1988,7 +1988,7 @@ fn turn_reading(
     let Some(path) = crate::turn::transcript_of(&stdin) else {
         return Ok(None);
     };
-    let Ok(body) = crate::fsio::read_to_string(&path) else {
+    let Ok(body) = crate::fsio::stream::source_text(&path) else {
         return Ok(None);
     };
     let vocabulary = crate::turn::Vocabulary {
@@ -2337,7 +2337,7 @@ pub(crate) fn stored_derived(root: &Path, family: &str) -> Option<String> {
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let branch = crate::lap_tree::record_key(root).ok()?;
     let claim = claim_of(&git_dir, &branch);
-    crate::fsio::read_to_string(crate::recorder::record_path(
+    crate::fsio::stream::source_text(crate::recorder::record_path(
         &git_dir,
         family,
         &branch,
@@ -2502,7 +2502,7 @@ pub(crate) fn store_named(verb: &str, family: &str, body: &str) -> Result<()> {
 /// read — which is not the same answer as one that is absent.
 pub(crate) fn load_named(verb: &str, family: &str) -> Result<Option<String>> {
     let path = named_path(Path::new("."), verb, family)?;
-    match crate::fsio::read_to_string(&path) {
+    match crate::fsio::stream::source_text(&path) {
         Ok(body) => Ok(Some(body)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("read the record {}", path.display())),

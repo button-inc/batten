@@ -412,7 +412,7 @@ fn every_declared_row_applies_in_process_and_changes_its_file() {
     let mut broken = Vec::new();
     let mut applied = 0;
     for path in &declared_runner_sources(&root) {
-        let Ok(text) = std::fs::read_to_string(root.join(path)) else {
+        let Ok(text) = batten::fsio::stream::source_text(root.join(path)) else {
             continue;
         };
         for row in batten::mutate::rows_of(&root, path) {
@@ -440,22 +440,23 @@ fn every_declared_row_applies_in_process_and_changes_its_file() {
 #[test]
 fn the_in_process_applier_matches_sed_on_every_declared_row() {
     let root = common::at_root("");
-    let oracle: std::collections::BTreeMap<(String, String), String> = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sed-oracle.tsv"),
-    )
-    .expect("the committed sed oracle")
-    .lines()
-    .filter_map(|line| {
-        let mut fields = line.splitn(3, '\t');
-        Some((
-            (fields.next()?.to_owned(), fields.next()?.to_owned()),
-            fields.next()?.to_owned(),
-        ))
-    })
-    .collect();
+    let oracle: std::collections::BTreeMap<(String, String), String> =
+        batten::fsio::stream::source_text(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sed-oracle.tsv"),
+        )
+        .expect("the committed sed oracle")
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            Some((
+                (fields.next()?.to_owned(), fields.next()?.to_owned()),
+                fields.next()?.to_owned(),
+            ))
+        })
+        .collect();
     let (mut differ, mut unrecorded) = (Vec::new(), Vec::new());
     for path in &declared_runner_sources(&root) {
-        let Ok(text) = std::fs::read_to_string(root.join(path)) else {
+        let Ok(text) = batten::fsio::stream::source_text(root.join(path)) else {
             continue;
         };
         for row in batten::mutate::rows_of(&root, path) {
@@ -789,7 +790,7 @@ fn an_orphaned_sweep_ends_and_leaves_nothing_running() {
         .expect("spawn the shell over batten mutate");
     hung.started_or(shell.id(), &said);
     let children = format!("/proc/{0}/task/{0}/children", shell.id());
-    let sweep: u32 = fs::read_to_string(&children)
+    let sweep: u32 = batten::fsio::stream::source_text(&children)
         .expect("the shell's children")
         .split_whitespace()
         .next()
@@ -870,7 +871,7 @@ impl Hung {
 
     /// The note's pids, read on this thread, and each watched from now on.
     fn read_note(&self) -> Vec<u32> {
-        let pids: Vec<u32> = fs::read_to_string(&self.note)
+        let pids: Vec<u32> = batten::fsio::stream::source_text(&self.note)
             .expect("read the note fifo")
             .split_whitespace()
             .map(|pid| pid.parse().expect("a recorded pid"))
@@ -906,7 +907,7 @@ impl Hung {
         assert!(
             !pids.is_empty(),
             "the hung case never started; the sweep said:\n{}",
-            fs::read_to_string(stderr).unwrap_or_default()
+            batten::fsio::stream::source_text(stderr).unwrap_or_default()
         );
         assert_eq!(pids.len(), 2, "the test binary and its child: {pids:?}");
         pids
@@ -1110,7 +1111,7 @@ fn a_caught_row_is_not_run_again_until_its_inputs_change() {
     );
 
     let manifest = root.join("mise.toml");
-    let text = std::fs::read_to_string(&manifest).expect("read the manifest");
+    let text = batten::fsio::stream::source_text(&manifest).expect("read the manifest");
     std::fs::write(&manifest, format!("{text}\n# touched\n")).expect("touch the source");
     let (_, _, err) = sweep(&root, "task-a");
     assert!(
@@ -1268,7 +1269,7 @@ fn a_row_runs_the_one_build_and_never_compiles() {
     let (code, out, err) = run_with(&root, "sweep", "toy", &[("TOY_BUILD_COUNTER", &counter)]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("every one caught"), "{out}");
-    let builds = fs::read_to_string(&counter).unwrap_or_default();
+    let builds = batten::fsio::stream::source_text(&counter).unwrap_or_default();
     assert_eq!(
         builds.lines().count(),
         1,
@@ -2099,7 +2100,8 @@ fn a_comment_edit_to_a_suite_sweeps_nothing() {
 #[test]
 fn a_change_to_a_sources_second_suite_sweeps_its_gate() {
     let root = two_gate_repo("since-second-suite");
-    let other = std::fs::read_to_string(root.join("mise-tasks/other.sh")).expect("other.sh");
+    let other =
+        batten::fsio::stream::source_text(root.join("mise-tasks/other.sh")).expect("other.sh");
     write_program(
         &root,
         "mise-tasks/other.sh",
@@ -2781,7 +2783,7 @@ fn a_command_runner_exit_zero_is_caught() {
         out.contains("1 changed source(s) by command, every one caught"),
         "{out}{err}"
     );
-    let argv = fs::read_to_string(root.join("argv.txt")).expect("the stub ran");
+    let argv = batten::fsio::stream::source_text(root.join("argv.txt")).expect("the stub ran");
     assert_eq!(
         argv, "--fail-over\n0\ncrates/batten/src/rusty.rs\n",
         "the declared argv, then the owned sources"
@@ -3110,7 +3112,12 @@ fn an_embedded_library_sweep_builds_once_and_runs_each_control_once() {
     );
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("every one caught"), "{out}{err}");
-    let count = |path: &Path| fs::read_to_string(path).unwrap_or_default().lines().count();
+    let count = |path: &Path| {
+        batten::fsio::stream::source_text(path)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
     assert!(
         count(&builds) <= 2,
         "{} builds for {ROWS} embedded rows\n{err}",
@@ -3360,7 +3367,7 @@ fn an_owner_is_echoed_on_a_survivor_and_clears_nothing() {
     // with the row that owns it. It must not become an exemption: the finding
     // stands and the exit code is unmoved.
     let root = rust_tier_repo("owner", "limit");
-    let module = fs::read_to_string(root.join("policy/toy.rego")).unwrap();
+    let module = batten::fsio::stream::source_text(root.join("policy/toy.rego")).unwrap();
     write(
         &root,
         "policy/toy.rego",
@@ -4370,7 +4377,7 @@ fn this_repositorys_own_census_is_closed() {
         .to_path_buf()
         .canonicalize()
         .expect("this checkout is where the manifest says it is");
-    let config: toml::Table = fs::read_to_string(root.join("batten.toml"))
+    let config: toml::Table = batten::fsio::stream::source_text(root.join("batten.toml"))
         .expect("the authority reads")
         .parse()
         .expect("the authority parses");
@@ -4383,7 +4390,8 @@ fn this_repositorys_own_census_is_closed() {
         gates.iter().any(|gate| gate.as_str() == Some("action.yml")),
         "the file-path gates are in the committed set"
     );
-    let manifest = fs::read_to_string(root.join("mise.toml")).expect("the manifest reads");
+    let manifest =
+        batten::fsio::stream::source_text(root.join("mise.toml")).expect("the manifest reads");
     assert!(
         !manifest
             .lines()

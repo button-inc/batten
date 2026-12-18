@@ -42,7 +42,8 @@ fn root() -> PathBuf {
 /// Read rather than restated: a fixture spelling its own rows would assert that
 /// the FIXTURE is ordered, which is the tautology this file exists to avoid.
 fn committed() -> String {
-    std::fs::read_to_string(root().join("batten.toml")).expect("the authority is readable")
+    batten::fsio::stream::source_text(root().join("batten.toml"))
+        .expect("the authority is readable")
 }
 
 /// The `[[startup]]` row ids the committed config declares, in declaration order.

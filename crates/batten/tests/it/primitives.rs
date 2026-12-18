@@ -1036,7 +1036,7 @@ fn the_published_schema_takes_the_effect_vocabulary_from_one_place() {
     // that list — a consumer validating `batten.toml` against the published
     // schema must accept precisely what the loader accepts, no more and no less.
     let schema: batten_facts::json::Value = batten_facts::json::from_str(
-        &fs::read_to_string(
+        &batten::fsio::stream::source_text(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/batten.schema.json"),
         )
         .expect("read the committed schema"),
@@ -1082,7 +1082,7 @@ fn the_crate_bakes_in_no_consumer_vocabulary() {
     let mut scanned = 0;
     for path in common::engine_sources() {
         scanned += 1;
-        let source = fs::read_to_string(&path).expect("read source");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         for token in &vocabulary {
             assert!(
                 !source.contains(token),
@@ -1219,7 +1219,7 @@ fn no_session_scoped_field_enters_a_code_log_or_scope_identity() {
     // the same defect one target further on — it never ran on Windows, because
     // cargo stopped at the `--lib` failure before reaching the integration
     // tests.
-    let source = fs::read_to_string(
+    let source = batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../batten-facts/src/identity.rs"),
     )
     .expect("read identity.rs")
@@ -1384,7 +1384,7 @@ fn every_permission_drop_asserts_its_own_premise() {
     let mut files = 0;
     let mut sites = 0;
     for path in common::rust_sources() {
-        let source = fs::read_to_string(&path).expect("read source");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         files += 1;
         let mut from = 0;
         while let Some(rel) = source[from..].find(&needle) {
@@ -1445,7 +1445,7 @@ fn no_suite_sets_the_state_dir_variables_itself() {
         if path.ends_with("common/mod.rs") {
             continue;
         }
-        let source = fs::read_to_string(&path).expect("read source");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         let mut from = 0;
         while let Some(rel) = source[from..].find(&needle) {
             let at = from + rel;
@@ -1646,7 +1646,7 @@ fn every_path_override_is_composed_with_join_paths() {
     // (b) The real sites.
     let mut sites = 0;
     for path in common::test_sources() {
-        let source = fs::read_to_string(&path).expect("read source");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         let mut from = 0;
         while let Some(rel) = source[from..].find(&needle) {
             let at = from + rel;
@@ -1706,7 +1706,7 @@ fn every_path_valued_toml_key_uses_a_literal_string() {
     // one offender per run turns one fix into one CI round trip each.
     let mut offenders = Vec::new();
     for path in common::test_sources() {
-        let source = fs::read_to_string(&path).expect("read source");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         for key in PATH_VALUED_KEYS {
             let needle = basic_string_interpolation(key);
             let mut from = 0;
@@ -1862,8 +1862,10 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
             continue;
         }
         assert_eq!(
-            fs::read(copied.join(".git").join(relative)).expect("the copied file"),
-            fs::read(forked.join(".git").join(relative)).expect("the forked file"),
+            batten::fsio::stream::source_bytes(copied.join(".git").join(relative))
+                .expect("the copied file"),
+            batten::fsio::stream::source_bytes(forked.join(".git").join(relative))
+                .expect("the forked file"),
             "{relative} differs between the copy and the fork"
         );
     }
@@ -1962,7 +1964,7 @@ fn no_case_names_the_template_directory() {
         .into_iter()
         .filter(|path| path.starts_with(common::at_root("crates/batten/tests/it")))
         .flat_map(|path| {
-            let text = fs::read_to_string(&path).unwrap_or_default();
+            let text = batten::fsio::stream::source_text(&path).unwrap_or_default();
             text.lines()
                 .enumerate()
                 .filter(|(_, line)| line.contains("scratch(\"git-init-template"))

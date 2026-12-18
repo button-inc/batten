@@ -100,7 +100,7 @@ fn copy_bin(from: &std::path::Path, to: &std::path::Path) {
 #[test]
 fn a_landed_record_survives_a_step_run() {
     let repo = Repo::new("unit-store-prune");
-    let config = std::fs::read_to_string(repo.dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(repo.dir.join("batten.toml")).unwrap();
     let config = config.replacen(
         "version = 1\n",
         "version = 1\nmust_land_on = \"origin/main\"\n",

@@ -35,7 +35,7 @@ fn fixture(name: &str) -> PathBuf {
 fn route(dir: &Path, needle: &str, status: u16, body: &str) {
     let forge = dir.join("forge");
     let routes = forge.join("routes");
-    let table = std::fs::read_to_string(&routes).unwrap_or_default();
+    let table = batten::fsio::stream::source_text(&routes).unwrap_or_default();
     let file = format!("answer.{}", table.lines().count());
     std::fs::write(&routes, format!("{table}{needle}\t{file}\n")).expect("the route table");
     std::fs::write(
@@ -72,7 +72,7 @@ fn compares(dir: &Path, base: &str, head: &str, status: &str) {
 
 /// Every request the fixture answered.
 fn asked(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("forge").join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(dir.join("forge").join("args")).unwrap_or_default()
 }
 
 fn said(output: &Output) -> String {
@@ -274,7 +274,7 @@ fn a_ceiling_between_a_directory_and_its_repository_fences_the_walk() {
             command.env("GIT_CEILING_DIRECTORIES", ceiling);
         }
         let _ = command.streamed_output().expect("the compiled binary runs");
-        std::fs::read_to_string(forge.join("args")).unwrap_or_default()
+        batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
     };
     let open = asking(None);
     assert!(open.contains("repos/acme/widgets/"), "unfenced: {open}");

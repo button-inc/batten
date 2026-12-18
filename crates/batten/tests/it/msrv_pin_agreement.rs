@@ -88,7 +88,8 @@ fn msrv_repo(name: &str, manifest: &str, tools: &str, bot: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/msrv-pin-agreement.rego",
-        &std::fs::read_to_string(common::at_root("policy/msrv-pin-agreement.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/msrv-pin-agreement.rego"))
+            .unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

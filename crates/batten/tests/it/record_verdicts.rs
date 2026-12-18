@@ -111,7 +111,8 @@ fn fetch(dir: &Path, forge: &Path, fanin: Option<&str>) -> Output {
 /// The forge record for HEAD, or `None` where nothing was written.
 fn recorded(dir: &Path) -> Option<String> {
     let sha = crate::common::head(dir);
-    std::fs::read_to_string(batten::forge::record_path(&dir.join(".git"), sha.trim())).ok()
+    batten::fsio::stream::source_text(batten::forge::record_path(&dir.join(".git"), sha.trim()))
+        .ok()
 }
 
 fn said(out: &Output) -> String {
@@ -213,7 +214,7 @@ fn validating(name: &str, run: &str) -> PathBuf {
     write(
         &dir,
         "validator-verdict-clean.rego",
-        &std::fs::read_to_string(common::at_root("policy/validator-verdict-clean.rego"))
+        &batten::fsio::stream::source_text(common::at_root("policy/validator-verdict-clean.rego"))
             .expect("the shipped module"),
     );
     dir
@@ -231,7 +232,7 @@ fn validated(dir: &Path) -> (Output, Option<String>) {
         entries
             .filter_map(Result::ok)
             .find(|entry| entry.path().is_file())
-            .and_then(|entry| std::fs::read_to_string(entry.path()).ok())
+            .and_then(|entry| batten::fsio::stream::source_text(entry.path()).ok())
     });
     (out, body)
 }
@@ -260,7 +261,7 @@ fn a_moved_argv_is_asked_again_over_the_same_bytes() {
     let dir = validating("receipt-argv", r#"["mkdir", "asked"]"#);
     let (first, _) = validated(&dir);
     assert_eq!(first.status.code(), Some(0), "{}", said(&first));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     write(
         &dir,
         "batten.toml",

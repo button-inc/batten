@@ -216,23 +216,44 @@ pub fn same_contents(left: impl AsRef<Path>, right: impl AsRef<Path>) -> bool {
 /// The file cannot be opened or read, holds more than `limit` bytes, or is not
 /// UTF-8.
 pub fn bounded_text(path: impl AsRef<Path>, limit: usize) -> io::Result<String> {
+    String::from_utf8(bounded_bytes(path, limit)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// The bytes of a file whose whole value is the answer, streamed and BOUNDED as
+/// [`bounded_text`] is, without the UTF-8 demand. A file over `limit` is
+/// [`io::ErrorKind::FileTooLarge`], never `InvalidData`, so a reader that skips
+/// non-text as binary never skips an oversize file as one.
+///
+/// # Errors
+///
+/// The file cannot be opened or read, or holds more than `limit` bytes.
+pub fn bounded_bytes(path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<u8>> {
     let mut stream = open(path)?;
     let mut out = Vec::new();
     let mut chunk = vec![0_u8; CHUNK.min(limit.saturating_add(1)).max(1)];
     loop {
         let count = stream.read(&mut chunk)?;
         if count == 0 {
-            return String::from_utf8(out)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+            return Ok(out);
         }
         if out.len() + count > limit {
             return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+                io::ErrorKind::FileTooLarge,
                 format!("holds more than its {limit}-byte bound"),
             ));
         }
         out.extend_from_slice(&chunk[..count]);
     }
+}
+
+/// [`source_text`]'s bytes form: [`bounded_bytes`] under [`SOURCE_LIMIT`].
+///
+/// # Errors
+///
+/// As [`bounded_bytes`].
+pub fn source_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    bounded_bytes(path, SOURCE_LIMIT)
 }
 
 /// The most a source a parser reads whole may hold: a Rust module, a policy, a
@@ -588,6 +609,20 @@ mod tests {
         let path = scratch("bounded", b"0123456789");
         assert_eq!(bounded_text(&path, 10).expect("at the bound"), "0123456789");
         assert!(bounded_text(&path, 9).is_err());
+        // Past the bound is FileTooLarge, never InvalidData (not-text): a
+        // reader skipping binaries must not skip an oversize file as one.
+        let too_large = bounded_bytes(&path, 9).expect_err("past the bound");
+        assert_eq!(too_large.kind(), io::ErrorKind::FileTooLarge);
+        assert_eq!(
+            bounded_text(&path, 9).expect_err("past").kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        let binary = scratch("bounded-binary", b"\xff\xfe");
+        assert_eq!(bounded_bytes(&binary, 9).expect("bytes"), b"\xff\xfe");
+        assert_eq!(
+            bounded_text(&binary, 9).expect_err("not text").kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     /// Fails by: a fold that reads past its `Break`, keeps line endings, or

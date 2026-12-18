@@ -1375,7 +1375,7 @@ pub fn enrolled_since(
     declaring.extend(task_manifest());
     let mut grown: BTreeMap<String, isize> = BTreeMap::new();
     for path in declaring.iter().filter(|path| changed.contains(*path)) {
-        let now = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
+        let now = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
         let then = crate::git::show(root, base, path).unwrap_or_default();
         for word in set_words(&now) {
             *grown.entry(word.to_owned()).or_default() += 1;
@@ -2205,7 +2205,7 @@ pub fn in_diff_patch(root: &Path, base: &str, sources: &[String]) -> Result<Stri
             crate::git::BaseBlob::Found { text, .. } => text,
             _ => String::new(),
         };
-        let after = crate::fsio::read_to_string(root.join(source)).unwrap_or_default();
+        let after = crate::fsio::stream::source_text(root.join(source)).unwrap_or_default();
         if before == after {
             continue;
         }
@@ -2717,9 +2717,9 @@ fn finish(
     err_path: &Path,
     capture: &Path,
 ) -> Ran {
-    let stdout = crate::fsio::read_to_string(out_path).unwrap_or_default();
+    let stdout = crate::fsio::stream::source_text(out_path).unwrap_or_default();
     let mut output = stdout.clone();
-    output.push_str(&crate::fsio::read_to_string(err_path).unwrap_or_default());
+    output.push_str(&crate::fsio::stream::source_text(err_path).unwrap_or_default());
     // Best effort: a capture left behind is a few bytes under the system temp
     // directory, and failing a sweep over housekeeping would trade a real
     // verdict for tidiness.
@@ -3350,7 +3350,7 @@ fn trusted_staged(staged: &Path, inherited: Option<String>) -> (String, String) 
 /// 035fd4ea variant got wrong: the staged tree is the one nextest runs in.
 fn declared_profile(staged: &Path, profile: Option<String>) -> Option<String> {
     let profile = profile.filter(|name| !name.trim().is_empty())?;
-    let text = crate::fsio::read_to_string(staged.join(".config/nextest.toml")).ok()?;
+    let text = crate::fsio::stream::source_text(staged.join(".config/nextest.toml")).ok()?;
     let config: toml::Table = text.parse().ok()?;
     config
         .get("profile")
@@ -3648,7 +3648,7 @@ fn selection_of(ran: &Ran, suite: &Suite, want: &str, dir: &Path, junit: &Path) 
             conftest_verdict(&ran.output, want, &lines_of(dir, path).unwrap_or_default())
         }
         Suite::Pytest { .. } => {
-            pytest_verdict(&crate::fsio::read_to_string(junit).unwrap_or_default())
+            pytest_verdict(&crate::fsio::stream::source_text(junit).unwrap_or_default())
         }
     };
     if ran.outcome == Outcome::TimedOut {
@@ -4250,7 +4250,7 @@ fn total_cases(root: &Path, suite: &Suite) -> usize {
 /// read, or a script outside the one-substitution subset.
 fn apply(staged: &Staged, overlay: Option<&Overlay>, row: &Row) -> Result<Option<Verdict>> {
     let path = staged.dir().join(&row.source);
-    let Ok(before) = crate::fsio::read_to_string(&path) else {
+    let Ok(before) = crate::fsio::stream::source_text(&path) else {
         return Ok(Some(Verdict::UnappliableMutation));
     };
     let Some(after) = substitute(&before, &row.script) else {
@@ -4467,11 +4467,11 @@ fn diff_shape(
     overlay: Option<&Overlay>,
     source: &str,
 ) -> (bool, usize) {
-    let before = crate::fsio::read_to_string(root.join(source)).unwrap_or_default();
+    let before = crate::fsio::stream::source_text(root.join(source)).unwrap_or_default();
     let mutated = overlay
         .and_then(|overlay| overlay.path_of(source))
         .unwrap_or_else(|| staged.dir().join(source));
-    let after = crate::fsio::read_to_string(mutated).unwrap_or_default();
+    let after = crate::fsio::stream::source_text(mutated).unwrap_or_default();
     if before == after {
         return (false, 0);
     }
@@ -4516,7 +4516,7 @@ fn code_lines_changed(before: &str, after: &str) -> usize {
 /// goes on to be judged. The staged [`apply`] and [`diff_shape`] stay the
 /// verdict's word for the bytes the suite actually runs against.
 fn unproving(root: &Path, row: &Row) -> Option<Verdict> {
-    let Ok(before) = crate::fsio::read_to_string(root.join(&row.source)) else {
+    let Ok(before) = crate::fsio::stream::source_text(root.join(&row.source)) else {
         return Some(Verdict::UnappliableMutation);
     };
     let Some(after) = substitute(&before, &row.script) else {
@@ -4907,12 +4907,12 @@ fn row_key(root: &Path, gate: &Gate, row: &Row) -> String {
     material.update([0]);
     if let Some(suite) = gate.suite_for(row).filter(|_| !judged_by_module(root, row)) {
         let path = suite.path();
-        let text = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
+        let text = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
         material.update(crate::git::without_comments(path, &text).into_bytes());
         // AND EVERY FILE ITS CASE CAN LIVE IN (#1276): a case weakened in a
         // sibling module must not keep the catch recorded against the suite.
         for path in case_files(root, suite, &row.want) {
-            let text = crate::fsio::read_to_string(root.join(&path)).unwrap_or_default();
+            let text = crate::fsio::stream::source_text(root.join(&path)).unwrap_or_default();
             material.update([0]);
             material.update(path.as_bytes());
             material.update([0]);
@@ -5017,7 +5017,7 @@ fn case_index(root: &Path, dir: &str, extension: &'static str) -> Vec<(String, V
     let built: Vec<(String, Vec<String>)> = files
         .into_iter()
         .filter_map(|path| {
-            let text = crate::fsio::read_to_string(root.join(&path)).ok()?;
+            let text = crate::fsio::stream::source_text(root.join(&path)).ok()?;
             Some((path, case_names(&text, extension)))
         })
         .collect();
@@ -5134,8 +5134,9 @@ fn parsed_rows(text: &str) -> std::collections::HashMap<String, Verdict> {
 /// read once more rather than judged again. A key in both answers as the state
 /// directory has it.
 fn rows_recorded_for(record: &Path, work: &Path) -> std::collections::HashMap<String, Verdict> {
-    let mut rows =
-        parsed_rows(&crate::fsio::read_to_string(work.join(CAUGHT_RECORD)).unwrap_or_default());
+    let mut rows = parsed_rows(
+        &crate::fsio::stream::source_text(work.join(CAUGHT_RECORD)).unwrap_or_default(),
+    );
     rows.extend(recorded_rows(record));
     rows
 }
@@ -5343,7 +5344,7 @@ impl ChangeInputs {
             // Any other patch that cannot be written (a base that will not
             // open) is `None`: no record, a full run. A binary base side
             // reads as empty, so its text successor keys as a whole-file add.
-            let read = crate::fsio::read(root.join(path));
+            let read = crate::fsio::stream::source_bytes(root.join(path));
             let absent = read
                 .as_ref()
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
@@ -5462,7 +5463,7 @@ fn cargo_pass_key(
     match diff {
         Some(diff) => {
             put(b"change");
-            put(&crate::fsio::read(diff).ok()?);
+            put(&crate::fsio::stream::source_bytes(diff).ok()?);
         }
         None => put(b"workspace"),
     }
@@ -6491,7 +6492,7 @@ fn inert_rows(root: &Path, subjects: &BTreeMap<String, String>) -> Vec<(String, 
     let mut found = Vec::new();
     for name in subjects.keys() {
         for source in sources_for(root, name) {
-            let Ok(text) = crate::fsio::read_to_string(root.join(&source)) else {
+            let Ok(text) = crate::fsio::stream::source_text(root.join(&source)) else {
                 continue;
             };
             // ONE READ PER SOURCE: the declaring lines are sliced from the
@@ -7673,7 +7674,7 @@ mod tests {
             write_change(&root, &registry, "HEAD", &diff).expect("judged"),
             Some(1)
         );
-        let written = crate::fsio::read_to_string(&diff).expect("written");
+        let written = crate::fsio::stream::source_text(&diff).expect("written");
         assert!(
             written.contains("src/a.rs") && written.contains("+fn a() { b() }"),
             "{written}"
@@ -8173,7 +8174,7 @@ mod tests {
             .path_of("crates/x/presets/demo/a.rego")
             .expect("a source under the root has a copy");
         overlay.mark(&copy).expect("mark names the target");
-        let named = crate::fsio::read_to_string(dir.join(crate::preset::OVERLAY_TARGET))
+        let named = crate::fsio::stream::source_text(dir.join(crate::preset::OVERLAY_TARGET))
             .expect("mark writes `.target`");
         assert_eq!(named.trim(), "demo/a.rego");
         assert!(
@@ -8223,7 +8224,7 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].name, "m");
         assert_eq!(
-            crate::fsio::read_to_string(root.join("args")).expect("args"),
+            crate::fsio::stream::source_text(root.join("args")).expect("args"),
             format!("mutants\n--in-diff\n{}\n--list\n--json\n", diff.display())
         );
         assert!(list_mutants(&root, &runner("refuses", 1), Some(&diff)).is_err());
@@ -8231,7 +8232,7 @@ mod tests {
         // `--in-diff` with nothing after it.
         list_mutants(&root, &runner("whole", 0), None).expect("listed");
         assert_eq!(
-            crate::fsio::read_to_string(root.join("args")).expect("args"),
+            crate::fsio::stream::source_text(root.join("args")).expect("args"),
             "mutants\n--workspace\n--list\n--json\n"
         );
     }
@@ -9081,7 +9082,7 @@ mod tests {
             .join("tests/fixtures/mutate")
             .join(arm)
             .join(state);
-        let text = crate::fsio::read_to_string(&path)
+        let text = crate::fsio::stream::source_text(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         text.split_once('\n')
             .map_or_default(|(_, rest)| rest.to_owned())
@@ -10492,7 +10493,7 @@ mod tests {
         // The suite names its own pid and its job's, so a job that outlives the
         // group kill can be described rather than only waited out (CLOUD-2514).
         let (read, ran) = batten_ambient::thread::both(
-            move || crate::fsio::read_to_string(&fifo),
+            move || crate::fsio::stream::source_text(&fifo),
             || {
                 spawn(
                     &dir,
@@ -10594,7 +10595,7 @@ mod tests {
                 )
             },
             move || {
-                let leader: u32 = crate::fsio::read_to_string(ready)
+                let leader: u32 = crate::fsio::stream::source_text(ready)
                     .expect("read the fifo")
                     .trim()
                     .parse()
@@ -10617,7 +10618,7 @@ mod tests {
     /// would run, so a cleanup could only trade a bounded leak for a stranger.
     fn survivors(dir: &std::path::Path) -> String {
         let read = |name: &str| {
-            crate::fsio::read_to_string(dir.join(name))
+            crate::fsio::stream::source_text(dir.join(name))
                 .unwrap_or_default()
                 .trim()
                 .to_owned()

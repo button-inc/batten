@@ -1629,7 +1629,7 @@ fn case_of(root: &Path, path: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = path.split('/').collect();
     let (at, package) = (0..parts.len()).rev().find_map(|depth| {
         let manifest = root.join(parts[..depth].join("/")).join("Cargo.toml");
-        let table = crate::fsio::read_to_string(manifest)
+        let table = crate::fsio::stream::source_text(manifest)
             .ok()?
             .parse::<toml::Table>()
             .ok()?;
@@ -2392,7 +2392,7 @@ mod tests {
         let after = BTreeMap::from([("a.rs".to_owned(), "head a\n".to_owned())]);
         restore(&tree, &after).unwrap();
         assert_eq!(
-            crate::fsio::read_to_string(tree.join("a.rs")).unwrap(),
+            crate::fsio::stream::source_text(tree.join("a.rs")).unwrap(),
             "head a\n"
         );
     }
@@ -2879,11 +2879,11 @@ mod tests {
         sync_tree(&from, &to)?;
         assert_eq!(std::fs::metadata(to.join("src/same.rs"))?.modified()?, old);
         assert_eq!(
-            crate::fsio::read_to_string(to.join("src/changed.rs"))?,
+            crate::fsio::stream::source_text(to.join("src/changed.rs"))?,
             "new"
         );
         assert_eq!(
-            crate::fsio::read_to_string(to.join("src/added.rs"))?,
+            crate::fsio::stream::source_text(to.join("src/added.rs"))?,
             "added"
         );
         assert!(!to.join("src/gone.rs").exists());
@@ -3072,7 +3072,7 @@ mod tests {
                     .flat_map(|(_, tests)| tests.iter().map(|test| test.inner.clone())),
             );
             assert_eq!(
-                crate::fsio::read_to_string(tree.join("src/x.rs"))
+                crate::fsio::stream::source_text(tree.join("src/x.rs"))
                     .ok()
                     .as_deref(),
                 Some(head.as_str()),
@@ -3568,7 +3568,7 @@ mod tests {
             "another head's is made afresh"
         );
         assert_eq!(
-            crate::fsio::read_to_string(state.join(TREE_ID)).unwrap(),
+            crate::fsio::stream::source_text(state.join(TREE_ID)).unwrap(),
             "head-2"
         );
     }
@@ -4188,7 +4188,7 @@ pub mod select {
             if stem == "main" {
                 continue;
             }
-            if let Ok(text) = crate::fsio::read_to_string(&path) {
+            if let Ok(text) = crate::fsio::stream::source_text(&path) {
                 out.insert(stem.to_owned(), text);
             }
         }
@@ -4230,7 +4230,7 @@ pub mod select {
         {
             let ident = krate.file_name().to_string_lossy().replace('-', "_");
             let src = krate.path().join("src");
-            let exports = crate::fsio::read_to_string(src.join("lib.rs"))
+            let exports = crate::fsio::stream::source_text(src.join("lib.rs"))
                 .ok()
                 .and_then(|text| match use_facts(&text) {
                     Look::Is(facts) => Some(facts.exports),
@@ -4257,7 +4257,7 @@ pub mod select {
                         .entry(ident.clone())
                         .or_default()
                         .insert(module.clone());
-                    let Ok(text) = crate::fsio::read_to_string(&file) else {
+                    let Ok(text) = crate::fsio::stream::source_text(&file) else {
                         continue;
                     };
                     let Look::Is(facts) = use_facts(&text) else {

@@ -21,7 +21,7 @@ use std::io::{BufReader, Read, Write};
 const CHUNK: usize = 16 * 1024;
 
 fn peak_rss_kib() -> u64 {
-    std::fs::read_to_string("/proc/self/status")
+    batten::fsio::stream::source_text("/proc/self/status")
         .ok()
         .and_then(|status| {
             status

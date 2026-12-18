@@ -531,7 +531,8 @@ fn presets_are_inside_the_rule_one_glob() {
 
     // And that the rows are still there globbing it. A test asserting only the
     // path would pass on a config that had dropped the rows entirely.
-    let authority = fs::read_to_string(repo_root.join("batten.toml")).expect("read the authority");
+    let authority = batten::fsio::stream::source_text(repo_root.join("batten.toml"))
+        .expect("read the authority");
     assert!(
         authority.contains("glob = \"crates/**\""),
         "the authority no longer carries a `crates/**` rule-1 row, so nothing \
@@ -1649,7 +1650,7 @@ fn ejected(name: &str) -> PathBuf {
 fn ejecting_plan_mode_refuses_writes_carries_its_call_closure() {
     let dir = ejected("eject-closure");
     for path in PLAN_CLOSURE {
-        let text = fs::read_to_string(dir.join(path)).expect("the copy is written");
+        let text = batten::fsio::stream::source_text(dir.join(path)).expect("the copy is written");
         assert!(
             text.starts_with("# batten-ejected: claude-code-cloud/"),
             "{path} records where it came from"
@@ -1749,7 +1750,7 @@ fn ejected_module(name: &str, config: &str, module: &str) -> PathBuf {
 
 /// Rewrite the copy at `path`'s recorded preset version from `shipped` to `to`.
 fn rewind(dir: &std::path::Path, path: &str, shipped: &semver::Version, to: &semver::Version) {
-    let text = fs::read_to_string(dir.join(path)).expect("the copy");
+    let text = batten::fsio::stream::source_text(dir.join(path)).expect("the copy");
     let behind = text.replacen(
         &format!("version {shipped}\n"),
         &format!("version {to}\n"),
@@ -1862,7 +1863,7 @@ fn no_preset_parses_gits_global_options() {
                 pending.push(path);
             } else if path.extension().is_some_and(|ext| ext == "rego") {
                 modules += 1;
-                let text = fs::read_to_string(&path).unwrap();
+                let text = batten::fsio::stream::source_text(&path).unwrap();
                 assert!(
                     !head.is_match(&text),
                     "{} parses git's global options itself",

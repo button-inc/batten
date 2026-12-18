@@ -206,7 +206,8 @@ pub fn binary_id(program: &str, package_dir: &Path) -> String {
     let target = file
         .rsplit_once('-')
         .map_or(file.as_str(), |(stem, _)| stem);
-    let manifest = crate::fsio::read_to_string(package_dir.join("Cargo.toml")).unwrap_or_default();
+    let manifest =
+        crate::fsio::stream::source_text(package_dir.join("Cargo.toml")).unwrap_or_default();
     let package = manifest
         .parse::<toml::Table>()
         .ok()
@@ -270,7 +271,7 @@ pub fn wrapped_config(root: &Path, recorder: &Path, arg: &str, store: &Path) -> 
 /// The repository's nextest config does not parse.
 pub fn wrapper_experimental(root: &Path) -> Result<String> {
     let path = root.join(".config").join("nextest.toml");
-    let text = crate::fsio::read_to_string(&path).unwrap_or_default();
+    let text = crate::fsio::stream::source_text(&path).unwrap_or_default();
     let mut doc: toml_edit::DocumentMut = text.parse().context("parse nextest.toml")?;
     let mut experimental = doc
         .get("experimental")
@@ -391,18 +392,18 @@ mod tests {
             "the snapshot's digest is the checkout's when nothing moved"
         );
         assert_eq!(
-            crate::fsio::read_to_string(dest.join("src/a.rs")).unwrap(),
+            crate::fsio::stream::source_text(dest.join("src/a.rs")).unwrap(),
             "fn a() {}\n"
         );
         assert!(dest.join("src/new.rs").is_file(), "an untracked source");
         assert_eq!(
-            crate::fsio::read_to_string(dest.join("notes.txt")).unwrap(),
+            crate::fsio::stream::source_text(dest.join("notes.txt")).unwrap(),
             "n\n",
             "a non-source is carried for the keys that read it"
         );
         std::fs::write(repo.join("src/a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
         assert_eq!(
-            crate::fsio::read_to_string(dest.join("src/a.rs")).unwrap(),
+            crate::fsio::stream::source_text(dest.join("src/a.rs")).unwrap(),
             "fn a() {}\n",
             "the snapshot does not follow the checkout"
         );
@@ -464,7 +465,7 @@ mod tests {
         assert!(!dest.join("target").exists(), "the root's build output");
         #[cfg(unix)]
         assert_eq!(
-            crate::fsio::read_to_string(dest.join("src/linked/s.rs")).unwrap(),
+            crate::fsio::stream::source_text(dest.join("src/linked/s.rs")).unwrap(),
             "fn s() {}\n",
             "a file under a symlinked directory"
         );

@@ -517,7 +517,7 @@ checksum = "sha256:abc"
 
 /// Materialize a repository carrying the committed `lock cover partial` module.
 fn lock_fixture(name: &str, lock: &str) -> PathBuf {
-    let module = std::fs::read_to_string(
+    let module = batten::fsio::stream::source_text(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("policy/lock-complete.rego"),

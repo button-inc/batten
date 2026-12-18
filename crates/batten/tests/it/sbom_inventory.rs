@@ -194,7 +194,8 @@ fn fixture(name: &str, table: &str) -> PathBuf {
     write(
         &dir,
         "sbom-inventory.rego",
-        &std::fs::read_to_string(at_repo("policy/sbom-inventory.rego")).expect("read the module"),
+        &batten::fsio::stream::source_text(at_repo("policy/sbom-inventory.rego"))
+            .expect("read the module"),
     );
     write(&dir, "Cargo.lock", LOCKFILE);
     write(&dir, ".github/workflows/ci.yml", WORKFLOW);

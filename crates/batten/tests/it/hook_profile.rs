@@ -62,7 +62,7 @@ const WIRED_HOOK: &str =
 /// This repository's own `amends` line, so the scratch config resolves from the
 /// package cache this checkout already warmed rather than from the network.
 fn amends() -> String {
-    std::fs::read_to_string(at_root("hk.pkl"))
+    batten::fsio::stream::source_text(at_root("hk.pkl"))
         .expect("read hk.pkl")
         .lines()
         .find(|line| line.starts_with("amends "))
@@ -148,7 +148,8 @@ fn fixture(name: &str, hook: &str, steps: Option<&str>) -> PathBuf {
     write(
         &dir,
         "hook-profile.rego",
-        &std::fs::read_to_string(at_root("policy/hook-profile.rego")).expect("read the module"),
+        &batten::fsio::stream::source_text(at_root("policy/hook-profile.rego"))
+            .expect("read the module"),
     );
     if let Some(steps) = steps {
         write(&dir, "hk.pkl", &hk_config(steps));

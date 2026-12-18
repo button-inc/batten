@@ -152,7 +152,7 @@ fn the_producer_writes_the_corpus_at_the_path_it_declares() {
     report(&dir, &[("a.bats", "3.0"), ("b.bats", "1.0")]);
     let written = record(&dir, true);
     assert_eq!(written.status.code(), Some(0), "{}", said(&written));
-    let corpus = std::fs::read_to_string(dir.join(batten::suites::CORPUS))
+    let corpus = batten::fsio::stream::source_text(dir.join(batten::suites::CORPUS))
         .expect("the corpus is written where the producer declares it");
     assert!(corpus.contains("`tests/a.bats`"), "{corpus}");
     assert!(corpus.contains("`tests/b.bats`"), "{corpus}");

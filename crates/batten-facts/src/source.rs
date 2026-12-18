@@ -305,7 +305,7 @@ mod tests {
                 if path.extension() != Some(std::ffi::OsStr::new("rs")) {
                     continue;
                 }
-                let source = crate::fsio::read_to_string(&path).unwrap();
+                let source = crate::fsio::stream::source_text(&path).unwrap();
                 for needle in &needles {
                     for _ in 0..source.matches(needle.as_str()).count() {
                         sites

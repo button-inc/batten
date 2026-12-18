@@ -560,7 +560,7 @@ fn mediated_row_answers_alike(slot: usize) {
         // silently stopped reading `with input as` fails here rather than
         // passing.
         let writes_cases = left.modules().iter().any(|module| {
-            std::fs::read_to_string(repo.join(module.path()))
+            batten::fsio::stream::source_text(repo.join(module.path()))
                 .is_ok_and(|text| text.contains("with input as"))
         });
         assert!(

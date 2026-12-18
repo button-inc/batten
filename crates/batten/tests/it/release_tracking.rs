@@ -366,8 +366,10 @@ fn backfill_with(name: &str, backfill: &str) -> Vec<String> {
 
 #[test]
 fn the_committed_workflows_pass() {
-    let release = fs::read_to_string(common::at_root(RELEASE)).expect("the release workflow");
-    let backfill = fs::read_to_string(common::at_root(BACKFILL)).expect("the backfill workflow");
+    let release =
+        batten::fsio::stream::source_text(common::at_root(RELEASE)).expect("the release workflow");
+    let backfill = batten::fsio::stream::source_text(common::at_root(BACKFILL))
+        .expect("the backfill workflow");
     let found = judge("committed", &release, &backfill);
     assert!(found.is_empty(), "{found:?}");
 }

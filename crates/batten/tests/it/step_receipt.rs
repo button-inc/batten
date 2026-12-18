@@ -398,7 +398,7 @@ impl Repo {
 }
 
 fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
+    batten::fsio::stream::source_text(path).unwrap_or_default()
 }
 
 /// A SUPERVISING TASK LEARNS WHICH STEP IT IS ON (CLOUD-425). The pid it
@@ -1128,7 +1128,7 @@ fn only_common_names_the_engines_compile_time_path() {
                 pending.push(path);
             } else if path.extension().is_some_and(|ext| ext == "rs")
                 && !path.ends_with("common/mod.rs")
-                && std::fs::read_to_string(&path).is_ok_and(|text| text.contains(needle))
+                && batten::fsio::stream::source_text(&path).is_ok_and(|text| text.contains(needle))
             {
                 offenders.push(path.display().to_string());
             }
@@ -1219,13 +1219,13 @@ fn every_step_a_task_names_is_declared_and_the_retired_task_is_gone() {
     // the wrapper tasks are gone, so a row is named by `step run <id>` in any of
     // them, and a group by `step graph run` in the manifest or a CI job.
     let mut sources = vec![
-        std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml"),
-        std::fs::read_to_string(common::at_root("hk.pkl")).expect("hk.pkl"),
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("mise.toml"),
+        batten::fsio::stream::source_text(common::at_root("hk.pkl")).expect("hk.pkl"),
     ];
     for entry in std::fs::read_dir(common::at_root(".github/workflows")).expect("workflows") {
         let path = entry.expect("a workflow entry").path();
         if path.extension().is_some_and(|ext| ext == "yml") {
-            sources.push(std::fs::read_to_string(&path).expect("a workflow"));
+            sources.push(batten::fsio::stream::source_text(&path).expect("a workflow"));
         }
     }
     let rows = common::committed_steps();
@@ -1531,7 +1531,7 @@ fn an_undeclared_read_fails_a_traced_miss() {
             })
             .expect("the line points at the listing");
         assert_eq!(
-            std::fs::read_to_string(listing.trim()).unwrap(),
+            batten::fsio::stream::source_text(listing.trim()).unwrap(),
             "other.txt\n"
         );
         assert!(
@@ -1942,7 +1942,10 @@ fn a_step_that_rewrites_a_declared_input_and_restores_it_takes_no_receipt() {
                 || panic!("the line points at the listing: {stderr}"),
                 |(_, at)| at.trim().to_owned(),
             );
-        assert_eq!(std::fs::read_to_string(&listing).unwrap(), "input.txt\n");
+        assert_eq!(
+            batten::fsio::stream::source_text(&listing).unwrap(),
+            "input.txt\n"
+        );
         assert!(
             !stderr.contains("outside its inputs"),
             "the write is reported before any read: {stderr}"
@@ -2163,7 +2166,7 @@ fn modules_reaching_a_tracer() -> Vec<String> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
         .filter(|path| path.file_stem().is_some_and(|stem| stem != "main"))
         .filter(|path| {
-            let source = std::fs::read_to_string(path).expect("read a tests/it module");
+            let source = batten::fsio::stream::source_text(path).expect("read a tests/it module");
             REACHES_A_TRACER
                 .iter()
                 .any(|marker| source.contains(marker))
@@ -2394,7 +2397,7 @@ mod killed_run {
 
     /// `/proc/<pid>/stat`'s state and process group, or `None` for no process.
     fn stat(pid: u32) -> Option<(char, u32)> {
-        let body = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let body = batten::fsio::stream::source_text(format!("/proc/{pid}/stat")).ok()?;
         // The command name is parenthesised and may hold spaces: read after it.
         let rest = &body[body.rfind(')')? + 1..];
         let mut fields = rest.split_whitespace();
@@ -2648,7 +2651,7 @@ mod killed_run {
                 .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
                 .filter(|pid| alive(*pid))
                 .any(|pid| {
-                    std::fs::read(format!("/proc/{pid}/cmdline"))
+                    batten::fsio::stream::source_bytes(format!("/proc/{pid}/cmdline"))
                         .is_ok_and(|cmd| String::from_utf8_lossy(&cmd).contains(&left[0]))
                 });
             assert!(!tracer_left, "the first run's tracer ended with its tracee");
@@ -2987,7 +2990,7 @@ fn a_row_that_reads_the_config_undeclared_fails_its_trace_lint() {
             })
             .unwrap_or_else(|| panic!("the undeclared read is reported: {stderr}"));
         assert_eq!(
-            std::fs::read_to_string(listing.trim()).unwrap(),
+            batten::fsio::stream::source_text(listing.trim()).unwrap(),
             "batten.toml\n"
         );
     } else {
@@ -3053,7 +3056,7 @@ fn no_test_reads_the_checkout_config_but_through_the_helper() {
             if KEPT_WHOLE.contains(&relative.as_str()) {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).expect("a source file is readable");
+            let text = batten::fsio::stream::source_text(&path).expect("a source file is readable");
             let lines: Vec<&str> = text.lines().collect();
             for (at, line) in lines.iter().enumerate() {
                 // The crate's own twin of the helper names itself on the line
@@ -3966,7 +3969,7 @@ fn a_hit_in_a_fresh_store_replays_the_record_its_pass_wrote() {
         common::stderr(&out)
     );
     assert_eq!(
-        std::fs::read_to_string(&record).ok().as_deref(),
+        batten::fsio::stream::source_text(&record).ok().as_deref(),
         Some("probe passed\n"),
         "the hit stores the record again"
     );
@@ -4031,7 +4034,8 @@ fn a_row_without_replays_writes_no_replay_line() {
 /// pin planted at 1.99.0), or a manifest whose `rust` row names no version.
 #[test]
 fn a_stage_probes_the_pinned_rustc() {
-    let manifest = std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml");
+    let manifest =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("mise.toml");
     let pinned = manifest
         .lines()
         .find_map(|line| {

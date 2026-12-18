@@ -1391,7 +1391,7 @@ mod tests {
     fn a_malformed_key_is_refused_rather_than_re_minted() {
         let path = scratch("malformed");
         load_or_mint_at(&path, date()).unwrap();
-        let before = crate::fsio::read_to_string(&path).unwrap();
+        let before = crate::fsio::stream::source_text(&path).unwrap();
 
         fs::write(&path, "2026-08-13\nnot-hex\n").unwrap();
         let err = load_or_mint_at(&path, date()).unwrap_err().to_string();
@@ -1418,13 +1418,13 @@ mod tests {
         // the branch under test. Pre-creating the file *is* the other process.
         let path = scratch("race");
         let winner = load_or_mint_at(&path, date()).unwrap();
-        let winner_bytes = crate::fsio::read_to_string(&path).unwrap();
+        let winner_bytes = crate::fsio::stream::source_text(&path).unwrap();
 
         let loser = mint(&path, date()).unwrap();
 
         assert_eq!(loser.id(), winner.id());
         assert_eq!(
-            crate::fsio::read_to_string(&path).unwrap(),
+            crate::fsio::stream::source_text(&path).unwrap(),
             winner_bytes,
             "the loser wrote nothing; a truncating write here would re-identify \
              every finding already emitted under the winner's key"
@@ -1451,11 +1451,14 @@ mod tests {
     fn a_retired_key_with_an_empty_id_is_refused() {
         let path = scratch("retired-empty-id");
         load_or_mint_at(&path, date()).unwrap();
-        let text = crate::fsio::read_to_string(&path).unwrap();
+        let text = crate::fsio::stream::source_text(&path).unwrap();
         let hex = text.lines().nth(1).unwrap().to_owned();
         fs::write(&path, format!("{text}\n{hex}\n")).unwrap();
         assert_eq!(
-            crate::fsio::read_to_string(&path).unwrap().lines().nth(2),
+            crate::fsio::stream::source_text(&path)
+                .unwrap()
+                .lines()
+                .nth(2),
             Some("")
         );
         assert!(custody_at(&path, date()).is_err());
@@ -1960,7 +1963,7 @@ sha256 = "00"
         .unwrap();
         record_orphan(&path, "2026-08-13", 2).unwrap();
 
-        let text = crate::fsio::read_to_string(ledger_beside(&path)).unwrap();
+        let text = crate::fsio::stream::source_text(ledger_beside(&path)).unwrap();
         assert!(!text.contains(&hex), "the ledger carries no key material");
         assert!(text.contains(key.id()), "it does carry the coordinate");
         // And the redacting `Debug` holds for the custody wrapper too, which is a

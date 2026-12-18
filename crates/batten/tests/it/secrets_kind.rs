@@ -94,7 +94,7 @@ impl Env {
     fn install_scanner(&self, script: &str) {
         let path = self.artifacts.join("ripsecrets");
         fs::write(&path, script).unwrap();
-        let bytes = fs::read(&path).unwrap();
+        let bytes = batten::fsio::stream::source_bytes(&path).unwrap();
         self.config(&format!("file://{}", path.display()), &digest(&bytes));
         let applied = self.run(&["provision", "apply"]);
         assert!(
@@ -137,7 +137,7 @@ impl Env {
     /// cannot complete, and a single-rule fixture cannot show it.
     fn add_rule(&self, toml: &str) {
         let path = self.repo.join("batten.toml");
-        let existing = fs::read_to_string(&path).unwrap();
+        let existing = batten::fsio::stream::source_text(&path).unwrap();
         fs::write(&path, format!("{existing}\n{toml}")).unwrap();
     }
 
@@ -158,7 +158,7 @@ fn collect(dir: &Path, out: &mut Vec<u8>) {
         let path = entry.path();
         if path.is_dir() {
             collect(&path, out);
-        } else if let Ok(bytes) = fs::read(&path) {
+        } else if let Ok(bytes) = batten::fsio::stream::source_bytes(&path) {
             out.extend_from_slice(&bytes);
             out.push(b'\n');
         }

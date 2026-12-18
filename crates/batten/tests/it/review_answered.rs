@@ -162,7 +162,7 @@ impl Declared {
 }
 
 fn declared() -> Declared {
-    let text = fs::read_to_string(common::committed_config_file("review_answered"))
+    let text = batten::fsio::stream::source_text(common::committed_config_file("review_answered"))
         .expect("read the committed config");
     let mut rows: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
         std::collections::BTreeMap::new();

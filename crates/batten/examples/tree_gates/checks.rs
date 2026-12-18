@@ -240,7 +240,8 @@ pub(crate) fn distribution_lines(graph: &ModuleGraph) -> Vec<String> {
 /// The crate root's export table, read from `src/lib.rs` under `krate`.
 #[must_use]
 pub(crate) fn root_table(krate: &Path) -> RootExports {
-    let source = fs::read_to_string(krate.join("src/lib.rs")).expect("the crate root is readable");
+    let source = batten::fsio::stream::source_text(krate.join("src/lib.rs"))
+        .expect("the crate root is readable");
     match root_exports(&source) {
         Look::Is(table) => table,
         other => panic!("the crate root must parse, got {}", other.as_str()),
@@ -250,7 +251,8 @@ pub(crate) fn root_table(krate: &Path) -> RootExports {
 /// Every root name the crate root re-exports from one of `members`.
 #[must_use]
 pub(crate) fn workspace_shims(krate: &Path, members: &BTreeSet<String>) -> BTreeSet<String> {
-    let source = fs::read_to_string(krate.join("src/lib.rs")).expect("the crate root is readable");
+    let source = batten::fsio::stream::source_text(krate.join("src/lib.rs"))
+        .expect("the crate root is readable");
     let Look::Is(edges) = use_edges(&source) else {
         panic!("the crate root must parse");
     };
@@ -292,7 +294,7 @@ pub(crate) fn resolved_tree(krate: &Path) -> BTreeMap<String, Vec<UseEdge>> {
             .and_then(|n| n.to_str())
             .expect("utf-8")
             .to_owned();
-        let source = fs::read_to_string(&path).expect("a readable source file");
+        let source = batten::fsio::stream::source_text(&path).expect("a readable source file");
         let Look::Is(mut edges) = use_edges(&source) else {
             panic!("{name} must parse");
         };
@@ -450,7 +452,10 @@ pub(crate) fn workspace_sources(crates: &Path, dir: &str) -> Vec<(PathBuf, Strin
             if path.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|ext| ext == "rs") {
-                sources.push((path.clone(), fs::read_to_string(&path).unwrap()));
+                sources.push((
+                    path.clone(),
+                    batten::fsio::stream::source_text(&path).unwrap(),
+                ));
             }
         }
     }
@@ -465,7 +470,7 @@ pub(crate) fn workspace_sources(crates: &Path, dir: &str) -> Vec<(PathBuf, Strin
 pub(crate) fn git_modules_vacuous(home: &Path) -> Vec<String> {
     GIT_MODULES
         .iter()
-        .filter_map(|name| match fs::read_to_string(home.join(name)) {
+        .filter_map(|name| match batten::fsio::stream::source_text(home.join(name)) {
             Err(_) => Some(format!("{name} is declared a git module and does not exist")),
             Ok(source) if !source.contains("gix::") => Some(format!(
                 "{name} is declared a git module and reaches gix nowhere, so its entry exempts nothing"

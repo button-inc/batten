@@ -58,7 +58,7 @@ const TOKEN_ENV: &str = "CLAUDE_SESSION_INGRESS_TOKEN_FILE";
 /// The committed task's argv after `cargo run --quiet -p batten --`, split the
 /// way `sh` splits it: whitespace, and single quotes grouping.
 fn committed_argv() -> Vec<String> {
-    let text = std::fs::read_to_string(at_root("mise.toml")).expect("the manifest");
+    let text = batten::fsio::stream::source_text(at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&text).expect("mise.toml parses");
     let run = crate::common::rendered(
         parsed["tasks"]["pr-unsubscribed"]["run"]
@@ -91,8 +91,8 @@ fn committed_argv() -> Vec<String> {
 /// A throwaway repository registering the real module, with no origin.
 fn repo(name: &str) -> PathBuf {
     let dir = scratch(&format!("pr-unsubscribed-{name}"));
-    let module =
-        std::fs::read_to_string(at_root("policy/pr-unsubscribed.rego")).expect("the module");
+    let module = batten::fsio::stream::source_text(at_root("policy/pr-unsubscribed.rego"))
+        .expect("the module");
     write(&dir, "policy/pr-unsubscribed.rego", &module);
     write(
         &dir,
@@ -216,7 +216,7 @@ fn receipts(dir: &Path) -> String {
     // same store, some under the same family prefix.
     entries
         .filter_map(Result::ok)
-        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+        .map(|entry| batten::fsio::stream::source_text(entry.path()).unwrap_or_default())
         .filter(|text| text.starts_with("pr ") && text.contains("\nvia "))
         .collect()
 }
@@ -272,7 +272,8 @@ fn the_recorded_drop_is_what_makes_check_pass_for_that_pr_and_session_only() {
 #[test]
 fn check_decides_with_its_named_rule_alone() {
     let dir = repo("named-rule");
-    let mut config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let mut config =
+        batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     config.push_str(
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nseverity = \"deny\"\n\
          glob = \"**/*.rs\"\npattern = \"TODO\"\nno_fix_reason = \"delete the marker\"\n",

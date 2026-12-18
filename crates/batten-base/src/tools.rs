@@ -151,7 +151,7 @@ pub fn verdicts(
             continue;
         };
         let key = record_key(row, &digested);
-        let Ok(text) = crate::fsio::read_to_string(record_path(git_dir, &key)) else {
+        let Ok(text) = crate::fsio::stream::source_text(record_path(git_dir, &key)) else {
             // ABSENT, not empty. This is the arm the whole family turns on: a
             // record under a DIFFERENT key — another version, another revision of
             // the input — is not read here, it is not seen at all.

@@ -194,6 +194,10 @@ sysctl.workspace = true
 # CLOUD-3135: a build script reads cargo's environment through the one owner
 # of host reads, as every crate does.
 batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
+# CLOUD-2904 (S1): a build script reads files through the one owner of reads,
+# bounded or streamed, as every crate does; it adds nothing ambient does not
+# already pull in.
+batten-fsio = { path = "../batten-fsio", version = "=0.0.225" }
 # CLOUD-2904: `build.rs` hashes `src/policy.rs` once per build, the compiled-
 # policy cache key's compiler half, so no process hashes 470 KB at run time.
 blake3.workspace = true

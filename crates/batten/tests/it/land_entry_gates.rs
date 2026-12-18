@@ -93,7 +93,7 @@ fn gate(dir: &std::path::Path, name: &str, code: i32) -> String {
 
 /// What the gates recorded about how they were called.
 fn asked(dir: &std::path::Path) -> String {
-    std::fs::read_to_string(dir.join("asked")).unwrap_or_default()
+    batten::fsio::stream::source_text(dir.join("asked")).unwrap_or_default()
 }
 
 /// Run `batten land lap` against the fixture with `gates` declared.

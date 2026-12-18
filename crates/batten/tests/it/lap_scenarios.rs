@@ -121,7 +121,7 @@ fn fixture(name: &str, rows: &str, head: &str) -> PathBuf {
 /// Replace `from` with `to` in `path` and commit it.
 fn edit(dir: &Path, path: &str, from: &str, to: &str) {
     let full = dir.join(path);
-    let text = std::fs::read_to_string(&full).expect("read the fixture file");
+    let text = batten::fsio::stream::source_text(&full).expect("read the fixture file");
     assert!(text.contains(from), "{path} carries {from:?}");
     std::fs::write(&full, text.replacen(from, to, 1)).expect("write the fixture file");
     common::git_in(dir, &["commit", "-qam", "edit"]);
@@ -201,7 +201,7 @@ fn git_dir(dir: &Path) -> PathBuf {
 
 /// The lap record of `main`.
 fn record(dir: &Path) -> Vec<String> {
-    std::fs::read_to_string(git_dir(dir).join("batten-receipts").join("lap.main"))
+    batten::fsio::stream::source_text(git_dir(dir).join("batten-receipts").join("lap.main"))
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -492,7 +492,7 @@ fn staged(rows: &str, hook: &str) -> String {
 
 /// Whether `pid` names a live, unreaped process.
 fn alive(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|body| {
+    batten::fsio::stream::source_text(format!("/proc/{pid}/stat")).is_ok_and(|body| {
         body.rfind(')')
             .and_then(|end| body[end + 1..].split_whitespace().next())
             .is_some_and(|state| state != "Z")
@@ -580,7 +580,7 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
             .stderr(std::process::Stdio::null());
         let mut child = first.spawn().expect("spawn the lap");
         // THE STAGE IS RUNNING: this read blocks until its escaped child writes.
-        let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
+        let pid = batten::fsio::stream::source_text(&leak).expect("read the escaped child's pid");
         let pid = pid.trim().to_owned();
         let raw: i32 = pid.parse().expect("a pid");
         let escaped = Escaped::open(raw);
@@ -679,7 +679,7 @@ const GROUPED: [&str; 5] = [
 /// started, which `; :` keeps the shell from `exec`ing into.
 #[cfg(target_os = "linux")]
 fn only_child(parent: u32) -> i32 {
-    std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
+    batten::fsio::stream::source_text(format!("/proc/{parent}/task/{parent}/children"))
         .expect("read the shell's children")
         .split_whitespace()
         .next()
@@ -782,10 +782,10 @@ fn stop_a_land(stop: Stop) {
         ready.as_deref().map(str::trim),
         Some("ready"),
         "{label}: land ended before its stage stood its tree up; land said:\n{}",
-        std::fs::read_to_string(land_said(&leak)).unwrap_or_default()
+        batten::fsio::stream::source_text(land_said(&leak)).unwrap_or_default()
     );
     let tree: std::collections::BTreeMap<String, (String, Escaped)> =
-        std::fs::read_to_string(scratch.join("pids"))
+        batten::fsio::stream::source_text(scratch.join("pids"))
             .expect("read the tree's pids")
             .lines()
             .filter_map(|line| line.split_once(' '))
@@ -804,7 +804,7 @@ fn stop_a_land(stop: Stop) {
             tree.keys().collect::<Vec<_>>()
         )
     });
-    let in_lap = std::fs::read_to_string(format!("/proc/{escaped_pid}/cgroup"))
+    let in_lap = batten::fsio::stream::source_text(format!("/proc/{escaped_pid}/cgroup"))
         .is_ok_and(|groups| groups.contains("batten-lap-"));
     let catchable = match stop {
         Stop::Land(signal) => {

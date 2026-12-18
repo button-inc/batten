@@ -157,7 +157,7 @@ fn truncations_over_the_tree() {
     let sources: Vec<(String, String)> = paths
         .iter()
         .map(|path| {
-            let source = std::fs::read_to_string(path).expect("read a crate source");
+            let source = batten::fsio::stream::source_text(path).expect("read a crate source");
             let label = path
                 .strip_prefix(&crates)
                 .unwrap_or(path)

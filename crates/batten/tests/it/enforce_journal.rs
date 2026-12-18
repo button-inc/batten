@@ -155,7 +155,8 @@ impl Env {
             .join("findings")
             .join(format!("{fingerprint}.json"));
         let mut record: batten_facts::json::Value =
-            batten_facts::json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            batten_facts::json::from_str(&batten::fsio::stream::source_text(&path).unwrap())
+                .unwrap();
         record["disposition"] = batten_facts::json::Value::String(disposition.to_owned());
         fs::write(&path, batten_facts::json::to_string(&record).unwrap()).unwrap();
         assert_eq!(
@@ -928,7 +929,7 @@ fn secret_env(name: &str) -> Env {
 
     let scanner = env.artifacts.join("ripsecrets");
     fs::write(&scanner, stub("app.conf", 1)).unwrap();
-    let sha = digest(&fs::read(&scanner).unwrap());
+    let sha = digest(&batten::fsio::stream::source_bytes(&scanner).unwrap());
     env.file(
         "batten.toml",
         &secrets_config(&format!("file://{}", scanner.display()), &sha),
@@ -1002,7 +1003,7 @@ fn a_lost_key_re_opens_its_findings_loudly_and_re_mints_nothing() {
     // The generation the ledger names goes missing. This is the case the key file
     // ALONE cannot see: absent-and-re-minted is indistinguishable from a first
     // mint, which is why the predicate is ledger-against-file.
-    let ledger_before = fs::read_to_string(env.ledger()).unwrap();
+    let ledger_before = batten::fsio::stream::source_text(env.ledger()).unwrap();
     assert!(ledger_before.contains("minted"), "{ledger_before}");
     fs::remove_file(env.key_file()).unwrap();
 
@@ -1018,7 +1019,7 @@ fn a_lost_key_re_opens_its_findings_loudly_and_re_mints_nothing() {
     );
     assert!(!told.contains(&token()), "pointer-only: {told}");
 
-    let ledger_after = fs::read_to_string(env.ledger()).unwrap();
+    let ledger_after = batten::fsio::stream::source_text(env.ledger()).unwrap();
     assert!(ledger_after.contains("orphaned"), "{ledger_after}");
 
     // Re-opened means unsettled, so an operator re-triages rather than inheriting
@@ -1059,7 +1060,7 @@ fn a_rotation_join_moves_the_record_and_keeps_its_disposition() {
     // A rotation window, opened the way an operator would: two generations in the
     // key file, current first. Written here rather than through a verb because
     // rotation deliberately adds no command and no effect-table row.
-    let text = fs::read_to_string(env.key_file()).unwrap();
+    let text = batten::fsio::stream::source_text(env.key_file()).unwrap();
     let mut lines = text.lines();
     let old_id = lines.next().unwrap().to_owned();
     let old_hex = lines.next().unwrap().to_owned();
@@ -1076,7 +1077,7 @@ fn a_rotation_join_moves_the_record_and_keeps_its_disposition() {
     let told = common::stderr(&rotated);
     assert!(told.contains("re-keyed"), "{told}");
 
-    let ledger = fs::read_to_string(env.ledger()).unwrap();
+    let ledger = batten::fsio::stream::source_text(env.ledger()).unwrap();
     assert!(ledger.contains("joined"), "{ledger}");
     assert!(
         !ledger.contains(&old_hex),
@@ -1106,7 +1107,10 @@ fn a_rotation_join_moves_the_record_and_keeps_its_disposition() {
     // and the key file holds one generation again.
     assert!(told.contains("rotation complete"), "{told}");
     assert_eq!(
-        fs::read_to_string(env.key_file()).unwrap().lines().count(),
+        batten::fsio::stream::source_text(env.key_file())
+            .unwrap()
+            .lines()
+            .count(),
         2
     );
 }

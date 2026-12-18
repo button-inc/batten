@@ -155,7 +155,7 @@ fn stamp(build: &Path, digest: &str) {
 
 /// How many times a stub build was spawned, read from the file it appends to.
 fn runs(dir: &Path) -> usize {
-    std::fs::read_to_string(dir.join("runs"))
+    batten::fsio::stream::source_text(dir.join("runs"))
         .unwrap_or_default()
         .lines()
         .count()

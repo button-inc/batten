@@ -2837,7 +2837,7 @@ fn destination(path: &str, stores: &Stores, head: &str) -> Option<std::path::Pat
         }
         OVERRIDE => {
             let target = receipts_dir.join("overrides").join(name);
-            let local = crate::fsio::read(&target).ok();
+            let local = crate::fsio::stream::source_bytes(&target).ok();
             local.is_none_or(|bytes| !spent(&bytes)).then_some(target)
         }
         // A step receipt is a row, filed by `step_into`, never a file.
@@ -2984,9 +2984,10 @@ fn since_additions(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> BTreeMa
         for commit in crate::since::recorded(mutate, &step) {
             let path = format!("{SINCE}/{step}.{commit}");
             if !theirs.contains_key(&path) {
-                let at =
-                    crate::fsio::read(mutate.join(crate::since::DIR).join(&step).join(&commit))
-                        .unwrap_or_default();
+                let at = crate::fsio::stream::source_bytes(
+                    mutate.join(crate::since::DIR).join(&step).join(&commit),
+                )
+                .unwrap_or_default();
                 added.insert(path, at);
             }
         }
@@ -3214,7 +3215,7 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
         if next.is_file() && next != store {
             entries.insert(
                 next.strip_prefix(dir)?.to_path_buf(),
-                crate::fsio::read(&next)?,
+                crate::fsio::stream::source_bytes(&next)?,
             );
             continue;
         }
@@ -3229,7 +3230,7 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
                 let path = entry.path();
                 entries.insert(
                     path.strip_prefix(dir)?.to_path_buf(),
-                    crate::fsio::read(&path)?,
+                    crate::fsio::stream::source_bytes(&path)?,
                 );
             }
         }
@@ -4275,8 +4276,9 @@ mod tests {
         reach_record(&pulled, "new", true, "theirs");
         reach_record(&pulled, "anon", false, "theirs");
         assert_eq!(merge_reach(&local, &pulled).unwrap(), 2, "stale and new");
-        let read =
-            |name: &str| crate::fsio::read_to_string(local.join(name).join("depends")).unwrap();
+        let read = |name: &str| {
+            crate::fsio::stream::source_text(local.join(name).join("depends")).unwrap()
+        };
         assert!(
             read("mine").starts_with("Dlocal"),
             "a proven local record stands"
@@ -4660,7 +4662,8 @@ mod tests {
         assert_eq!(unpack_reach(&set, &mine).unwrap(), 3);
         let reach = mine.join(REACH_DIR);
         for name in ["a", "b", "c", "d", "e"] {
-            let depends = crate::fsio::read_to_string(reach.join(name).join("depends")).unwrap();
+            let depends =
+                crate::fsio::stream::source_text(reach.join(name).join("depends")).unwrap();
             assert!(depends.lines().any(|line| line.starts_with('P')), "{name}");
         }
         assert!(

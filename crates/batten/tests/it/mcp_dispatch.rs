@@ -864,7 +864,7 @@ fn this_change_introduces_no_consumer_identifier_into_the_crate() {
     // Every workspace crate's `src/` (CLOUD-2789): a launcher layout cut into
     // `batten-base` is still in the engine.
     for path in common::engine_sources() {
-        let Ok(source) = std::fs::read_to_string(&path) else {
+        let Ok(source) = batten::fsio::stream::source_text(&path) else {
             continue;
         };
         let code: String = source
@@ -898,7 +898,8 @@ fn this_change_introduces_no_consumer_identifier_into_the_crate() {
 
     // And the new module specifically, over the tracker vocabulary: the crate
     // knows two verbs and neither is a method name.
-    let module = std::fs::read_to_string(at_root("crates/batten/src/mcp.rs")).expect("the module");
+    let module =
+        batten::fsio::stream::source_text(at_root("crates/batten/src/mcp.rs")).expect("the module");
     let code: String = module
         .lines()
         .map(|line| line.split_once("//").map_or(line, |(before, _)| before))
@@ -940,7 +941,7 @@ fn a_reduced_read_points_at_a_view_whose_lines_hold_each_field() {
     let (path, index) = batten::capture::view(&repo, &stored, &bytes)
         .expect("write the view")
         .expect("a JSON object has a view");
-    let lines: Vec<String> = std::fs::read_to_string(&path)
+    let lines: Vec<String> = batten::fsio::stream::source_text(&path)
         .expect("the view is a readable file")
         .lines()
         .map(str::to_owned)

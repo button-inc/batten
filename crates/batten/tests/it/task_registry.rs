@@ -91,7 +91,7 @@ fn task(dir: &Path, args: &[&str]) -> Output {
 /// the FIRST matching line, so a record carrying a stray line that happens to
 /// start with a field name still answers with the field.
 fn field(repo: &Path, pid: &str, name: &str) -> String {
-    let body = std::fs::read_to_string(entries(repo).join(pid)).unwrap_or_default();
+    let body = batten::fsio::stream::source_text(entries(repo).join(pid)).unwrap_or_default();
     body.lines()
         .find_map(|line| line.strip_prefix(&format!("{name}: ")))
         .unwrap_or_default()
@@ -572,8 +572,9 @@ fn the_reader_sends_no_signal() {
     // failed on its own subject. Each occurrence is judged by what precedes it
     // instead: a `test_` prefix is the probe, anything else delivers.
     // `task` is `batten-base`'s since the split (CLOUD-2789).
-    let source = std::fs::read_to_string(crate::common::at_root("crates/batten-base/src/task.rs"))
-        .expect("the reader module");
+    let source =
+        batten::fsio::stream::source_text(crate::common::at_root("crates/batten-base/src/task.rs"))
+            .expect("the reader module");
     for banned in ["kill_process(", "kill_process_group(", "signal_group("] {
         for (at, _) in source.match_indices(banned) {
             assert!(
@@ -1214,7 +1215,7 @@ fn forge_poll_every_registers_and_ticks() {
     let _ = std::fs::remove_file(&gate);
     crate::common::fifo(&gate);
     let gate_text = gate.to_str().expect("a UTF-8 temp path");
-    let config = std::fs::read_to_string(repo.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(repo.join("batten.toml")).unwrap();
     std::fs::write(
         repo.join("batten.toml"),
         format!(
@@ -1239,7 +1240,7 @@ fn forge_poll_every_registers_and_ticks() {
     // at that round's EOF. The tick is pushed after each round's source runs,
     // so the third round's line is written after the second tick.
     for _ in 0..3 {
-        let said = std::fs::read_to_string(&gate).expect("a round writes the gate");
+        let said = batten::fsio::stream::source_text(&gate).expect("a round writes the gate");
         assert_eq!(said.trim(), "round", "the poller ran its source");
     }
     let tick = batten::task::read_field(&git_dir, &pid, "tick").unwrap_or_default();

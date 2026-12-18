@@ -128,8 +128,8 @@ fn a_linked_worktree_counts_its_own_files_rather_than_the_main_checkouts() {
     // The premise: the two checkouts must actually differ, or the walk cannot
     // tell which one it read.
     assert_ne!(
-        std::fs::read_to_string(main.join("shared.txt")).unwrap(),
-        std::fs::read_to_string(linked.join("shared.txt")).unwrap(),
+        batten::fsio::stream::source_text(main.join("shared.txt")).unwrap(),
+        batten::fsio::stream::source_text(linked.join("shared.txt")).unwrap(),
         "the fixture must make the two checkouts disagree"
     );
     assert_eq!(

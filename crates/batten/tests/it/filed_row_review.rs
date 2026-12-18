@@ -53,7 +53,7 @@ fn write_asked(dir: &Path, lines: &[&str]) {
 }
 
 fn lines_of(dir: &Path, family: &str) -> Vec<String> {
-    fs::read_to_string(record(dir, family))
+    batten::fsio::stream::source_text(record(dir, family))
         .unwrap_or_default()
         .lines()
         .map(ToOwned::to_owned)

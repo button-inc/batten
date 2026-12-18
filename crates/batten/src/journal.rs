@@ -845,7 +845,7 @@ fn read_past_marks(
             continue;
         }
         let path = shards_dir(store_dir).join(name);
-        let bytes = crate::fsio::read(&path)
+        let bytes = crate::fsio::stream::source_bytes(&path)
             .with_context(|| format!("read the shard {}", path.display()))?;
         let start = usize::try_from(from).unwrap_or(usize::MAX).min(bytes.len());
         let tail = &bytes[start..];
@@ -1321,11 +1321,11 @@ mod tests {
             .map(|entry| entry.path())
             .find(|path| path.extension().is_some_and(|ext| ext == "json"))
             .expect("the record file");
-        let marked = format!("{}\n", crate::fsio::read_to_string(&path).unwrap());
+        let marked = format!("{}\n", crate::fsio::stream::source_text(&path).unwrap());
         std::fs::write(&path, &marked).unwrap();
         merge(&dir).unwrap();
         assert_eq!(
-            crate::fsio::read_to_string(&path).unwrap(),
+            crate::fsio::stream::source_text(&path).unwrap(),
             marked,
             "a merge whose fold changed nothing must not rewrite the record"
         );
@@ -1797,14 +1797,14 @@ mod tests {
         append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
         merge(&dir).unwrap();
         let merged = merged_path(&dir);
-        let marked = format!("{}\n", crate::fsio::read_to_string(&merged).unwrap());
+        let marked = format!("{}\n", crate::fsio::stream::source_text(&merged).unwrap());
         std::fs::write(&merged, &marked).unwrap();
         assert!(matches!(
             merge(&dir).unwrap(),
             Merge::Merged { applied: 0, .. }
         ));
         assert_eq!(
-            crate::fsio::read_to_string(&merged).unwrap(),
+            crate::fsio::stream::source_text(&merged).unwrap(),
             marked,
             "a merge with nothing new must not rewrite the merged log"
         );
@@ -1825,7 +1825,7 @@ mod tests {
             Merge::Merged { applied: 0, .. }
         ));
         assert_eq!(
-            crate::fsio::read_to_string(&merged).unwrap(),
+            crate::fsio::stream::source_text(&merged).unwrap(),
             "marker\n",
             "a store with nothing folded and nothing new is not replayed"
         );
@@ -1889,7 +1889,7 @@ mod tests {
             }
             let landed = (
                 crate::findings::load_all(&dir).unwrap(),
-                crate::fsio::read_to_string(merged_path(&dir)).unwrap(),
+                crate::fsio::stream::source_text(merged_path(&dir)).unwrap(),
             );
             let _ = std::fs::remove_dir_all(&dir);
             landed
@@ -1925,7 +1925,7 @@ mod tests {
         assert_eq!(format.seqno, 2);
         assert!(!format.folded.is_empty(), "the replay marks every shard");
         assert_eq!(
-            crate::fsio::read_to_string(merged_path(&dir))
+            crate::fsio::stream::source_text(merged_path(&dir))
                 .unwrap()
                 .lines()
                 .count(),
@@ -2050,7 +2050,7 @@ mod tests {
             append(&dir, "shard", &entry_for("TODO", Disposition::Acted)).unwrap();
         }
         let shard = shards_dir(&dir).join("shard.jsonl");
-        let whole = crate::fsio::read_to_string(&shard).unwrap();
+        let whole = crate::fsio::stream::source_text(&shard).unwrap();
         let ends: Vec<usize> = whole.match_indices('\n').map(|(at, _)| at + 1).collect();
         let torn = ends[1] + (ends[2] - ends[1]) / 2;
         std::fs::write(&shard, &whole[..ends[0]]).unwrap();

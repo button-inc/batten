@@ -141,7 +141,8 @@ fn config(standards: &str, checker: &str) -> String {
 
 fn repo(name: &str) -> PathBuf {
     let dir = scratch(&format!("ntia-{name}"));
-    let module = std::fs::read_to_string(at_root("policy/ntia.rego")).expect("the module");
+    let module =
+        batten::fsio::stream::source_text(at_root("policy/ntia.rego")).expect("the module");
     write(&dir, "policy/ntia.rego", &module);
     write(&dir, "batten.toml", &config("\"ntia\"", "sbomcheck"));
     write(&dir, "Cargo.toml", "version = \"9.9.9\"\n");
@@ -279,7 +280,7 @@ fn recorded(dir: &Path) -> Option<String> {
             if let Some(found) = recorded(&path) {
                 return Some(found);
             }
-        } else if let Ok(text) = std::fs::read_to_string(&path)
+        } else if let Ok(text) = batten::fsio::stream::source_text(&path)
             && text.starts_with("document\t")
         {
             return Some(text);
@@ -409,7 +410,7 @@ fn a_record_missing_a_reading_is_torn() {
 /// entries in order and stops at the first that fails, with its code. The
 /// wrapper below replays exactly that, which is the property these cases assert.
 fn check_sequence() -> Vec<String> {
-    let manifest = std::fs::read_to_string(at_root("mise.toml")).expect("the manifest");
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
     parsed["tasks"]["ntia-check"]["run"]
         .as_array()
@@ -482,7 +483,7 @@ fn a_conformant_document_records_the_receipt() {
     let dir = repo("wrap-pass");
     let out = wrapper(&dir, &[]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
-    let log = std::fs::read_to_string(dir.join(".receipts")).expect("a receipt call");
+    let log = batten::fsio::stream::source_text(dir.join(".receipts")).expect("a receipt call");
     assert_eq!(log.trim(), "receipt record sbom-ntia");
 }
 

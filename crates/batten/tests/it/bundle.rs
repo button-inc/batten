@@ -345,7 +345,10 @@ fn read_spool(lock: &Path, watermark: &Path, data: &Path, from: u64) -> String {
         "the locked reader did not run: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&fs::read(&read_into).expect("what the reader read")).into_owned()
+    String::from_utf8_lossy(
+        &batten::fsio::stream::source_bytes(&read_into).expect("what the reader read"),
+    )
+    .into_owned()
 }
 
 /// Block until `ready` answers, re-asked at every change the kernel reports
@@ -393,7 +396,11 @@ fn await_in<T>(dir: &Path, mut ready: impl FnMut() -> Option<T>) -> T {
 
 /// The length the watermark at `path` commits, once it is published.
 fn committed(path: &Path) -> Option<u64> {
-    fs::read_to_string(path).ok()?.trim().parse().ok()
+    batten::fsio::stream::source_text(path)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// A child that says `line`, records its own pid, and then holds its capture
@@ -418,7 +425,7 @@ fn live_child(name: &str, line: &str) -> (PathBuf, PathBuf) {
 /// End the child [`live_child`] recorded, so its spin does not outlive the
 /// case that killed its writer.
 fn end_live_child(note: &Path) {
-    if let Ok(pid) = fs::read_to_string(note) {
+    if let Ok(pid) = batten::fsio::stream::source_text(note) {
         let _ = crate::common::kill(["-KILL", pid.trim()]).status();
     }
 }
@@ -469,7 +476,7 @@ fn a_second_process_reads_a_live_capture_and_never_passes_the_watermark() {
     // redirect.
     assert_eq!(read(0), first, "the same range must re-read identically");
 
-    let committed: u64 = fs::read_to_string(&watermark)
+    let committed: u64 = batten::fsio::stream::source_text(&watermark)
         .expect("read the watermark")
         .trim()
         .parse()
@@ -548,7 +555,9 @@ fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
         "a dead writer's advisory lock must not outlive it"
     );
     assert_eq!(
-        String::from_utf8_lossy(&fs::read(&read_into).expect("what the reader read")),
+        String::from_utf8_lossy(
+            &batten::fsio::stream::source_bytes(&read_into).expect("what the reader read")
+        ),
         "durable\n",
         "and the watermark still names a defined prefix"
     );

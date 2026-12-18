@@ -67,7 +67,8 @@ const CITED: &str = "The ordering key is wrong at mise-tasks/checks-green.sh:164
 /// The committed task's argv after `cargo run --quiet -p batten --`, split the
 /// way `sh` splits it: whitespace, and single quotes grouping.
 fn committed_argv() -> Vec<String> {
-    let text = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
+    let text =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&text).expect("mise.toml parses");
     let run = common::rendered(
         parsed["tasks"]["finding-sink-check"]["run"]
@@ -100,8 +101,8 @@ fn committed_argv() -> Vec<String> {
 /// A scratch repository registering the real module, the committed pattern
 /// rows, and the rule, verdict and record the module needs.
 fn repo_at(repo: &Path) {
-    let module =
-        std::fs::read_to_string(common::at_root("policy/finding-sink.rego")).expect("the module");
+    let module = batten::fsio::stream::source_text(common::at_root("policy/finding-sink.rego"))
+        .expect("the module");
     common::write(repo, "policy/finding-sink.rego", &module);
     let mut config = String::from(
         r#"version = 1
@@ -338,7 +339,8 @@ fn ordinary_prose_and_non_source_colons_do_not_fire() {
 #[test]
 fn the_decision_is_the_named_rules_alone() {
     let turns = Turns::new("named-rules");
-    let mut config = std::fs::read_to_string(turns.repo.join("batten.toml")).expect("the config");
+    let mut config =
+        batten::fsio::stream::source_text(turns.repo.join("batten.toml")).expect("the config");
     config.push_str(
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nseverity = \"deny\"\n\
          glob = \"**/*.rs\"\npattern = \"TODO\"\nno_fix_reason = \"delete the marker\"\n",
@@ -750,8 +752,8 @@ fn a_decide_killed_waiting_on_its_lock_leaves_the_lock_to_its_holder() {
 /// The declared door the engine's end-of-turn ladder runs.
 #[test]
 fn the_stop_handler_row_runs_this_task() {
-    let text =
-        std::fs::read_to_string(common::committed_config_file("finding_sink")).expect("the config");
+    let text = batten::fsio::stream::source_text(common::committed_config_file("finding_sink"))
+        .expect("the config");
     let config: toml::Value = toml::from_str(&text).expect("parses");
     let rows = config["hook"]["handler"].as_array().expect("handler rows");
     let row = rows

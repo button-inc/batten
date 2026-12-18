@@ -103,7 +103,7 @@ pub(crate) fn pin_repo(
     common::write(
         &dir,
         "policy/hook-pin-check.rego",
-        &std::fs::read_to_string(common::at_root("policy/hook-pin-check.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/hook-pin-check.rego")).unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

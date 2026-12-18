@@ -105,7 +105,7 @@ fn the_committed_completions_are_the_ones_the_binary_emits() {
     // suite too, and cannot land while only `hk` is skipped.
     for shell in SHELLS {
         let committed = committed_completion(shell);
-        let bytes = fs::read(&committed)
+        let bytes = batten::fsio::stream::source_bytes(&committed)
             .unwrap_or_else(|err| panic!("read {}: {err}", committed.display()));
         assert_eq!(
             bytes,
@@ -483,7 +483,8 @@ fn the_committed_pages_are_the_ones_the_binary_emits() {
     // DoR §4 over the compiled binary, so a stale page fails the Rust suite too
     // and cannot land while only `hk` is skipped.
     for (path, _, output) in rendered_pages() {
-        let bytes = fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        let bytes = batten::fsio::stream::source_bytes(&path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
         assert_eq!(
             bytes,
             output.stdout,

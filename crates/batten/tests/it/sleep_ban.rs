@@ -59,13 +59,14 @@ const TIME: &str = "time";
 
 /// `clippy.toml`, read once per case.
 fn clippy_toml() -> String {
-    fs::read_to_string(at_root("clippy.toml")).expect("clippy.toml is committed")
+    batten::fsio::stream::source_text(at_root("clippy.toml")).expect("clippy.toml is committed")
 }
 
 /// The workspace manifest, through the fact the engine already owns rather than
 /// a second TOML reader.
 fn manifest() -> Node {
-    let text = fs::read_to_string(at_root("Cargo.toml")).expect("the workspace manifest is here");
+    let text = batten::fsio::stream::source_text(at_root("Cargo.toml"))
+        .expect("the workspace manifest is here");
     match Format::Toml.read(&text) {
         Look::Is(node) => node,
         other => panic!("the workspace manifest did not parse: {other:?}"),
@@ -345,7 +346,8 @@ fn tree() -> Vec<(PathBuf, String, String)> {
     rust_sources()
         .into_iter()
         .map(|path| {
-            let source = fs::read_to_string(&path).expect("read a crate source file");
+            let source =
+                batten::fsio::stream::source_text(&path).expect("read a crate source file");
             let shown = path.display().to_string();
             (path, shown, source)
         })

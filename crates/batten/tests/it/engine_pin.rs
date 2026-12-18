@@ -575,7 +575,7 @@ fn a_config_without_a_pin_gains_one_after_a_clean_load() {
     common::write(&dir, "batten.toml", "version = 1\n");
     let output = installing(&dir, &served_env(&served));
     assert!(output.status.success(), "{}", text(&output));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     // A DEV BUILD NEVER PINS ITSELF (CLOUD-2906): every test build is a dev
     // pre-release, published and answering, and still writes nothing. The
     // release half is `lib.rs`'s `only_a_release_build_adopts_its_own_pin`.
@@ -616,7 +616,7 @@ fn the_setup_task_writes_the_pin_and_the_hook_does_not() {
     // THE SETUP TASK WRITES IT, NEVER THE HOOK (CLOUD-2840): `SessionStart`
     // does in-process work only and advises the dispatch, and the task the
     // agent dispatches adopts the engine key.
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     assert_eq!(
         pinned(&config),
         None,
@@ -624,7 +624,7 @@ fn the_setup_task_writes_the_pin_and_the_hook_does_not() {
         text(&hook)
     );
     let output = following(&dir, &["startup", "--session"], &served_env(&served), None);
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     // A dev build never pins itself at a session start either (CLOUD-2906).
     assert_eq!(pinned(&config), None, "{config} {}", text(&output));
 }
@@ -660,7 +660,7 @@ fn a_session_under_config_in_never_writes_the_pin() {
         Some(&payload),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         "version = 1\n",
         "{}",
         text(&output)
@@ -669,7 +669,7 @@ fn a_session_under_config_in_never_writes_the_pin() {
     // writer, so the override is asserted where the write would happen.
     let task = following(&dir, &["startup", "--session"], &env, None);
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         "version = 1\n",
         "the setup task under --config-in: {}",
         text(&task)
@@ -687,7 +687,7 @@ fn a_config_that_fails_to_load_is_never_written() {
     common::write(&dir, "batten.toml", REFUSED_HERE);
     let _ = installing(&dir, &served_env(&served));
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         REFUSED_HERE,
         "a file this engine refuses is not one it pins"
     );
@@ -705,7 +705,7 @@ fn the_written_pin_preserves_every_other_byte() {
     common::write(&dir, "batten.toml", original);
     let output = installing(&dir, &served_env(&served));
     assert!(output.status.success(), "{}", text(&output));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     // A dev build writes no pin (CLOUD-2906), so every byte is the file's own.
     // Where a pin goes is `engine::adopted`'s own cases.
     assert_eq!(config, original, "{release} writes no byte");
@@ -722,7 +722,7 @@ fn init_writes_the_pin() {
     let _ = std::fs::remove_file(dir.join("batten.toml"));
     let output = following(&dir, &["init"], &served_env(&served), None);
     assert!(output.status.success(), "{}", text(&output));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     // `init` under a dev build writes the config and no pin (CLOUD-2906).
     assert_eq!(pinned(&config), None, "{config}");
     assert!(
@@ -750,7 +750,7 @@ fn an_install_of_a_named_version_writes_no_pin() {
     let output = installing(&dir, &env);
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         "version = 1\n",
         "{}",
         text(&output)
@@ -772,7 +772,7 @@ fn ci_never_writes_the_pin() {
     let output = installing(&dir, &env);
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         "version = 1\n",
         "{}",
         text(&output)
@@ -834,7 +834,7 @@ fn require_source_refuses_a_release_pin_and_names_the_install() {
         text(&output)
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap(),
         config,
         "the guard writes nothing"
     );

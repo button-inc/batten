@@ -189,7 +189,7 @@ fn watermark(home: &Path) -> Option<(u64, String)> {
         .map(|entry| entry.path().join("sessions"))
         .find(|path| path.is_dir())?;
     for entry in std::fs::read_dir(sessions).ok()?.flatten() {
-        let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+        let text = batten::fsio::stream::source_text(entry.path()).unwrap_or_default();
         let document: batten_facts::json::Value = match batten_facts::json::from_str(&text) {
             Ok(document) => document,
             Err(_) => continue,

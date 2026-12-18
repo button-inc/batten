@@ -72,7 +72,7 @@ fn journal(repo: &Path) -> String {
         }
     }
     assert_eq!(found.len(), 1, "exactly one directives journal: {found:?}");
-    std::fs::read_to_string(&found[0]).expect("the journal reads")
+    batten::fsio::stream::source_text(&found[0]).expect("the journal reads")
 }
 
 /// Fails by: a prompt not journaled, a compaction that names nothing, the

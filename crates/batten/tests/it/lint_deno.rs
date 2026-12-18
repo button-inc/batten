@@ -141,7 +141,7 @@ fn the_task_pins_prose_wrap_preserve_which_is_a_predicate_and_not_a_style() {
 fn the_hk_step_calls_this_task_rather_than_re_deriving_the_file_set() {
     // A comment is not a call site: bounded to the `deno-fmt` step block, up to
     // the next step header.
-    let hk = std::fs::read_to_string(common::at_root("hk.pkl")).expect("hk.pkl");
+    let hk = batten::fsio::stream::source_text(common::at_root("hk.pkl")).expect("hk.pkl");
     let step: Vec<&str> = hk
         .lines()
         .skip_while(|line| !line.starts_with("  [\"deno-fmt\"]"))

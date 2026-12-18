@@ -320,7 +320,7 @@ mod tests {
         // bits do not bite, the walk reads the file like any other and reports its
         // marker, so the case still says what the walk does with what it can read.
         let found = find(&dir, &[marker("m", "A")]);
-        if crate::fsio::read_to_string(&unreadable).is_ok() {
+        if crate::fsio::stream::source_text(&unreadable).is_ok() {
             let hits = found.expect("a file the caller can read walks clean");
             assert_eq!(hits.len(), 1, "its one marker is found: {hits:?}");
         } else {

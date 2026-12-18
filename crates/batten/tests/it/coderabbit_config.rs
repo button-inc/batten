@@ -79,7 +79,8 @@ fn review_repo(name: &str, config: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/coderabbit-config.rego",
-        &std::fs::read_to_string(common::at_root("policy/coderabbit-config.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/coderabbit-config.rego"))
+            .unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

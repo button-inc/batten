@@ -370,10 +370,12 @@ fn the_check_leaves_the_tree_it_judges_unmodified() {
     // pass, laundering the drift into a clean result.
     let fixture = Published::new("config-deprecations-readonly");
     fixture.publish_then_remove("another_key_that_went", "x", "v0.0.5");
-    let before = fs::read(fixture.root.join("schema/batten.schema.json")).expect("read the schema");
+    let before = batten::fsio::stream::source_bytes(fixture.root.join("schema/batten.schema.json"))
+        .expect("read the schema");
     let (first, said) = fixture.run();
     assert_eq!(first, 2, "{said}");
-    let after = fs::read(fixture.root.join("schema/batten.schema.json")).expect("read the schema");
+    let after = batten::fsio::stream::source_bytes(fixture.root.join("schema/batten.schema.json"))
+        .expect("read the schema");
     assert_eq!(before, after, "the check rewrote the schema it was judging");
     let (second, said) = fixture.run();
     assert_eq!(second, 2, "the same tree must fail twice: {said}");

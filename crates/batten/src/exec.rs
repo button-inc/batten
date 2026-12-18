@@ -700,7 +700,7 @@ pub fn cancel_owned_group(repo_root: &Path) -> bool {
     // and the gate, spawned a moment later, ran to its own end — measured, a
     // twelve-second wedge under a loaded suite. The tombstone is read by the
     // registration ([`GroupRecord::write`]), which reaps its own group at once.
-    let Ok(body) = crate::fsio::read_to_string(&path) else {
+    let Ok(body) = crate::fsio::stream::source_text(&path) else {
         // The `exec` directory exists only once some group was recorded here.
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -4907,11 +4907,11 @@ mod tests {
         ));
         let leaf = v1.join("lap-7");
         assert_eq!(
-            crate::fsio::read_to_string(leaf.join("memory.limit_in_bytes")).unwrap(),
+            crate::fsio::stream::source_text(leaf.join("memory.limit_in_bytes")).unwrap(),
             (total - LAP_MEMORY_HEADROOM).to_string()
         );
         assert_eq!(
-            crate::fsio::read_to_string(leaf.join("cgroup.procs")).unwrap(),
+            crate::fsio::stream::source_text(leaf.join("cgroup.procs")).unwrap(),
             "4242"
         );
         assert!(
@@ -4927,7 +4927,7 @@ mod tests {
         let total = 16u64 << 30;
         assert!(cap_lap_memory(None, &dir.join("v2leaf"), "lap-7", 1, total));
         assert_eq!(
-            crate::fsio::read_to_string(dir.join("v2leaf/memory.max")).unwrap(),
+            crate::fsio::stream::source_text(dir.join("v2leaf/memory.max")).unwrap(),
             (total - LAP_MEMORY_HEADROOM).to_string()
         );
     }
@@ -4956,7 +4956,7 @@ mod tests {
             LAP_MEMORY_HEADROOM
         ));
         assert_eq!(
-            crate::fsio::read_to_string(dir.join("v2leaf/memory.max")).unwrap(),
+            crate::fsio::stream::source_text(dir.join("v2leaf/memory.max")).unwrap(),
             "max"
         );
     }

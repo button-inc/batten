@@ -128,7 +128,7 @@ fn dist(bench: &Bench, args: &[&str], env: &[(&str, &str)]) -> Output {
 
 /// Every stub invocation, in order.
 fn calls(bench: &Bench) -> Vec<String> {
-    std::fs::read_to_string(&bench.log)
+    batten::fsio::stream::source_text(&bench.log)
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -136,7 +136,7 @@ fn calls(bench: &Bench) -> Vec<String> {
 }
 
 fn opens_with(path: &Path, magic: &[u8]) -> bool {
-    std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(magic))
+    batten::fsio::stream::source_bytes(path).is_ok_and(|bytes| bytes.starts_with(magic))
 }
 
 #[test]
@@ -496,7 +496,7 @@ fn the_retired_program_is_gone_and_its_task_name_survives() {
             "{path} is retired and must not be back"
         );
     }
-    let tasks = std::fs::read_to_string(at_root("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(at_root("mise.toml")).expect("mise.toml");
     assert!(
         tasks.contains("[tasks.dist]"),
         "the task name the release workflow calls is declared rather than auto-discovered"
@@ -521,7 +521,7 @@ fn every_declared_channel_names_its_generator() {
         ".github/workflows/release-artifacts.yml",
         ".github/workflows/dist.yml",
     ]
-    .map(|path| std::fs::read_to_string(at_root(path)).expect(path))
+    .map(|path| batten::fsio::stream::source_text(at_root(path)).expect(path))
     .concat();
     let installers: Vec<&str> = dist_config["dist"]["installers"]
         .as_array()
@@ -549,7 +549,7 @@ fn every_declared_channel_names_its_generator() {
     }
 
     // nfpm: one config, three Linux formats, each packed by the release.
-    let nfpm = std::fs::read_to_string(at_root("nfpm.yaml")).expect("nfpm.yaml");
+    let nfpm = batten::fsio::stream::source_text(at_root("nfpm.yaml")).expect("nfpm.yaml");
     assert!(nfpm.contains("name: batten"), "nfpm.yaml packages batten");
     for packager in ["deb", "rpm", "apk"] {
         assert!(
@@ -561,7 +561,7 @@ fn every_declared_channel_names_its_generator() {
     }
 
     // Chocolatey: a nuspec wrapping dist's MSI, packed by the release.
-    let nuspec = std::fs::read_to_string(at_root("packaging/chocolatey/batten.nuspec"))
+    let nuspec = batten::fsio::stream::source_text(at_root("packaging/chocolatey/batten.nuspec"))
         .expect("the Chocolatey nuspec");
     assert!(
         nuspec.contains("batten-x86_64-pc-windows-gnu.msi"),
@@ -573,7 +573,7 @@ fn every_declared_channel_names_its_generator() {
     );
 
     // nix: nixpkgs' own Rust builder over the committed lockfile, pinned.
-    let flake = std::fs::read_to_string(at_root("flake.nix")).expect("flake.nix");
+    let flake = batten::fsio::stream::source_text(at_root("flake.nix")).expect("flake.nix");
     assert!(
         flake.contains("rustPlatform.buildRustPackage")
             && flake.contains("cargoLock.lockFile = ./Cargo.lock"),
@@ -590,7 +590,7 @@ fn workflow(name: &str) -> yaml_rust2::Yaml {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.github/workflows")
         .join(name);
-    let text = std::fs::read_to_string(&path).expect("the workflow reads");
+    let text = batten::fsio::stream::source_text(&path).expect("the workflow reads");
     yaml_rust2::YamlLoader::load_from_str(&text)
         .expect("the workflow parses as YAML")
         .remove(0)
@@ -613,7 +613,7 @@ fn the_release_build_is_marked_by_its_tag() {
         if name == "dist.yml" {
             continue;
         }
-        let text = std::fs::read_to_string(entry.path()).unwrap();
+        let text = batten::fsio::stream::source_text(entry.path()).unwrap();
         assert!(
             !text.contains(batten::build_identity::RELEASE_MARKER),
             "{name} names the release marker"
@@ -815,7 +815,7 @@ fn a_dev_pin_is_refused_at_land_as_a_source_pin_is() {
         ),
         "{text}"
     );
-    let manifest = std::fs::read_to_string(at_root("mise.toml")).unwrap();
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml")).unwrap();
     let gates = manifest
         .lines()
         .find_map(|line| line.trim().strip_prefix("LAND_BODY_GATES = "))

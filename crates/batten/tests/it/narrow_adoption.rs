@@ -37,13 +37,12 @@
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
 /// The module the drain clause is about.
 fn exec_source() -> String {
-    fs::read_to_string(at_root("crates/batten/src/exec.rs")).expect("exec.rs is committed")
+    batten::fsio::stream::source_text(at_root("crates/batten/src/exec.rs"))
+        .expect("exec.rs is committed")
 }
 
 #[test]
@@ -154,7 +153,7 @@ fn callers_over_the_tree() {
     let sources: Vec<(String, String)> = common::engine_sources()
         .into_iter()
         .map(|path| {
-            let source = fs::read_to_string(&path).expect("a tracked engine source");
+            let source = batten::fsio::stream::source_text(&path).expect("a tracked engine source");
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())

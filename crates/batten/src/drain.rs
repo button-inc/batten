@@ -940,7 +940,7 @@ fn wake_path(store_dir: &Path, session: &str) -> PathBuf {
 /// file the reason findings stop being surfaced.
 #[must_use]
 pub fn load_wake(store_dir: &Path, session: &str) -> WakeState {
-    let Ok(text) = crate::fsio::read_to_string(wake_path(store_dir, session)) else {
+    let Ok(text) = crate::fsio::stream::source_text(wake_path(store_dir, session)) else {
         return WakeState::default();
     };
     batten_facts::json::from_str::<WakeState>(&text)
@@ -2263,7 +2263,8 @@ mod tests {
         // A future schema reads as fresh rather than as an error.
         let path = wake_path(&dir, "session-1");
         let mut future: batten_facts::json::Value =
-            batten_facts::json::from_str(&crate::fsio::read_to_string(&path).unwrap()).unwrap();
+            batten_facts::json::from_str(&crate::fsio::stream::source_text(&path).unwrap())
+                .unwrap();
         future["schema"] = batten_facts::json::json!(WAKE_SCHEMA + 1);
         std::fs::write(&path, future.to_string()).unwrap();
         assert_eq!(load_wake(&dir, "session-1"), WakeState::default());

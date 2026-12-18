@@ -348,7 +348,7 @@ fn no_handler_runs_at_a_permission_event() {
             .expect("chmod");
     }
     let config = root.join("batten.toml");
-    let mut text = std::fs::read_to_string(&config).expect("read the fixture config");
+    let mut text = batten::fsio::stream::source_text(&config).expect("read the fixture config");
     for event in ["permission-request", "permission-denied"] {
         use std::fmt::Write as _;
         write!(

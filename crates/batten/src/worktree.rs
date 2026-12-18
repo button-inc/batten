@@ -357,7 +357,7 @@ pub fn declared_trunk(root: &Path) -> Result<Option<Trunk>> {
 /// is not a string, and [`land_trunk`]'s.
 pub fn claim_trunk(authority: &Path, repo: &Path) -> Result<Option<Trunk>> {
     let file = authority.join(crate::config_model::CONFIG_FILE);
-    let declared = match crate::fsio::read_to_string(&file) {
+    let declared = match crate::fsio::stream::source_text(&file) {
         Ok(text) => match text.parse::<toml::Table>()?.get("must_land_on") {
             None => None,
             Some(toml::Value::String(declared)) => Some(declared.clone()),

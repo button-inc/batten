@@ -800,7 +800,9 @@ fn second(stamp: &str) -> Option<u64> {
 /// miss costs a wrong word here, never the evidence.
 #[must_use]
 pub fn alive(git_dir: &Path, options: Alive) -> Reading {
-    alive_reading(git_dir, options, |file| crate::fsio::read_to_string(file))
+    alive_reading(git_dir, options, |file| {
+        crate::fsio::stream::source_text(file)
+    })
 }
 
 /// [`alive`] over an injected record reader: the step between listing an entry
@@ -925,7 +927,7 @@ fn records(git_dir: &Path) -> Vec<Entry> {
     files.sort();
     files
         .iter()
-        .filter_map(|file| crate::fsio::read_to_string(file).ok())
+        .filter_map(|file| crate::fsio::stream::source_text(file).ok())
         .map(|body| Entry::parse(&body))
         .filter(Entry::is_complete)
         .collect()
@@ -1367,7 +1369,7 @@ mod tests {
             return;
         }
         let pid = std::process::id().to_string();
-        let raw = crate::fsio::read("/proc/self/cmdline");
+        let raw = crate::fsio::stream::source_bytes("/proc/self/cmdline");
         assert!(raw.is_ok(), "a Linux process reads its own command line");
         let raw = raw.unwrap_or_default();
         let want = sha2::Sha256::digest(&raw)
@@ -1942,7 +1944,7 @@ mod tests {
         register(&dir, "kept", &std::process::id().to_string(), "stuck", 100);
         let options = Alive { now: 160 };
         let raced = alive_reading(&dir, options, |file| {
-            let body = crate::fsio::read_to_string(file)?;
+            let body = crate::fsio::stream::source_text(file)?;
             if body.contains("gone") {
                 Err(std::io::Error::from(std::io::ErrorKind::NotFound))
             } else {

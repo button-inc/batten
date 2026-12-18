@@ -339,7 +339,8 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
 
     let path = admission::record_path(&root, &issued).expect("record path");
     let mut record: Record =
-        batten_facts::json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
+            .expect("parse");
     record
         .binding
         .answers
@@ -1691,7 +1692,8 @@ fn a_mint_for_a_rule_that_produced_no_finding_still_falls_back_to_the_call() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        batten_facts::json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
+            .expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Call { .. }),
         "and it binds the HEAD exactly as every binding did: {:?}",
@@ -1798,7 +1800,8 @@ fn a_mint_for_a_mediated_rule_anchors_the_call_not_a_tree_finding() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        batten_facts::json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
+            .expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Call { .. }),
         "a mediated rule mints the arm the hook queries, not a tree finding's: {:?}",
@@ -1960,7 +1963,8 @@ fn a_mint_for_a_policy_predicate_anchors_the_finding_not_the_call() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        batten_facts::json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
+            .expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Finding(_)),
         "a policy predicate's mint anchors the finding it answers, never the HEAD: {:?}",

@@ -37,7 +37,8 @@ const NOT_A_FACT: &str = "missing";
 /// The committed bytes for one surface.
 fn committed(name: &str) -> String {
     let path = format!("{}/../../schema/{name}", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("cannot read {path}: {why}"))
+    batten::fsio::stream::source_text(&path)
+        .unwrap_or_else(|why| panic!("cannot read {path}: {why}"))
 }
 
 /// The schema directory, so both surfaces are read the same way.

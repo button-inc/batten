@@ -79,7 +79,8 @@ fn copy_tracked(root: &Path, scratch: &Path, keep: &dyn Fn(&str) -> bool) {
 /// Move the copy's manifest, lock and pin to the next patch release, and return
 /// the version.
 fn move_to_next_release(scratch: &Path) -> String {
-    let read = |path: &str| fs::read_to_string(scratch.join(path)).expect("a release path");
+    let read =
+        |path: &str| batten::fsio::stream::source_text(scratch.join(path)).expect("a release path");
     let write = |path: &str, text: &str| {
         fs::write(scratch.join(path), text).expect("write a moved release path");
     };

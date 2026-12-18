@@ -1920,7 +1920,7 @@ mod tests {
             units.put(STEP, b"k", b"v", "c0ffee").expect("a row");
         }
         assert!(open(&path).is_ok(), "an intact store opens");
-        let bytes = std::fs::read(&path).expect("the store's bytes");
+        let bytes = crate::fsio::stream::source_bytes(&path).expect("the store's bytes");
         std::fs::write(&path, &bytes[..bytes.len() / 2]).expect("tear the store");
         assert!(
             matches!(open(&path), Err(OpenError::Torn)),

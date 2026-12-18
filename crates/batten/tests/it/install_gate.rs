@@ -26,7 +26,7 @@ const NO_SUCH_PID: &str = "4194305";
 /// A bench registering ONLY `tool install pending`, from its committed bytes.
 fn bench(name: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let module = std::fs::read_to_string(root.join("policy/install-gate.rego"))
+    let module = batten::fsio::stream::source_text(root.join("policy/install-gate.rego"))
         .expect("the module is readable");
     common::Fixture::new(name)
         .config(
@@ -189,7 +189,7 @@ fn input_at(dir: &Path, event: &str, command: &str) -> String {
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_else(|| panic!("no pointer: {said}"));
-    std::fs::read_to_string(view).expect("the view reads")
+    batten::fsio::stream::source_text(view).expect("the view reads")
 }
 
 fn held(said: &str) -> bool {
@@ -916,8 +916,9 @@ fn setup_from_outside_the_checkout_sets_up_the_prepared_one() {
         common::stderr(&ran)
     );
     let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
-    let done = std::fs::read_to_string(batten::session_setup::dir_of(&git_dir).join("done"))
-        .unwrap_or_default();
+    let done =
+        batten::fsio::stream::source_text(batten::session_setup::dir_of(&git_dir).join("done"))
+            .unwrap_or_default();
     assert!(
         done.contains("\tok\t"),
         "the checkout's setup finished ok: {done:?}"

@@ -303,7 +303,7 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
     let mut any = false;
     for path in keyed_paths(configs) {
         let path_bytes = path.to_string_lossy().into_owned().into_bytes();
-        match crate::fsio::read(&path) {
+        match crate::fsio::stream::source_bytes(&path) {
             Ok(bytes) => {
                 any = true;
                 owned.push((path_bytes, Some(bytes)));
@@ -357,7 +357,7 @@ pub fn cached(root: &Path) -> PinnedFacts {
     let Some(path) = record_path(root) else {
         return Look::CouldNotLook;
     };
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = crate::fsio::stream::source_text(path) else {
         return Look::CouldNotLook;
     };
     let Ok(record) = batten_facts::json::from_str::<Record>(&text) else {

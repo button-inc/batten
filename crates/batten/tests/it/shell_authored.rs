@@ -119,7 +119,7 @@ fn input_of(dir: &Path, payload: &str) -> String {
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_else(|| panic!("no pointer: {said}"));
-    std::fs::read_to_string(view).expect("the view reads")
+    batten::fsio::stream::source_text(view).expect("the view reads")
 }
 
 /// The fact is resolved only for a write about to happen: the same write
@@ -322,7 +322,7 @@ fn the_transcript_corpus_writes_fire_nothing() {
         .collect();
     files.sort();
     for file in files {
-        let text = std::fs::read_to_string(&file).expect("a fixture reads");
+        let text = batten::fsio::stream::source_text(&file).expect("a fixture reads");
         for line in text.lines() {
             let Ok(record) = batten_facts::json::from_str::<batten_facts::json::Value>(line) else {
                 continue;

@@ -82,7 +82,8 @@ use common::{scratch, stderr, stdout};
 fn repo(name: &str) -> PathBuf {
     let dir = scratch(name);
     let repo = gix::init(&dir).expect("init");
-    let mut config = std::fs::read_to_string(dir.join(".git/config")).expect("read config");
+    let mut config =
+        batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
     config.push_str("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).expect("write config");
     drop(repo);
@@ -91,7 +92,7 @@ fn repo(name: &str) -> PathBuf {
 
 /// Point the fixture at a remote by URL, without a network round trip to set it.
 fn remote(dir: &Path, url: &str) {
-    let config = std::fs::read_to_string(dir.join(".git/config")).expect("read config");
+    let config = batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
     let with_remote = format!("{config}[remote \"origin\"]\n\turl = {url}\n");
     std::fs::write(dir.join(".git/config"), with_remote).expect("write config");
 }

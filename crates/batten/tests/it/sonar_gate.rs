@@ -98,7 +98,8 @@ const VOCABULARY: [&str; 8] = [
 /// The committed `batten.toml`, parsed.
 fn committed() -> toml::Value {
     toml::from_str(
-        &std::fs::read_to_string(common::committed_config_file("sonar_gate")).expect("the config"),
+        &batten::fsio::stream::source_text(common::committed_config_file("sonar_gate"))
+            .expect("the config"),
     )
     .expect("batten.toml parses")
 }
@@ -170,7 +171,7 @@ fn respond(forge: &Path, n: u32, status: u16, body: &str) {
 
 /// What the fixture recorded about the requests that went out.
 fn requests(forge: &Path) -> String {
-    std::fs::read_to_string(forge.join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
 }
 
 /// The task's declared block, parsed.

@@ -294,7 +294,7 @@ fn no_byte_of_the_probe_log_reaches_the_record() {
             let path = entry.path();
             if path.is_dir() {
                 pending.push(path);
-            } else if let Ok(body) = std::fs::read_to_string(&path) {
+            } else if let Ok(body) = batten::fsio::stream::source_text(&path) {
                 stored.push_str(&body);
             }
         }

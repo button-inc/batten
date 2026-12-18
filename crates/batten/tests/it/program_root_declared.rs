@@ -15,7 +15,7 @@ use crate::common;
 
 #[test]
 fn the_program_root_is_declared_once_and_alive_reads_it() {
-    let manifest = std::fs::read_to_string(common::at_root("mise.toml"))
+    let manifest = batten::fsio::stream::source_text(common::at_root("mise.toml"))
         .expect("the task manifest is readable");
     let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml is TOML");
     let declared = parsed

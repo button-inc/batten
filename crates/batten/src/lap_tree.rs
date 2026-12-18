@@ -192,7 +192,7 @@ pub fn provision(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
 pub fn lap_branch(root: &Path) -> Option<String> {
     let own = crate::git::git_dir(root).ok()?;
     crate::git::marker_in(&own)?;
-    crate::fsio::read_to_string(own.join(BRANCH_FILE))
+    crate::fsio::stream::source_text(own.join(BRANCH_FILE))
         .ok()
         .map(|line| line.trim().to_owned())
         .filter(|branch| !branch.is_empty())

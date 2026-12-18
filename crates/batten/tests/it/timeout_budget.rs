@@ -129,7 +129,7 @@ fn budget_repo(name: &str, workflows: &[(&str, &str)]) -> PathBuf {
     common::write(
         &dir,
         "policy/timeout-budget.rego",
-        &std::fs::read_to_string(common::at_root("policy/timeout-budget.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/timeout-budget.rego")).unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

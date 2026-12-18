@@ -92,8 +92,9 @@ fn committed_config() -> String {
 /// A repository carrying the committed module, the committed rows and `files`.
 fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = scratch(name);
-    let module = std::fs::read_to_string(common::at_root("policy/tool-install-locked.rego"))
-        .expect("the committed module");
+    let module =
+        batten::fsio::stream::source_text(common::at_root("policy/tool-install-locked.rego"))
+            .expect("the committed module");
     write(&dir, "policy/tool-install-locked.rego", &module);
     write(&dir, "batten.toml", &committed_config());
     for (path, body) in files {
@@ -1103,7 +1104,7 @@ fn the_toolchain_checks_decide_as_the_job_resolves() {
     if !cfg!(unix) {
         return;
     }
-    let committed: toml::Table = std::fs::read_to_string(common::at_root("mise.toml"))
+    let committed: toml::Table = batten::fsio::stream::source_text(common::at_root("mise.toml"))
         .expect("read mise.toml")
         .parse()
         .expect("mise.toml parses");

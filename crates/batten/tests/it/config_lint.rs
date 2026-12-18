@@ -385,7 +385,7 @@ fn a_rewritten_ledger_admits_nothing() {
     crate::common::commit_all(&dir, "base with a refusal");
     crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     let ledger = dir.join(batten::asked::LEDGER);
-    let refused = fs::read_to_string(&ledger).unwrap();
+    let refused = batten::fsio::stream::source_text(&ledger).unwrap();
     fs::write(
         &ledger,
         refused.replace("\"answer\":\"Refuse\"", "\"answer\":\"Admit it\""),
@@ -1725,7 +1725,8 @@ fn the_drift_report_is_byte_stable_and_reads_stdin() {
         "ci-stable",
         "version = 1\n\n[ci]\nrequired_checks = [\"other\"]\n",
     );
-    let payload = fs::read_to_string(rules_fixture("rules-required-checks")).expect("fixture");
+    let payload =
+        batten::fsio::stream::source_text(rules_fixture("rules-required-checks")).expect("fixture");
 
     // `-` is stdin, which is how the CI task pipes a live fetch in.
     let piped = |args: &[&str]| -> Output {
@@ -1855,7 +1856,7 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
         .build();
     fs::create_dir_all(dir.join("crates/b/src")).unwrap();
     common::git_in(&dir, &["mv", "crates/a/src/x.rs", "crates/b/src/x.rs"]);
-    let base = fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let base = batten::fsio::stream::source_text(dir.join("batten.toml")).unwrap();
     fs::write(
         dir.join("batten.toml"),
         base.replace("crates/a/src/**/*.rs", "crates/{a,b}/src/**/*.rs"),
@@ -1880,7 +1881,7 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
         .git()
         .base_commit()
         .build();
-    let base = fs::read_to_string(unmoved.join("batten.toml")).unwrap();
+    let base = batten::fsio::stream::source_text(unmoved.join("batten.toml")).unwrap();
     fs::write(
         unmoved.join("batten.toml"),
         base.replace("crates/a/src/**/*.rs", "crates/{a,b}/src/**/*.rs"),

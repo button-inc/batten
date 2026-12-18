@@ -142,7 +142,7 @@ impl Repo {
 
     /// `origin/main`'s commit.
     fn origin_main(&self) -> String {
-        std::fs::read_to_string(self.dir.join(".git/refs/remotes/origin/main"))
+        batten::fsio::stream::source_text(self.dir.join(".git/refs/remotes/origin/main"))
             .expect("origin/main")
             .trim()
             .to_owned()

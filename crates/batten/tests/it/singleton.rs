@@ -59,7 +59,8 @@ fn an_unheld_task_is_acquired_and_the_pid_file_names_the_caller() {
     let output = singleton(&repo, &["acquire", "land", "4242"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
-    let pid = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+    let pid =
+        batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
     assert_eq!(pid.trim(), "4242");
 }
 
@@ -80,7 +81,8 @@ fn a_second_acquire_is_refused_while_the_first_is_alive_and_names_the_live_pid()
     assert_eq!(second.status.code(), Some(2), "{}", stdout(&second));
     assert!(stderr(&second).contains(&live), "{}", stderr(&second));
     // And the lock still names the FIRST caller: a refused acquire takes nothing.
-    let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+    let held =
+        batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
     assert_eq!(held.trim(), live);
 }
 
@@ -145,13 +147,15 @@ fn a_lock_whose_holder_is_dead_is_reclaimed_rather_than_waited_out() {
     {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(stdout(&output).contains("reclaimed"), "{}", stdout(&output));
-        let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+        let held =
+            batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
         assert_eq!(held.trim(), "4242");
     }
     #[cfg(not(unix))]
     {
         assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-        let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+        let held =
+            batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
         assert_eq!(
             held.trim(),
             corpse,
@@ -188,7 +192,8 @@ fn a_lock_naming_no_pid_is_reclaimed_after_the_recheck() {
             "{shape}: {}",
             stdout(&output)
         );
-        let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+        let held =
+            batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
         assert_eq!(held.trim(), "4242", "{shape}");
     }
 }
@@ -226,7 +231,8 @@ fn a_live_holder_is_never_reclaimed_however_long_the_recheck_is() {
 
     let output = singleton(&repo, &["acquire", "land", "4242", "--recheck-ms", "250"]);
     assert_eq!(output.status.code(), Some(2), "a live holder was robbed");
-    let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+    let held =
+        batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
     assert_eq!(held.trim(), live);
 }
 
@@ -427,7 +433,8 @@ fn a_lap_killed_waiting_on_the_singleton_leaves_the_holder_untouched() {
     waiting.kill().expect("SIGKILL the waiter");
     let _ = waiting.wait();
 
-    let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+    let held =
+        batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
     assert_eq!(
         held.trim(),
         live,

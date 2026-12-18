@@ -67,7 +67,7 @@ fn awk_repo(name: &str, program: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/awk-regex.rego",
-        &std::fs::read_to_string(common::at_root("policy/awk-regex.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/awk-regex.rego")).unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

@@ -77,7 +77,7 @@ fn authority() -> String {
 fn recorded(root: &Path) -> Option<String> {
     let git_dir = common::git_in(root, &["rev-parse", "--absolute-git-dir"]);
     let path = batten::recorder::record_path(Path::new(git_dir.trim()), "pr-closes", "work", None);
-    std::fs::read_to_string(path).ok()
+    batten::fsio::stream::source_text(path).ok()
 }
 
 /// One hook call, with `transcript` named the way the host names it.
@@ -196,7 +196,7 @@ fn an_unreadable_output_records_nothing() {
 /// [`repo`], plus a mint over a Bash call running exactly `selects`.
 fn mint_repo(name: &str, selects: &str) -> PathBuf {
     let root = repo(name);
-    let config = std::fs::read_to_string(root.join("batten.toml")).expect("authority");
+    let config = batten::fsio::stream::source_text(root.join("batten.toml")).expect("authority");
     let config = format!(
         "{config}\n[[mint]]\nname = \"gates-passed\"\ntool = \"Bash\"\nkey = \"branch\"\n\
          selects_at = \"command\"\nselects = \"{selects}\"\nmode = \"replace\"\n\
@@ -209,8 +209,10 @@ fn mint_repo(name: &str, selects: &str) -> PathBuf {
 /// The mint's receipt, keyed on the branch so a commit does not move it.
 fn minted(root: &Path) -> Option<String> {
     let git_dir = common::git_in(root, &["rev-parse", "--absolute-git-dir"]);
-    std::fs::read_to_string(Path::new(git_dir.trim()).join("batten-receipts/gates-passed.work"))
-        .ok()
+    batten::fsio::stream::source_text(
+        Path::new(git_dir.trim()).join("batten-receipts/gates-passed.work"),
+    )
+    .ok()
 }
 
 /// A launch, then the task's exit as the transcript reports it, then the next

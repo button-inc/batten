@@ -174,8 +174,8 @@ fn the_first_write_commits_the_observed_value_even_past_the_target() {
     let (code, out) = corpus_over(&root, &ask, &lap, None);
     assert_eq!(code, 0, "{out}");
     assert_eq!(out, "lap corpus wrote 1 stage(s)\n");
-    let written =
-        std::fs::read_to_string(corpus::ratchet_path(&root, "test:cargo")).expect("the ratchet");
+    let written = batten::fsio::stream::source_text(corpus::ratchet_path(&root, "test:cargo"))
+        .expect("the ratchet");
     assert_eq!(written, "m1 800\nm2 250\n", "past M1's and M2's targets");
 }
 
@@ -308,8 +308,9 @@ fn the_lap_publishes_its_scenario_and_rates() {
     assert_eq!(seen.get(&Metric::M4), Some(&1000));
     assert_eq!(seen.get(&Metric::M5), Some(&2000), "40 s over 20 s priced");
     // THE LAP SAYS ITS SCENARIO, which conformance checks typed cases against.
-    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
-        .expect("lib.rs");
+    let source =
+        batten::fsio::stream::source_text(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
+            .expect("lib.rs");
     assert!(source.contains("\"land: scenario {}\""));
 }
 

@@ -2319,7 +2319,7 @@ fn binary_is_behind_the_config(source: &str, text: &str) -> bool {
     // READ, THEN DERIVE (CLOUD-1876). A tuple evaluates both arms, so this paid
     // a whole-schema derivation to answer `false` for every source with no
     // sibling artifact — which is every consumer tree, every time.
-    let Ok(committed) = crate::fsio::read_to_string(&at) else {
+    let Ok(committed) = crate::fsio::stream::source_text(&at) else {
         return false;
     };
     let Ok(derived) = schema() else {
@@ -3796,7 +3796,7 @@ static LAST_TEXT: std::sync::Mutex<HeldText> = std::sync::Mutex::new(None);
 /// text out of the `String` the read produced, the first moves it.
 pub fn read_text(path: &Path) -> io::Result<std::sync::Arc<String>> {
     let Some(stamp) = crate::cache::stamp(path) else {
-        return crate::fsio::read_to_string(path).map(std::sync::Arc::from);
+        return crate::fsio::stream::source_text(path).map(std::sync::Arc::from);
     };
     if let Ok(last) = LAST_TEXT.lock()
         && let Some((held, at, text)) = last.as_ref()
@@ -3805,7 +3805,7 @@ pub fn read_text(path: &Path) -> io::Result<std::sync::Arc<String>> {
         return Ok(std::sync::Arc::clone(text));
     }
     let at = crate::cache::now();
-    let text = std::sync::Arc::new(crate::fsio::read_to_string(path)?);
+    let text = std::sync::Arc::new(crate::fsio::stream::source_text(path)?);
     // THE DIGEST THE PARSE KEY TAKES, ONLY WHILE THE PARSE CACHE IS ON (CLOUD-2608):
     // the hook re-hashed this 956 KB text on every call to key its parse entry.
     // Off the cache, nothing here touches a cache directory.
@@ -4519,7 +4519,7 @@ pub fn load_override(path: &Path) -> Result<OverrideConfig> {
 /// Read a config file, mapping a missing file to a [`UsageError`] and any other
 /// I/O failure to an internal error (→ exit `3`).
 fn read(path: &Path) -> Result<String> {
-    match crate::fsio::read_to_string(path) {
+    match crate::fsio::stream::source_text(path) {
         Ok(text) => Ok(text),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Err(UsageError::raise(format!(
             "no config found at {}",
@@ -7193,7 +7193,7 @@ pub fn config_raw(text: &str) -> Option<String> {
 pub(crate) fn committed_config_view() -> String {
     // THE ONE READ OF THE CHECKOUT CONFIG in the crate's sources (CLOUD-2960).
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let text = crate::fsio::read_to_string(path).unwrap_or_default();
+    let text = crate::fsio::stream::source_text(path).unwrap_or_default();
     config_view(&text).unwrap_or_default()
 }
 

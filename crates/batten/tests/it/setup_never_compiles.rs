@@ -42,7 +42,7 @@ fn batten_var() -> String {
 }
 
 fn parse(path: &str) -> toml::Table {
-    std::fs::read_to_string(common::at_root(path))
+    batten::fsio::stream::source_text(common::at_root(path))
         .unwrap_or_else(|why| panic!("{path}: {why}"))
         .parse()
         .unwrap_or_else(|why| panic!("{path} parses: {why}"))

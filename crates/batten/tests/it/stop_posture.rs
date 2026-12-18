@@ -395,8 +395,8 @@ fn completion_fixture(name: &str, diverge: bool) -> (PathBuf, PathBuf) {
     // checkout, and committing it would assert a shape no consumer produces.
     let transcript = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/transcripts/completed-session.jsonl.in");
-    let body =
-        fs::read_to_string(&transcript).unwrap_or_else(|_| panic!("read {}", transcript.display()));
+    let body = batten::fsio::stream::source_text(&transcript)
+        .unwrap_or_else(|_| panic!("read {}", transcript.display()));
     common::write(&repo, "session.jsonl", &body);
     let home = root.join("home");
     fs::create_dir_all(&home).expect("home dir");
@@ -409,7 +409,7 @@ fn completion_fixture(name: &str, diverge: bool) -> (PathBuf, PathBuf) {
 fn shallow_completion_fixture(name: &str) -> (PathBuf, PathBuf) {
     let (origin, home) = completion_fixture(name, false);
     common::git_in(&origin, &["checkout", "-q", "main"]);
-    let config = fs::read_to_string(origin.join("batten.toml")).expect("config");
+    let config = batten::fsio::stream::source_text(origin.join("batten.toml")).expect("config");
     fs::write(
         origin.join("batten.toml"),
         config.replacen(
@@ -435,7 +435,8 @@ fn shallow_completion_fixture(name: &str) -> (PathBuf, PathBuf) {
     common::write(&repo, "src/b.rs", "pub fn added() {}\n");
     common::git_in(&repo, &["add", "src/b.rs"]);
     common::git_in(&repo, &["commit", "-q", "-m", "add b"]);
-    let session = fs::read_to_string(origin.join("session.jsonl")).expect("transcript");
+    let session =
+        batten::fsio::stream::source_text(origin.join("session.jsonl")).expect("transcript");
     common::write(&repo, "session.jsonl", &session);
     (repo, home)
 }
@@ -445,7 +446,7 @@ fn shallow_completion_fixture(name: &str) -> (PathBuf, PathBuf) {
 /// when `pushed`.
 fn person_fixture(name: &str, pushed: bool) -> (PathBuf, PathBuf) {
     let (repo, home) = unlanded_fixture(name);
-    let config = fs::read_to_string(repo.join("batten.toml")).expect("config");
+    let config = batten::fsio::stream::source_text(repo.join("batten.toml")).expect("config");
     fs::write(
         repo.join("batten.toml"),
         config.replacen(
@@ -537,7 +538,7 @@ fn a_person_landed_unpushed_branch_is_refused_naming_the_push() {
 #[test]
 fn an_opted_in_unpushed_gate_refuses_the_first_stop() {
     let (repo, home) = person_fixture("stop-person-unpushed-gate", true);
-    let config = fs::read_to_string(repo.join("batten.toml")).expect("config");
+    let config = batten::fsio::stream::source_text(repo.join("batten.toml")).expect("config");
     fs::write(
         repo.join("batten.toml"),
         config.replacen("unlanded = true\n", "unlanded = true\nunpushed = true\n", 1),
@@ -905,7 +906,7 @@ fn stub_as(dir: &Path, id: &str, exit: i32, stdout: &str) {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
     }
     let config = dir.join("batten.toml");
-    let mut text = fs::read_to_string(&config).expect("read config");
+    let mut text = batten::fsio::stream::source_text(&config).expect("read config");
     let _ = write!(
         text,
         "\n[[hook.handler]]\nid = {id:?}\non = \"stop\"\nrun = [{:?}]\n",
@@ -969,7 +970,7 @@ fn a_refusing_stop_row_still_speaks() {
     let script = dir.join("deny-stub.sh");
     fs::write(&script, "printf '%s\\n' 'refused for turn 14'\nexit 2\n").expect("write stub");
     let config = dir.join("batten.toml");
-    let mut text = fs::read_to_string(&config).expect("read config");
+    let mut text = batten::fsio::stream::source_text(&config).expect("read config");
     let _ = write!(
         text,
         "\n[[hook.handler]]\nid = \"deny-sink\"\non = \"stop\"\nrun = [\"/bin/sh\", {:?}]\n",
@@ -1547,7 +1548,8 @@ target = "a fixture route, never followed"
 /// The completion fixture plus a tree-scoped rule that always fires.
 fn holds_fixture(name: &str) -> (PathBuf, PathBuf) {
     let (repo, home) = unlanded_fixture(name);
-    let config = fs::read_to_string(repo.join("batten.toml")).expect("read fixture config");
+    let config =
+        batten::fsio::stream::source_text(repo.join("batten.toml")).expect("read fixture config");
     fs::write(repo.join("batten.toml"), format!("{config}{HOLDS_CONFIG}")).expect("extend config");
     fs::write(repo.join("policy/holds.rego"), HOLDS_MODULE).expect("write fixture module");
     crate::common::commit_all(&repo, "chore: fixture rule");
@@ -1929,14 +1931,14 @@ fn write_claimed(dir: &Path, family: &str, lines: &[String]) {
 
 fn append_claimed(dir: &Path, family: &str, line: &str) {
     let path = claimed_path(dir, family);
-    let mut body = fs::read_to_string(&path).unwrap_or_default();
+    let mut body = batten::fsio::stream::source_text(&path).unwrap_or_default();
     body.push_str(line);
     body.push('\n');
     fs::write(path, body).expect("append record");
 }
 
 fn claimed_lines(dir: &Path, family: &str) -> Vec<String> {
-    fs::read_to_string(claimed_path(dir, family))
+    batten::fsio::stream::source_text(claimed_path(dir, family))
         .unwrap_or_default()
         .lines()
         .map(ToOwned::to_owned)
@@ -2352,7 +2354,7 @@ fn a_running_land_lets_the_filed_refusal_pass_and_the_next_stop_refuses() {
 #[test]
 fn an_earlier_rungs_refusal_leaves_the_receipts_untouched() {
     let (repo, home) = unlanded_fixture("filed-rung-earlier-refusal");
-    let config = fs::read_to_string(repo.join("batten.toml")).expect("read config");
+    let config = batten::fsio::stream::source_text(repo.join("batten.toml")).expect("read config");
     fs::write(
         repo.join("batten.toml"),
         format!("{config}{FILED_ROWS}\n[filed_rows]\nreview_brief = \"brief.md\"\n"),
@@ -2378,7 +2380,7 @@ fn an_earlier_rungs_refusal_leaves_the_receipts_untouched() {
     .expect("write the board record");
     let stop = || hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
     stop();
-    let asked = fs::read_to_string(record("filed-row-asked")).unwrap_or_default();
+    let asked = batten::fsio::stream::source_text(record("filed-row-asked")).unwrap_or_default();
     assert!(asked.contains("ask "), "the first Stop asked: {asked}");
     let second = stop();
     let stderr = String::from_utf8_lossy(&second.stderr).into_owned();
@@ -2388,7 +2390,7 @@ fn an_earlier_rungs_refusal_leaves_the_receipts_untouched() {
     );
     assert!(!stderr.contains("issue list unclear"), "{stderr}");
     assert_eq!(
-        fs::read_to_string(record("filed-row-asked")).unwrap_or_default(),
+        batten::fsio::stream::source_text(record("filed-row-asked")).unwrap_or_default(),
         asked,
         "the filed-row receipt is untouched"
     );

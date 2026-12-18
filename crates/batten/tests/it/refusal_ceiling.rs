@@ -151,7 +151,7 @@ fn declared_first_sighting_ceiling() -> usize {
 }
 
 fn declared(key: &str) -> usize {
-    let text = std::fs::read_to_string(root().join("batten.toml"))
+    let text = batten::fsio::stream::source_text(root().join("batten.toml"))
         .expect("the committed config is readable");
     let config: toml::Value = toml::from_str(&text).expect("the committed config parses");
     usize::try_from(
@@ -166,7 +166,7 @@ fn declared(key: &str) -> usize {
 
 /// The committed `reason` of one `[[rule]]` row.
 fn rule_reason(id: &str) -> String {
-    let text = std::fs::read_to_string(root().join("batten.toml"))
+    let text = batten::fsio::stream::source_text(root().join("batten.toml"))
         .expect("the committed config is readable");
     let config: toml::Value = toml::from_str(&text).expect("the committed config parses");
     config
@@ -732,7 +732,8 @@ fn the_session_fixture_carries_no_session_provisioning() {
         "the committed config declares session-start handlers"
     );
     let repo = session_fixture("session-provisioning-stripped");
-    let staged = std::fs::read_to_string(repo.join("batten.toml")).expect("the staged config");
+    let staged =
+        batten::fsio::stream::source_text(repo.join("batten.toml")).expect("the staged config");
     assert_eq!(
         session_provisioning(&staged),
         (0, 0),
@@ -1000,7 +1001,7 @@ fn an_edited_definition_is_a_new_item_mid_cycle() {
     let first = fires_in(&repo, Some("A"), None, command);
     assert!(first.contains(FULL), "{first}");
     let config = repo.join("batten.toml");
-    let text = std::fs::read_to_string(&config).expect("the fixture config");
+    let text = batten::fsio::stream::source_text(&config).expect("the fixture config");
     let reason = rule_reason("tool select other");
     let opening: String = reason.chars().take(40).collect();
     assert!(
@@ -1254,7 +1255,7 @@ fn every_class_routed_only_into_a_protected_path_is_admissible() {
 /// and `override` is excluded from the clause by construction.
 #[test]
 fn no_declared_class_would_render_a_first_sighting_with_no_route() {
-    let text = std::fs::read_to_string(root().join("batten.toml"))
+    let text = batten::fsio::stream::source_text(root().join("batten.toml"))
         .expect("the committed config is readable");
     let config: toml::Value = toml::from_str(&text).expect("the committed config parses");
     let verdicts = config

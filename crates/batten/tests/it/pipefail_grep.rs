@@ -45,7 +45,8 @@ use common::{Fixture, run, stdout};
 /// row could not reach these cases and survived: a second spelling of the rule
 /// that only agreed with the first by hand.
 fn committed_patterns(ids: &[&str]) -> String {
-    let text = std::fs::read_to_string(common::committed_config_file("pipefail_grep")).unwrap();
+    let text =
+        batten::fsio::stream::source_text(common::committed_config_file("pipefail_grep")).unwrap();
     let config: toml::Value = toml::from_str(&text).unwrap();
     let rows = config["pattern"].as_array().unwrap();
     ids.iter().fold(String::new(), |mut out, id| {
@@ -89,7 +90,7 @@ fn pipefail_repo(name: &str, program: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/pipefail-grep.rego",
-        &std::fs::read_to_string(common::at_root("policy/pipefail-grep.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/pipefail-grep.rego")).unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

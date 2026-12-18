@@ -327,7 +327,7 @@ fn the_scheduled_sweep_judges_the_whole_rust_tree() {
 fn the_ca_bundle_names_are_never_set_in_env() {
     let manifest = common::at_root("mise.toml");
     let parsed: toml::Value =
-        toml::from_str(&std::fs::read_to_string(&manifest).expect("read mise.toml"))
+        toml::from_str(&batten::fsio::stream::source_text(&manifest).expect("read mise.toml"))
             .expect("mise.toml is TOML");
 
     let mut tables: Vec<(String, &toml::Value)> = Vec::new();
@@ -606,7 +606,8 @@ fn every_keyed_row_carries_its_own_command() {
     // AN EXACT HAND-OFF IS NO SECOND DEFINITION (CLOUD-2974, ruling (b) with
     // (i)): a task whose whole body is `{{vars.batten}} step run <id>` runs the
     // row's own command. A command spelled after the id is one.
-    let mise = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
+    let mise =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("the manifest");
     let spelled = regex::Regex::new(r"step run [a-z][a-z0-9:_-]* --").unwrap();
     let found: Vec<&str> = mise.lines().filter(|line| spelled.is_match(line)).collect();
     assert!(
@@ -885,7 +886,7 @@ fn the_commit_range_and_the_trusted_base_are_the_laps_own() {
 /// bare, or reaches `BATTEN_BIN` through a shell expansion.
 #[test]
 fn every_hk_step_runs_the_named_engine() {
-    let hk = std::fs::read_to_string(common::at_root("hk.pkl")).expect("the hook config");
+    let hk = batten::fsio::stream::source_text(common::at_root("hk.pkl")).expect("the hook config");
     let engine = "cargo run --quiet -p batten --";
     let named = format!(r#"local batten = read?("env:BATTEN_BIN") ?? "{engine}""#);
     let mut definitions = 0;

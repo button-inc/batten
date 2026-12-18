@@ -179,7 +179,7 @@ fn real_fixture(name: &str, record: &str) -> PathBuf {
     // THE REAL MODULE, read off the tree rather than restated. A fixture copy
     // would drift from the thing that ships, which is the whole failure this
     // tier exists to catch one level up.
-    let module = std::fs::read_to_string(at_root("policy/forge-verdict-required.rego"))
+    let module = batten::fsio::stream::source_text(at_root("policy/forge-verdict-required.rego"))
         .expect("read the shipping module");
     write(&dir, "forge-verdict-required.rego", &module);
     // `init_repo`, never a `git init` fork: main's fixture-fork ratchet

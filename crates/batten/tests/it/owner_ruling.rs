@@ -81,8 +81,8 @@ fn repo_over(name: &str, whole: bool) -> PathBuf {
         .iter()
         .filter_map(|rule| rule.module.as_deref())
     {
-        let source =
-            std::fs::read_to_string(root.join(module)).expect("the committed module is readable");
+        let source = batten::fsio::stream::source_text(root.join(module))
+            .expect("the committed module is readable");
         staged = staged.file(module, &source);
     }
     let built = staged.git().base_commit().build();

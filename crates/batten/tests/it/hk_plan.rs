@@ -117,7 +117,7 @@ fn the_boundary_acquires_a_plan_the_module_can_read() {
     // a suite that never installs the module): the tree's own
     // `hk-plan-required` over a checkout with no `hk.pkl`, where no plan can be
     // taken, says so rather than passing over the declared plan.
-    let module = std::fs::read_to_string(root.join("policy/hk-plan-required.rego"))
+    let module = batten::fsio::stream::source_text(root.join("policy/hk-plan-required.rego"))
         .expect("the module reads");
     let dir = common::scratch("hk-plan-unacquired");
     // EVERY VERDICT THE MODULE RAISES IS DECLARED, or the engine refuses the

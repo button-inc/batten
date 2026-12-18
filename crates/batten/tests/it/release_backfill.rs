@@ -160,7 +160,7 @@ fn said(output: &Output) -> String {
 }
 
 fn requests(forge: &Path) -> Vec<String> {
-    std::fs::read_to_string(forge.join("args"))
+    batten::fsio::stream::source_text(forge.join("args"))
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -212,7 +212,8 @@ fn named_tags_win_over_the_repository_tags() {
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     assert_eq!(recorded(&out), ["v0.0.78"]);
     assert_eq!(dispatched(&forge), 1);
-    let body = std::fs::read_to_string(forge.join("dispatch.request")).expect("the dispatch body");
+    let body = batten::fsio::stream::source_text(forge.join("dispatch.request"))
+        .expect("the dispatch body");
     let body: batten_facts::json::Value = batten_facts::json::from_str(&body).expect("JSON");
     assert_eq!(body["ref"], "main");
     assert_eq!(body["inputs"]["tag"], "v0.0.78");

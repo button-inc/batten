@@ -134,7 +134,7 @@ impl Graph {
     }
 
     fn events(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.log)
+        batten::fsio::stream::source_text(&self.log)
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
@@ -796,7 +796,7 @@ fn staged_runs_judge_the_index_not_the_working_tree() {
         "staged run reads the index"
     );
     assert_eq!(
-        std::fs::read_to_string(graph.dir.join("probe.txt")).expect("read"),
+        batten::fsio::stream::source_text(graph.dir.join("probe.txt")).expect("read"),
         "bad\n",
         "the unstaged byte survived"
     );
@@ -923,7 +923,7 @@ fn children_of(parent: u32) -> Vec<u32> {
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
         .filter(|pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|body| {
+            batten::fsio::stream::source_text(format!("/proc/{pid}/stat")).is_ok_and(|body| {
                 let rest = body.rfind(')').map_or("", |end| &body[end + 1..]);
                 let mut fields = rest.split_whitespace();
                 let state = fields.next().unwrap_or("Z");

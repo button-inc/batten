@@ -78,7 +78,7 @@ fn cap_repo(name: &str, manifest: &str, bot: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/cap-drift.rego",
-        &std::fs::read_to_string(common::at_root("policy/cap-drift.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/cap-drift.rego")).unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

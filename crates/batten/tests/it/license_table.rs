@@ -60,7 +60,7 @@ fn table_repo(name: &str, doc: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/license-table.rego",
-        &std::fs::read_to_string(common::at_root("policy/license-table.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/license-table.rego")).unwrap(),
     );
     crate::common::commit_all(&dir, "base");
     dir

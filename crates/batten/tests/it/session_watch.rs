@@ -18,7 +18,7 @@ use batten_facts::json::Value;
 
 /// A recorded transcript's events, oldest first.
 fn events(name: &str) -> Vec<Value> {
-    let text = std::fs::read_to_string(common::at_root(&format!(
+    let text = batten::fsio::stream::source_text(common::at_root(&format!(
         "crates/batten/tests/fixtures/session-watch/{name}"
     )))
     .expect("the fixture");
@@ -400,7 +400,7 @@ fn a_recorded_answer_decodes_to_its_page_and_a_failed_one_to_could_not_look() {
     use batten::session_watch::{document, page_of_result};
 
     let recorded: Value = batten_facts::json::from_str(
-        &std::fs::read_to_string(common::at_root(
+        &batten::fsio::stream::source_text(common::at_root(
             "crates/batten/tests/fixtures/session-watch/worker-events.json",
         ))
         .unwrap(),

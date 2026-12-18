@@ -92,7 +92,7 @@ fn the_committed_schema_is_the_one_the_binary_derives() {
     // DoR §4's byte-for-byte drift assertion, over the compiled binary rather
     // than only through the shell gate — so a stale committed schema fails the
     // Rust suite too and cannot land while `hk` alone is skipped.
-    let committed = fs::read_to_string(at_root("schema/batten.schema.json"))
+    let committed = batten::fsio::stream::source_text(at_root("schema/batten.schema.json"))
         .expect("read the committed schema");
     let output = crate::common::in_process()
         .args(["generate", "schema"])
@@ -129,7 +129,8 @@ fn the_schema_validates_the_committed_example_config() {
     // editor on day one.
     let schema = derived_schema();
     let validator = jsonschema::validator_for(&schema).expect("the schema compiles");
-    let example = fs::read_to_string(at_root("batten.example.toml")).expect("read the example");
+    let example = batten::fsio::stream::source_text(at_root("batten.example.toml"))
+        .expect("read the example");
     let instance = as_json(&example);
     let errors: Vec<String> = validator
         .iter_errors(&instance)
@@ -166,7 +167,7 @@ fn the_schema_validates_this_repositorys_own_config() {
     // is asserted against the config Batten itself is gated by.
     let schema = derived_schema();
     let validator = jsonschema::validator_for(&schema).expect("the schema compiles");
-    let own = fs::read_to_string(common::committed_config_file("config_schema"))
+    let own = batten::fsio::stream::source_text(common::committed_config_file("config_schema"))
         .expect("read batten.toml");
     assert!(
         validator.is_valid(&as_json(&own)),
@@ -459,7 +460,7 @@ fn show_in(dir: &std::path::Path) -> Output {
 
 #[test]
 fn the_committed_override_schema_is_the_one_the_binary_derives() {
-    let committed = fs::read_to_string(at_root("schema/batten.local.schema.json"))
+    let committed = batten::fsio::stream::source_text(at_root("schema/batten.local.schema.json"))
         .expect("read the committed override schema");
     let output = crate::common::in_process()
         .args(["generate", "schema", "--surface", "override"])
@@ -761,7 +762,7 @@ fn the_honoured_keys_still_load_together() {
 /// `batten-facts`; the census then compared a sliver of the glob against a
 /// sliver of the derives, and the list drifted both ways unseen.
 fn schema_check_globbed_modules() -> Vec<String> {
-    let hk = fs::read_to_string(at_root("hk.pkl")).expect("read hk.pkl");
+    let hk = batten::fsio::stream::source_text(at_root("hk.pkl")).expect("read hk.pkl");
     let start = hk
         .find("[\"schema-check\"]")
         .expect("hk.pkl declares a schema-check step");
@@ -808,7 +809,7 @@ fn modules_deriving_json_schema() -> Vec<String> {
             if path.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|ext| ext == "rs")
-                && fs::read_to_string(&path)
+                && batten::fsio::stream::source_text(&path)
                     .expect("read a source file")
                     .contains("JsonSchema")
             {
@@ -896,7 +897,7 @@ fn drift_findings(root: &std::path::Path) -> Vec<String> {
     let mut findings = Vec::new();
     for (surface, committed) in SURFACES {
         let path = root.join(committed);
-        let Ok(bytes) = fs::read(&path) else {
+        let Ok(bytes) = batten::fsio::stream::source_bytes(&path) else {
             findings.push(format!("{committed}:0 schema-missing"));
             continue;
         };
@@ -1033,7 +1034,8 @@ fn the_reading_leaves_the_tree_it_judges_unmodified() {
         .expect("doctor the committed schema");
     assert_eq!(drift_findings(&root).len(), 1);
     assert_eq!(
-        fs::read(root.join("schema/batten.schema.json")).expect("read it back"),
+        batten::fsio::stream::source_bytes(root.join("schema/batten.schema.json"))
+            .expect("read it back"),
         doctored,
         "the reading rewrote the artifact it was judging"
     );

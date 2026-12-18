@@ -37,8 +37,6 @@
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
 /// The rules file the taxonomy lives in.
@@ -125,7 +123,7 @@ const BARE_PRODUCTS: &[&str] = &["`grep`", "`rg`", "`Grep`", "`Read`", "`Glob`"]
 const CAPABILITY_ROWS: &[usize] = &[0, 3];
 
 fn rules_text() -> String {
-    fs::read_to_string(at_root(RULES)).expect("`rules/scanning.md` is committed")
+    batten::fsio::stream::source_text(at_root(RULES)).expect("`rules/scanning.md` is committed")
 }
 
 #[test]
@@ -235,7 +233,8 @@ fn the_rules_say_in_as_many_words_that_they_are_feedforward() {
 
 #[test]
 fn the_index_routes_a_reader_to_the_rules() {
-    let index = fs::read_to_string(at_root(INDEX)).expect("`AGENTS.md` is committed");
+    let index =
+        batten::fsio::stream::source_text(at_root(INDEX)).expect("`AGENTS.md` is committed");
     assert!(
         index.contains("scanning.md"),
         "{INDEX}'s `.claude/rules/` index must carry a row for `scanning.md`; a rules file \

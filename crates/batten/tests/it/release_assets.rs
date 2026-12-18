@@ -110,8 +110,8 @@ fn reference_name() -> String {
 /// fixture build workflow and the reference's `[env]` declaration.
 fn repo(name: &str, workflow: Option<&str>) -> PathBuf {
     let dir = scratch(&format!("release-assets-{name}"));
-    let module =
-        std::fs::read_to_string(at_root("policy/release-assets.rego")).expect("the module");
+    let module = batten::fsio::stream::source_text(at_root("policy/release-assets.rego"))
+        .expect("the module");
     write(&dir, "policy/release-assets.rego", &module);
     let verdict = |id: &str| {
         format!(
@@ -459,7 +459,7 @@ fn no_tag_or_an_empty_tag_falls_back_to_the_latest_release() {
             "{name}: {}",
             said(&produced)
         );
-        let asked = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+        let asked = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
         assert!(asked.contains("/releases/latest"), "{name}: {asked}");
         assert_eq!(check(&dir, &forge).status.code(), Some(0), "{name}");
     }
@@ -692,7 +692,7 @@ fn a_release_record_without_its_census_is_torn_rather_than_clean() {
 // --- the committed tasks and workflow -------------------------------------------
 
 fn committed(path: &str) -> String {
-    std::fs::read_to_string(at_root(path)).expect("committed file")
+    batten::fsio::stream::source_text(at_root(path)).expect("committed file")
 }
 
 #[test]
