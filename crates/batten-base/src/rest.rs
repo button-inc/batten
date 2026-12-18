@@ -810,7 +810,7 @@ pub fn download(fixture: &Fixture, path: &str) -> Option<(u16, Vec<u8>)> {
             *value = String::from("application/octet-stream");
         }
     }
-    let response = fetch::get(&url, &headers).ok()?;
+    let response = fetch::get(fixture.answering(), &url, &headers).ok()?;
     Some((response.status, response.body))
 }
 

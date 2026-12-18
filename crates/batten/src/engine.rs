@@ -1287,8 +1287,12 @@ pub fn verify(archive: &[u8], sums: &str, asset: &str) -> Result<()> {
 ///
 /// Either download answering other than 200, a digest that disagrees, or an
 /// archive with no binary at its root — in every case nothing is installed.
-pub fn fetch_release(repository: &str, tag: &str) -> Result<Vec<u8>> {
-    fetch_release_for(repository, tag, &running_target())
+pub fn fetch_release(
+    answering: &crate::fetch::Answering,
+    repository: &str,
+    tag: &str,
+) -> Result<Vec<u8>> {
+    fetch_release_for(answering, repository, tag, &running_target())
 }
 
 /// [`fetch_release`] for `target`'s asset rather than this engine's: how
@@ -1297,10 +1301,15 @@ pub fn fetch_release(repository: &str, tag: &str) -> Result<Vec<u8>> {
 /// # Errors
 ///
 /// As [`fetch_release`].
-pub fn fetch_release_for(repository: &str, tag: &str, target: &str) -> Result<Vec<u8>> {
+pub fn fetch_release_for(
+    answering: &crate::fetch::Answering,
+    repository: &str,
+    tag: &str,
+    target: &str,
+) -> Result<Vec<u8>> {
     let asset = release_asset(tag, target);
-    let archive = crate::fetch::get(&release_url(repository, tag, &asset), &[])?;
-    let sums = crate::fetch::get(&release_url(repository, tag, "SHA256SUMS"), &[])?;
+    let archive = crate::fetch::get(answering, &release_url(repository, tag, &asset), &[])?;
+    let sums = crate::fetch::get(answering, &release_url(repository, tag, "SHA256SUMS"), &[])?;
     if archive.status != 200 || sums.status != 200 {
         return Err(UsageError::raise(format!(
             "engine install: {tag} answered {} for {asset} and {} for SHA256SUMS; nothing was installed",
@@ -1362,8 +1371,14 @@ pub fn chosen_build(
 /// A `batten.toml` that does not answer `200`, or pins no release. An operator
 /// who named a ref asked for THAT release, so a ref that cannot be read is a
 /// refusal rather than a quiet install of whatever binary is running.
-pub fn ref_release(repository: &str, reference: &str) -> Result<String> {
-    ref_release_by(repository, reference, &|url| crate::fetch::get(url, &[]))
+pub fn ref_release(
+    answering: &crate::fetch::Answering,
+    repository: &str,
+    reference: &str,
+) -> Result<String> {
+    ref_release_by(repository, reference, &|url| {
+        crate::fetch::get(answering, url, &[])
+    })
 }
 
 /// [`ref_release`] read through `get`: a caller bounding its lookup hands its
@@ -1509,8 +1524,14 @@ pub fn notes_url(repository: &str, reference: &str, newer: &[Heading]) -> String
 ///
 /// A changelog that does not answer `200`: the distance from a pin to the
 /// latest release cannot be counted without it.
-pub fn ref_changelog(repository: &str, reference: &str) -> Result<Vec<Heading>> {
-    ref_changelog_by(repository, reference, &|url| crate::fetch::get(url, &[]))
+pub fn ref_changelog(
+    answering: &crate::fetch::Answering,
+    repository: &str,
+    reference: &str,
+) -> Result<Vec<Heading>> {
+    ref_changelog_by(repository, reference, &|url| {
+        crate::fetch::get(answering, url, &[])
+    })
 }
 
 /// [`ref_changelog`] read through `get`, as [`ref_release_by`].
@@ -1598,9 +1619,13 @@ pub fn is_batten_row(row: &dyn toml_edit::TableLike) -> bool {
 ///
 /// A manifest that does not answer `200`: nothing can be pinned to a digest
 /// the release does not publish.
-pub fn release_sums(repository: &str, tag: &str) -> Result<String> {
+pub fn release_sums(
+    answering: &crate::fetch::Answering,
+    repository: &str,
+    tag: &str,
+) -> Result<String> {
     let url = release_url(repository, tag, "SHA256SUMS");
-    let answer = crate::fetch::get(&url, &[])?;
+    let answer = crate::fetch::get(answering, &url, &[])?;
     if answer.status != 200 {
         return Err(UsageError::raise(format!(
             "engine: {url} answered {}, so {tag}'s digests are unknown",
@@ -1632,12 +1657,16 @@ pub enum Release {
 /// # Errors
 ///
 /// As [`fetch_release`], for any answer but a `404` on `SHA256SUMS`.
-pub fn fetch_published(repository: &str, tag: &str) -> Result<Release> {
-    let sums = crate::fetch::get(&release_url(repository, tag, "SHA256SUMS"), &[])?;
+pub fn fetch_published(
+    answering: &crate::fetch::Answering,
+    repository: &str,
+    tag: &str,
+) -> Result<Release> {
+    let sums = crate::fetch::get(answering, &release_url(repository, tag, "SHA256SUMS"), &[])?;
     if sums.status == 404 {
         return Ok(Release::Unpublished);
     }
-    fetch_release(repository, tag).map(Release::Published)
+    fetch_release(answering, repository, tag).map(Release::Published)
 }
 
 /// The `bin` entry at the root of a `.tar.gz` release archive.
@@ -1849,12 +1878,17 @@ pub fn asset_of(url: &str) -> &str {
 /// # Errors
 ///
 /// As [`release_sums`], and an internal error when the cache cannot be written.
-pub fn pinned_sums(state_dir: &Path, repository: &str, tag: &str) -> Result<String> {
+pub fn pinned_sums(
+    answering: &crate::fetch::Answering,
+    state_dir: &Path,
+    repository: &str,
+    tag: &str,
+) -> Result<String> {
     let path = release_dir(state_dir, tag).join("SHA256SUMS");
     if let Ok(body) = crate::fsio::stream::source_text(&path) {
         return Ok(body);
     }
-    let body = release_sums(repository, tag)?;
+    let body = release_sums(answering, repository, tag)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -2199,12 +2233,17 @@ pub fn cached_release(state_dir: &Path, tag: &str) -> PathBuf {
 /// # Errors
 ///
 /// As [`fetch_release`], or a cache that will not write.
-pub fn pinned_release(state_dir: &Path, repository: &str, tag: &str) -> Result<PathBuf> {
+pub fn pinned_release(
+    answering: &crate::fetch::Answering,
+    state_dir: &Path,
+    repository: &str,
+    tag: &str,
+) -> Result<PathBuf> {
     let path = cached_release(state_dir, tag);
     if path.is_file() {
         return Ok(path);
     }
-    let bytes = fetch_release(repository, tag)?;
+    let bytes = fetch_release(answering, repository, tag)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

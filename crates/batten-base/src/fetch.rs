@@ -253,9 +253,9 @@ fn tls_config() -> Result<rustls::ClientConfig> {
 /// A non-2xx **status is not an error** at all — it travels in
 /// [`Response::status`], because the caller is the one that knows whether a 404
 /// is fatal.
-pub fn get(url: &str, headers: &[(String, String)]) -> Result<Response> {
+pub fn get(answering: &Answering, url: &str, headers: &[(String, String)]) -> Result<Response> {
     spend(
-        &crate::fetch::Answering::process(),
+        answering,
         &[Call {
             url,
             headers,
@@ -306,9 +306,13 @@ pub fn get_within(url: &str, headers: &[(String, String)], within: Duration) -> 
 /// [`get`]'s, and one more in practice — a host the fence would not reach at
 /// all fails to connect here rather than being carried. That failure is the
 /// honest answer to "would this credential work once the proxy is gone".
-pub fn get_direct(url: &str, headers: &[(String, String)]) -> Result<Response> {
+pub fn get_direct(
+    answering: &Answering,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<Response> {
     spend(
-        &crate::fetch::Answering::process(),
+        answering,
         &[Call {
             url,
             headers,
@@ -1677,7 +1681,7 @@ mod tests {
 
     #[test]
     fn a_url_that_will_not_parse_is_a_usage_error_rather_than_a_panic() {
-        let answer = get("not a url", &[]);
+        let answer = get(&crate::fetch::Answering::process(), "not a url", &[]);
         assert!(answer.is_err(), "an unparseable URL must be reported");
     }
 
@@ -1689,7 +1693,8 @@ mod tests {
         // would tell an operator to fix their manifest about a network that
         // hung — and it did, until this case was written: every arm of this
         // module raised `UsageError`, so a timed-out fetch reported as usage.
-        let malformed = get("not a url", &[]).expect_err("an unparseable URL is refused");
+        let malformed = get(&crate::fetch::Answering::process(), "not a url", &[])
+            .expect_err("an unparseable URL is refused");
         assert!(
             malformed.downcast_ref::<UsageError>().is_some(),
             "a malformed URL is the caller's, so it is a UsageError"
@@ -1698,7 +1703,12 @@ mod tests {
         // The other side of the split, over the one non-transport arm a unit
         // test can reach without a listener. A build whose provider cannot
         // serve TLS is not the caller's mistake.
-        let scheme = get("ftp://example.invalid/x", &[]).expect_err("a non-HTTPS URL is refused");
+        let scheme = get(
+            &crate::fetch::Answering::process(),
+            "ftp://example.invalid/x",
+            &[],
+        )
+        .expect_err("a non-HTTPS URL is refused");
         assert!(
             scheme.downcast_ref::<UsageError>().is_none(),
             "a transport refusal is could-not-complete, never a usage error"

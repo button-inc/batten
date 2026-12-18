@@ -587,11 +587,15 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // This binary judges it instead, and says so: a pin that could not be
     // followed must not read like a pin that is current (CLOUD-43, loud and
     // never silent). A verb still reports the error.
-    let followed = match words
-        .as_deref()
-        .filter(|_| may_follow)
-        .map(|args| follow_pin(Path::new("."), hook_path, &overrides, args))
-    {
+    let followed = match words.as_deref().filter(|_| may_follow).map(|args| {
+        follow_pin(
+            &crate::fetch::Answering::process(),
+            Path::new("."),
+            hook_path,
+            &overrides,
+            args,
+        )
+    }) {
         None => Followed::Nothing,
         Some(Ok(followed)) => followed,
         Some(Err(why)) if hook_path => {
@@ -821,7 +825,9 @@ pub fn run(
         Some(Command::Codemod { command }) => run_codemod(Path::new("."), &command, out),
         // `init` reads no config — it is the verb that exists because there is
         // none — so the §8 chain is deliberately not threaded through it.
-        Some(Command::Init { dry_run }) => run_init(Path::new("."), dry_run, mode, out, err),
+        Some(Command::Init { dry_run }) => {
+            run_init(fixture.answering(), Path::new("."), dry_run, mode, out, err)
+        }
         // `baseline` reads config — it evaluates the same rules `check` does, and
         // its minting predicate consults `must_land_on` — so the §8 chain is
         // threaded through it like any other rule-running verb.
@@ -842,9 +848,15 @@ pub fn run(
         // unclassified in `SURFACE` for that reason, so it is excluded from §5's
         // derived read-only allowlist by construction rather than by good
         // behaviour.
-        Some(Command::Mcp { command }) => {
-            run_mcp(Path::new("."), &mut input, &command, &overrides, out, err)
-        }
+        Some(Command::Mcp { command }) => run_mcp(
+            fixture.answering(),
+            Path::new("."),
+            &mut input,
+            &command,
+            &overrides,
+            out,
+            err,
+        ),
         Some(Command::Target { command }) => {
             run_target(Path::new("."), &input, &command, &overrides, mode, err)
         }
@@ -1039,7 +1051,7 @@ pub fn run(
             }
         },
         Some(Command::Startup { session: true, .. }) => {
-            run_session_setup(Path::new("."), &overrides)
+            run_session_setup(fixture.answering(), Path::new("."), &overrides)
         }
         // THE DISPATCH IS `startup --repair` (CLOUD-2840), the spelling every
         // release parses: where this session's setup is owed, that IS the task.
@@ -1047,13 +1059,17 @@ pub fn run(
             repair: true,
             json: false,
             ..
-        }) if session_setup_owed(Path::new(".")) => run_session_setup(Path::new("."), &overrides),
+        }) if session_setup_owed(Path::new(".")) => {
+            run_session_setup(fixture.answering(), Path::new("."), &overrides)
+        }
         Some(Command::Startup { repair, json, .. }) => {
             run_startup(Path::new("."), repair, json, &overrides, out, err)
         }
         Some(Command::Provision { command }) => match command {
             ProvisionCommand::Status { json } => run_provision_status(json, &overrides, out),
-            ProvisionCommand::Apply { dry_run } => run_provision_apply(dry_run, &overrides, err),
+            ProvisionCommand::Apply { dry_run } => {
+                run_provision_apply(fixture.answering(), dry_run, &overrides, err)
+            }
         },
         // The store resolves itself from git facts and the OS state dir; the §8
         // config chain does not apply, because which store a checkout owns is
@@ -1369,7 +1385,13 @@ pub fn run(
             }
         },
         Some(Command::Artifacts { command }) => run_artifacts(&command, out),
-        Some(Command::Engine { command }) => run_engine(Path::new("."), command, &overrides, out),
+        Some(Command::Engine { command }) => run_engine(
+            fixture.answering(),
+            Path::new("."),
+            command,
+            &overrides,
+            out,
+        ),
         // The WORKTREE's tree, `census`' reasoning: the tests a branch changed
         // are the ones its checkout carries (CLOUD-2090).
         Some(Command::Test { command }) => match command {
@@ -1813,6 +1835,7 @@ fn follow_guard(engine: &str) -> (String, String) {
 /// FETCH is not best-effort — a pin that cannot be fetched is reported, since
 /// running anyway would decide under the very engine the pin refuses.
 fn follow_pin(
+    answering: &crate::fetch::Answering,
     root: &Path,
     hook_path: bool,
     overrides: &Overrides,
@@ -1851,7 +1874,7 @@ fn follow_pin(
             // decides the call and admits the one repair verb (CLOUD-2116);
             // a second fall-through here was that rule spelled twice, and it
             // made `run`'s copy unreachable by any case.
-            engine::pinned_release(&cache, &releases_repository(), tag)?
+            engine::pinned_release(answering, &cache, &releases_repository(), tag)?
         }
         // A SOURCE PIN IS FOLLOWED TO THE CHECKOUT'S OWN BUILD (CLOUD-2232),
         // as a release pin is followed to its cache: the installed binary execs
@@ -2071,7 +2094,11 @@ fn say_follow_once(
 /// the right pin and a re-runnable `engine install`. It is never put back: an
 /// install can fail after it has replaced a binary, and a restored pin would
 /// then disagree with the engine on disk.
-fn engine_update(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_update(
+    answering: &crate::fetch::Answering,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let root = git::worktree_root(root)?;
     let path = root.join(crate::config_model::CONFIG_FILE);
     let text = crate::fsio::stream::source_text(&path).map_err(|why| {
@@ -2105,7 +2132,7 @@ fn engine_update(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
         }
     };
     let repository = releases_repository();
-    let latest = engine::ref_release(&repository, "main")?;
+    let latest = engine::ref_release(answering, &repository, "main")?;
     let target = if engine::is_newer(&latest, &current)? {
         latest.clone()
     } else {
@@ -2115,7 +2142,7 @@ fn engine_update(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     // ONE FETCH OF THE MANIFEST, AND ONLY WHEN A COPY NEEDS A DIGEST: the copy
     // cached beside the release, which `engine gate` judges by too.
     let cache = state::repo_state_dir(&crate::git::state_checkout(&root))?;
-    let sums = || engine::pinned_sums(&cache, &repository, &target);
+    let sums = || engine::pinned_sums(answering, &cache, &repository, &target);
     let synced = sync_declarations(&text, &target, &sums)?;
     let mut published = std::collections::BTreeSet::new();
     let mut stale = Vec::new();
@@ -2153,7 +2180,7 @@ fn engine_update(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     )?;
     // THE BEHIND BLOCK BEFORE THE PIN MOVES (CLOUD-2660): what the update crosses,
     // breaking entries first. A changelog that will not answer costs only this.
-    if moving && let Ok(notes) = distance_from(&repository, &current, &latest) {
+    if moving && let Ok(notes) = distance_from(answering, &repository, &current, &latest) {
         write_distance(out, &repository, &current, &notes)?;
     }
     let mut cleared: Result<()> = Ok(());
@@ -2175,7 +2202,7 @@ fn engine_update(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
             .filter_map(|row| row.get("record")?.as_str());
         cleared = record::clear_kind("engine update", "engine-fresh", families);
     }
-    let installed = install_wanted(want, Some(root), &repository, out)?;
+    let installed = install_wanted(answering, want, Some(root), &repository, out)?;
     cleared?;
     Ok(installed)
 }
@@ -2280,8 +2307,15 @@ fn distance(
 
 /// The releases between `tag` and `latest`, already read (CLOUD-2660: `engine
 /// update` has `latest` in hand).
-fn distance_from(repository: &str, tag: &str, latest: &str) -> Result<Distance> {
-    distance_from_by(repository, tag, latest, &|url| fetch::get(url, &[]))
+fn distance_from(
+    answering: &crate::fetch::Answering,
+    repository: &str,
+    tag: &str,
+    latest: &str,
+) -> Result<Distance> {
+    distance_from_by(repository, tag, latest, &|url| {
+        fetch::get(answering, url, &[])
+    })
 }
 
 /// [`distance_from`] reading through `get`.
@@ -2543,7 +2577,11 @@ fn notice_once(ask: &Outdated, out: &mut dyn Write) -> Result<()> {
 /// answer. Two runs leave it as it is: a `--notice` inside its window, which
 /// looks at nothing, and a run that fails before it reads the pin (no worktree,
 /// no branch), which cannot name the record it would clear.
-fn engine_outdated(ask: &Outdated, out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_outdated(
+    answering: &crate::fetch::Answering,
+    ask: &Outdated,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     if ask.notice {
         // BEST-EFFORT, AND SO DISCARDED: a store it cannot write, a worktree it
         // cannot find or a lookup that does not answer is never a session
@@ -2575,7 +2613,7 @@ fn engine_outdated(ask: &Outdated, out: &mut dyn Write) -> Result<ExitCode> {
         }
     };
     let repository = releases_repository();
-    let found = match distance(&repository, &tag, &|url| fetch::get(url, &[])) {
+    let found = match distance(&repository, &tag, &|url| fetch::get(answering, url, &[])) {
         Ok(found) => found,
         Err(why) => {
             let blind =
@@ -2827,7 +2865,12 @@ fn pinned_by(pin: Option<crate::config_model::Pin>) -> Result<Option<Want>> {
 /// the checkout reports the release's version, so the tag alone named it the
 /// release and `engine install` wrote the tree build over itself, exiting 0 with
 /// the pin unserved. Only `engine stamp` writes a stamp, and only over a build.
-fn release_bytes(tag: &str, exe: &Path, repository: &str) -> Result<Vec<u8>> {
+fn release_bytes(
+    answering: &crate::fetch::Answering,
+    tag: &str,
+    exe: &Path,
+    repository: &str,
+) -> Result<Vec<u8>> {
     let running = crate::version::Tag::parse(&engine::release());
     // A TAG CARRYING BUILD METADATA NAMES ONE BUILD, digest and all: equal to
     // the running identity, it IS this binary whatever sidecar sits beside it
@@ -2839,7 +2882,7 @@ fn release_bytes(tag: &str, exe: &Path, repository: &str) -> Result<Vec<u8>> {
     {
         return Ok(crate::fsio::stream::source_bytes(exe)?);
     }
-    match engine::fetch_published(repository, tag)? {
+    match engine::fetch_published(answering, repository, tag)? {
         engine::Release::Published(bytes) => Ok(bytes),
         engine::Release::Unpublished => Err(UsageError::raise(format!(
             "engine install: the release {tag} that the pin names is not published; nothing \
@@ -2876,7 +2919,12 @@ fn named_env(name: &str) -> Option<String> {
 ///
 /// Off `PATH` is a refusal, as it always was: every hook registration names
 /// `batten` bare, so a binary the shell cannot resolve is not installed.
-fn engine_install(root: &Path, config_from: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_install(
+    answering: &crate::fetch::Answering,
+    root: &Path,
+    config_from: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let repository = releases_repository();
     let root = git::worktree_root(root).ok();
     // `--config-from <ref>` NAMES THE REF WHOSE PIN IS INSTALLED (5 Dec): it was
@@ -2884,7 +2932,7 @@ fn engine_install(root: &Path, config_from: Option<&str>, out: &mut dyn Write) -
     // pin, or nothing, in place of the one asked for.
     let by_ref = named_env("BATTEN_VERSION_FROM_REF")
         .or_else(|| config_from.map(str::to_owned))
-        .map(|reference| engine::ref_release(&repository, &reference))
+        .map(|reference| engine::ref_release(answering, &repository, &reference))
         .transpose()?;
     let pin = engine::worktree_pin(root.as_deref());
     let want = install_want(named_env("BATTEN_VERSION").as_deref(), by_ref, pin)?;
@@ -2903,7 +2951,7 @@ fn engine_install(root: &Path, config_from: Option<&str>, out: &mut dyn Write) -
     );
     let installs_itself = want == Want::Running && bootstraps;
     let adopt_at = root.clone();
-    let code = install_wanted(want, root, &repository, out)?;
+    let code = install_wanted(answering, want, root, &repository, out)?;
     // THE BOOTSTRAP'S LAST STEP PINS WHAT IT INSTALLED (CLOUD-2595 §2c). The
     // public `install.sh` ends in this verb; a checkout that pinned nothing gains
     // the pin for the engine now running, so the next engine to read the file is
@@ -2911,7 +2959,7 @@ fn engine_install(root: &Path, config_from: Option<&str>, out: &mut dyn Write) -
     if installs_itself
         && code == ExitCode::Success
         && let Some(root) = adopt_at
-        && let Ok(Some(tag)) = adopt_engine_key(&root, &Overrides::default())
+        && let Ok(Some(tag)) = adopt_engine_key(answering, &root, &Overrides::default())
     {
         writeln!(crate::exec::stderr(), "{}", adopted_line(&tag))?;
     }
@@ -2922,6 +2970,7 @@ fn engine_install(root: &Path, config_from: Option<&str>, out: &mut dyn Write) -
 /// choice, which `engine update` calls with the release it just wrote so the
 /// environment can never pick a different one (CLOUD-2418).
 fn install_wanted(
+    answering: &crate::fetch::Answering,
     want: Want,
     root: Option<std::path::PathBuf>,
     repository: &str,
@@ -2931,7 +2980,7 @@ fn install_wanted(
     let path = host::var("PATH").map(std::ffi::OsString::from);
     let installed = engine::is_installed(&exe, path.as_deref(), root.as_deref());
     if !installed {
-        return place_download(&exe, want, repository, out);
+        return place_download(answering, &exe, want, repository, out);
     }
     match want {
         // NOTHING PINS ANYTHING, SO THERE IS NOTHING TO FOLLOW: an installed
@@ -2942,7 +2991,7 @@ fn install_wanted(
             None => Ok(ExitCode::Success),
         },
         Want::Release(tag) => {
-            let bytes = release_bytes(&tag, &exe, repository)?;
+            let bytes = release_bytes(answering, &tag, &exe, repository)?;
             let fence = root.unwrap_or_else(|| exe.with_file_name(""));
             for target in engine::install_targets(&exe, path.as_deref(), &fence) {
                 if crate::fsio::stream::holds(&target, &bytes) {
@@ -2972,6 +3021,7 @@ fn install_wanted(
 /// toolchain (`install-does-one-thing`), so the download is placed as it is and
 /// the installed engine then follows the pin to the checkout's build.
 fn place_download(
+    answering: &crate::fetch::Answering,
     exe: &Path,
     want: Want,
     repository: &str,
@@ -2999,7 +3049,7 @@ fn place_download(
             (engine::release(), crate::fsio::stream::source_bytes(exe)?)
         }
         Want::Release(tag) => {
-            let bytes = release_bytes(&tag, exe, repository)?;
+            let bytes = release_bytes(answering, &tag, exe, repository)?;
             (tag, bytes)
         }
     };
@@ -3014,7 +3064,7 @@ fn place_download(
     let (target, bytes) = engine::chosen_build(
         &engine::running_target(),
         bytes,
-        |gnu| engine::fetch_release_for(repository, &tag, gnu).ok(),
+        |gnu| engine::fetch_release_for(answering, repository, &tag, gnu).ok(),
         |candidate| runs_here(&dest, candidate),
     );
     let binary = dest.join(dist::binary_file(env!("CARGO_PKG_NAME"), &target));
@@ -3139,7 +3189,11 @@ fn writable_dir(dir: &Path) -> bool {
 /// and verified on a miss. The one writer of the cache a `batten-pin` step reads.
 ///
 /// Exits 1 naming `batten.toml` where it pins no release.
-fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_path(
+    answering: &crate::fetch::Answering,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let Some((tag, _)) = engine::pinned_path(root, &Overrides::default())? else {
         // A SOURCE PIN HAS NOTHING TO FETCH (8 Dec, G3): its judge engine is
         // the binary stamped with its digest, found by the follow's own
@@ -3165,7 +3219,7 @@ fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
         return Ok(ExitCode::Usage);
     };
     let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
-    let path = engine::pinned_release(&cache, &releases_repository(), &tag)?;
+    let path = engine::pinned_release(answering, &cache, &releases_repository(), &tag)?;
     writeln!(out, "{}", path.display())?;
     Ok(ExitCode::Success)
 }
@@ -3175,6 +3229,7 @@ fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
 /// The tree is the WORKTREE's, `census`' reasoning: what a branch's engine is
 /// built from is what that checkout carries.
 fn run_engine(
+    answering: &crate::fetch::Answering,
     root: &Path,
     command: cli::EngineCommand,
     overrides: &Overrides,
@@ -3184,15 +3239,15 @@ fn run_engine(
     // `update` names its own refusal for one.
     match command {
         cli::EngineCommand::Install => {
-            return engine_install(root, overrides.config_from.as_deref(), out);
+            return engine_install(answering, root, overrides.config_from.as_deref(), out);
         }
-        cli::EngineCommand::Update => return engine_update(root, out),
+        cli::EngineCommand::Update => return engine_update(answering, root, out),
         cli::EngineCommand::Outdated {
             notice,
             record,
             max_releases,
             max_days,
-        } => return run_outdated(notice, record, max_releases, max_days, out),
+        } => return run_outdated(answering, notice, record, max_releases, max_days, out),
         cli::EngineCommand::ToolsOutdated { held } => {
             return engine_tools_outdated(root, &held, out);
         }
@@ -3215,8 +3270,8 @@ fn run_engine(
             engine::stamp(&binary, &digest)?;
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
-        cli::EngineCommand::Update => return engine_update(Path::new("."), out),
-        cli::EngineCommand::Path => return engine_path(&root, out),
+        cli::EngineCommand::Update => return engine_update(answering, Path::new("."), out),
+        cli::EngineCommand::Path => return engine_path(answering, &root, out),
         cli::EngineCommand::Pin {
             require_source: true,
             ..
@@ -3225,17 +3280,22 @@ fn run_engine(
             return engine_pin(&root, value.as_deref(), check, out);
         }
         cli::EngineCommand::Gate { lanes, landing } => {
-            return engine_gate(&root, &lanes, landing, out);
+            return engine_gate(answering, &root, &lanes, landing, out);
         }
         cli::EngineCommand::Install => {
-            return engine_install(Path::new("."), overrides.config_from.as_deref(), out);
+            return engine_install(
+                answering,
+                Path::new("."),
+                overrides.config_from.as_deref(),
+                out,
+            );
         }
         cli::EngineCommand::Outdated {
             notice,
             record,
             max_releases,
             max_days,
-        } => return run_outdated(notice, record, max_releases, max_days, out),
+        } => return run_outdated(answering, notice, record, max_releases, max_days, out),
         cli::EngineCommand::ToolsOutdated { held } => {
             return engine_tools_outdated(Path::new("."), &held, out);
         }
@@ -3276,6 +3336,7 @@ impl output::Line for engine::ToolsReading {
 /// `engine outdated`'s flags, read into an [`Outdated`] request: `--record` and
 /// its two thresholds arrive together or are refused.
 fn run_outdated(
+    answering: &crate::fetch::Answering,
     notice: bool,
     record: Option<String>,
     max_releases: Option<String>,
@@ -3311,7 +3372,7 @@ fn run_outdated(
             )));
         }
     };
-    engine_outdated(&Outdated { notice, record }, out)
+    engine_outdated(answering, &Outdated { notice, record }, out)
 }
 
 /// `batten engine pin` (CLOUD-2063): write the config's one `engine` line.
@@ -3446,6 +3507,7 @@ fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> 
 ///
 /// Every finding is a pointer: the file, the token, the pin.
 fn engine_gate(
+    answering: &crate::fetch::Answering,
     root: &Path,
     lanes: &[String],
     landing: bool,
@@ -3505,7 +3567,7 @@ fn engine_gate(
     // release, so a warm gate reads it without the network, and it is judged
     // before the binary is fetched, so a refused config never pays for one.
     let foreign = engine::stale_artifacts(&text, tag, &|| {
-        engine::pinned_sums(&cache, &repository, tag)
+        engine::pinned_sums(answering, &cache, &repository, tag)
     })?;
     for (line, what) in &foreign {
         writeln!(
@@ -3517,7 +3579,7 @@ fn engine_gate(
     if !foreign.is_empty() {
         return Ok(ExitCode::Violation);
     }
-    let binary = engine::pinned_release(&cache, &repository, tag)?;
+    let binary = engine::pinned_release(answering, &cache, &repository, tag)?;
     // The pinned engine must decide as itself: never update itself mid-gate.
     let published = [follow_guard(&binary.to_string_lossy())];
     // A non-zero child arrives as a `Passthrough` ERROR, which is the right shape
@@ -4293,7 +4355,11 @@ fn session_setup_owed(root: &Path) -> bool {
 ///
 /// What it found is recorded for the next call by [`session_setup::run`]. Exit `0` when every step passed,
 /// `1` otherwise, for a person who runs it by hand.
-fn run_session_setup(root: &Path, overrides: &Overrides) -> Result<ExitCode> {
+fn run_session_setup(
+    answering: &crate::fetch::Answering,
+    root: &Path,
+    overrides: &Overrides,
+) -> Result<ExitCode> {
     let dot = root;
     let recorded = session_setup_home(root);
     let here = recorded.as_deref().unwrap_or(dot);
@@ -4311,7 +4377,7 @@ fn run_session_setup(root: &Path, overrides: &Overrides) -> Result<ExitCode> {
     // THE PIN ADOPTION THE HOOK USED TO MAKE (CLOUD-2595 §2c), here because it
     // may fetch a release's sums over the network, and the hook does in-process
     // work only (CLOUD-2840). A config that already pins is untouched.
-    if let Ok(Some(tag)) = adopt_engine_key(here, overrides) {
+    if let Ok(Some(tag)) = adopt_engine_key(answering, here, overrides) {
         let _ = writeln!(crate::exec::stderr(), "{}", adopted_line(&tag));
     }
     // The session-start actions, fired for the session the task runs for.
@@ -4494,6 +4560,7 @@ fn provision_site(root: &Path, overrides: &Overrides) -> Result<ProvisionSite> {
 /// keeps the one thing it could print — what it installed — off a stream a
 /// caller might be parsing.
 fn run_provision_apply(
+    answering: &crate::fetch::Answering,
     dry_run: bool,
     overrides: &Overrides,
     err: &mut dyn Write,
@@ -4504,7 +4571,8 @@ fn run_provision_apply(
         // A checksum mismatch propagates as a `Denial` (exit 2) from here, so
         // the loop stops at the first bad artifact rather than going on to
         // install the rest under a verdict that already failed.
-        let applied = provision::apply_on(entry, &site.cache, dry_run, site.write_host())?;
+        let applied =
+            provision::apply_on(answering, entry, &site.cache, dry_run, site.write_host())?;
         let verb = match applied {
             provision::Applied::Installed => "installed",
             provision::Applied::AlreadyFresh => continue,
@@ -4531,6 +4599,7 @@ fn run_provision_apply(
 /// caller that asked for `-q` after a write it requested wants the pointer and
 /// not the prose.
 fn run_init(
+    answering: &crate::fetch::Answering,
     root: &Path,
     dry_run: bool,
     mode: Mode,
@@ -4543,7 +4612,7 @@ fn run_init(
             // THE STARTER IS WRITTEN PINNED (CLOUD-2595 §2c): the same key the
             // Gradle-style write adds, for the engine that wrote it. Offline, or
             // on a build no release publishes, it stays unpinned and says so.
-            match adopt_engine_key(root, &Overrides::default()) {
+            match adopt_engine_key(answering, root, &Overrides::default()) {
                 Ok(Some(tag)) => {
                     output::message(mode, Verbosity::Normal, err, &adopted_line(&tag))?;
                 }
@@ -5843,6 +5912,7 @@ fn run_capture(
 /// What `become_launch` returns when the launch fails, after the failure is
 /// recorded.
 pub fn mcp_spawn_with(
+    answering: &crate::fetch::Answering,
     root: &Path,
     server: &str,
     command: &[String],
@@ -5850,7 +5920,8 @@ pub fn mcp_spawn_with(
     become_launch: impl FnOnce(&[String]) -> Result<std::convert::Infallible>,
 ) -> Result<ExitCode> {
     let record = mcp::record_spawn(root, server);
-    let launch = provisioned_launch(command, overrides).unwrap_or_else(|| command.to_vec());
+    let launch =
+        provisioned_launch(answering, command, overrides).unwrap_or_else(|| command.to_vec());
     let failed = become_launch(&launch).map(|never| match never {});
     if let Some(record) = record {
         record.exec_failed();
@@ -5858,12 +5929,16 @@ pub fn mcp_spawn_with(
     failed
 }
 
-fn provisioned_launch(command: &[String], overrides: &Overrides) -> Option<Vec<String>> {
+fn provisioned_launch(
+    answering: &crate::fetch::Answering,
+    command: &[String],
+    overrides: &Overrides,
+) -> Option<Vec<String>> {
     let (program, rest) = command.split_first()?;
     if program.contains(['/', '\\']) || rules::on_path_verbatim(program).is_some() {
         return None;
     }
-    let binary = provisioned_binary(program, overrides)?;
+    let binary = provisioned_binary(answering, program, overrides)?;
     let mut launch = vec![binary.to_string_lossy().into_owned()];
     launch.extend(rest.iter().cloned());
     Some(launch)
@@ -5872,14 +5947,18 @@ fn provisioned_launch(command: &[String], overrides: &Overrides) -> Option<Vec<S
 /// The installed path of the committed `[[provision]]` row shipping `binary`,
 /// applied first (checksum-verified, cache first); `None` where no row ships it
 /// or it cannot be applied.
-fn provisioned_binary(binary: &str, overrides: &Overrides) -> Option<PathBuf> {
+fn provisioned_binary(
+    answering: &crate::fetch::Answering,
+    binary: &str,
+    overrides: &Overrides,
+) -> Option<PathBuf> {
     let site = provision_site(Path::new("."), overrides).ok()?;
     let entry = site
         .config
         .provisions
         .iter()
         .find(|entry| entry.binary == binary)?;
-    provision::apply_on(entry, &site.cache, false, site.write_host()).ok()?;
+    provision::apply_on(answering, entry, &site.cache, false, site.write_host()).ok()?;
     provision::binary_path(&site.repo, entry).ok()
 }
 
@@ -5899,6 +5978,7 @@ fn provisioned_binary(binary: &str, overrides: &Overrides) -> Option<PathBuf> {
 /// refused a call the network dropped. A malformed `params` is exit `1`, because
 /// that is a statement about the invocation.
 fn run_mcp(
+    answering: &crate::fetch::Answering,
     root: &Path,
     input: &mut input::Input,
     command: &cli::McpCommand,
@@ -5916,7 +5996,7 @@ fn run_mcp(
     // because stdout is the MCP transport, and one stray byte on it corrupts the
     // JSON-RPC stream and takes the server down looking exactly like the bug.
     if let cli::McpCommand::Spawn { server, command } = command {
-        return mcp_spawn_with(root, server, command, overrides, |launch| {
+        return mcp_spawn_with(answering, root, server, command, overrides, |launch| {
             exec::become_argv(launch)
         });
     }
@@ -22376,7 +22456,7 @@ fn run_reach_seed(
     );
     // THE SAME RUNNER PROBE AS THE SWEEP (CLOUD-2881): the seed lists and builds
     // the schema too, so a missing nextest is could-not-look before either.
-    let Some(runner) = mutate_cargo_runner(root, out, err)? else {
+    let Some(runner) = mutate_cargo_runner(fixture.answering(), root, out, err)? else {
         return Ok(ExitCode::Internal);
     };
     let listed_over = mutate::cover::source_digest(root)?;
@@ -22460,6 +22540,7 @@ fn run_reach_seed(
 /// Every mutant is judged under nextest, and a sweep without it used to find
 /// out only after the schema build, 7-20 minutes in.
 fn mutate_cargo_runner(
+    answering: &crate::fetch::Answering,
     root: &Path,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -22470,7 +22551,7 @@ fn mutate_cargo_runner(
     }
     // FROM THE PROVISION CACHE, NEVER `PATH`: the engine runs the pinned bytes
     // itself, so the row needs no `link` (only the task runner's carries one).
-    let Some(runner) = provisioned_binary("cargo-mutants", &Overrides::default()) else {
+    let Some(runner) = provisioned_binary(answering, "cargo-mutants", &Overrides::default()) else {
         writeln!(out, "{}", mutate::absent(mutate::RunnerKind::CargoMutants))?;
         writeln!(
             err,
@@ -22645,7 +22726,7 @@ fn run_mutate_cargo(
     if passed_whole(pass.as_ref(), out)? {
         return Ok(ExitCode::Success);
     }
-    let Some(runner) = mutate_cargo_runner(root, out, err)? else {
+    let Some(runner) = mutate_cargo_runner(fixture.answering(), root, out, err)? else {
         return Ok(ExitCode::Internal);
     };
     // CARGO-MUTANTS' OWN GENERATOR, THE SCHEMA'S BUILD (CLOUD-2253): one build
@@ -28455,7 +28536,11 @@ fn adoptable(tag: &str) -> bool {
     crate::version::Tag::parse(tag).is_some_and(|tag| tag.is_release())
 }
 
-fn adopt_engine_key(root: &Path, overrides: &Overrides) -> Result<Option<String>> {
+fn adopt_engine_key(
+    answering: &crate::fetch::Answering,
+    root: &Path,
+    overrides: &Overrides,
+) -> Result<Option<String>> {
     // An override names ANOTHER authority than `root`'s file, so a clean load
     // under it says nothing about the bytes this would write.
     if overrides.config_from.is_some() || overrides.config_in.is_some() || host::var("CI").is_some()
@@ -28479,7 +28564,7 @@ fn adopt_engine_key(root: &Path, overrides: &Overrides) -> Result<Option<String>
     }
     let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
     let repository = releases_repository();
-    if engine::pinned_sums(&cache, &repository, &tag).is_err() {
+    if engine::pinned_sums(answering, &cache, &repository, &tag).is_err() {
         return Ok(None);
     }
     let Some(adopted) = engine::adopted(&text, &tag) else {
@@ -39966,7 +40051,7 @@ fn run_doctor(
         cli::DoctorCommand::Hooks { json } => run_doctor_hooks(root, json, out),
         cli::DoctorCommand::Mediator { json } => run_doctor_mediator(root, json, out),
         cli::DoctorCommand::Session { json } => run_doctor_session(root, json, out),
-        cli::DoctorCommand::Egress { json } => run_doctor_egress(json, out),
+        cli::DoctorCommand::Egress { json } => run_doctor_egress(fixture.answering(), json, out),
         cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(json, out),
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
             run_doctor_toolchain(input, manifest, json, out)
@@ -40353,8 +40438,12 @@ fn run_doctor_config(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
 /// and would defeat the byte-stability §6 requires of this verb, while telling the
 /// reader nothing they can act on. The remedy is a change to the container's
 /// Environment variables field, and the verdict is what says whether to make it.
-fn run_doctor_egress(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let report = doctor::diagnose_egress();
+fn run_doctor_egress(
+    answering: &crate::fetch::Answering,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let report = doctor::diagnose_egress(answering);
     if json {
         // A data channel emits its document unconditionally, including when the
         // container is unproxied: JSON that is sometimes absent is unparseable.

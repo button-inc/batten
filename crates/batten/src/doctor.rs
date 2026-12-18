@@ -1051,11 +1051,11 @@ const EGRESS_NEVER_FENCED_HOST: &str = "egress-probe.invalid";
 /// Asking the narrower question first would report a fully bypassed container as
 /// partially fenced.
 #[must_use]
-pub fn diagnose_egress() -> Egress {
+pub fn diagnose_egress(answering: &crate::fetch::Answering) -> Egress {
     egress_of(
         crate::fetch::is_direct(EGRESS_NEVER_FENCED_HOST),
         crate::fetch::is_direct(EGRESS_RESOLVER_HOST),
-        crate::provision::credential_quiet,
+        || crate::provision::credential_quiet(answering),
     )
 }
 

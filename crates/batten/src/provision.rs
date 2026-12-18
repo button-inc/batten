@@ -789,12 +789,19 @@ pub enum Applied {
 /// `links_host` is [`links_host`]'s answer: `false` leaves the declared link —
 /// the host's, not the repository's — unjudged and unwritten.
 pub fn apply(
+    answering: &crate::fetch::Answering,
     entry: &Provision,
     cache_root: &Path,
     dry_run: bool,
     links_host: bool,
 ) -> Result<Applied> {
-    apply_on(entry, cache_root, dry_run, Host::isolated(links_host))
+    apply_on(
+        answering,
+        entry,
+        cache_root,
+        dry_run,
+        Host::isolated(links_host),
+    )
 }
 
 /// [`apply`], with each declared link written where [`link_dir`] resolves it
@@ -804,16 +811,24 @@ pub fn apply(
 ///
 /// As [`apply`].
 pub fn apply_on(
+    answering: &crate::fetch::Answering,
     entry: &Provision,
     cache_root: &Path,
     dry_run: bool,
     host: Host<'_>,
 ) -> Result<Applied> {
-    apply_with(entry, cache_root, dry_run, link_of(entry, host)?.as_ref())
+    apply_with(
+        answering,
+        entry,
+        cache_root,
+        dry_run,
+        link_of(entry, host)?.as_ref(),
+    )
 }
 
 /// [`apply_on`] for an already resolved `link`.
 fn apply_with(
+    answering: &crate::fetch::Answering,
     entry: &Provision,
     cache_root: &Path,
     dry_run: bool,
@@ -854,7 +869,7 @@ fn apply_with(
         install(entry, unpack, subtree.as_ref(), cache_root, &bytes, link)?;
         return Ok(Applied::Installed);
     }
-    let bytes = fetch(&artifact.url)?;
+    let bytes = fetch(answering, &artifact.url)?;
     let found = digest(&bytes);
     if !found.eq_ignore_ascii_case(&artifact.sha256) {
         // Pointer-only: the two digests, never a byte of what was fetched. A
@@ -1150,13 +1165,15 @@ pub fn launched(argv: impl Iterator<Item = std::ffi::OsString>) -> Option<anyhow
     }
     let script = PathBuf::from(argv.next()?);
     let rest: Vec<std::ffi::OsString> = argv.collect();
-    Some(match exec_launcher(&script, &rest) {
-        Err(failure) => failure,
-        // Unreachable by type: `Infallible` has no value, so the success arm
-        // cannot be constructed. Spelled out rather than `unreachable!()`, which
-        // would be a panic on a path the library lints forbid one on.
-        Ok(never) => match never {},
-    })
+    Some(
+        match exec_launcher(&crate::fetch::Answering::process(), &script, &rest) {
+            Err(failure) => failure,
+            // Unreachable by type: `Infallible` has no value, so the success arm
+            // cannot be constructed. Spelled out rather than `unreachable!()`, which
+            // would be a panic on a path the library lints forbid one on.
+            Ok(never) => match never {},
+        },
+    )
 }
 
 /// What a launcher file carries, and the whole of what [`exec_launcher`] reads.
@@ -1265,6 +1282,7 @@ fn launcher_declares(linked: &Path, entry: &Provision, cached: &Path) -> bool {
 /// launcher that disagree, and is repaired by `provision apply`. On Unix a
 /// successful `exec` never returns, so a returned error is always a real one.
 pub fn exec_launcher(
+    answering: &crate::fetch::Answering,
     script: &Path,
     args: &[std::ffi::OsString],
 ) -> Result<std::convert::Infallible> {
@@ -1301,7 +1319,7 @@ pub fn exec_launcher(
         command.arg0(name);
     }
     command.args(args);
-    for (name, action) in resolved_env(&launch.env) {
+    for (name, action) in resolved_env(answering, &launch.env) {
         match action {
             // The one exposure on this path, and it is the wire: the value is
             // going into a child process's environment, which is the entire
@@ -1514,7 +1532,7 @@ const CREDENTIAL_MAX_AGE: u64 = 300;
 /// Failure to look is `false`, and the direction is deliberate: an unprovable
 /// candidate is skipped rather than trusted, and if NO candidate proves usable
 /// the caller keeps the host's own wiring instead of stripping it.
-fn credential_usable(value: &Secret, probe: &str) -> bool {
+fn credential_usable(answering: &crate::fetch::Answering, value: &Secret, probe: &str) -> bool {
     let Some(receipt) = credential_receipt_path(value) else {
         return false;
     };
@@ -1530,14 +1548,16 @@ fn credential_usable(value: &Secret, probe: &str) -> bool {
     // ORDER IS THE WHOLE DESIGN: establish the route can REFUSE before believing
     // that it accepted. Reversed, a substituting route reports every credential
     // live — including one that has been revoked.
-    let verdict = match route_honours_credentials(probe, value, crate::fetch::get_direct) {
+    let direct =
+        |url: &str, headers: &[(String, String)]| crate::fetch::get_direct(answering, url, headers);
+    let verdict = match route_honours_credentials(probe, value, &direct) {
         // Nobody could reach it. The reason is already on stderr.
         None => Verdict::Unreachable,
         // The route answered for a token that cannot be this credential, so it
         // is answering with an identity of its own and nothing it says about
         // ours is evidence.
         Some(false) => Verdict::RouteSubstitutes,
-        Some(true) => match probe_credential(probe, value, crate::fetch::get_direct) {
+        Some(true) => match probe_credential(probe, value, &direct) {
             Look::Answered(true) => Verdict::Live,
             Look::Answered(false) => Verdict::Refused,
             Look::CouldNotLook(_) => Verdict::Unreachable,
@@ -1579,8 +1599,8 @@ fn credential_usable(value: &Secret, probe: &str) -> bool {
 /// situation: one is the operator's credential to replace and the others are the
 /// consumer's config to write. Reporting the distinction is the only thing
 /// separating this from a mechanism that loads clean and decides nothing.
-pub(crate) fn credential_health() -> Credential {
-    credential_check(true)
+pub(crate) fn credential_health(answering: &crate::fetch::Answering) -> Credential {
+    credential_check(answering, true)
 }
 
 /// [`credential_health`] without its could-not-look reports (#1276): `doctor
@@ -1590,13 +1610,13 @@ pub(crate) fn credential_health() -> Credential {
 /// reported (`credential_usable`), because that is the state where the session
 /// silently degrades. The same decision, so the two never disagree about
 /// whether the fence is owed.
-pub(crate) fn credential_quiet() -> Credential {
-    credential_check(false)
+pub(crate) fn credential_quiet(answering: &crate::fetch::Answering) -> Credential {
+    credential_check(answering, false)
 }
 
 /// The credential decision itself, saying its could-not-look reasons where
 /// `report` asks.
-fn credential_check(report: bool) -> Credential {
+fn credential_check(answering: &crate::fetch::Answering, report: bool) -> Credential {
     let declaration = match credential_declaration() {
         Ok(declaration) => declaration,
         // No declared table is could-not-look, not health. Reading it as healthy
@@ -1636,7 +1656,7 @@ fn credential_check(report: bool) -> Credential {
         // edit can print, and the whole class this fixes is later edits.
         .filter_map(|name| batten_ambient::host::var(name).map(Secret::new))
         .filter(|value| !value.is_empty())
-        .any(|value| credential_usable(&value, probe))
+        .any(|value| credential_usable(answering, &value, probe))
     {
         Credential::Live
     } else {
@@ -1650,7 +1670,9 @@ fn credential_check(report: bool) -> Credential {
 /// **THE SEAM THE CONTROL ARM IS TESTED THROUGH.** Its three answers — refused,
 /// substituted, unreachable — are a forge's to give, and no hermetic fixture is
 /// a forge. A transport handed in is where a case can answer as each one.
-type DirectGet = fn(&str, &[(String, String)]) -> Result<crate::fetch::Response>;
+/// A closure, never a bare `fn`: production's carries the run's answerer
+/// (AU27), which a function pointer cannot hold.
+type DirectGet<'a> = &'a dyn Fn(&str, &[(String, String)]) -> Result<crate::fetch::Response>;
 
 /// Whether the route to `probe` honours the credential we send, at all.
 ///
@@ -1676,7 +1698,7 @@ type DirectGet = fn(&str, &[(String, String)]) -> Result<crate::fetch::Response>
 /// [`known_bad_like`] — and never to send it. The control arm must be spent per
 /// candidate rather than once, because "shaped like it" is only meaningful
 /// against a particular credential.
-fn route_honours_credentials(probe: &str, real: &Secret, get: DirectGet) -> Option<bool> {
+fn route_honours_credentials(probe: &str, real: &Secret, get: DirectGet<'_>) -> Option<bool> {
     match probe_credential(probe, &known_bad_like(real), get) {
         Look::Answered(accepted) => Some(!accepted),
         Look::CouldNotLook(why) => {
@@ -1832,7 +1854,7 @@ enum Look {
 /// exactly the dead-gate shape the policy-module rules record one layer up.
 ///
 /// Pointer-only: the verdict is a boolean over a status and no body is read.
-fn probe_credential(probe: &str, token: &Secret, get: DirectGet) -> Look {
+fn probe_credential(probe: &str, token: &Secret, get: DirectGet<'_>) -> Look {
     // `expose` at the LAST possible moment and into a value that goes straight
     // to the wire. `Call`'s own `Debug` redacts this header, so the credential
     // is out of the type for exactly the length of one request build.
@@ -1851,7 +1873,10 @@ fn probe_credential(probe: &str, token: &Secret, get: DirectGet) -> Look {
 ///
 /// A rule that resolves to nothing sets nothing, which is what keeps an absent
 /// credential absent rather than empty.
-fn resolved_env(rules: &[ProvisionEnv]) -> Vec<(String, EnvAction)> {
+fn resolved_env(
+    answering: &crate::fetch::Answering,
+    rules: &[ProvisionEnv],
+) -> Vec<(String, EnvAction)> {
     // ONLY A ROW THAT REMOVES SOMETHING READS THE VERDICT, so only such a row
     // pays for it. `credential_health` costs a repo-root resolve, a config load
     // and — on a cold or expired receipt — two direct HTTPS round trips, and it
@@ -1866,7 +1891,7 @@ fn resolved_env(rules: &[ProvisionEnv]) -> Vec<(String, EnvAction)> {
         .iter()
         .any(|rule| rule.unset || rule.reject_prefix.is_some() || bypasses(rule))
     {
-        credential_health()
+        credential_health(answering)
     } else {
         Credential::Unusable
     };
@@ -2412,12 +2437,12 @@ fn make_executable(path: &Path) -> Result<()> {
 /// Plain `http://` is absent on purpose: a pinned checksum makes tampering
 /// detectable, not impossible to attempt, and there is no reason to fetch a
 /// pinned artifact over a channel that can be rewritten in flight.
-fn fetch(url: &str) -> Result<Vec<u8>> {
+fn fetch(answering: &crate::fetch::Answering, url: &str) -> Result<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
         return crate::fsio::stream::stored_bytes(path).with_context(|| format!("fetch {url}"));
     }
     if url.starts_with("https://") {
-        return fetch_https(url);
+        return fetch_https(answering, url);
     }
     Err(UsageError::raise(format!(
         "provision: unsupported URL scheme in {url}; only https:// and file:// are fetched"
@@ -2445,8 +2470,9 @@ fn fetch(url: &str) -> Result<Vec<u8>> {
 /// Pointer-only on the failure paths: the URL and the status, never a byte of
 /// what came back. A fetch error's prose is not Batten's output contract, and a
 /// non-2xx body is exactly the content least safe to echo.
-fn fetch_https(url: &str) -> Result<Vec<u8>> {
-    let response = crate::fetch::get(url, &[]).with_context(|| format!("fetch {url}"))?;
+fn fetch_https(answering: &crate::fetch::Answering, url: &str) -> Result<Vec<u8>> {
+    let response =
+        crate::fetch::get(answering, url, &[]).with_context(|| format!("fetch {url}"))?;
     body_of(url, response)
 }
 
@@ -2645,12 +2671,30 @@ mod tests {
             dir: shared.clone(),
             shared: true,
         };
-        assert!(apply_with(&entry, &cache, true, Some(&link)).is_err());
+        assert!(
+            apply_with(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                true,
+                Some(&link)
+            )
+            .is_err()
+        );
         assert!(
             link_record(&cache, &entry).exists(),
             "a preview refuses and changes nothing"
         );
-        assert!(apply_with(&entry, &cache, false, Some(&link)).is_err());
+        assert!(
+            apply_with(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                false,
+                Some(&link)
+            )
+            .is_err()
+        );
         assert_eq!(
             crate::fsio::stream::source_bytes(&linked).unwrap(),
             b"a different tool's longer binary"
@@ -3392,7 +3436,7 @@ mod tests {
             "ftp://example.com/x",
             "example.com/x",
         ] {
-            let err = fetch(url).unwrap_err();
+            let err = fetch(&crate::fetch::Answering::process(), url).unwrap_err();
             assert!(
                 err.downcast_ref::<UsageError>().is_some(),
                 "{url} must be refused as bad input"
@@ -3492,11 +3536,25 @@ mod tests {
 
         assert_eq!(freshness(&entry).entries[0].freshness, Freshness::Missing);
         assert_eq!(
-            apply(&entry, &cache, true, false).unwrap(),
+            apply(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                true,
+                false
+            )
+            .unwrap(),
             Applied::Previewed
         );
         assert_eq!(
-            apply(&entry, &cache, false, false).unwrap(),
+            apply(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                false,
+                false
+            )
+            .unwrap(),
             Applied::Installed
         );
         let binary = entry_dir(&cache, &entry).join(BIN_DIR).join("tool");
@@ -3513,7 +3571,14 @@ mod tests {
         }
         assert_eq!(freshness(&entry).entries[0].freshness, Freshness::Fresh);
         assert_eq!(
-            apply(&entry, &cache, false, false).unwrap(),
+            apply(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                false,
+                false
+            )
+            .unwrap(),
             Applied::AlreadyFresh
         );
 
@@ -3521,7 +3586,14 @@ mod tests {
         fs::remove_file(&binary).unwrap();
         fs::remove_file(&artifact).unwrap();
         assert_eq!(
-            apply(&entry, &cache, false, false).unwrap(),
+            apply(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                false,
+                false
+            )
+            .unwrap(),
             Applied::Installed
         );
         assert_eq!(crate::fsio::stream::source_bytes(&binary).unwrap(), body);
@@ -3534,7 +3606,14 @@ mod tests {
         wrong.sha256 = Some(digest(b"other bytes"));
         fs::write(&artifact, &body).unwrap();
         let cache = dir.join("other-cache");
-        let err = apply(&wrong, &cache, false, false).unwrap_err();
+        let err = apply(
+            &crate::fetch::Answering::process(),
+            &wrong,
+            &cache,
+            false,
+            false,
+        )
+        .unwrap_err();
         assert!(err.downcast_ref::<crate::Denial>().is_some(), "{err}");
         assert!(
             !entry_dir(&cache, &wrong)
@@ -3567,7 +3646,14 @@ mod tests {
         };
 
         assert_eq!(
-            apply(&entry, &cache, false, true).unwrap(),
+            apply(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                false,
+                true
+            )
+            .unwrap(),
             Applied::Installed
         );
         let linked = bin.join("tool");
@@ -3619,7 +3705,14 @@ mod tests {
         };
 
         assert_eq!(
-            apply(&entry, &cache, false, true).unwrap(),
+            apply(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                false,
+                true
+            )
+            .unwrap(),
             Applied::Installed
         );
         let linked = bin.join("tool");
@@ -3630,7 +3723,14 @@ mod tests {
         );
         assert_eq!(freshness(&entry), Freshness::Fresh);
         assert_eq!(
-            apply(&entry, &cache, false, true).unwrap(),
+            apply(
+                &crate::fetch::Answering::process(),
+                &entry,
+                &cache,
+                false,
+                true
+            )
+            .unwrap(),
             Applied::AlreadyFresh,
             "the second apply converges"
         );
@@ -3779,9 +3879,17 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         fs::create_dir_all(receipt.parent().unwrap()).unwrap();
         let probe = "https://batten-provision-test.invalid/";
         fs::write(&receipt, "live\n").unwrap();
-        assert!(credential_usable(&value, probe));
+        assert!(credential_usable(
+            &crate::fetch::Answering::process(),
+            &value,
+            probe
+        ));
         fs::write(&receipt, "unusable\n").unwrap();
-        assert!(!credential_usable(&value, probe));
+        assert!(!credential_usable(
+            &crate::fetch::Answering::process(),
+            &value,
+            probe
+        ));
         let _ = fs::remove_file(&receipt);
     }
 
@@ -3806,7 +3914,11 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
             .unwrap()
             .set_modified(aged)
             .unwrap();
-        let usable = credential_usable(&value, "https://batten-provision-test.invalid/");
+        let usable = credential_usable(
+            &crate::fetch::Answering::process(),
+            &value,
+            "https://batten-provision-test.invalid/",
+        );
         let _ = fs::remove_file(&receipt);
         assert!(!usable, "an aged-out receipt is not believed");
     }
@@ -3881,9 +3993,9 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
     fn the_control_arm_reads_refused_substituted_and_unreachable_apart() {
         let real = Secret::new("tok_0123456789".to_owned());
         let probe = "https://forge.invalid/probe";
-        let refusing: DirectGet = |_, _| Ok(response(401));
-        let accepting: DirectGet = |_, _| Ok(response(200));
-        let unreachable: DirectGet = |_, _| anyhow::bail!("connection refused");
+        let refusing: DirectGet<'_> = &|_, _| Ok(response(401));
+        let accepting: DirectGet<'_> = &|_, _| Ok(response(200));
+        let unreachable: DirectGet<'_> = &|_, _| anyhow::bail!("connection refused");
         assert_eq!(
             route_honours_credentials(probe, &real, refusing),
             Some(true)
