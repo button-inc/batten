@@ -393,12 +393,17 @@ pub fn unfound(markers: &[Marker], ledger: &[Entry]) -> Vec<Marker> {
 pub fn ledger_entries(roots: &[std::path::PathBuf]) -> Vec<Entry> {
     roots
         .iter()
-        .filter_map(|root| crate::fsio::read_to_string(root.join(LEDGER)).ok())
-        .flat_map(|text| {
-            text.lines()
-                .filter_map(|line| batten_facts::json::from_str::<Entry>(line).ok())
-                .collect::<Vec<_>>()
+        // A ledger that fails part way is dropped whole, as the whole read did:
+        // never a silently shorter one.
+        .filter_map(|root| {
+            crate::fsio::stream::lines(root.join(LEDGER))
+                .ok()?
+                .map(|line| line.map(|line| batten_facts::json::from_str::<Entry>(&line).ok()))
+                .collect::<std::io::Result<Vec<_>>>()
+                .ok()
         })
+        .flatten()
+        .flatten()
         .collect()
 }
 

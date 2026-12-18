@@ -187,7 +187,7 @@ fn read(root: &Path) -> Option<Record> {
     if meta.len() > RECORD_MAX {
         return None;
     }
-    let Ok(text) = crate::fsio::read_to_string(&path) else {
+    let Ok(text) = crate::fsio::stream::source_text(&path) else {
         return None;
     };
     let Ok(record) = batten_facts::json::from_str::<Record>(&text) else {
@@ -262,7 +262,7 @@ fn collect(root: &Path, declared: &[TaskQuery]) -> Collected {
         let Some(format) = crate::facts::Format::for_path(&row.manifest) else {
             continue;
         };
-        let Ok(text) = crate::fsio::read_to_string(&path) else {
+        let Ok(text) = crate::fsio::stream::source_text(&path) else {
             continue;
         };
         // THROUGH `rules::parse_node`, the one `Format::read` call in the crate
@@ -310,7 +310,7 @@ fn collect(root: &Path, declared: &[TaskQuery]) -> Collected {
 /// Each graph group's rows' `run` argvs, as shell lines, from the authority at
 /// `path`; `None` where it does not read or declares no grouped row.
 fn graph_rows(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
-    let text = crate::fsio::read_to_string(path).ok()?;
+    let text = crate::fsio::stream::source_text(path).ok()?;
     let node = crate::rules::parse_node(crate::facts::Format::Toml, &text).ok()?;
     let Look::Is(Node::List(rows)) = node.at("step") else {
         return None;
@@ -339,7 +339,7 @@ fn graph_rows(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
 /// named `[step] <id>` whose one line is `batten step run <id> -- <run>`. Every
 /// keyed row, a shell script's included: what its script runs is receipted.
 fn keyed_rows(path: &Path) -> BTreeMap<String, Vec<String>> {
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = crate::fsio::stream::source_text(path) else {
         return BTreeMap::new();
     };
     let Ok(node) = crate::rules::parse_node(crate::facts::Format::Toml, &text) else {

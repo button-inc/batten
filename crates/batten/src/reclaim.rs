@@ -77,13 +77,16 @@ pub fn parse_override(value: &str) -> Option<String> {
 /// The `btime` field of a `/proc/stat` document.
 #[must_use]
 pub fn parse_btime(stat: &str) -> Option<String> {
-    stat.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        (fields.next() == Some("btime"))
-            .then(|| fields.next())
-            .flatten()
-            .and_then(parse_override)
-    })
+    stat.lines().find_map(btime_of)
+}
+
+/// The boot time one `/proc/stat` line holds, if it is the `btime` line.
+fn btime_of(line: &str) -> Option<String> {
+    let mut fields = line.split_whitespace();
+    (fields.next() == Some("btime"))
+        .then(|| fields.next())
+        .flatten()
+        .and_then(parse_override)
 }
 
 /// This container's boot time, as the decimal seconds the stores key on.
@@ -117,10 +120,10 @@ pub fn boot_time_in(scoped: Option<&str>) -> std::result::Result<String, BootUnr
         let value = value.to_str().and_then(parse_override);
         return value.ok_or(BootUnreadable::Malformed);
     }
-    crate::fsio::read_to_string("/proc/stat")
+    // STREAMED (S1): `btime` is found line by line and the read stops there.
+    crate::fsio::stream::lines("/proc/stat")
         .ok()
-        .as_deref()
-        .and_then(parse_btime)
+        .and_then(|mut lines| lines.find_map(|line| btime_of(&line.ok()?)))
         .ok_or(BootUnreadable::Unavailable)
 }
 
@@ -436,7 +439,9 @@ pub fn run_report(
 /// Whether the once-per-boot mark says `boot`'s verdict was already read. An
 /// absent or unreadable mark says nothing, so the report speaks.
 fn marked_for(mark: &Path, boot: &str) -> bool {
-    let seen = crate::fsio::read_to_string(mark).unwrap_or_default();
+    // BOUNDED (S1): a mark that could equal `boot` is `boot` and a line end, so
+    // one longer than that and a margin is read no further and says nothing.
+    let seen = crate::fsio::stream::bounded_text(mark, boot.len() + 64).unwrap_or_default();
     seen.trim_end() == boot
 }
 

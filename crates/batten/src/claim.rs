@@ -598,12 +598,12 @@ fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result
 ///
 /// [`UsageError`] when the receipt or the store exists and will not read.
 fn read_baseline(receipt: &Path, store: &Path) -> Result<Option<String>> {
-    match crate::fsio::read_to_string(receipt) {
-        Ok(text) => Ok(text
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(3))
-            .map(str::to_owned)),
+    // STREAMED (S1): only the first line is read. A receipt that opens and
+    // will not read (a directory) fails at that line, and takes the same
+    // could-not-look arm the whole read's failure took.
+    let first = crate::fsio::stream::lines(receipt).and_then(|mut lines| lines.next().transpose());
+    match first {
+        Ok(line) => Ok(line.and_then(|line| line.split_whitespace().nth(3).map(str::to_owned))),
         // A path that EXISTS and will not read is could-not-look, and it is the
         // one a suite can exercise without depending on whether the runner is
         // root — where a permission fixture would assert nothing.

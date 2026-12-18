@@ -934,8 +934,8 @@ pub fn fingerprint(root: &Path) -> Look<String> {
     for path in &changed {
         material.push_str(path);
         material.push(' ');
-        match crate::fsio::read(root.join(path)) {
-            Ok(bytes) => material.push_str(&crate::tools::digest(&bytes)),
+        match crate::tools::digest_file(root.join(path)) {
+            Ok(digest) => material.push_str(&digest),
             Err(_) => material.push('-'),
         }
         material.push('\n');
@@ -1208,10 +1208,8 @@ pub fn observe(
     // The digest is the cache key, so it is read BEFORE anything is probed. An
     // absent contract still has a key -- a stable literal -- because a session
     // that observed "there is no contract" has observed something.
-    let contract_digest = crate::fsio::read(root.join(ARTIFACT)).map_or_else(
-        |_| "no-contract".to_owned(),
-        |bytes| crate::tools::digest(&bytes),
-    );
+    let contract_digest =
+        crate::tools::digest_file(root.join(ARTIFACT)).unwrap_or_else(|_| "no-contract".to_owned());
     if let Look::Is(already) = observed(git_dir, session, &contract_digest) {
         return Ok(Look::Is(already));
     }

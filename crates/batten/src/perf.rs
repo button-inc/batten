@@ -1456,11 +1456,18 @@ fn cachegrind_env(shared: &[(String, String)], invocation: &Invocation) -> Vec<(
 }
 
 /// The total instruction count on a cachegrind file's `summary:` line.
+#[cfg(test)]
 fn summary_count(text: &str) -> Option<u64> {
-    text.lines()
-        .find_map(|line| line.strip_prefix("summary:"))
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|count| count.parse::<u64>().ok())
+    text.lines().find_map(summary_of)
+}
+
+/// The count one cachegrind `summary:` line holds, else `None`.
+fn summary_of(line: &str) -> Option<u64> {
+    line.strip_prefix("summary:")?
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()
 }
 
 /// An arm's count stands only for a run that exited 0 with a parsed summary:
@@ -1529,19 +1536,23 @@ fn count(
     let Some(status) = status else {
         return Ok(None);
     };
-    let Ok(text) = crate::fsio::read_to_string(&file) else {
+    let Ok(mut lines) = crate::fsio::stream::lines(&file) else {
         return Ok(None);
     };
-    let Some(cmd) = text.lines().find_map(|line| line.strip_prefix("cmd:")) else {
+    let Some(cmd) = lines.find_map(|line| Some(line.ok()?.strip_prefix("cmd:")?.to_owned())) else {
         return Ok(None);
     };
+    let cmd = cmd.as_str();
     if !counts_the_binary(cmd, invocation) {
         bail!(
             "perf-pair: the {id} {label} count is of `{}`, not the arm's binary. No measurement.",
             cmd.trim()
         );
     }
-    Ok(counted(status.code(), summary_count(&text)))
+    // ONE PASS (S1): cachegrind writes `summary:` after `cmd:`, so the stream
+    // that found the command reads on to the count.
+    let ir = lines.find_map(|line| summary_of(&line.ok()?));
+    Ok(counted(status.code(), ir))
 }
 
 /// Whether a cachegrind `cmd:` line names the arm's own binary first.

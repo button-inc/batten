@@ -235,6 +235,21 @@ pub fn bounded_text(path: impl AsRef<Path>, limit: usize) -> io::Result<String> 
     }
 }
 
+/// The most a source a parser reads whole may hold: a Rust module, a policy, a
+/// fixture report. A larger one is refused, never read (S1).
+pub const SOURCE_LIMIT: usize = 16 << 20;
+
+/// The text of a source whose parser needs it whole (a syntax tree, a policy
+/// module): [`bounded_text`] under [`SOURCE_LIMIT`], the stated bound in place
+/// of an unbounded read.
+///
+/// # Errors
+///
+/// As [`bounded_text`].
+pub fn source_text(path: impl AsRef<Path>) -> io::Result<String> {
+    bounded_text(path, SOURCE_LIMIT)
+}
+
 /// Fold the lines of the file at `path`, each without its line ending, as they
 /// arrive: `step` answers `Break` to stop reading once its answer is known.
 ///
@@ -383,6 +398,64 @@ impl<R: io::Read> Iterator for LineStream<R> {
                 if line.ends_with('\n') {
                     line.pop();
                     if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
+                Some(Ok(line))
+            }
+            Err(err) => {
+                self.done = true;
+                Some(Err(err))
+            }
+        }
+    }
+}
+
+/// The lines of the file at `path` as BYTES, each without its line ending
+/// (`\n` or `\r\n`): the streamed form of a whole `read` followed by a lossy
+/// decode and `.lines()`, for a reader that must see non-UTF-8 bytes (a NUL
+/// that marks a binary, a lossy census) rather than fail on them (S1).
+///
+/// # Errors
+///
+/// The file cannot be opened.
+pub fn byte_lines(path: impl AsRef<Path>) -> io::Result<ByteLineStream> {
+    Ok(byte_lines_of(open(path)?))
+}
+
+/// The byte lines of any source, as [`byte_lines`] reads a file's.
+pub fn byte_lines_of<R: io::Read>(source: R) -> ByteLineStream<R> {
+    ByteLineStream {
+        reader: io::BufReader::with_capacity(CHUNK, source),
+        done: false,
+    }
+}
+
+/// The iterator [`byte_lines`] and [`byte_lines_of`] return.
+#[derive(Debug)]
+pub struct ByteLineStream<R = Stream> {
+    reader: io::BufReader<R>,
+    done: bool,
+}
+
+impl<R: io::Read> Iterator for ByteLineStream<R> {
+    type Item = io::Result<Vec<u8>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        use std::io::BufRead as _;
+        if self.done {
+            return None;
+        }
+        let mut line = Vec::new();
+        match self.reader.read_until(b'\n', &mut line) {
+            Ok(0) => {
+                self.done = true;
+                None
+            }
+            Ok(_) => {
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                    if line.last() == Some(&b'\r') {
                         line.pop();
                     }
                 }
@@ -586,6 +659,34 @@ mod tests {
             first.reader.get_ref().read <= CHUNK,
             "the first line reads at most one chunk"
         );
+    }
+
+    /// `byte_lines` is `lines` without the UTF-8 demand: the same split for
+    /// text, and a non-UTF-8 byte (a NUL, an invalid sequence) arrives in its
+    /// line instead of failing the read. A file reads as its bytes do.
+    ///
+    /// Fails by: a line ending kept, a last line dropped, or a non-UTF-8 line
+    /// refused.
+    #[test]
+    fn byte_lines_split_as_lines_do_and_keep_every_byte() {
+        let text = "one\r\ntwo\n\nthree";
+        let bytes: Vec<Vec<u8>> = byte_lines_of(text.as_bytes())
+            .collect::<io::Result<_>>()
+            .expect("read");
+        let strings: Vec<Vec<u8>> = text.lines().map(|l| l.as_bytes().to_vec()).collect();
+        assert_eq!(bytes, strings);
+        let raw = b"a\0b\n\xff\xfe\n";
+        let split: Vec<Vec<u8>> = byte_lines_of(&raw[..])
+            .collect::<io::Result<_>>()
+            .expect("non-UTF-8 reads");
+        assert_eq!(split, vec![b"a\0b".to_vec(), b"\xff\xfe".to_vec()]);
+        let path = scratch("byte-line-stream", raw);
+        let from_file: Vec<Vec<u8>> = byte_lines(&path)
+            .expect("open")
+            .collect::<io::Result<_>>()
+            .expect("read");
+        assert_eq!(from_file, split);
+        assert!(byte_lines(path.with_extension("absent")).is_err());
     }
 
     /// A byte source that counts what it handed out.

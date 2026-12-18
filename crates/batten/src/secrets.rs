@@ -313,7 +313,9 @@ pub fn custody(repo_root: &Path, today: Date) -> Result<Custody> {
 /// Errors are pointer-only: a malformed file is named by path and by which line
 /// failed, never by its contents, because its contents are key material.
 fn read(path: &Path) -> Result<Option<Custody>> {
-    let text = match crate::fsio::read_to_string(path) {
+    // BOUNDED (S1): the key file is four short lines (two generations of id
+    // and hex); a larger one is refused as unreadable, never read whole.
+    let text = match crate::fsio::stream::bounded_text(path, 4096) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
@@ -702,17 +704,17 @@ pub fn events(repo_root: &Path) -> Result<Vec<Event>> {
 ///
 /// As [`events`].
 pub fn events_at(path: &Path) -> Result<Vec<Event>> {
-    let text = match crate::fsio::read_to_string(path) {
-        Ok(text) => text,
+    let read = || format!("read the custody ledger {}", path.display());
+    let lines = match crate::fsio::stream::lines(path) {
+        Ok(lines) => lines,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => {
-            return Err(err).with_context(|| format!("read the custody ledger {}", path.display()));
-        }
+        Err(err) => return Err(err).with_context(read),
     };
-    Ok(text
-        .lines()
-        .filter_map(|line| batten_facts::json::from_str::<Event>(line).ok())
-        .collect())
+    let mut events = Vec::new();
+    for line in lines {
+        events.extend(batten_facts::json::from_str::<Event>(&line.with_context(read)?).ok());
+    }
+    Ok(events)
 }
 
 /// Every rotation pair the ledger holds, oldest first, as fingerprints.
@@ -989,11 +991,19 @@ fn lost_from(events: &[Event], held_witnesses: &[String]) -> Vec<String> {
 /// and no new capability: the bytes move from disk to disk through one `String`
 /// that is never rendered.
 fn generation_lines(path: &Path) -> Result<(String, String)> {
-    let text = crate::fsio::read_to_string(path)
-        .with_context(|| format!("read the secret-identity key {}", path.display()))?;
-    let mut lines = text.lines();
-    let id = lines.next().unwrap_or_default().trim().to_owned();
-    let hex = lines.next().unwrap_or_default().trim().to_owned();
+    let read = || format!("read the secret-identity key {}", path.display());
+    let mut lines = crate::fsio::stream::lines(path).with_context(read)?;
+    let mut next = || -> Result<String> {
+        Ok(lines
+            .next()
+            .transpose()
+            .with_context(read)?
+            .unwrap_or_default()
+            .trim()
+            .to_owned())
+    };
+    let id = next()?;
+    let hex = next()?;
     Ok((id, hex))
 }
 

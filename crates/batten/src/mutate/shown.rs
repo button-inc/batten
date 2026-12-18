@@ -46,11 +46,16 @@ impl Shown {
         };
         for file in files {
             let at = work.join(file);
-            let rendered = crate::fsio::read(&at)?;
-            let original = crate::fsio::read(root.join(file))?;
-            if rendered == original {
+            // COMPARED STREAMED (S1); only a file that differs is read whole,
+            // since its rendered bytes are what a restore writes back.
+            // Two unreadable files compare equal there, so the copy is opened
+            // first: an unreadable one still fails this call, as its read did.
+            drop(crate::fsio::stream::open(&at)?);
+            if crate::fsio::stream::same_contents(&at, root.join(file)) {
                 continue;
             }
+            let rendered = crate::fsio::read(&at)?;
+            let original = crate::fsio::read(root.join(file))?;
             let modified = std::fs::metadata(&at)?.modified()?;
             // RECORDED BEFORE THE WRITE: a failure on it still puts this one back.
             shown.restore.push((at.clone(), rendered, modified));

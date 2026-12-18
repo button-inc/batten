@@ -52,14 +52,17 @@ pub fn mark(part: &'static str) {
 /// recorded nothing is no evidence that it read nothing.
 #[must_use]
 pub fn read(path: &std::path::Path) -> Option<BTreeSet<String>> {
-    let text = std::fs::read_to_string(path).ok()?;
-    Some(
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    )
+    let lines = crate::fsio::stream::lines(path).ok()?;
+    lines
+        .filter_map(|line| match line {
+            Ok(line) => {
+                let trimmed = line.trim();
+                (!trimmed.is_empty()).then(|| Ok(trimmed.to_owned()))
+            }
+            Err(err) => Some(Err(err)),
+        })
+        .collect::<std::io::Result<_>>()
+        .ok()
 }
 
 #[cfg(test)]

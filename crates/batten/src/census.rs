@@ -1404,12 +1404,11 @@ impl<'a> TreeReader<'a> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         read.entry(path.to_owned())
             .or_insert_with(|| {
-                crate::fsio::read(self.root.join(path)).ok().map(|bytes| {
-                    String::from_utf8_lossy(&bytes)
-                        .lines()
-                        .map(str::to_owned)
-                        .collect()
-                })
+                crate::fsio::stream::byte_lines(self.root.join(path))
+                    .ok()?
+                    .map(|line| line.map(|line| String::from_utf8_lossy(&line).into_owned()))
+                    .collect::<std::io::Result<_>>()
+                    .ok()
             })
             .clone()
     }

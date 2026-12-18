@@ -686,8 +686,8 @@ fn residue(rustlib: &Path, target: &str) -> bool {
         return true;
     }
     let component = format!("rust-std-{target}");
-    crate::fsio::read_to_string(rustlib.join("components"))
-        .is_ok_and(|text| text.lines().any(|line| line == component))
+    crate::fsio::stream::lines(rustlib.join("components"))
+        .is_ok_and(|mut lines| lines.any(|line| line.is_ok_and(|line| line == component)))
 }
 
 /// The lock file name inside the sysroot, so each toolchain queues on its own.
@@ -771,12 +771,18 @@ fn purge(rustlib: &Path, target: &str) {
         rustlib.join(format!("manifest-rust-std-{target}")),
     ));
     let components = rustlib.join("components");
-    if let Ok(text) = crate::fsio::read_to_string(&components) {
+    if let Ok(Ok(all)) = crate::fsio::stream::lines(&components)
+        .map(Iterator::collect::<std::io::Result<Vec<String>>>)
+    {
         let component = format!("rust-std-{target}");
-        let kept: Vec<&str> = text.lines().filter(|line| *line != component).collect();
+        let kept: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .filter(|line| *line != component)
+            .collect();
         // REWRITTEN ONLY WHEN A LINE WENT. A rewrite that changed nothing would
         // still rewrite the file, and this file belongs to rustup.
-        if kept.len() != text.lines().count() {
+        if kept.len() != all.len() {
             let mut body = kept.join("\n");
             body.push('\n');
             drop(crate::durable::replace(&components, body));
@@ -1351,13 +1357,12 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     // documented worktree setup the verb then answered `Unbuilt` over a built
     // tree and `BuildBehindSource` could never fire at all.
     let built = crate::engine::release_build(dir);
-    let (Ok(left), Ok(right)) = (crate::fsio::read(&resolved), crate::fsio::read(&built)) else {
+    // STREAMED (S1): either copy unreadable is unbuilt, as the whole reads
+    // answered; two readable copies compare chunk by chunk.
+    if crate::fsio::stream::open(&resolved).is_err() || crate::fsio::stream::open(&built).is_err() {
         return Mediator::Unbuilt;
-    };
-    if left.len() != right.len() {
-        return Mediator::Stale;
     }
-    if crate::digest::sha256_hex(&left) != crate::digest::sha256_hex(&right) {
+    if !crate::fsio::stream::same_contents(&resolved, &built) {
         return Mediator::Stale;
     }
     // THE INSTALL MATCHES THE BUILD — WHICH SAYS NOTHING ABOUT THE SOURCE

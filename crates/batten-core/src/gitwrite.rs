@@ -1501,18 +1501,15 @@ fn settle(
             let source = resolutions
                 .get(path)
                 .map_or_else(|| std::path::PathBuf::from(path), Clone::clone);
-            let bytes = crate::fsio::read(dir.join(&source)).map_err(|err| {
-                anyhow::anyhow!(
+            let blob = blob_from_file(repo, &dir.join(&source)).map_err(|why| match why {
+                BlobFrom::Read(err) => anyhow::anyhow!(
                     "gitwrite: {path} carries no resolution to read at {}: {err}",
                     source.display()
-                )
-            })?;
-            let blob = repo
-                .write_blob(bytes)
-                .map_err(|err| {
+                ),
+                BlobFrom::Write(err) => {
                     anyhow::anyhow!("gitwrite: {path}'s resolution will not write: {err}")
-                })?
-                .detach();
+                }
+            })?;
             outcome
                 .tree
                 .upsert(path.as_str(), resolved_kind(repo, trees, path), blob)
@@ -2304,26 +2301,26 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<()> {
             continue;
         };
         // A symlink commits as git does: its target path as a `Link` blob.
-        let (kind, body) = if meta.file_type().is_symlink() {
+        let (kind, id) = if meta.file_type().is_symlink() {
             let target = std::fs::read_link(&full).map_err(|err| {
                 anyhow::anyhow!("gitwrite: cannot read link {}: {err}", full.display())
             })?;
-            (
-                gix::objs::tree::EntryKind::Link,
-                target.to_string_lossy().into_owned().into_bytes(),
-            )
+            let id = repo
+                .write_blob(target.to_string_lossy().as_bytes())
+                .map_err(|err| anyhow::anyhow!("gitwrite: {path} will not write: {err}"))?
+                .detach();
+            (gix::objs::tree::EntryKind::Link, id)
         } else if meta.is_file() {
-            let body = crate::fsio::read(&full).map_err(|err| {
-                anyhow::anyhow!("gitwrite: cannot read {}: {err}", full.display())
+            let id = blob_from_file(&repo, &full).map_err(|why| match why {
+                BlobFrom::Read(err) => {
+                    anyhow::anyhow!("gitwrite: cannot read {}: {err}", full.display())
+                }
+                BlobFrom::Write(err) => anyhow::anyhow!("gitwrite: {path} will not write: {err}"),
             })?;
-            (executable_kind(&meta), body)
+            (executable_kind(&meta), id)
         } else {
             continue;
         };
-        let id = repo
-            .write_blob(&body)
-            .map_err(|err| anyhow::anyhow!("gitwrite: {path} will not write: {err}"))?
-            .detach();
         root.insert(path, (kind, id));
     }
     let tree = root.write(&repo)?;
@@ -2851,6 +2848,56 @@ fn tree_from_dir(repo: &gix::Repository, dir: &Path) -> Result<gix::ObjectId> {
         .write_object(gix::objs::Tree { entries })
         .map_err(|err| anyhow::anyhow!("gitwrite: the fixture tree will not write: {err}"))?
         .detach())
+}
+
+/// Why a file did not become a blob: it would not open, or the store refused it.
+enum BlobFrom {
+    /// The file could not be opened or stat'ed, or it changed length mid-read.
+    Read(std::io::Error),
+    /// The object store would not take it.
+    Write(String),
+}
+
+/// Write the file at `path` as a blob STREAMED into the object store (S1):
+/// `write_blob` and gix's `write_blob_stream` both hold the whole file. The
+/// loose writer stamps `size` into the header before it copies, so the reader
+/// yields exactly that many bytes or fails, never a short or long object.
+fn blob_from_file(repo: &gix::Repository, path: &Path) -> Result<gix::ObjectId, BlobFrom> {
+    /// A reader that yields exactly `left` bytes, failing if its source ends
+    /// early or holds more.
+    struct Exact<R> {
+        source: R,
+        left: u64,
+    }
+    impl<R: std::io::Read> std::io::Read for Exact<R> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.left == 0 {
+                let mut probe = [0_u8; 1];
+                return match self.source.read(&mut probe)? {
+                    0 => Ok(0),
+                    _ => Err(std::io::Error::other("the file grew while it was read")),
+                };
+            }
+            let want = out
+                .len()
+                .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            let count = self.source.read(&mut out[..want])?;
+            if count == 0 {
+                return Err(std::io::Error::other("the file shrank while it was read"));
+            }
+            self.left -= u64::try_from(count).unwrap_or(u64::MAX);
+            Ok(count)
+        }
+    }
+    let stream = crate::fsio::stream::open(path).map_err(BlobFrom::Read)?;
+    let size = std::fs::metadata(path).map_err(BlobFrom::Read)?.len();
+    let mut exact = Exact {
+        source: stream,
+        left: size,
+    };
+    repo.objects
+        .write_stream(gix::objs::Kind::Blob, size, &mut exact)
+        .map_err(|err| BlobFrom::Write(err.to_string()))
 }
 
 /// A file's blob kind, which is its executable bit and nothing else. On a

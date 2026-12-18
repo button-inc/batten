@@ -698,7 +698,7 @@ pub(crate) async fn await_trace_on(path: &Path) -> Option<String> {
 
 /// The trace as it stands; unreadable is no trace.
 fn read_trace(path: &Path) -> Option<String> {
-    crate::fsio::read_to_string(path).ok()
+    crate::fsio::stream::source_text(path).ok()
 }
 
 /// The watch placed, then the first read: a whole or unwatchable trace is
@@ -1142,7 +1142,7 @@ mod tests {
     #[test]
     fn traced_already_reads_this_process_status() {
         if cfg!(target_os = "linux") {
-            let status = crate::fsio::read_to_string("/proc/self/status").unwrap();
+            let status = crate::fsio::stream::source_text("/proc/self/status").unwrap();
             assert_eq!(super::traced_already(), super::traced_in(&status));
         } else {
             assert!(!super::traced_already());
@@ -1222,7 +1222,9 @@ mod tests {
     fn traced_probe() {
         let expected = batten_ambient::host::var(TRACED_PROBE).is_some()
             || (cfg!(target_os = "linux")
-                && super::traced_in(&crate::fsio::read_to_string("/proc/self/status").unwrap()));
+                && super::traced_in(
+                    &crate::fsio::stream::source_text("/proc/self/status").unwrap(),
+                ));
         assert_eq!(super::traced_already(), expected);
     }
 

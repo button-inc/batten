@@ -286,7 +286,7 @@ impl Tarjan {
 /// ([`CouldNotLook`], which names nothing: the caller names the file).
 pub fn read(root: &Path) -> anyhow::Result<Graph> {
     let (modules, files) = sources(root)?;
-    let lib_source = crate::fsio::read_to_string(root.join("lib.rs")).unwrap_or_default();
+    let lib_source = crate::fsio::stream::source_text(root.join("lib.rs")).unwrap_or_default();
     let lib_items = lib_items(&lib_source)?;
     let mut graph = Graph::default();
     graph.edges.insert(LIB.to_owned(), BTreeSet::new());
@@ -294,7 +294,7 @@ pub fn read(root: &Path) -> anyhow::Result<Graph> {
         graph.edges.insert(module.clone(), BTreeSet::new());
     }
     for (node, module, file) in files {
-        let source = crate::fsio::read_to_string(&file)?;
+        let source = crate::fsio::stream::source_text(&file)?;
         for name in
             root_names(&source, &module).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?
         {
@@ -1626,7 +1626,7 @@ pub fn run_ratchet(
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::exit::ExitCode> {
     use crate::exit::ExitCode;
-    let text = match crate::fsio::read_to_string(record) {
+    let text = match crate::fsio::stream::source_text(record) {
         Ok(text) => text,
         Err(reason) => {
             writeln!(
@@ -1739,7 +1739,7 @@ fn parsed_sources(root: &Path) -> anyhow::Result<Vec<(String, Vec<String>, Sourc
     files
         .into_iter()
         .map(|(node, module, file)| {
-            let source = crate::fsio::read_to_string(&file)?;
+            let source = crate::fsio::stream::source_text(&file)?;
             let tree = parse(&source).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
             Ok((node, module, tree))
         })

@@ -3583,8 +3583,8 @@ fn held_mutate(remote: &str, repo: &Path, name: &str) -> Result<Held> {
 fn merge_reach(local: &Path, pulled: &Path) -> Result<usize> {
     std::fs::create_dir_all(local)?;
     let proven = |dir: &Path| {
-        crate::fsio::read_to_string(dir.join("depends"))
-            .is_ok_and(|text| text.lines().any(|line| line.starts_with('P')))
+        crate::fsio::stream::lines(dir.join("depends"))
+            .is_ok_and(|mut lines| lines.any(|line| line.is_ok_and(|line| line.starts_with('P'))))
     };
     let mut merged = 0;
     for entry in std::fs::read_dir(pulled)? {

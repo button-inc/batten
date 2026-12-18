@@ -1483,22 +1483,35 @@ impl Refs {
             .map_err(|_| "the whole-tree glob does not compile".to_owned())?];
         let mut hits = BTreeSet::new();
         for path in corpus_paths(root, &everything, &self.exclude)? {
-            let Ok(bytes) = crate::fsio::read(root.join(&path)) else {
+            // STREAMED (S1), HELD PER FILE: a NUL anywhere makes the file a
+            // binary skipped whole, so its hits wait until it reads to its end,
+            // as do a read that fails part way.
+            let Ok(lines) = crate::fsio::stream::byte_lines(root.join(&path)) else {
                 continue;
             };
-            if bytes.contains(&0) {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&bytes);
-            for (at, line) in text.lines().enumerate() {
-                for found in self.citation.captures_iter(line) {
-                    let key = found.name("key").map_or("", |m| m.as_str());
-                    let clause = found.name("clause").map_or("", |m| m.as_str());
+            let mut found = Vec::new();
+            let mut text = true;
+            for (at, line) in lines.enumerate() {
+                let Ok(line) = line else {
+                    text = false;
+                    break;
+                };
+                if line.contains(&0) {
+                    text = false;
+                    break;
+                }
+                let line = String::from_utf8_lossy(&line);
+                for capture in self.citation.captures_iter(&line) {
+                    let key = capture.name("key").map_or("", |m| m.as_str());
+                    let clause = capture.name("clause").map_or("", |m| m.as_str());
                     if key.is_empty() || clause.is_empty() {
                         continue;
                     }
-                    hits.insert((path.clone(), at + 1, key.to_owned(), clause.to_owned()));
+                    found.push((path.clone(), at + 1, key.to_owned(), clause.to_owned()));
                 }
+            }
+            if text {
+                hits.extend(found);
             }
         }
         Ok(hits)

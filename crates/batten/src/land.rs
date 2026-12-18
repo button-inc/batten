@@ -829,8 +829,13 @@ pub(crate) fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
     files.sort();
     files
         .iter()
-        .filter_map(|(_, path)| crate::fsio::read_to_string(path).ok())
-        .flat_map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>())
+        .filter_map(|(_, path)| {
+            crate::fsio::stream::lines(path)
+                .ok()?
+                .collect::<std::io::Result<Vec<_>>>()
+                .ok()
+        })
+        .flatten()
         .collect()
 }
 
@@ -1775,14 +1780,17 @@ impl RedHead {
     ///
     /// An id that is not all digits was not written by [`record_red_head`] and
     /// is never joined onto a path: it is parsed unread.
-    fn parse(text: &str, read: impl Fn(&str) -> bool) -> Self {
+    fn parse<L: AsRef<str>>(
+        lines: impl IntoIterator<Item = L>,
+        read: impl Fn(&str) -> bool,
+    ) -> Self {
         let mut record = Self {
             head: String::new(),
             failed: Vec::new(),
             running: Vec::new(),
         };
-        for line in text.lines() {
-            let Some((kind, rest)) = line.split_once(' ') else {
+        for line in lines {
+            let Some((kind, rest)) = line.as_ref().split_once(' ') else {
                 continue;
             };
             match kind {
@@ -1832,15 +1840,25 @@ fn read_red_head(root: &Path, branch: &str) -> crate::facts::Look<RedHead> {
     let Some(path) = red_head_path(root, branch) else {
         return crate::facts::Look::CouldNotLook;
     };
-    let text = match crate::fsio::read_to_string(&path) {
-        Ok(text) => text,
+    let lines = match crate::fsio::stream::lines(&path) {
+        Ok(lines) => lines,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return crate::facts::Look::IsNot;
         }
         Err(_) => return crate::facts::Look::CouldNotLook,
     };
     let store = path.parent().unwrap_or(root);
-    crate::facts::Look::Is(RedHead::parse(&text, |id| run_was_read(store, id)))
+    // STREAMED (S1): a read that fails part way is could-not-look, as the
+    // whole read's failure was, never a record cut short.
+    let mut torn = false;
+    let record = RedHead::parse(
+        lines.map_while(|line| line.map_err(|_| torn = true).ok()),
+        |id| run_was_read(store, id),
+    );
+    if torn {
+        return crate::facts::Look::CouldNotLook;
+    }
+    crate::facts::Look::Is(record)
 }
 
 /// The current branch's red-head record as the `red-head` fact projects it:
@@ -8146,7 +8164,8 @@ mod tests {
     #[test]
     fn a_red_head_record_parses_and_only_a_digit_id_can_be_read() {
         let record = super::RedHead::parse(
-            "head abc\nfailed 101 windows\nfailed x9 macos\nfailed 7\nrunning musl\nnoise\n",
+            "head abc\nfailed 101 windows\nfailed x9 macos\nfailed 7\nrunning musl\nnoise\n"
+                .lines(),
             |_| true,
         );
         assert_eq!(record.head, "abc");
@@ -8166,7 +8185,10 @@ mod tests {
                 String::from("musl still running")
             ])
         );
-        let read = super::RedHead::parse("head abc\nfailed 101 windows\nrunning musl\n", |_| true);
+        let read = super::RedHead::parse(
+            "head abc\nfailed 101 windows\nrunning musl\n".lines(),
+            |_| true,
+        );
         assert_eq!(read.owed(), None, "a running check alone owes nothing");
     }
 
@@ -8724,7 +8746,7 @@ mod tests {
         let text = "head abc\nfailed 101 test (ubuntu)\nfailed 102 windows\n\
                     failed ../x macos\nrunning linux\n";
         let asked = std::cell::RefCell::new(Vec::new());
-        let record = RedHead::parse(text, |id| {
+        let record = RedHead::parse(text.lines(), |id| {
             asked.borrow_mut().push(id.to_owned());
             id == "101"
         });

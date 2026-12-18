@@ -629,12 +629,20 @@ pub fn process_start(pid: &str) -> Option<String> {
 fn cmdline_digest(pid: &str) -> Option<String> {
     use sha2::Digest as _;
     use std::fmt::Write as _;
-    let raw = crate::fsio::read(format!("/proc/{pid}/cmdline")).ok()?;
-    if raw.is_empty() {
+    // STREAMED (S1): the command line is hashed chunk by chunk.
+    let mut hasher = sha2::Sha256::new();
+    let mut read = 0_usize;
+    crate::fsio::stream::each_chunk(format!("/proc/{pid}/cmdline"), |chunk| {
+        read += chunk.len();
+        hasher.update(chunk);
+    })
+    .ok()?;
+    if read == 0 {
         return None;
     }
     Some(
-        sha2::Sha256::digest(&raw)
+        hasher
+            .finalize()
             .iter()
             .fold(String::new(), |mut text, byte| {
                 let _ = write!(text, "{byte:02x}");

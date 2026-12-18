@@ -91,10 +91,22 @@ pub fn pristine(root: &Path, dest: &Path) -> Result<String> {
         // other file, untracked and ignored ones too, is copied by the kernel,
         // never held whole, so no one file's size sets the sweep's peak.
         if is_rust(&path) {
-            let bytes =
-                crate::fsio::read(root.join(&path)).with_context(|| format!("read {path}"))?;
-            crate::durable::replace(&to, &bytes).with_context(|| format!("copy {path}"))?;
-            digest_one(&mut digest, &path, &bytes);
+            // STREAMED (S1): each chunk goes to the copy and the digest as it
+            // is read: the path, a NUL, the bytes, a NUL, as `source_digest`.
+            digest.update(path.as_bytes());
+            digest.update(&[0]);
+            crate::durable::replace_with(&to, |file| {
+                let mut wrote = Ok(());
+                crate::fsio::stream::each_chunk(root.join(&path), |chunk| {
+                    digest.update(chunk);
+                    if wrote.is_ok() {
+                        wrote = std::io::Write::write_all(file, chunk);
+                    }
+                })?;
+                wrote
+            })
+            .with_context(|| format!("copy {path}"))?;
+            digest.update(&[0]);
         } else {
             std::fs::copy(root.join(&path), &to).with_context(|| format!("copy {path}"))?;
         }
@@ -111,8 +123,8 @@ pub fn pristine(root: &Path, dest: &Path) -> Result<String> {
 pub fn source_digest(root: &Path) -> Result<String> {
     let mut digest = blake3::Hasher::new();
     for path in rust_sources(root)? {
-        // STREAMED (S1): the bytes `digest_one` would take, fed chunk by chunk
-        // between the same separators.
+        // STREAMED (S1): the path, a NUL, the bytes chunk by chunk, a NUL, as
+        // `pristine` digests its copy.
         digest.update(path.as_bytes());
         digest.update(&[0]);
         crate::fsio::stream::each_chunk(root.join(&path), |chunk| {
@@ -122,13 +134,6 @@ pub fn source_digest(root: &Path) -> Result<String> {
         digest.update(&[0]);
     }
     Ok(digest.finalize().to_hex().to_string())
-}
-
-fn digest_one(digest: &mut blake3::Hasher, path: &str, bytes: &[u8]) {
-    digest.update(path.as_bytes());
-    digest.update(&[0]);
-    digest.update(bytes);
-    digest.update(&[0]);
 }
 
 /// Every file the checkout tracks or has changed that exists, and every

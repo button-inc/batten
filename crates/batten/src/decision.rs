@@ -594,12 +594,11 @@ pub fn load_all(repo_root: &Path) -> Result<Vec<DecisionRecord>> {
 
     let mut all = Vec::new();
     for path in paths {
-        let text = crate::fsio::read_to_string(&path)
-            .with_context(|| format!("read the decision shard {}", path.display()))?;
-        all.extend(
-            text.lines()
-                .filter_map(|line| batten_facts::json::from_str::<DecisionRecord>(line).ok()),
-        );
+        let read = || format!("read the decision shard {}", path.display());
+        for line in crate::fsio::stream::lines(&path).with_context(read)? {
+            let line = line.with_context(read)?;
+            all.extend(batten_facts::json::from_str::<DecisionRecord>(&line).ok());
+        }
     }
     Ok(all)
 }

@@ -870,8 +870,8 @@ impl Index {
     /// repository that has recorded nothing yet has an empty index, and calling
     /// that unreadable would make every first comparison `Unavailable`.
     fn lines(&self) -> Option<Vec<String>> {
-        match crate::fsio::read_to_string(&self.at) {
-            Ok(text) => Some(text.lines().map(str::to_owned).collect()),
+        match crate::fsio::stream::lines(&self.at) {
+            Ok(lines) => lines.collect::<std::io::Result<_>>().ok(),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
             Err(_) => None,
         }
@@ -1417,7 +1417,7 @@ pub fn read_live_in(
                 .with_context(|| format!("take the spool lock {}", lock_path.display()));
         }
     }
-    let committed = crate::fsio::read_to_string(&watermark_path)
+    let committed = crate::fsio::stream::bounded_text(&watermark_path, 64)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0);
@@ -1454,7 +1454,7 @@ pub fn live_watermark(repo_root: &Path, stream: LiveStream, key: &str) -> Result
 #[must_use]
 pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u64> {
     let path = dir.join(format!("{}.watermark", live_handle(stream, key)));
-    crate::fsio::read_to_string(&path)
+    crate::fsio::stream::bounded_text(&path, 64)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
 }

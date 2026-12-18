@@ -3077,7 +3077,9 @@ impl Local {
     #[must_use]
     pub fn held_for(&self, name: &str, token: &str, now: i64) -> i64 {
         let path = self.dir.join(name);
-        let seen = crate::fsio::read_to_string(&path).unwrap_or_default();
+        // BOUNDED (S1): the record is `<token> <since>\n`, written below; one
+        // longer than any token is no sighting, and is written over.
+        let seen = crate::fsio::stream::bounded_text(&path, 4096).unwrap_or_default();
         let mut fields = seen.split_whitespace();
         let previous = fields.next().unwrap_or_default();
         let since: Option<i64> = fields.next().and_then(|at| at.parse().ok());
@@ -3437,7 +3439,9 @@ pub fn bail(
 #[must_use]
 #[cfg(target_os = "linux")]
 pub fn holder_alive(pid: u32, marker: &str) -> bool {
-    let Ok(raw) = crate::fsio::read(format!("/proc/{pid}/cmdline")) else {
+    // BOUNDED (S1): a command line holds no newline, so its first line is all
+    // of it, up to a bound above any argument list the kernel accepts.
+    let Ok(raw) = crate::fsio::stream::first_line(format!("/proc/{pid}/cmdline"), 4 << 20) else {
         return false;
     };
     let command = String::from_utf8_lossy(&raw).replace('\0', " ");

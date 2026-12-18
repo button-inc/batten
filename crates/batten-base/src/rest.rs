@@ -1041,9 +1041,10 @@ fn from_fixture(
     now: u64,
 ) -> Option<Answer> {
     let url = request.url;
-    if let Ok(routes) = crate::fsio::read_to_string(dir.join("routes")) {
+    if let Ok(mut routes) = crate::fsio::stream::lines(dir.join("routes")) {
         let line = format!("{} {url}", request.method);
-        let routed = routes.lines().find_map(|route| {
+        let routed = routes.find_map(|route| {
+            let route = route.ok()?;
             let (needle, file) = route.split_once('\t')?;
             line.contains(needle).then(|| file.trim().to_owned())
         });

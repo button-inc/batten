@@ -81,7 +81,7 @@ pub struct Hit {
 /// Returns an internal error (→ exit `3`) when the read failed for any reason
 /// other than the bytes not being UTF-8 — an I/O failure is Batten's own
 /// failure, not bad input, so it may not claim `1` and never `2`.
-fn scannable(read: io::Result<String>, path: &str) -> Result<Option<String>> {
+fn scannable<T>(read: io::Result<T>, path: &str) -> Result<Option<T>> {
     match read {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == io::ErrorKind::InvalidData => Ok(None),
@@ -129,19 +129,31 @@ pub fn find(root: &Path, markers: &[Marker]) -> Result<Vec<Hit>> {
         if selecting.is_empty() {
             continue;
         }
-        let Some(text) = scannable(crate::fsio::read_to_string(root.join(&path)), &path)? else {
+        // STREAMED (S1), HELD PER FILE: a file found not UTF-8 part way is
+        // skipped whole, as the whole read skipped it, so its hits so far wait
+        // in `found` until the file reads to its end.
+        let Some(lines) = scannable(crate::fsio::stream::lines(root.join(&path)), &path)? else {
             continue;
         };
-        for (index, line) in text.lines().enumerate() {
+        let mut found = Vec::new();
+        let mut text = true;
+        for (index, line) in lines.enumerate() {
+            let Some(line) = scannable(line, &path)? else {
+                text = false;
+                break;
+            };
             for marker in &selecting {
                 if line.contains(&marker.token) {
-                    hits.push(Hit {
+                    found.push(Hit {
                         path: path.clone(),
                         line: index + 1,
                         marker: marker.id.clone(),
                     });
                 }
             }
+        }
+        if text {
+            hits.extend(found);
         }
     }
     hits.sort();
@@ -235,7 +247,7 @@ mod tests {
     fn the_two_read_failures_are_classified_apart() {
         // The decision that was wrong, tested where every branch is reachable.
         // Not UTF-8 is a skip:
-        let skipped = scannable(
+        let skipped = scannable::<String>(
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "stream did not contain valid UTF-8",
@@ -251,7 +263,7 @@ mod tests {
             io::ErrorKind::NotFound,
             io::ErrorKind::Other,
         ] {
-            let err = scannable(Err(io::Error::new(kind, "nope")), "locked.rs")
+            let err = scannable::<String>(Err(io::Error::new(kind, "nope")), "locked.rs")
                 .expect_err("an unreadable file is not a zero count");
             assert!(
                 err.downcast_ref::<UsageError>().is_none(),

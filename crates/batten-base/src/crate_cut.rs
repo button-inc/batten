@@ -660,7 +660,7 @@ pub fn run_cut(
     use crate::exit::ExitCode;
     let (mut files, mut manifests) = (BTreeMap::new(), BTreeMap::new());
     for path in workspace_sources(root)? {
-        let text = crate::fsio::read_to_string(&path)?;
+        let text = crate::fsio::stream::source_text(&path)?;
         let relative = path
             .strip_prefix(root)
             .unwrap_or(&path)
