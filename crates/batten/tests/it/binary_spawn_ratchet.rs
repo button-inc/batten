@@ -281,6 +281,7 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("git_cli", "run_with", "scripted_fixture_read_only"),
     ("smart_http", "answer", "scripted_fixture_writable"),
     ("lap_env", "with_env", "lap_env_child"),
+    ("clock_fake", "Fake", "on_host_clock"),
 ];
 
 /// EVERY FAKE IS PROVEN AGAINST WHAT IT FAKES (AGENTS.md rule 2;
@@ -295,7 +296,8 @@ const FAKES: &[(&str, &str, &str)] = &[
 #[test]
 fn every_fake_is_proven_against_what_it_fakes() {
     use ra_ap_syntax::{AstNode as _, ast, ast::HasName as _};
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it");
+    // EVERY CRATE (18 Dec): a contract case may live beside its fake.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut proven = std::collections::BTreeSet::new();
     let mut unproven = Vec::new();
     let mut stack = vec![dir];

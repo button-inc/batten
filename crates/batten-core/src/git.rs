@@ -10097,8 +10097,12 @@ mod tests {
         let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).unwrap();
         let (path, key) = merge_base_entry(&repo, id(&third), id(&second)).expect("a kept entry");
         batten_facts::cache::write(&path, &key, first.as_bytes());
+        // THE DISK LAYER ITSELF (18 Dec): `merge_base_of` answers from the
+        // process's memo first (S5), which already holds the walked base, so
+        // asking it again never reached the kept entry and this case read the
+        // memo. The kept entry is `merge_base_kept`'s answer.
         assert_eq!(
-            merge_base_of(&dir, &third, &second).unwrap(),
+            merge_base_kept(&repo, id(&third), id(&second)),
             Some(first),
             "the kept answer, not a fresh walk"
         );

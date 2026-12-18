@@ -256,7 +256,8 @@ mod tests {
     #[test]
     fn the_fake_clock_answers_as_the_host_clock_does() {
         let runtime = compio::runtime::Runtime::new().expect("a runtime");
-        let real = scenario(&runtime);
+        let on_host_clock = scenario(&runtime);
+        let real = on_host_clock;
         let fake = {
             let _held = fake::Fake::at(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000));
             scenario(&runtime)

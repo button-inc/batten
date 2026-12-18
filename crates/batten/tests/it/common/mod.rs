@@ -1422,6 +1422,16 @@ impl Settled {
 /// its only callers are that door and [`hook_env`], which reads it.
 fn hook_command(program: &Path) -> Batten {
     let mut command = batten_ambient::process::declared(program);
+    // SEALED, AS THE IN-PROCESS DOOR IS (18 Dec, AU14): the child starts from
+    // nothing the host holds but `RUNS_WITH`, and every setting below goes on
+    // top. The removals that follow stay as the record of why each name is
+    // never inherited; the seal is what makes the list stop leaking.
+    command.env_clear();
+    for name in RUNS_WITH {
+        if let Some(value) = batten_ambient::host::var(name) {
+            command.env(name, value);
+        }
+    }
     for name in declared_env_vars() {
         command.env_remove(name);
     }
@@ -1733,8 +1743,9 @@ impl Batten {
             .get_envs()
             .find(|(key, _)| *key == std::ffi::OsStr::new(name))
         {
-            None => Settled::Inherited,
-            Some((_, None)) => Settled::Removed,
+            // THE DOOR CLEARS ITS CHILD'S ENVIRONMENT (AU14), so a name it
+            // never mentions is not inherited: it is absent.
+            None | Some((_, None)) => Settled::Removed,
             Some((_, Some(value))) => Settled::Value(value.to_string_lossy().into_owned()),
         }
     }
@@ -6557,6 +6568,35 @@ const RUNS_WITH: &[&str] = &[
     "CARGO_TARGET_DIR",
     "NEXTEST_RUN_ID",
 ];
+
+/// AN IN-PROCESS VERB READS ONLY ITS CASE (AU14): built under a host that
+/// sets a sentinel, the verb's environment is sealed, does not carry the
+/// sentinel, still carries what the case stated, and still finds its tools.
+///
+/// Fails by: the door's scope left open (the sentinel falls through to the
+/// verb), a stated name dropped by the seal, or `RUNS_WITH` dropped, so the
+/// verb runs with no `PATH`.
+#[test]
+fn an_in_process_verb_reads_only_its_case_never_the_host() {
+    use batten_ambient::host::{HostEnv, var, with_env};
+    const SENTINEL: &str = "BATTEN_AU14_SENTINEL";
+    let host = HostEnv::default().set(SENTINEL, "from-the-host");
+    let built = with_env(host, || {
+        in_process().env("CASE_STATED", "from-the-case").env
+    });
+    let seen = with_env(built, || {
+        (
+            var(SENTINEL),
+            var("CASE_STATED"),
+            var("PATH").is_some(),
+            batten_ambient::host::is_sealed(),
+        )
+    });
+    assert_eq!(
+        seen,
+        (None, Some(String::from("from-the-case")), true, true)
+    );
+}
 
 pub(crate) fn in_process() -> InProcess {
     let spawn = batten();
