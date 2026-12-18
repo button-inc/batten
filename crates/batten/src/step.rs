@@ -4102,7 +4102,7 @@ async fn archive_suite(
     // THE SUITE TOOL AT ITS BOUNDARY (CLOUD-3135): an installed fake builds
     // the archive and names its binaries, as nextest's do, so a case's lap
     // keys its cases on the digests its seed recorded.
-    if let Some(suite) = crate::mutate::schema::installed_suite(run_suite) {
+    if let Some(suite) = run_suite.lap_fake() {
         let tree = crate::git::worktree_root(Path::new(".")).unwrap_or(root);
         return match suite.archive(&tree, command, &archive) {
             Ok(artifacts) => Ok(Some((archive, artifacts))),
@@ -4510,7 +4510,7 @@ async fn run_unwatched(
     // the lap from what `wrap` decided, held, expected and wrapped, with each
     // wrapped case kept by the real journal.
     if let (Some(suite), Some((_, root)), Some(run)) = (
-        crate::mutate::schema::installed_suite(run_suite),
+        run_suite.lap_fake(),
         journaled,
         crate::mutate::resume::last_wrap(),
     ) {

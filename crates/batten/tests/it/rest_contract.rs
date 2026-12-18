@@ -16,6 +16,67 @@ use crate::common;
 
 use batten::rest::{Fixture, get};
 
+/// The committed recording of the real forge the contract replays.
+const RECORDING: &str = "tests/fixtures/forge/github-repo.yaml";
+
+/// The forge read the recording holds: GitHub's own public demo repository,
+/// read unauthenticated, so it names no consumer and carries no credential.
+const RECORDED_READ: &str = "repos/octocat/Hello-World";
+
+/// The scope a case's live client runs in: every request through `proxy`,
+/// trusting httpmock's CA for the TLS it intercepts, with no token in reach.
+fn through(proxy: &httpmock::MockServer, home: &std::path::Path) -> batten_ambient::host::HostEnv {
+    let ca = home.join("httpmock-ca.pem");
+    std::fs::write(&ca, httpmock::server::DEFAULT_CA_CERTIFICATE).unwrap();
+    let mut env = batten_ambient::host::HostEnv::default()
+        .set("https_proxy", proxy.base_url())
+        .set("SSL_CERT_FILE", ca.display().to_string());
+    for name in [
+        "HTTPS_PROXY",
+        "no_proxy",
+        "NO_PROXY",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ] {
+        env = env.unset(name);
+    }
+    env
+}
+
+/// Records [`RECORDED_READ`] from the real forge through httpmock's recording
+/// proxy, with batten's unchanged live client, into [`RECORDING`]. Run once to
+/// refresh what the contract replays; it reaches api.github.com.
+#[ignore = "records the live forge into the committed recording"]
+#[test]
+fn record_the_forge() {
+    let home = common::scratch("rest-record");
+    let proxy = httpmock::MockServer::start();
+    proxy.proxy(|rule| {
+        rule.filter(|when| {
+            when.any_request();
+        });
+    });
+    let recording = proxy.record(|rule| {
+        rule.filter(|when| {
+            when.any_request();
+        });
+    });
+    let answer = batten_ambient::host::with_env(through(&proxy, &home), || {
+        get(&Fixture::live(), RECORDED_READ, None)
+    });
+    let answer = answer.expect("the live client reached the forge");
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let yaml = recording
+        .export()
+        .unwrap()
+        .expect("the proxy recorded the read");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDING);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, yaml).unwrap();
+}
+
 /// One GitHub-shaped answer, as the forge writes it on the wire: every header
 /// the REST tier reads into a typed field, one it keeps only in the map, and a
 /// body.

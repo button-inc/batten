@@ -279,6 +279,7 @@ impl batten::mutate::schema::Suite for PromiseSuite {
     fn mutants(
         &self,
         _: &Path,
+        _: &Path,
         _: Option<&Path>,
     ) -> anyhow::Result<Vec<batten::mutate::schema::Listed>> {
         Ok(Vec::new())
@@ -322,10 +323,10 @@ impl batten::mutate::schema::Suite for PromiseSuite {
 
     fn run(
         &self,
-        _: &Path,
-        base: &Path,
+        (_, base): (&Path, &Path),
         _: &[String],
         _: &[(String, String)],
+        _: Option<batten::capture::Watching<'_>>,
     ) -> anyhow::Result<batten::mutate::Ran> {
         let mut timed = Vec::new();
         for n in 0..self.units {
@@ -341,7 +342,9 @@ impl batten::mutate::schema::Suite for PromiseSuite {
         batten::mutate::schema::write_reach_report(base, &timed)?;
         Ok(Self::passed())
     }
+}
 
+impl batten::mutate::schema::LapSuite for PromiseSuite {
     fn archive(
         &self,
         root: &Path,

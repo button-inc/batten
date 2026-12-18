@@ -251,6 +251,12 @@ insta.workspace = true
 indoc.workspace = true
 # CLOUD-2022: the counter the cost cases assert with, instead of a clock.
 stats_alloc.workspace = true
+# CLOUD-2904 AU23: the forge fake proven against recordings of the real forge,
+# made and replayed through httpmock's HTTPS proxy, which the production client
+# reaches through `https_proxy` unchanged. Test-only, tokio with it (operator
+# Admit, 18 Dec; the research is in the plan's dependency ledger); the shipped
+# binary stays compio.
+httpmock = { version = "0.9", features = ["record", "https", "proxy"] }
 
 [lints]
 workspace = true

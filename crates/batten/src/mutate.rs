@@ -6760,19 +6760,10 @@ pub fn list_mutants(
     runner: &Path,
     diff: Option<&Path>,
 ) -> Result<Vec<schema::Listed>> {
-    if let Some(suite) = schema::installed_suite(run_suite) {
-        return suite.mutants(root, diff).map(within_selection);
-    }
-    let args = cargo_mutants_argv((diff, None), ["--list", "--json"].map(String::from));
-    let runner = runner.to_string_lossy();
-    let ran = spawn(root, Program::Command(&runner), &args, &[], runner_bound())?;
-    if !ran.passed() {
-        bail!(
-            "mutate cargo: cargo-mutants could not list the change: {}",
-            ran.output
-        );
-    }
-    schema::listing(&ran.stdout).map(within_selection)
+    run_suite
+        .reach()
+        .mutants(runner, root, diff)
+        .map(within_selection)
 }
 
 /// cargo-mutants' genre for a deleted struct-literal field.

@@ -8481,10 +8481,7 @@ fn filtered_config(
     (binaries, metadata): (&std::path::Path, &std::path::Path),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<String> {
-    let listed = match installed_suite(run_suite) {
-        Some(suite) => suite.cases(work, state, (binaries, metadata)),
-        None => listed_cases(work, state, (binaries, metadata)),
-    };
+    let listed = run_suite.reach().cases(work, state, (binaries, metadata));
     let filter = listed
         .as_ref()
         .and_then(|listed| run_filter(listed, &finished_cases(base), super::stable::twice()));
@@ -8555,18 +8552,7 @@ fn suite_watched(
     let watching = in_flight.map(|in_flight| {
         Box::pin(seal_while_running(base, in_flight, &sealed_at)) as crate::capture::Watching<'_>
     });
-    let ran = match installed_suite(run_suite) {
-        Some(suite) => {
-            drop(watching);
-            suite.run(work, base, args, env)
-        }
-        None => super::spawn_suite_beside(
-            (work, super::Program::Cargo, args),
-            env,
-            super::runner_bound(),
-            (super::Said::Streamed, watching),
-        ),
-    };
+    let ran = run_suite.reach().run((work, base), args, env, watching);
     let mut sealed = sealed_at.into_inner().unwrap_or_default();
     // THE REST LEAVES AT THE SUITE'S END (F3): the watcher hands off only from
     // `floor` records, so a run under it (every small suite) published no
@@ -8584,20 +8570,27 @@ fn suite_watched(
 
 /// The suite tool reach drives, at its true external boundary (CLOUD-3135):
 /// list the built suite's binaries, list their cases, run them under the
-/// recorder. Production is cargo and nextest ([`installed_suite`] with nothing
-/// installed); a case installs a fake with [`with_suite`] that answers each
-/// operation in Rust over its fixture: running a case writes that case's
-/// reach record through [`CaseRecord`], as the recorder does, so nothing is
-/// compiled, listed or traced and every record sealed is a real one.
+/// recorder. Production is [`Cargo`], cargo and nextest; a case hands its run
+/// a fake ([`RunSuite::fake`]) that answers each operation in Rust over its
+/// fixture: running a case writes that case's reach record through
+/// [`CaseRecord`], as the recorder does, so nothing is compiled, listed or
+/// traced and every record sealed is a real one.
+///
+/// **THE REAL SIDE IS AN IMPLEMENTATION, NOT AN ELSE-BRANCH (CLOUD-2904,
+/// operator 18 Dec: hard-coding that stops a fake is a design smell).** Each
+/// caller used to `match` on an installed fake and inline cargo otherwise, so
+/// the production path was seven scattered spawns and the interface described
+/// only the fake. Now every run holds one `Suite` and calls it.
 pub trait Suite: Send + Sync {
-    /// Every mutant the mutant generator makes of `diff`, or of the whole
-    /// workspace with none ([`super::list_mutants`]).
+    /// Every mutant the mutant generator `runner` makes of `diff`, or of the
+    /// whole workspace with none ([`super::list_mutants`]).
     ///
     /// # Errors
     ///
     /// The generator could not list the change.
     fn mutants(
         &self,
+        runner: &std::path::Path,
         root: &std::path::Path,
         diff: Option<&std::path::Path>,
     ) -> anyhow::Result<Vec<Listed>>;
@@ -8643,12 +8636,18 @@ pub trait Suite: Send + Sync {
     /// The run could not be made.
     fn run(
         &self,
-        work: &std::path::Path,
-        base: &std::path::Path,
+        work_and_base: (&std::path::Path, &std::path::Path),
         args: &[String],
         env: &[(String, String)],
+        watching: Option<crate::capture::Watching<'_>>,
     ) -> anyhow::Result<super::Ran>;
+}
 
+/// The suite tool a LAP drives: its archive and its journaled run. Split from
+/// [`Suite`] because their production paths are `step`'s own async bodies,
+/// which do not yet sit behind this interface; only a case's fake implements
+/// it, and `step` asks the run for one before taking its own path.
+pub trait LapSuite: Send + Sync {
     /// Build a lap's suite archive for `command` at `root` into `archive`:
     /// each test binary's file name with its digest, as nextest's
     /// `binaries-only` list and [`crate::artifact::artifact_digest`] give it.
@@ -8677,31 +8676,131 @@ pub trait Suite: Send + Sync {
     ) -> anyhow::Result<bool>;
 }
 
-/// THE SUITE ONE RUN DRIVES, A VALUE PASSED DOWN FROM THE RUN (CLOUD-2904 AU15):
-/// cargo and nextest where it holds none, else the fake a case handed the run
-/// (`Entry::with_suite`). It replaces a process-wide slot, under which two
-/// in-process runs in one process drove whichever fake was installed last.
-#[derive(Clone, Default)]
-pub struct RunSuite(Option<std::sync::Arc<dyn Suite>>);
+/// THE PRODUCTION SUITE: cargo, nextest and cargo-mutants, each operation the
+/// one spawn the engine makes for it.
+#[derive(Debug)]
+pub struct Cargo;
 
-impl RunSuite {
-    /// A run whose reach drives cargo and nextest: the binary's, and every
-    /// run no case handed a fake.
-    #[must_use]
-    pub const fn real() -> Self {
-        Self(None)
+impl Suite for Cargo {
+    fn mutants(
+        &self,
+        runner: &std::path::Path,
+        root: &std::path::Path,
+        diff: Option<&std::path::Path>,
+    ) -> anyhow::Result<Vec<Listed>> {
+        let args = super::cargo_mutants_argv((diff, None), ["--list", "--json"].map(String::from));
+        let runner = runner.to_string_lossy();
+        let ran = super::spawn(
+            root,
+            super::Program::Command(&runner),
+            &args,
+            &[],
+            super::runner_bound(),
+        )?;
+        anyhow::ensure!(
+            ran.passed(),
+            "mutate cargo: cargo-mutants could not list the change: {}",
+            ran.output
+        );
+        listing(&ran.stdout)
     }
 
-    /// A run whose reach drives `suite` in place of cargo and nextest.
+    fn compile(
+        &self,
+        work: &std::path::Path,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> anyhow::Result<super::Ran> {
+        super::spawn(
+            work,
+            super::Program::Cargo,
+            args,
+            env,
+            super::runner_bound(),
+        )
+    }
+
+    fn binaries(
+        &self,
+        dirs: (&std::path::Path, &std::path::Path, &std::path::Path),
+        packages: &BTreeSet<&str>,
+    ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
+        suite_binaries(dirs, packages)
+    }
+
+    fn cases(
+        &self,
+        work: &std::path::Path,
+        state: &std::path::Path,
+        listed: (&std::path::Path, &std::path::Path),
+    ) -> Option<BTreeSet<Case>> {
+        listed_cases(work, state, listed)
+    }
+
+    fn run(
+        &self,
+        (work, _): (&std::path::Path, &std::path::Path),
+        args: &[String],
+        env: &[(String, String)],
+        watching: Option<crate::capture::Watching<'_>>,
+    ) -> anyhow::Result<super::Ran> {
+        super::spawn_suite_beside(
+            (work, super::Program::Cargo, args),
+            env,
+            super::runner_bound(),
+            (super::Said::Streamed, watching),
+        )
+    }
+}
+
+/// THE SUITE ONE RUN DRIVES, A VALUE PASSED DOWN FROM THE RUN (CLOUD-2904 AU15):
+/// [`Cargo`] unless a case handed the run a fake. It replaces a process-wide
+/// slot, under which two in-process runs in one process drove whichever fake
+/// was installed last.
+#[derive(Clone, Default)]
+pub struct RunSuite {
+    /// The suite a case handed the run; [`Cargo`] where none was.
+    reach: Option<std::sync::Arc<dyn Suite>>,
+    lap: Option<std::sync::Arc<dyn LapSuite>>,
+}
+
+impl RunSuite {
+    /// A run that drives cargo and nextest: the binary's, and every run no
+    /// case handed a fake.
     #[must_use]
-    pub fn fake(suite: impl Suite + 'static) -> Self {
-        Self(Some(std::sync::Arc::new(suite)))
+    pub const fn real() -> Self {
+        Self {
+            reach: None,
+            lap: None,
+        }
+    }
+
+    /// A run that drives `suite` in place of cargo and nextest, for reach and
+    /// for the lap.
+    #[must_use]
+    pub fn fake(suite: impl Suite + LapSuite + 'static) -> Self {
+        let suite = std::sync::Arc::new(suite);
+        Self {
+            reach: Some(suite.clone()),
+            lap: Some(suite),
+        }
+    }
+
+    /// The suite this run's reach drives: always one, [`Cargo`] unless a case
+    /// handed the run its own.
+    pub(crate) fn reach(&self) -> &dyn Suite {
+        self.reach.as_deref().unwrap_or(&Cargo)
+    }
+
+    /// The fake lap suite a case handed this run, if any.
+    pub(crate) fn lap_fake(&self) -> Option<&dyn LapSuite> {
+        self.lap.as_deref()
     }
 }
 
 impl std::fmt::Debug for RunSuite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() {
+        f.write_str(if self.lap.is_some() {
             "RunSuite(fake)"
         } else {
             "RunSuite(real)"
@@ -8709,28 +8808,14 @@ impl std::fmt::Debug for RunSuite {
     }
 }
 
-/// The fake suite `run_suite` holds, if the run was handed one.
-pub(crate) fn installed_suite(run_suite: &RunSuite) -> Option<std::sync::Arc<dyn Suite>> {
-    run_suite.0.clone()
-}
-
-/// One compile of a [`build`] round: the installed suite's, else cargo's.
+/// One compile of a [`build`] round, by the run's suite.
 fn compile(
     run_suite: &RunSuite,
     work: &std::path::Path,
     args: &[String],
     env: &[(String, String)],
 ) -> anyhow::Result<super::Ran> {
-    match installed_suite(run_suite) {
-        Some(suite) => suite.compile(work, args, env),
-        None => super::spawn(
-            work,
-            super::Program::Cargo,
-            args,
-            env,
-            super::runner_bound(),
-        ),
-    }
+    run_suite.reach().compile(work, args, env)
 }
 
 /// Run the suite once on the schema build with no mutant active, recording
@@ -8804,10 +8889,9 @@ pub fn record_reach(
     // build relinks the checkout's binary, and its path then names nothing.
     std::fs::copy(super::running_image()?, &staged)?;
     std::fs::rename(&staged, &recorder)?;
-    let (binaries, metadata) = match installed_suite(run_suite) {
-        Some(suite) => suite.binaries((work, target, state), packages)?,
-        None => suite_binaries((work, target, state), packages)?,
-    };
+    let (binaries, metadata) = run_suite
+        .reach()
+        .binaries((work, target, state), packages)?;
     let text = super::cover::wrapped_config(work, &recorder, RECORD_ARG, &state.join("nextest"))?;
     let dirs = (work, state, base.as_path());
     let text = filtered_config(run_suite, text, dirs, (&binaries, &metadata), out)?;

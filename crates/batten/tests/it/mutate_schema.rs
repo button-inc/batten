@@ -1907,6 +1907,7 @@ impl batten::mutate::schema::Suite for Named {
     fn mutants(
         &self,
         _: &Path,
+        _: &Path,
         _: Option<&Path>,
     ) -> anyhow::Result<Vec<batten::mutate::schema::Listed>> {
         Err(anyhow::anyhow!(self.0))
@@ -1940,14 +1941,16 @@ impl batten::mutate::schema::Suite for Named {
 
     fn run(
         &self,
-        _: &Path,
-        _: &Path,
+        _: (&Path, &Path),
         _: &[String],
         _: &[(String, String)],
+        _: Option<batten::capture::Watching<'_>>,
     ) -> anyhow::Result<batten::mutate::Ran> {
         Err(anyhow::anyhow!(self.0))
     }
+}
 
+impl batten::mutate::schema::LapSuite for Named {
     fn archive(
         &self,
         _: &Path,
