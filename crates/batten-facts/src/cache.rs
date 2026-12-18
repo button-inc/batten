@@ -606,37 +606,24 @@ pub fn now() -> std::time::Duration {
         .unwrap_or_default()
 }
 
-/// The wall clock, which a case may pin on its own thread (CLOUD-2509): a case
-/// may not assert the real clock (`wall_clock.rs`), so pinned, the reading is an
-/// input and the conversion of it is what a case holds to account.
+/// The wall clock, which a case may pin (CLOUD-2509): a case may not assert
+/// the real clock (`wall_clock.rs`), so pinned, the reading is an input and the
+/// conversion of it is what a case holds to account. THE ONE CLOCK'S
+/// (18 Dec, AU6): pinned through `batten_ambient::clock::fake` for the whole
+/// process, never per thread.
 fn wall_clock() -> std::time::SystemTime {
-    #[cfg(any(test, debug_assertions))]
-    if let Some(pinned) = clock::reading() {
-        return pinned;
-    }
-    std::time::SystemTime::now()
+    batten_ambient::clock::wall()
 }
 
-/// The instant [`wall_clock`] answers on this thread while a case holds it.
+/// The instant [`wall_clock`] answers while a case holds it.
 #[cfg(any(test, debug_assertions))]
 pub mod clock {
-    use std::cell::Cell;
     use std::time::SystemTime;
 
-    thread_local! {
-        static PINNED: Cell<Option<SystemTime>> = const { Cell::new(None) };
-    }
-
-    pub(super) fn reading() -> Option<SystemTime> {
-        PINNED.with(Cell::get)
-    }
-
-    /// Run `body` with the wall clock reading `at` on this thread.
+    /// Run `body` with the wall clock reading `at`, the host's again after.
     pub fn at<T>(at: SystemTime, body: impl FnOnce() -> T) -> T {
-        let previous = PINNED.with(|pinned| pinned.replace(Some(at)));
-        let out = body();
-        PINNED.with(|pinned| pinned.set(previous));
-        out
+        let _held = batten_ambient::clock::fake::Fake::at(at);
+        body()
     }
 }
 
