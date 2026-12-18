@@ -425,15 +425,32 @@ fn update(bare: &Path, command: &Command, said: &mut Vec<String>) -> Result<(), 
         .and_then(|found| found.target().try_id().map(|id| id.to_string()));
     // A BACKEND ERROR IS NEVER A STALE COMPARE: it was folded into `false`
     // here, which reported "is at X but expected X" for a failure that had
-    // nothing to do with the old value. The fake fails loudly instead.
-    let swapped =
-        batten::gitwrite::compare_and_swap_ref(bare, &command.name, &command.old, &command.new)
-            .unwrap_or_else(|why| {
-                panic!(
-                    "the fake's compare-and-swap of {} failed: {why:#}",
-                    command.name
-                )
-            });
+    // nothing to do with the old value. The fake fails loudly instead. A
+    // LOST REF LOCK IS NOT A BACKEND ERROR: another writer holds the ref, and
+    // receive-pack answers that push `cannot lock ref`, so the fake does too.
+    let swapped = match batten::gitwrite::compare_and_swap_ref(
+        bare,
+        &command.name,
+        &command.old,
+        &command.new,
+    ) {
+        Ok(swapped) => swapped,
+        Err(why)
+            if why
+                .chain()
+                .any(|cause| cause.is::<gix::lock::acquire::Error>()) =>
+        {
+            said.push(format!(
+                "error: cannot lock ref '{}': Unable to create '{}.lock': File exists.\n",
+                command.name, command.name
+            ));
+            return Err(String::from("failed to update ref"));
+        }
+        Err(why) => panic!(
+            "the fake's compare-and-swap of {} failed: {why:#}",
+            command.name
+        ),
+    };
     if swapped {
         return Ok(());
     }
