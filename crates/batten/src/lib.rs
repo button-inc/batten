@@ -42920,24 +42920,25 @@ mod tests {
         }
         std::fs::write(&config, text).expect("name the remote");
         let advertised = tip.clone();
-        crate::fetch::stand_in(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
-            Ok(calls
-                .iter()
-                .map(|_| {
-                    let mut body = frame("# service=git-upload-pack\n");
-                    body.extend_from_slice(b"0000");
-                    body.extend(frame(&format!(
-                        "{advertised} refs/heads/main\0report-status\n"
-                    )));
-                    body.extend_from_slice(b"0000");
-                    crate::fetch::Response {
-                        status: 200,
-                        body,
-                        headers: Vec::new(),
-                    }
-                })
-                .collect())
-        }));
+        let answering =
+            crate::fetch::Answering::by(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
+                Ok(calls
+                    .iter()
+                    .map(|_| {
+                        let mut body = frame("# service=git-upload-pack\n");
+                        body.extend_from_slice(b"0000");
+                        body.extend(frame(&format!(
+                            "{advertised} refs/heads/main\0report-status\n"
+                        )));
+                        body.extend_from_slice(b"0000");
+                        crate::fetch::Response {
+                            status: 200,
+                            body,
+                            headers: Vec::new(),
+                        }
+                    })
+                    .collect())
+            }));
         let tracking = crate::lease::tracking_ref("main");
         assert_eq!(
             crate::git::resolve_ref(&repo, &tracking).expect("read the tracking ref"),
@@ -42945,7 +42946,11 @@ mod tests {
             "the tracking ref starts absent"
         );
         super::forget_trunk_advance();
-        super::advance_trunk(&crate::rest::Fixture::live(), &repo, "main");
+        super::advance_trunk(
+            &crate::rest::Fixture::live().with_answering(answering),
+            &repo,
+            "main",
+        );
         assert_eq!(
             crate::git::resolve_ref(&repo, &tracking).expect("read the tracking ref"),
             Some(tip),

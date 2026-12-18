@@ -666,8 +666,9 @@ mod tests {
     /// as absent.
     #[test]
     fn a_source_s_tool_is_asked_for_by_its_method() {
-        crate::fetch::stand_in(Box::new(|calls: &[crate::fetch::Call<'_>]| {
-            Ok(calls
+        let answering = crate::fetch::Answering::by(Box::new(
+            |calls: &[crate::fetch::Call<'_>]| {
+                Ok(calls
                 .iter()
                 .map(|call| {
                     let request: Value =
@@ -692,20 +693,16 @@ mod tests {
                     }
                 })
                 .collect())
-        }));
+            },
+        ));
         let wiring = crate::mcp::Wiring {
             source: "s".to_owned(),
             endpoint: "https://mcp.invalid/mcp".to_owned(),
             headers: Vec::new(),
             credential: None,
         };
-        let document = read_tool(
-            &crate::fetch::Answering::process(),
-            &wiring,
-            "list_events",
-            &json!({}),
-        )
-        .expect("the tool answers");
+        let document =
+            read_tool(&answering, &wiring, "list_events", &json!({})).expect("the tool answers");
         assert_eq!(document["events"], json!([1]));
     }
 }
