@@ -1233,6 +1233,20 @@ pub fn try_open_units(
     Option<std::sync::Arc<batten_facts::unit_store::Units>>,
     batten_facts::unit_store::OpenError,
 > {
+    let units = open_unarmed(root)?;
+    if let (Some(units), Some(armed)) = (&units, ON_OPEN.get()) {
+        armed(root, units);
+    }
+    Ok(units)
+}
+
+/// The store at `root`, opened and labelled, with no publisher armed.
+fn open_unarmed(
+    root: &Path,
+) -> Result<
+    Option<std::sync::Arc<batten_facts::unit_store::Units>>,
+    batten_facts::unit_store::OpenError,
+> {
     let Ok(path) = units_path(root) else {
         return Ok(None);
     };
@@ -1257,10 +1271,17 @@ pub fn try_open_units(
     // its stamp where it carries one and its version where not, and the
     // judging tool, the step the row is written under.
     units.set_minter(&minter(&step));
-    if let Some(armed) = ON_OPEN.get() {
-        armed(root, &units);
-    }
     Ok(Some(units))
+}
+
+/// [`try_open_units`]'s open, ARMING NOTHING: the store to read. A READ NEVER
+/// ARMS THE PUBLISHER (18 Dec, AU14): the claim lookup a drainer made while
+/// publishing opened the store through [`open_units`], which armed a second
+/// drainer under whatever scope was in force. After its run ended that was
+/// the process's, so it published to the host's own `BATTEN_STATE_REPO`.
+#[must_use]
+pub fn open_units_to_read(root: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    open_unarmed(root).ok().flatten()
 }
 
 /// The minter a row of this process records (CLOUD-1544 V1):

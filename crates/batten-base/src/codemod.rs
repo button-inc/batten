@@ -3054,6 +3054,55 @@ pub fn pair_arguments(
 }
 
 /// One pass of [`here_to_param`].
+/// Whether `param` (`name: Type`) is declared a shared reference.
+fn shared_ref(param: &str) -> bool {
+    param
+        .split_once(':')
+        .is_some_and(|(_, ty)| ty.trim_start().starts_with('&') && !ty.contains("mut"))
+}
+
+/// The range a matched `call` is replaced over. A SHARED BORROW OF THE SITE
+/// GOES WITH IT where the parameter is itself a reference (18 Dec):
+/// `&state()` under `run: &State` became `&run`, a `&&State` clippy refuses as
+/// a needless borrow at every site. `&mut` is kept: it asks for something else.
+fn site_range(call: &ast::CallExpr, declared_is_ref: bool) -> std::ops::Range<usize> {
+    let borrow = call
+        .syntax()
+        .parent()
+        .and_then(ast::RefExpr::cast)
+        .filter(|by| declared_is_ref && by.mut_token().is_none() && by.raw_token().is_none());
+    let range = borrow.map_or_else(|| call.syntax().text_range(), |by| by.syntax().text_range());
+    usize::from(range.start())..usize::from(range.end())
+}
+
+/// Each plain shared borrow `&<param>` under `root` that `sees` (its function
+/// takes the parameter, with no rebinding in scope), as the range to replace.
+/// Where the parameter is a reference, `&run` under `run: &State` is the
+/// needless borrow an earlier run of [`here_to_param`] wrote, so a recipe
+/// converges over its own older output.
+fn borrows_of(
+    root: &ra_ap_syntax::SyntaxNode,
+    (param, is_ref): (&str, bool),
+    sees: &dyn Fn(&ra_ap_syntax::SyntaxNode) -> bool,
+) -> Vec<std::ops::Range<usize>> {
+    if !is_ref {
+        return Vec::new();
+    }
+    root.descendants()
+        .filter_map(ast::RefExpr::cast)
+        .filter(|by| by.mut_token().is_none() && by.raw_token().is_none())
+        .filter(|by| {
+            by.expr()
+                .is_some_and(|inner| spelled(&inner.syntax().to_string()) == param)
+        })
+        .filter(|by| sees(by.syntax()))
+        .map(|by| {
+            let range = by.syntax().text_range();
+            usize::from(range.start())..usize::from(range.end())
+        })
+        .collect()
+}
+
 fn here_to_param_once(
     source: &str,
     edition: Edition,
@@ -3071,6 +3120,7 @@ fn here_to_param_once(
     // `param` is the parameter as written, `root: &Path`: the name AND the
     // type must match, so a `root: &WorktreeRoot` is never handed a path.
     let declared = spelled(param);
+    let declared_is_ref = shared_ref(param);
     let param = param.split(':').next().unwrap_or(param).trim();
     let takes = |function: &ast::Fn| {
         function.param_list().is_some_and(|params| {
@@ -3099,10 +3149,9 @@ fn here_to_param_once(
     // an earlier `let` in an enclosing block, or the pattern of an enclosing
     // closure, match arm, `for`, `if let` or `while let`. A rebinding the site
     // cannot see (a later `let`, another closure's parameter) is no shadow.
-    let shadowed_at = |call: &ast::CallExpr, owner: &ast::Fn| {
-        let start = call.syntax().text_range().start();
-        call.syntax()
-            .ancestors()
+    let shadowed_at = |site: &ra_ap_syntax::SyntaxNode, owner: &ast::Fn| {
+        let start = site.text_range().start();
+        site.ancestors()
             .take_while(|up| up != owner.syntax())
             .any(|up| {
                 // A `let`'s own pattern is not in scope in its initializer.
@@ -3118,6 +3167,13 @@ fn here_to_param_once(
                     })
             })
     };
+    // The site's nearest enclosing function takes `param`, and no rebinding
+    // of it is in scope there.
+    let sees = |site: &ra_ap_syntax::SyntaxNode| {
+        site.ancestors()
+            .find_map(ast::Fn::cast)
+            .is_some_and(|owner| takes(&owner) && !shadowed_at(site, &owner))
+    };
     let mut edits: Vec<std::ops::Range<usize>> = Vec::new();
     for call in parse
         .syntax_node()
@@ -3130,14 +3186,15 @@ fn here_to_param_once(
         // THE NEAREST ENCLOSING FUNCTION OR CLOSURE DECIDES: a closure with
         // parameters of its own may shadow nothing, so it is looked through;
         // the first function up the tree must take `param`.
-        let Some(owner) = call.syntax().ancestors().find_map(ast::Fn::cast) else {
-            continue;
-        };
-        if takes(&owner) && !shadowed_at(&call, &owner) {
-            let range = call.syntax().text_range();
-            edits.push(usize::from(range.start())..usize::from(range.end()));
+        if sees(call.syntax()) {
+            edits.push(site_range(&call, declared_is_ref));
         }
     }
+    edits.extend(borrows_of(
+        &parse.syntax_node(),
+        (param, declared_is_ref),
+        &sees,
+    ));
     // A `let <param> = <here>;` becomes `let <param> = <param>;`, a rebinding
     // that says nothing: the statement goes, with its line, whether this run
     // or an earlier one wrote it.
@@ -3155,17 +3212,9 @@ fn here_to_param_once(
             .map(|init| spelled(&init.syntax().to_string()));
         let rebinds = init.as_deref() == Some(param)
             || init.as_ref().is_some_and(|init| wanted.contains(init))
-                && stmt
-                    .syntax()
-                    .ancestors()
-                    .find_map(ast::Fn::cast)
-                    .is_some_and(|owner| {
-                        takes(&owner)
-                            && stmt.initializer().is_some_and(|init| {
-                                ast::CallExpr::cast(init.syntax().clone())
-                                    .is_some_and(|call| !shadowed_at(&call, &owner))
-                            })
-                    });
+                && stmt.initializer().is_some_and(|init| {
+                    ast::CallExpr::can_cast(init.syntax().kind()) && sees(init.syntax())
+                });
         if named && rebinds && stmt.let_else().is_none() {
             drops.push(statement_span(source, stmt.syntax()));
         }

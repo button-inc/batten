@@ -274,7 +274,12 @@ fn refuse_unread(table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError
 /// The hook a committed write calls (CLOUD-3078): the table and the keys of
 /// that ONE write, so a publisher can push writes as they were made, in
 /// order, and the same writes always make the same pushes.
-pub type Wake = fn(&str, &[&[u8]]);
+///
+/// A CLOSURE, NOT A `fn` (18 Dec, AU14): a bare function could only wake
+/// whatever publishing scope was in force when the put fired, so a put
+/// after its run ended woke the process's and published under the host's
+/// own environment. The publisher's wake holds the run it belongs to.
+pub type Wake = std::sync::Arc<dyn Fn(&str, &[&[u8]]) + Send + Sync>;
 
 /// An open unit store.
 pub struct Units {
@@ -831,7 +836,8 @@ impl Units {
         self.committed();
         // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
         // no caller can forget and none publishes the whole set at its end.
-        if let Some(notify) = *self.on_put.lock().map_err(fail)? {
+        let notify = self.on_put.lock().map_err(fail)?.clone();
+        if let Some(notify) = notify {
             notify(table, &[key]);
         }
         Ok(())
@@ -886,7 +892,8 @@ impl Units {
         batten_ambient::stop::fail("K13").map_err(fail)?;
         txn.commit().map_err(fail)?;
         self.committed();
-        if let Some(notify) = *self.on_put.lock().map_err(fail)? {
+        let notify = self.on_put.lock().map_err(fail)?.clone();
+        if let Some(notify) = notify {
             let keys: Vec<&[u8]> = rows.iter().map(|(key, _)| *key).collect();
             notify(table, &keys);
         }
@@ -2174,7 +2181,7 @@ mod tests {
 
         let many = open(&dir.join("many.redb")).expect("open the put_many store");
         many.set_origin("lint", "feature/x");
-        many.on_put(count_wake);
+        many.on_put(std::sync::Arc::new(count_wake));
         let before = WAKES.load(std::sync::atomic::Ordering::SeqCst);
         many.put_many(VERDICT, &rows, "c1").expect("put_many");
         assert_eq!(

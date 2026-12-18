@@ -926,7 +926,7 @@ pub fn mint(
 /// from the git directory itself, `common_dir` resolved another path and the
 /// claim's record was read from a store that never held it.
 fn units_beside(receipts: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
-    crate::record::open_units(receipts.parent()?.parent()?)
+    crate::record::open_units_to_read(receipts.parent()?.parent()?)
 }
 
 /// The claim receipt at `receipt`: its file, else the unit-store row keyed by

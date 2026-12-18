@@ -558,6 +558,30 @@ fn the_working_directory_becomes_the_callers_root() {
     );
 }
 
+/// A shared borrow of the site, or of the reference parameter itself, goes
+/// with it (18 Dec): `&state()` under `run: &State` became `&run`, a needless
+/// borrow at every site. `&mut`, a function without the parameter, a string
+/// and a rebinding in scope are kept.
+#[test]
+fn here_to_param_takes_the_shared_borrow_with_a_reference_site() {
+    const SOURCE: &str = "fn a(run: &State) { f(&state()); g(&run); h(&mut state()); }\n\
+         fn b() { f(&state()); let s = \"&state()\"; }\n\
+         fn c(run: &State) { let run = other(); f(&run); }\n";
+    let once = codemod::here_to_param(SOURCE, Edition::E2024, "run: &State", &["state()"])
+        .expect("parses");
+    assert_eq!(
+        once,
+        "fn a(run: &State) { f(run); g(run); h(&mut run); }\n\
+         fn b() { f(&state()); let s = \"&state()\"; }\n\
+         fn c(run: &State) { let run = other(); f(&run); }\n"
+    );
+    assert_eq!(
+        codemod::here_to_param(&once, Edition::E2024, "run: &State", &["state()"]).expect("parses"),
+        once,
+        "converged"
+    );
+}
+
 ///
 /// Fails by: the separator missing on a non-empty list, an empty list given a
 /// stray `, `, a method call `.lines()` matched by name, or a call in test code

@@ -1141,6 +1141,7 @@ fn attempt(
 /// content-keyed, so a path the slot already holds takes this checkout's bytes,
 /// as the union did. A lost swap is `Err`, and the caller tries the next slot.
 fn publish_slot(
+    run: &State,
     (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
@@ -1165,7 +1166,7 @@ fn publish_slot(
         // push swaps over zero at once. A slot made since is rejected and
         // the caller takes the next slot (conformance P4), as it would after
         // a fresh listing; the absence is spent, so the next push lists.
-        Ok(None) if take_listed_absent(remote, name) => {
+        Ok(None) if take_listed_absent(run, remote, name) => {
             return publish_over((remote, repo, name, store), entries, seconds, ZERO);
         }
         _ => {}
@@ -1183,8 +1184,8 @@ fn publish_slot(
 
 /// Whether the last pull from `remote` listed slot `name` as absent; the
 /// absence is spent, so it answers once.
-fn take_listed_absent(remote: &str, name: &str) -> bool {
-    state().listed_absent.lock().is_ok_and(|mut listed| {
+fn take_listed_absent(run: &State, remote: &str, name: &str) -> bool {
+    run.listed_absent.lock().is_ok_and(|mut listed| {
         listed
             .as_mut()
             .is_some_and(|(from, absent)| from == remote && absent.remove(name))
@@ -1484,7 +1485,7 @@ pub fn publish_rows(
     units: &batten_facts::unit_store::Units,
     seconds: i64,
 ) -> Result<Moved> {
-    publish_batch(remote, repo, units, seconds, None)
+    publish_batch(&state(), remote, repo, units, seconds, None)
 }
 
 /// One write's rows: (table, key) for each row it put.
@@ -1495,8 +1496,7 @@ type KeyValue<'a> = (&'a [u8], &'a [u8]);
 
 /// A row changed while its batch was pushed: the run's next pass publishes
 /// every unexported row.
-fn rewritten_during_push() {
-    let run = state();
+fn rewritten_during_push(run: &State) {
     run.leftovers
         .store(true, std::sync::atomic::Ordering::SeqCst);
     run.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1505,6 +1505,7 @@ fn rewritten_during_push() {
 /// [`publish_rows`] over the unexported rows of `only` (every unexported row
 /// for `None`).
 fn publish_batch(
+    run: &State,
     remote: &str,
     repo: &Path,
     units: &batten_facts::unit_store::Units,
@@ -1512,7 +1513,8 @@ fn publish_batch(
     only: Option<&Batch>,
 ) -> Result<Moved> {
     let (entries, marks) = unexported_entries(units, only)?;
-    let refused = match publish_entries((remote, repo, &units.store_id()), &entries, seconds)? {
+    let refused = match publish_entries(run, (remote, repo, &units.store_id()), &entries, seconds)?
+    {
         Ok(moved) => {
             // ONE WRITE PER TABLE, NEVER ONE PER ROW: each write transaction
             // costs a sync to the latest commit, and a push of N rows marked
@@ -1543,7 +1545,7 @@ fn publish_batch(
                     .flatten()
                     .is_some_and(|row| !row.exported)
             }) {
-                rewritten_during_push();
+                rewritten_during_push(run);
             }
             return Ok(moved);
         }
@@ -1592,7 +1594,7 @@ fn publish_batch(
         if subset.is_empty() {
             continue;
         }
-        match publish_entries((remote, repo, &units.store_id()), &subset, seconds)? {
+        match publish_entries(run, (remote, repo, &units.store_id()), &subset, seconds)? {
             Ok(pushed) => {
                 moved.count += pushed.count;
                 moved.reference = pushed.reference;
@@ -1624,17 +1626,13 @@ fn publish_batch(
     let declined = rejected
         .iter()
         .any(|(_, _, reason)| reason.contains("declined"));
-    if !declined
-        && moved.count == 0
-        && state().pushed.load(std::sync::atomic::Ordering::Relaxed) == 0
-    {
+    if !declined && moved.count == 0 && run.pushed.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         return Err(anyhow::anyhow!(
             "receipt publish: every one of {SLOTS} slots refused the swap (last: {refused}); run it again"
         ));
     }
     for (table, key, _) in rejected {
-        state()
-            .dropped
+        run.dropped
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = units.mark_exported(table, &[key.as_slice()]);
     }
@@ -1659,6 +1657,7 @@ fn pushed_receipt(key: &[u8]) {
 ///
 /// A transport failure on every slot: a store that could not be reached.
 fn publish_entries(
+    run: &State,
     (remote, repo, store): (&str, &Path, &str),
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
@@ -1677,7 +1676,7 @@ fn publish_entries(
         }
         // A SLOT WHOSE TIP MOVED UNDER ITS FETCH IS A LOST SWAP (conformance
         // P4): the next slot is tried, within the same bound.
-        match publish_slot((remote, repo, &name, store), entries, seconds) {
+        match publish_slot(run, (remote, repo, &name, store), entries, seconds) {
             Ok(Ok(moved)) => return Ok(Ok(moved)),
             // A STORE RULE'S REFUSAL IS ITS VERDICT ON THE CONTENT, NOT A LOST
             // SWAP (conformance X13): every slot reads the same rows and refuses
@@ -1969,7 +1968,12 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
             units: std::sync::Arc::clone(units),
         }));
     }
-    units.on_put(wake_written);
+    // THE WAKE HOLDS THIS RUN (AU14): a put after the run ended wakes this
+    // run's drainer, never the scope in force by then.
+    let owner = state();
+    units.on_put(std::sync::Arc::new(move |table, keys| {
+        wake_written(&owner, table, keys);
+    }));
     // WHAT A KILLED PROCESS LEFT goes first, as one push of every row the
     // store holds unexported.
     state()
@@ -2034,18 +2038,16 @@ pub fn export_soon(root: &Path) {
 
 /// The store's `on_put`: queue the write's rows as one batch, [`wake`], and
 /// remember that a row was written.
-fn wake_written(table: &str, keys: &[&[u8]]) {
-    state()
-        .wrote
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    if let Ok(mut queue) = state().queue.lock() {
+fn wake_written(run: &std::sync::Arc<State>, table: &str, keys: &[&[u8]]) {
+    run.wrote.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut queue) = run.queue.lock() {
         queue.push_back(
             keys.iter()
                 .map(|key| (table.to_owned(), key.to_vec()))
                 .collect(),
         );
     }
-    wake();
+    wake_run(run);
 }
 
 /// [`join`], only in a process that wrote a row (CLOUD-1544 A6b).
@@ -2089,14 +2091,18 @@ pub fn wake_leftovers() {
 }
 
 pub fn wake() {
-    let run = state();
+    wake_run(&state());
+}
+
+/// [`wake`] for `run`, whichever scope is in force.
+fn wake_run(run: &std::sync::Arc<State>) {
     run.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
     if run.deferred.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     // THE DRAINER HOLDS THE RUN IT WAS WOKEN FROM (CLOUD-2904): it runs on the
     // reactor after this returns, and the run in scope by then may be another.
-    let held = std::sync::Arc::clone(&run);
+    let held = std::sync::Arc::clone(run);
     run.worker.wake(move || drain(&held));
 }
 
@@ -2114,7 +2120,7 @@ fn drain(run: &State) {
     while run.dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
         let push = |only: Option<&Batch>| {
             let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
-            match publish_batch(&drain.remote, &drain.repo, &drain.units, seconds, only) {
+            match publish_batch(run, &drain.remote, &drain.repo, &drain.units, seconds, only) {
                 Ok(moved) => {
                     run.pushed
                         .fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
@@ -2273,10 +2279,11 @@ pub fn join_ended() {
 /// Each slot whose advertised tip this clone has not pulled, with that tip;
 /// the absent slots are noted for [`LISTED_ABSENT`] on the way.
 fn moved_slots(
+    run: &State,
     (remote, repo, store): (&str, &Path, &str),
     advertised: &lease::Advertisement,
 ) -> Vec<(String, String)> {
-    if let Ok(mut listed) = state().listed_absent.lock() {
+    if let Ok(mut listed) = run.listed_absent.lock() {
         *listed = Some((
             remote.to_owned(),
             (0..SLOTS)
@@ -2314,7 +2321,7 @@ pub fn pull_rows(
     crate::recorder::record_wait_entry(repo, "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
     let mut count = 0;
-    let moved = moved_slots((remote, repo, &units.store_id()), &advertised);
+    let moved = moved_slots(&state(), (remote, repo, &units.store_id()), &advertised);
     // THE WHOLE OF EVERY MOVED SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050).
     // Measured on the 16-slot store (37,207 blobs): a request per blob ran 2.2
     // a second, hours for a fresh clone; 1,472 blob `want` lines in one request
