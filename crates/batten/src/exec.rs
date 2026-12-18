@@ -4467,11 +4467,12 @@ fn answered_outcome(
 /// passes here twice a unit, once spawning its node and once the node
 /// spawning the unit, where an in-process lap passes once, so a count over
 /// every spawn named another moment on each side. A unit's spawn carries
-/// its step (`lap_counts::STEP`).
+/// its step (`batten_facts::lap_probe::STEP`, named at the leaf crate: named
+/// through the lap counter's re-export it closed a nine-module cycle).
 fn stopped_at_k18(published: &[(String, String)]) {
     if published
         .iter()
-        .any(|(name, _)| name == crate::lap_counts::STEP)
+        .any(|(name, _)| name == batten_facts::lap_probe::STEP)
     {
         batten_ambient::stop::nth("K18");
     }

@@ -1,0 +1,48 @@
+//! The binary this engine runs as: the one a declared `batten` row and a sweep's
+//! wrapper both spawn.
+//!
+//! A LEAF, DEPENDING ON NOTHING IN THE CRATE (CLOUD-2904): `rules` (a declared
+//! `batten` row) and `mutate` (a sweep's wrapper and recorder) both ask it, and
+//! held in `mutate` the `rules` question closed a nine-module cycle (52 to 61).
+
+use std::path::Path;
+
+/// The batten binary an in-process case named as this engine's own image
+/// ([`run_as`]).
+static IMAGE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Name `image` as the binary this engine wraps and records cases with, from
+/// now on in this process: a case that runs a sweep in-process is a test
+/// binary, not batten, and a case run through it would run the test binary.
+/// Set once per process, first value wins; like
+/// [`crate::testing::contain_state`] it reads no environment variable and the
+/// binary never calls it.
+#[doc(hidden)]
+pub fn run_as(image: &Path) {
+    let _ = IMAGE.set(image.to_path_buf());
+}
+
+/// The image this process runs, named so it still reads after cargo replaced
+/// the file it was started from (CLOUD-2886): on Linux the kernel's own
+/// `/proc/self/exe`, which opens the running inode even once `current_exe()`
+/// names `… (deleted)`; elsewhere `current_exe()`.
+///
+/// MEASURED ON #1276: a sweep started from `target/debug/batten`, a concurrent
+/// build relinked it three minutes in, and the copy of `current_exe()` that
+/// made the reach run's recorder failed `No such file or directory` after a
+/// whole schema build.
+///
+/// # Errors
+///
+/// Neither name can be had for the running image.
+pub(crate) fn running_image() -> std::io::Result<std::path::PathBuf> {
+    if let Some(named) = IMAGE.get() {
+        return Ok(named.clone());
+    }
+    let own = Path::new("/proc/self/exe");
+    if own.exists() {
+        Ok(own.to_path_buf())
+    } else {
+        std::env::current_exe()
+    }
+}

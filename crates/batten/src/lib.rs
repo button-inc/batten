@@ -178,6 +178,7 @@ pub mod o200k;
 pub use batten_base::outcome;
 pub mod output;
 pub mod outputs;
+pub mod own_image;
 pub mod owner_marker;
 /// The in-process patch identity: what a change IS, independent of the commit
 /// carrying it and of the host's git configuration.

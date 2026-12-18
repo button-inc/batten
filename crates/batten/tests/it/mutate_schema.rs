@@ -638,7 +638,7 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
         (output.status.code(), said, common::stderr(&output))
     };
     let in_process = || {
-        batten::mutate::run_as(std::path::Path::new(common::batten_exe()));
+        batten::own_image::run_as(std::path::Path::new(common::batten_exe()));
         let mut said = Vec::new();
         let code = batten::mutate::schema::swept_in(
             &repo,
@@ -1326,7 +1326,7 @@ fn killed_and_relaunched(name: &str, point: (&str, &str)) -> (AtKill, String) {
 /// what it said before.
 fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
     let stage = at.strip_suffix(" took").expect("a stage line ends in took");
-    batten::mutate::run_as(std::path::Path::new(common::batten_exe()));
+    batten::own_image::run_as(std::path::Path::new(common::batten_exe()));
     batten_ambient::stop::arm(Some(stage));
     let mut said = Vec::new();
     // UNDER THE CASE'S SEALED ENVIRONMENT, as the relaunch through the door

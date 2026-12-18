@@ -863,7 +863,7 @@ pub(crate) fn wired_in_process(
     // running image is the `it` harness, and the journal pinned that as every
     // case's run-wrapper, so each case ran libtest over 8,742 names, matched
     // none and passed without running (N1: started 30, ran 0).
-    batten::mutate::run_as(Path::new(common::batten_exe()));
+    batten::own_image::run_as(Path::new(common::batten_exe()));
     let mut hosted = batten_ambient::host::HostEnv::default()
         .set(
             batten::session::STATE_REPO_ENV,

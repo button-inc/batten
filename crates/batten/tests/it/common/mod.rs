@@ -6740,7 +6740,7 @@ impl InProcess {
         // `wired_in_process`): a sweep or a journaled run in this process would
         // otherwise pin the `it` harness as every case's run-wrapper, which runs
         // libtest, matches nothing and prints no summary.
-        batten::mutate::run_as(Path::new(batten_exe()));
+        batten::own_image::run_as(Path::new(batten_exe()));
         // THE HIDDEN SWEEP VERB IS DISPATCHED BEFORE ARGV PARSES in `main`, so
         // its in-process form is the library entry `main` calls, never the
         // parser, which does not know it.
