@@ -1611,7 +1611,8 @@
             "claude-code-dispatch",
             "claude-code-dispatch-ready",
             "claude-code-dispatch-archive",
-            "claude-code-state"
+            "claude-code-state",
+            "claude-code-egress"
           ]
         },
         "produces": {

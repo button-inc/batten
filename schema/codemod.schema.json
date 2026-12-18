@@ -368,6 +368,40 @@
           ]
         },
         {
+          "description": "Every struct literal of `ty` holding `after` and not `field` gains\n`field: value` on the line after `after`'s.",
+          "type": "object",
+          "properties": {
+            "after": {
+              "description": "The field the new one follows.",
+              "type": "string"
+            },
+            "field": {
+              "description": "The new field's name.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "add-struct-field"
+            },
+            "ty": {
+              "description": "The type, as its literal's path ends.",
+              "type": "string"
+            },
+            "value": {
+              "description": "Its value, as source.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "ty",
+            "after",
+            "field",
+            "value"
+          ]
+        },
+        {
           "description": "Every call of a function any `from` path names keeps only its first\n`keep` arguments.",
           "type": "object",
           "properties": {
@@ -394,6 +428,103 @@
             "primitive",
             "from",
             "keep"
+          ]
+        },
+        {
+          "description": "Each of `functions` loses its first parameter and each bare call of it\nits first argument: `add-leading-argument` undone (schema 1.10). Only\na parameter pattern or argument text listed in `only` goes, so a re-run\ncuts nothing.",
+          "type": "object",
+          "properties": {
+            "functions": {
+              "description": "The functions, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "only": {
+              "description": "The parameter patterns and argument texts that go (`fixture`,\n`&fixture`), whitespace ignored.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-leading-argument"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions",
+            "only"
+          ]
+        },
+        {
+          "description": "Each bare call of `functions` whose first argument is one of `from`\n(whitespace ignored) has it respelled `to`: a threaded value bound once\nunder a shorter name (schema 1.11).",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The argument texts respelled (`(fixture, root)`).",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "functions": {
+              "description": "The functions, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "respell-leading-argument"
+            },
+            "to": {
+              "description": "Their replacement (`at`), never one of `from`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "Every call `from(ARG, || BODY)` becomes `{ let <bind> = <ctor>(ARG);\nBODY }`: a scope a case installed becomes a value it holds (schema\n1.10).",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "description": "The binding the scope's value takes.",
+              "type": "string"
+            },
+            "ctor": {
+              "description": "The constructor the scope's argument is handed to.",
+              "type": "string"
+            },
+            "from": {
+              "description": "The scope-installing paths, as written.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "inline-scope-calls"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "bind",
+            "ctor"
           ]
         },
         {
@@ -785,6 +916,21 @@
           "description": "The two parameters `pair` of each of `functions` fold into one tuple\nparameter, and every bare call's matching arguments with them\n(schema 1.6).",
           "type": "object",
           "properties": {
+            "at": {
+              "description": "The pair's positions at a call, for a file holding no definition\n(a test calling `land::verify`): its calls are folded there\n(schema 1.9). Absent, such a file is left.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
             "functions": {
               "description": "The functions, by name.",
               "type": "array",
