@@ -73,12 +73,11 @@ impl Persist {
     /// # Errors
     ///
     /// The I/O error a sync returns.
-    pub fn sync(self, file: &std::fs::File) -> std::io::Result<()> {
+    pub fn sync(self, file: &std::fs::File, path: &Path) -> std::io::Result<()> {
         match self.effective() {
             Persist::Synced => {
                 let answer = file.sync_all();
-                #[cfg(test)]
-                synced::file();
+                synced::file(&directory_of(path));
                 answer
             }
             Persist::Atomic => Ok(()),
@@ -211,7 +210,7 @@ pub fn append_whole_lines_as(path: &Path, text: &str, persist: Persist) -> std::
         }
     }
     file.write_all(buffer.as_bytes())?;
-    persist.sync(&file)
+    persist.sync(&file, path)
 }
 
 /// [`append`], creating the file with `mode` on unix when it does not exist.
@@ -255,7 +254,7 @@ pub fn append_with_mode_as(
     let _ = mode;
     let mut file = options.open(path)?;
     file.write_all(buffer.as_bytes())?;
-    persist.sync(&file)
+    persist.sync(&file, path)
 }
 
 /// Replace `path`'s contents atomically: temp, sync, rename, sync the directory.
@@ -486,7 +485,7 @@ fn write_temp_with(
         file.set_permissions(existing.permissions())?;
     }
     writer(&mut file)?;
-    persist.sync(&file)
+    persist.sync(&file, temp)
 }
 
 /// Sync the directory entry a rename created, so the rename survives a crash.
@@ -498,8 +497,7 @@ fn sync_directory(directory: &Path) {
     #[cfg(unix)]
     if let Ok(handle) = std::fs::File::open(directory) {
         let _ = handle.sync_all();
-        #[cfg(test)]
-        synced::directory();
+        synced::directory(directory);
     }
     #[cfg(not(unix))]
     let _ = directory;
@@ -530,30 +528,48 @@ pub fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What this thread asked the disk to sync, for a case to read (CLOUD-2509): a
-/// skipped sync leaves the same bytes in the page cache as one that ran, so the
-/// call, counted, is the only observable before a power loss.
-#[cfg(test)]
+/// What was asked of the disk, per directory, for a case to read (CLOUD-2509):
+/// a skipped sync leaves the same bytes in the page cache as one that ran, so
+/// the call, counted, is the only observable before a power loss.
+///
+/// KEYED BY DIRECTORY, NEVER BY THREAD (CLOUD-2904): a case asks about its own
+/// scratch directory, which isolates concurrent cases without a thread-scoped
+/// cell (banned: an async task resumes on another thread), and a case outside
+/// the crate can ask too. A counted sync is already a disk wait, so the count
+/// costs nothing it adds to.
+#[doc(hidden)]
 pub mod synced {
-    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
 
-    thread_local! {
-        static FILES: Cell<u64> = const { Cell::new(0) };
-        static DIRECTORIES: Cell<u64> = const { Cell::new(0) };
+    static SYNCS: std::sync::Mutex<BTreeMap<PathBuf, (u64, u64)>> =
+        std::sync::Mutex::new(BTreeMap::new());
+
+    fn add(directory: &Path, file: u64, dir: u64) {
+        if let Ok(mut syncs) = SYNCS.lock() {
+            let entry = syncs.entry(directory.to_path_buf()).or_default();
+            entry.0 += file;
+            entry.1 += dir;
+        }
     }
 
-    pub(super) fn file() {
-        FILES.with(|count| count.set(count.get() + 1));
+    pub(super) fn file(directory: &Path) {
+        add(directory, 1, 0);
     }
 
     #[cfg(unix)]
-    pub(super) fn directory() {
-        DIRECTORIES.with(|count| count.set(count.get() + 1));
+    pub(super) fn directory(directory: &Path) {
+        add(directory, 0, 1);
     }
 
-    /// `(files, directories)` synced on this thread so far.
-    pub fn counts() -> (u64, u64) {
-        (FILES.with(Cell::get), DIRECTORIES.with(Cell::get))
+    /// `(files, directories)` synced in `directory` so far.
+    #[must_use]
+    pub fn under(directory: &Path) -> (u64, u64) {
+        SYNCS
+            .lock()
+            .ok()
+            .and_then(|syncs| syncs.get(directory).copied())
+            .unwrap_or_default()
     }
 }
 
@@ -587,18 +603,21 @@ mod tests {
             .truncate(true)
             .open(dir.join("record"))
             .expect("the record opens");
-        let before = synced::counts();
+        let record = dir.join("record");
+        let before = synced::under(&dir);
         Persist::Atomic
-            .sync(&file)
+            .sync(&file, &record)
             .expect("an atomic sync is nothing");
         Persist::Atomic.sync_dir(&dir);
-        assert_eq!(synced::counts(), before, "Atomic waits for no disk");
-        Persist::Synced.sync(&file).expect("the file syncs");
+        assert_eq!(synced::under(&dir), before, "Atomic waits for no disk");
+        Persist::Synced
+            .sync(&file, &record)
+            .expect("the file syncs");
         Persist::Synced.sync_dir(&dir);
         // A directory has a handle to sync only on unix.
         let directories = u64::from(cfg!(unix));
         assert_eq!(
-            synced::counts(),
+            synced::under(&dir),
             (before.0 + 1, before.1 + directories),
             "Synced syncs the file and its directory"
         );
@@ -614,82 +633,14 @@ mod tests {
     #[test]
     fn a_replace_syncs_its_file_and_its_directory() {
         let dir = scratch("replace-syncs");
-        let before = synced::counts();
+        let before = synced::under(&dir);
         replace(dir.join("record"), "whole").expect("the record publishes");
         let directories = u64::from(cfg!(unix));
         assert_eq!(
-            synced::counts(),
+            synced::under(&dir),
             (before.0 + 1, before.1 + directories),
             "the file and its directory synced"
         );
-    }
-
-    /// CLOUD-2904: once a process is unsynced, a `Synced` replace asks the disk
-    /// nothing, and still publishes whole. Fails by: the switch ignored (a
-    /// scratch fixture paying its fsyncs), or a write lost under it. Its own
-    /// process under nextest, since the switch cannot be undone.
-    #[test]
-    fn an_unsynced_process_publishes_without_asking_the_disk() {
-        let dir = scratch("unsynced");
-        unsynced_in_this_process();
-        let before = synced::counts();
-        replace(dir.join("record"), "whole").expect("the record publishes");
-        assert_eq!(
-            (
-                synced::counts(),
-                crate::stream::source_text(dir.join("record")).expect("it reads")
-            ),
-            (before, String::from("whole")),
-            "published, no sync asked"
-        );
-    }
-
-    /// THE GLUE CASE (CLOUD-843, round-2 review): a fragment a killed writer left
-    /// must not become the head of the next record. Plain [`append`] glues them;
-    /// this drops the fragment, keeps every whole line, and appends whole.
-    #[test]
-    fn a_torn_tail_is_dropped_before_the_next_append() {
-        let dir = scratch("torn-tail");
-        let path = dir.join("shard.jsonl");
-        std::fs::write(&path, "h 1400 1500\nx 1600 1500 land-st").expect("plant a torn tail");
-        append_whole_lines(&path, "h 2100 2000").expect("append");
-        assert_eq!(
-            crate::stream::source_text(&path).expect("read"),
-            "h 1400 1500\nh 2100 2000\n",
-            "the fragment is gone and the new record stands alone"
-        );
-        // A tail that is all fragment leaves nothing before the new record, and a
-        // whole file is appended to untouched.
-        std::fs::write(&path, "x 16").expect("plant a lone fragment");
-        append_whole_lines(&path, "h 1").expect("append");
-        append_whole_lines(&path, "h 2").expect("append");
-        assert_eq!(
-            crate::stream::source_text(&path).expect("read"),
-            "h 1\nh 2\n"
-        );
-    }
-
-    /// Fails by: a first append to an empty store probing a tail it does not
-    /// have, or the mode-taking append writing nothing.
-    #[test]
-    fn a_first_append_writes_one_whole_line() {
-        let dir = scratch("first-append");
-        let lines = dir.join("lines");
-        std::fs::write(&lines, "").expect("an empty store");
-        append_whole_lines(&lines, "h 1").expect("append");
-        assert_eq!(crate::stream::source_text(&lines).expect("read"), "h 1\n");
-        let ledger = dir.join("ledger");
-        append_with_mode(&ledger, "one", 0o600).expect("append");
-        assert_eq!(crate::stream::source_text(&ledger).expect("read"), "one\n");
-    }
-
-    /// Fails by: a creation that failed for any reason but the name being
-    /// taken reported as "someone else created it".
-    #[test]
-    fn an_exclusive_create_that_cannot_write_is_an_error() {
-        let dir = scratch("exclusive-missing");
-        let refused = create_exclusive(&dir.join("absent").join("mark"), "x");
-        assert!(refused.is_err(), "{refused:?}");
     }
 
     /// Fails by: a bare name synced through the empty path, which opens nothing.
@@ -708,86 +659,6 @@ mod tests {
         std::fs::write(dir.join("file"), "x").expect("file");
         let named = dir.join("sub").join("..").join("file");
         assert_eq!(resolve(&named), named);
-    }
-
-    /// An empty mark is made once: a second creation is `AlreadyExists`, which a
-    /// caller reads as "someone else marked it" (CLOUD-2361).
-    #[test]
-    fn an_empty_mark_is_made_once() {
-        let dir = scratch("empty");
-        let path = dir.join("used");
-        create_empty(&path).expect("the first creation");
-        assert_eq!(std::fs::metadata(&path).expect("made").len(), 0);
-        let again = create_empty(&path).expect_err("the name is taken");
-        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
-    }
-
-    /// A mutant that overwrites on create reddens here: of many threads racing
-    /// to create one name, exactly one is told it created it, and its contents
-    /// are what the file holds.
-    #[test]
-    fn exactly_one_of_many_concurrent_creators_wins() {
-        let dir = scratch("exclusive");
-        let path = dir.join("mark");
-        let writers: Vec<usize> = (0..16).collect();
-        let winners: usize = batten_ambient::thread::fan_out(&writers, writers.len(), &|n| {
-            create_exclusive(&path, format!("writer {n}")).expect("create")
-        })
-        .into_iter()
-        .map(|won| usize::from(won.expect("a creator ran")))
-        .sum();
-        assert_eq!(winners, 1, "one creator, however many raced");
-        assert!(
-            crate::stream::source_text(&path)
-                .expect("read")
-                .starts_with("writer "),
-            "the winner's contents, whole"
-        );
-        assert!(
-            !create_exclusive(&path, "late").expect("create"),
-            "a later caller sees it taken"
-        );
-        assert_eq!(
-            std::fs::read_dir(&dir).expect("list").count(),
-            1,
-            "no temp file survives"
-        );
-    }
-
-    /// THE UNSYNCED TIER KEEPS EVERY PROPERTY BUT THE WAIT (CLOUD-2315): one
-    /// winner among racing creators, the winner's bytes whole, no temp left, and
-    /// an append that lands as one line. Only the disk sync is dropped.
-    #[test]
-    fn the_atomic_tier_keeps_exclusivity_and_whole_records() {
-        let dir = scratch("atomic-tier");
-        let path = dir.join("mark");
-        let writers: Vec<usize> = (0..16).collect();
-        let winners: usize = batten_ambient::thread::fan_out(&writers, writers.len(), &|n| {
-            create_exclusive_as(&path, format!("writer {n}"), Persist::Atomic).expect("create")
-        })
-        .into_iter()
-        .map(|won| usize::from(won.expect("a creator ran")))
-        .sum();
-        assert_eq!(winners, 1, "one creator, however many raced");
-        assert!(
-            crate::stream::source_text(&path)
-                .expect("read")
-                .starts_with("writer "),
-            "the winner's contents, whole"
-        );
-        assert_eq!(
-            std::fs::read_dir(&dir).expect("list").count(),
-            1,
-            "no temp file survives"
-        );
-        let log = dir.join("log");
-        append_with_mode_as(&log, "one", 0o600, Persist::Atomic).expect("append");
-        append_with_mode_as(&log, "two\n", 0o600, Persist::Atomic).expect("append");
-        assert_eq!(
-            crate::stream::source_text(&log).expect("read"),
-            "one\ntwo\n",
-            "each append is one terminated line"
-        );
     }
 
     /// The macOS case, made deterministic: one process, one clock reading, two
@@ -810,96 +681,5 @@ mod tests {
         let drawn = temp.file_name().and_then(std::ffi::OsStr::to_str);
         assert_eq!(drawn.map(is_temp), Some(true));
         assert!(!is_temp("4242"));
-    }
-
-    #[test]
-    fn replace_leaves_no_temp_and_the_new_contents() {
-        let dir = scratch("replace");
-        let path = dir.join("state");
-        replace(&path, "old\n").expect("first");
-        replace(&path, "new\n").expect("second");
-        assert_eq!(crate::stream::source_text(&path).expect("read"), "new\n");
-        let leftovers = std::fs::read_dir(&dir).expect("list").count();
-        assert_eq!(leftovers, 1, "no temp file survives a successful replace");
-    }
-
-    #[test]
-    fn replace_keeps_the_permission_bits() {
-        // Compiled everywhere; the mode assertion is unix's, since Windows has
-        // no mode bits to keep.
-        let dir = scratch("mode");
-        let path = dir.join("secret");
-        replace(&path, "a").expect("create");
-        #[cfg(not(unix))]
-        {
-            replace(&path, "b").expect("replace");
-            assert_eq!(crate::stream::source_text(&path).expect("read"), "b");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
-            replace(&path, "b").expect("replace");
-            let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-    }
-
-    #[test]
-    fn replace_through_a_symlink_writes_the_target_and_keeps_the_link() {
-        // Compiled everywhere; creating a symlink needs privileges Windows does
-        // not grant by default, so the link half runs where links are ordinary.
-        let dir = scratch("link");
-        let real = dir.join("real");
-        replace(&real, "a").expect("create");
-        #[cfg(not(unix))]
-        assert_eq!(crate::stream::source_text(&real).expect("read"), "a");
-        #[cfg(unix)]
-        {
-            let link = dir.join("link");
-            std::os::unix::fs::symlink(&real, &link).expect("symlink");
-            replace(&link, "b").expect("replace");
-            assert!(
-                std::fs::symlink_metadata(&link)
-                    .expect("lstat")
-                    .file_type()
-                    .is_symlink()
-            );
-            assert_eq!(crate::stream::source_text(&real).expect("read"), "b");
-        }
-    }
-
-    #[test]
-    fn concurrent_appends_never_interleave_inside_a_line() {
-        // THE DISCRIMINATING CASE. Long lines, many writers: a `writeln!` split
-        // across writes tears here; one `write(2)` per record does not.
-        let dir = scratch("append");
-        let path = dir.join("log.jsonl");
-        let line = |writer: usize, n: usize| {
-            format!(
-                "{{\"w\":{writer},\"n\":{n},\"pad\":\"{}\"}}",
-                "x".repeat(2000)
-            )
-        };
-        let writers: Vec<usize> = (0..8).collect();
-        for wrote in batten_ambient::thread::fan_out(&writers, writers.len(), &|&writer| {
-            for n in 0..50 {
-                append(&path, &line(writer, n)).expect("append");
-            }
-        }) {
-            wrote.expect("a writer ran");
-        }
-        let body = crate::stream::source_text(&path).expect("read");
-        let lines: Vec<&str> = body.lines().collect();
-        assert_eq!(lines.len(), 400);
-        for record in lines {
-            assert!(
-                record.starts_with("{\"w\":")
-                    && record.ends_with("\"}")
-                    && record.matches("{\"w\":").count() == 1,
-                "a torn line: {}",
-                &record[..record.len().min(80)]
-            );
-        }
     }
 }

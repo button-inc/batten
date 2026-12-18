@@ -28,7 +28,7 @@
 pub mod durable;
 pub mod stream;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Whether two paths name the same file on disk.
 ///
@@ -48,50 +48,4 @@ pub fn same_file(one: &Path, two: &Path) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
-}
-
-/// Whether two files hold the same BYTES, where [`same_file`] asks whether they
-/// are the same file; an unreadable side is never "same".
-#[must_use]
-pub fn same_bytes(left: &Path, right: &Path) -> bool {
-    // STREAMED (S1): both open, then chunk by chunk, since `same_contents`
-    // alone calls two unreadable files equal.
-    stream::open(left).is_ok() && stream::open(right).is_ok() && stream::same_contents(left, right)
-}
-
-/// The bytes of every one of `files`, each given with its size from a stat the
-/// caller already took, with every read in flight before any completes.
-///
-/// Each read is spawned onto one compio runtime before the first is awaited,
-/// so a cold page cache is served at the device's queue depth rather than one
-/// file at a time. Where no runtime can be built the files are read here, in
-/// order. `None` is a file that could not be read.
-#[must_use]
-pub fn read_many(files: &[(PathBuf, u64)]) -> Vec<Option<Vec<u8>>> {
-    let Ok(runtime) = compio::runtime::Runtime::new() else {
-        return files
-            .iter()
-            .map(|(path, _)| stream::source_bytes(path).ok())
-            .collect();
-    };
-    runtime.block_on(async {
-        use compio::io::AsyncReadAtExt as _;
-        let reads: Vec<_> = files
-            .iter()
-            .cloned()
-            .map(|(path, size)| {
-                compio::runtime::spawn(async move {
-                    let file = compio::fs::File::open(&path).await?;
-                    let buffer = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-                    let compio::BufResult(read, buffer) = file.read_exact_at(buffer, 0).await;
-                    read.map(|()| buffer)
-                })
-            })
-            .collect();
-        let mut out = Vec::with_capacity(reads.len());
-        for read in reads {
-            out.push(read.await.ok().and_then(Result::ok));
-        }
-        out
-    })
 }

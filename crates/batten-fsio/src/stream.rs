@@ -159,6 +159,55 @@ pub fn begins_with(path: impl AsRef<Path>, prefix: &[u8]) -> bool {
     held == prefix
 }
 
+/// Whether two files hold the same BYTES, where `same_file` asks whether they
+/// are the same file; an unreadable side is never "same".
+///
+/// HERE, BESIDE THE READER IT CALLS (CLOUD-2904): held at the crate root it was
+/// the root's one edge into this module (batten-fsio propagation 3333 to 4444).
+#[must_use]
+pub fn same_bytes(left: &Path, right: &Path) -> bool {
+    // Both open, then chunk by chunk, since `same_contents` alone calls two
+    // unreadable files equal.
+    open(left).is_ok() && open(right).is_ok() && same_contents(left, right)
+}
+
+/// The bytes of every one of `files`, each given with its size from a stat the
+/// caller already took, with every read in flight before any completes.
+///
+/// Each read is spawned onto one compio runtime before the first is awaited,
+/// so a cold page cache is served at the device's queue depth rather than one
+/// file at a time. Where no runtime can be built the files are read here, in
+/// order. `None` is a file that could not be read.
+#[must_use]
+pub fn read_many(files: &[(std::path::PathBuf, u64)]) -> Vec<Option<Vec<u8>>> {
+    let Ok(runtime) = compio::runtime::Runtime::new() else {
+        return files
+            .iter()
+            .map(|(path, _)| source_bytes(path).ok())
+            .collect();
+    };
+    runtime.block_on(async {
+        use compio::io::AsyncReadAtExt as _;
+        let reads: Vec<_> = files
+            .iter()
+            .cloned()
+            .map(|(path, size)| {
+                compio::runtime::spawn(async move {
+                    let file = compio::fs::File::open(&path).await?;
+                    let buffer = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+                    let compio::BufResult(read, buffer) = file.read_exact_at(buffer, 0).await;
+                    read.map(|()| buffer)
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(reads.len());
+        for read in reads {
+            out.push(read.await.ok().and_then(Result::ok));
+        }
+        out
+    })
+}
+
 /// Whether two files hold the same bytes, compared chunk by chunk and stopped
 /// at the first chunk that differs. Two unreadable files compare equal, as two
 /// failed whole reads did (`None == None`); one readable and one not differ.

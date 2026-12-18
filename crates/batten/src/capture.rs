@@ -981,7 +981,7 @@ pub fn store_in_as(
         && crate::fsio::stream::holds(&path, bytes)
     {
         persist
-            .sync(&existing)
+            .sync(&existing, &path)
             .with_context(|| format!("sync the capture {}", path.display()))?;
         return Ok(Capture {
             stream: stream.as_str(),
@@ -993,7 +993,7 @@ pub fn store_in_as(
     file.write_all(bytes)
         .with_context(|| format!("write the capture {}", staging.display()))?;
     persist
-        .sync(&file)
+        .sync(&file, &staging)
         .with_context(|| format!("sync the capture {}", staging.display()))?;
     drop(file);
     std::fs::rename(&staging, &path)

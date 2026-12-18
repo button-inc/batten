@@ -6848,7 +6848,7 @@ fn count_working(
             (root.join(path), size)
         })
         .collect();
-    let texts: Vec<Option<String>> = crate::fsio::read_many(&sized)
+    let texts: Vec<Option<String>> = crate::fsio::stream::read_many(&sized)
         .into_iter()
         .map(|bytes| bytes.and_then(|bytes| String::from_utf8(bytes).ok()))
         .collect();
