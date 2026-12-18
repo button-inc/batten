@@ -228,8 +228,8 @@ pub fn compare_and_swap_ref(dir: &Path, reference: &str, old: &str, new: &str) -
         deref: false,
     })
     // THE SOURCE IS KEPT, not flattened to text: a caller tells a lost ref
-    // lock (another writer holds it, `gix::lock::acquire::Error` in the
-    // chain) from a broken backend, as receive-pack does.
+    // lock (another writer holds it: an `AlreadyExists` `std::io::Error` in
+    // the chain) from a broken backend, as receive-pack does.
     .map_err(|err| {
         anyhow::Error::new(err).context(format!("gitwrite: {reference} will not move"))
     })?;

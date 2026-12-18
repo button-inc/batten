@@ -436,9 +436,11 @@ fn update(bare: &Path, command: &Command, said: &mut Vec<String>) -> Result<(), 
     ) {
         Ok(swapped) => swapped,
         Err(why)
-            if why
-                .chain()
-                .any(|cause| cause.is::<gix::lock::acquire::Error>()) =>
+            if why.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)
+            }) =>
         {
             said.push(format!(
                 "error: cannot lock ref '{}': Unable to create '{}.lock': File exists.\n",
