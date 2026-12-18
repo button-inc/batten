@@ -770,17 +770,30 @@ pub fn forget(store_dir: &Path, fingerprint: Fingerprint) -> Result<()> {
 /// Returns an error only when the findings directory exists but cannot be read.
 pub fn load_all(store_dir: &Path) -> Result<Vec<FindingRecord>> {
     let dir = findings_dir(store_dir);
-    // ONCE PER PROCESS WHILE THE STORE IS UNCHANGED (CLOUD-2813). Measured: one
-    // `stop` called this from six sites and opened the 689-file store about
-    // 3,560 times, re-parsing every record five times over, at 316 ms against a
-    // 100 ms budget. Every write publishes by rename and every removal unlinks,
-    // and both move the directory's mtime, so one `stat` proves a memo current;
-    // a child process writing the store moves it too, so a long-running verb
-    // re-reads. Nothing persists past the process: crash-only holds.
-    let Ok(stamp) = std::fs::metadata(&dir).and_then(|meta| meta.modified()) else {
+    // PARSED ONCE WHILE NO RECORD CHANGES (CLOUD-2813). Measured: one `stop`
+    // called this from six sites and opened the 689-file store about 3,560
+    // times, re-parsing every record five times over, at 316 ms against a 100 ms
+    // budget. The memo is keyed by every record file's size and mtime, never by
+    // the directory's mtime alone: a record rewritten in place leaves the
+    // directory's mtime where it was, and with verbs run in process (CLOUD-2904)
+    // a directory stamp served one verb another's stale store. A stat per file
+    // costs no parse. Nothing persists past the process: crash-only holds.
+    let Ok(entries) = std::fs::read_dir(&dir) else {
         // No findings recorded yet is the ordinary first-run case.
         return Ok(Vec::new());
     };
+    let mut stamp: Stamp = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| {
+            let seen = std::fs::metadata(&path)
+                .ok()
+                .map(|meta| (meta.len(), meta.modified().ok()));
+            (path, seen)
+        })
+        .collect();
+    stamp.sort();
     if let Some(found) = memo().lock().ok().and_then(|memo| {
         memo.get(&dir)
             .filter(|(seen, _)| *seen == stamp)
@@ -788,14 +801,9 @@ pub fn load_all(store_dir: &Path) -> Result<Vec<FindingRecord>> {
     }) {
         return Ok(found);
     }
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new());
-    };
-    let mut found: Vec<FindingRecord> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|path| read_record(&path))
+    let mut found: Vec<FindingRecord> = stamp
+        .iter()
+        .filter_map(|(path, _)| read_record(path))
         .collect();
     found.sort_by_key(|a| a.identity.fingerprint);
     if let Ok(mut memo) = memo().lock() {
@@ -819,10 +827,13 @@ pub fn any(store_dir: &Path) -> bool {
 }
 
 /// Each store directory's records, with the directory mtime they were read at.
-type Memo = std::collections::HashMap<PathBuf, (std::time::SystemTime, Vec<FindingRecord>)>;
+type Memo = std::collections::HashMap<PathBuf, (Stamp, Vec<FindingRecord>)>;
+
+/// Each record file of a store, sorted, with its size and mtime when read.
+type Stamp = Vec<(PathBuf, Option<(u64, Option<std::time::SystemTime>)>)>;
 
 /// [`load_all`]'s per-process memo: each store directory's records, with the
-/// directory mtime they were read at.
+/// per-file stamp they were read at.
 fn memo() -> &'static std::sync::Mutex<Memo> {
     static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
     MEMO.get_or_init(Default::default)
@@ -1390,6 +1401,35 @@ mod tests {
             remediation: Some(Remediation::NoFix("fixture".to_owned())),
             instances,
         }
+    }
+
+    /// A record rewritten IN PLACE is read back as written, by the same process
+    /// that read it before: the rewrite leaves the directory's mtime where it
+    /// was, so a memo keyed by that mtime served the old record (with verbs run
+    /// in process, `enforce_journal`'s settled record read back unsettled).
+    ///
+    /// Fails by: [`load_all`]'s memo keyed by the directory alone.
+    #[test]
+    fn a_record_rewritten_in_place_is_read_back_as_written() {
+        let dir = store("rewritten-in-place");
+        let unsettled = record_of(vec![]);
+        save_one(&dir, &unsettled).unwrap();
+        assert_eq!(load_all(&dir).unwrap()[0].disposition, None);
+        let settled = FindingRecord {
+            disposition: Some(Disposition::RejectedByDesign),
+            ..unsettled.clone()
+        };
+        std::fs::write(
+            record_path(&dir, unsettled.identity.fingerprint),
+            batten_facts::json::to_string_pretty(&settled).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            load_all(&dir).unwrap()[0].disposition,
+            Some(Disposition::RejectedByDesign),
+            "the in-place rewrite is what the next read returns"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
