@@ -717,7 +717,8 @@ fn a_leading_argument_is_respelled_by_its_binding() {
 }
 
 /// A call made for its effect hands back a value the case now holds: each
-/// statement `stand_up(..);` becomes `let forge = stand_up(..);`. A call
+/// statement `stand_up(..);`, and each discarded `let _ = stand_up(..);`,
+/// becomes `let forge = stand_up(..);`. A call
 /// already bound, one used as a value, a method of the name, another path's
 /// call and a call in a macro's tokens are left; a re-run binds nothing.
 ///
@@ -726,7 +727,8 @@ fn a_leading_argument_is_respelled_by_its_binding() {
 #[test]
 fn a_call_statement_binds_its_value() {
     const SOURCE: &str = "fn a() { stand_up(b, |_| {}); let f = stand_up(c); g(stand_up(d)); \
-                          x.stand_up(e); other::stand_up(h); m!(stand_up(i)); }\n";
+                          x.stand_up(e); other::stand_up(h); m!(stand_up(i)); \
+                          let _ = stand_up(j); let _ = other(k); }\n";
     let bound = |text: &str| {
         codemod::bind_calls(text, Edition::E2024, &["stand_up"], "forge").expect("parses")
     };
@@ -734,22 +736,26 @@ fn a_call_statement_binds_its_value() {
     assert_eq!(
         once,
         "fn a() { let forge = stand_up(b, |_| {}); let f = stand_up(c); g(stand_up(d)); \
-         x.stand_up(e); other::stand_up(h); m!(stand_up(i)); }\n"
+         x.stand_up(e); other::stand_up(h); m!(stand_up(i)); \
+         let forge = stand_up(j); let _ = other(k); }\n"
     );
     assert_eq!(bound(&once), once);
 }
 
 /// The binding a respelled argument names exists where it was bound: with
 /// `within`, only the calls inside those functions are respelled, a nested
-/// call inside one included, and every other function's call is left.
+/// call and a call inside an assertion's tokens included, and every other
+/// function's call is left; a method of the name in an assertion is left.
 ///
 /// Fails by: a call outside the named function respelled (it would name a
-/// binding that is not there), or a call inside it left.
+/// binding that is not there), a call inside it left, or a call in a macro
+/// skipped (17 of the 23 lease sites sat in `assert_eq!`).
 #[test]
 fn a_leading_argument_is_respelled_only_within_the_named_functions() {
     const FROM: &[&str] = &["&live()"];
-    const SOURCE: &str = "fn one() { let forge = make(); publish(&live(), 1); if x { pull(&live(), 2); } }\n\
-                          fn two() { publish(&live(), 3); }\n";
+    const SOURCE: &str = "fn one() { let forge = make(); publish(&live(), 1); if x { pull(&live(), 2); } \
+                          assert!(pull( &live() , 4).is_ok()); assert_eq!(x.pull(&live(), 5), publish(&other(), 6)); }\n\
+                          fn two() { publish(&live(), 3); assert!(pull(&live(), 7)); }\n";
     let respelled = |function: &str, text: &str| {
         codemod::respell_leading_argument(
             text,
@@ -762,8 +768,9 @@ fn a_leading_argument_is_respelled_only_within_the_named_functions() {
     let once = respelled("pull", &respelled("publish", SOURCE));
     assert_eq!(
         once,
-        "fn one() { let forge = make(); publish(&forge, 1); if x { pull(&forge, 2); } }\n\
-         fn two() { publish(&live(), 3); }\n"
+        "fn one() { let forge = make(); publish(&forge, 1); if x { pull(&forge, 2); } \
+         assert!(pull( &forge , 4).is_ok()); assert_eq!(x.pull(&live(), 5), publish(&other(), 6)); }\n\
+         fn two() { publish(&live(), 3); assert!(pull(&live(), 7)); }\n"
     );
     assert_eq!(respelled("pull", &respelled("publish", &once)), once);
 }

@@ -447,8 +447,8 @@ fn a_local_path_origin_is_refused_never_a_verdict() {
 // ---------------------------------------------------------------------------
 // The compiled verbs against a real remote (CLOUD-1544 §7, review finding 3).
 //
-// The cases above drive the library in-process, because `fetch::stand_in` is a
-// thread-local seam the compiled binary cannot see. These drive `batten receipt
+// The cases above drive the library in-process, because a forge's stand-in is
+// a value the compiled binary is never handed. These drive `batten receipt
 // publish` and `pull` themselves: a loopback HTTPS host whose certificate only a
 // fixture CA signs (named to the binary by `SSL_CERT_FILE`) answers smart-HTTP
 // with `common::smart_http`'s in-process upload-pack and receive-pack over

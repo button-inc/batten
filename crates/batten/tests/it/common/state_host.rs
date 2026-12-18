@@ -312,8 +312,8 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
 }
 
 /// [`https_host`] IN MEMORY (CLOUD-3135, the testing trophy): the same
-/// repositories, request log, faults and traffic, answered on this thread by
-/// [`batten::fetch::stand_in`] through the same [`handle`], with no socket, no
+/// repositories, request log, faults and traffic, answered by the stand-in
+/// its run's forge carries through the same [`handle`], with no socket, no
 /// TLS and no certificate minted. For every case whose subject is what the
 /// store holds, never the transport that reached it.
 ///

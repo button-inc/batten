@@ -250,7 +250,8 @@ const LICENSES: &[&str] = &[
 /// The committed ceiling on unannotated real-tool call sites in the suite
 /// (CLOUD-3135): a fixture crate built or run with cargo/nextest, or a real
 /// TLS host. Each is a seam a case swaps for its in-memory form
-/// (`rules/rust.md`'s seam table: the `Suite` fake, `fetch::stand_in`).
+/// (`rules/rust.md`'s seam table: the `Suite` fake, a forge handed its
+/// stand-in with `with_answering`).
 const TOOL_BASELINE: &str = "bench/suites/TOOL_SPAWNS";
 
 /// The calls that reach a real suite tool or a real TLS host from a case.
@@ -285,9 +286,11 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("rest_fixture", "at", "live"),
 ];
 
-/// The calls that swap the network transport for a closure: a contract case
-/// naming one compares a fake against a fake.
-const STAND_INS: &[&str] = &["stand_in", "stand_in_everywhere"];
+/// The names that swap the network transport for a closure: a contract case
+/// naming one compares a fake against a fake. The process slot
+/// (`fetch::stand_in`) is deleted (18 Dec, AU27); a run is handed its
+/// stand-in as a `StandIn` on its forge with `with_answering`.
+const STAND_INS: &[&str] = &["with_answering", "StandIn"];
 
 /// What a `// CONTRACT:` function lacks to prove its fake, or `None` when it
 /// runs the fake and the real boundary and compares them.
@@ -438,7 +441,7 @@ fn real_tool_count_only_ratchets_down() {
     assert!(
         bare <= committed,
         "{bare} unannotated real-tool calls, {committed} allowed ({TOOL_BASELINE}): swap the \
-         new one for its seam (the `Suite` fake, `fetch::stand_in`), or mark a case whose \
+         new one for its seam (the `Suite` fake, a forge `with_answering`), or mark a case whose \
          subject IS the tool with `{MARKER} <reason>`"
     );
     assert!(

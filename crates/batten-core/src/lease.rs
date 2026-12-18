@@ -4771,8 +4771,31 @@ mod tests {
 
     type Shared = std::sync::Arc<batten_base::fetch::Shared<Stand>>;
 
+    /// A stood-up remote: what it records, read through `Deref`, and the forge
+    /// value its run talks through (AU27, CLOUD-2904). The forge carries this
+    /// remote's own answerer, so two cases standing remotes at once each reach
+    /// their own, never whichever installed last.
+    struct Standing {
+        shared: Shared,
+        forge: crate::rest::Fixture,
+    }
+
+    impl Standing {
+        /// The forge this remote answers.
+        fn forge(&self) -> &crate::rest::Fixture {
+            &self.forge
+        }
+    }
+
+    impl std::ops::Deref for Standing {
+        type Target = Shared;
+        fn deref(&self) -> &Shared {
+            &self.shared
+        }
+    }
+
     /// A remote answering `200` over `refs`, serving `objects`.
-    fn standing(refs: &[(&str, &str)], objects: Vec<Object>) -> Shared {
+    fn standing(refs: &[(&str, &str)], objects: Vec<Object>) -> Standing {
         let stand = std::sync::Arc::new(batten_base::fetch::Shared::new(Stand {
             status: 200,
             refs: refs
@@ -4816,8 +4839,10 @@ mod tests {
             }
             Ok(answers)
         });
-        fetch::stand_in(remote);
-        stand
+        Standing {
+            shared: stand,
+            forge: crate::rest::Fixture::live().with_answering(fetch::Answering::by(remote)),
+        }
     }
 
     /// The remote every stand-in case names.
@@ -4866,15 +4891,15 @@ mod tests {
     fn a_served_advertisement_is_read() {
         let tip = "1".repeat(40);
         let stand = standing(&[("refs/heads/main", &tip)], Vec::new());
-        let advertised = advertise(&crate::rest::Fixture::live(), REMOTE, Service::ReceivePack)
-            .expect("advertised");
+        let advertised =
+            advertise(stand.forge(), REMOTE, Service::ReceivePack).expect("advertised");
         assert_eq!(advertised.head_of("refs/heads/main"), tip);
         assert_eq!(
             stand.borrow().asked,
             [format!("{REMOTE}/info/refs?service=git-receive-pack")]
         );
         stand.borrow_mut().status = 401;
-        assert!(advertise(&crate::rest::Fixture::live(), REMOTE, Service::ReceivePack).is_err());
+        assert!(advertise(stand.forge(), REMOTE, Service::ReceivePack).is_err());
     }
 
     /// Fails by: a `200` report read as a failed push, or the object a pack
@@ -4890,30 +4915,16 @@ mod tests {
             name: String::from("refs/heads/x"),
         };
         assert_eq!(
-            swap(
-                &crate::rest::Fixture::live(),
-                REMOTE,
-                &update,
-                &pack_of(&[]).expect("pack")
-            )
-            .expect("swapped"),
+            swap(stand.forge(), REMOTE, &update, &pack_of(&[]).expect("pack")).expect("swapped"),
             Outcome::Applied
         );
         assert_eq!(
-            fetch_object(&crate::rest::Fixture::live(), REMOTE, &second.id).expect("fetched"),
+            fetch_object(stand.forge(), REMOTE, &second.id).expect("fetched"),
             second
         );
         stand.borrow_mut().status = 500;
-        assert!(
-            swap(
-                &crate::rest::Fixture::live(),
-                REMOTE,
-                &update,
-                &pack_of(&[]).expect("pack")
-            )
-            .is_err()
-        );
-        assert!(fetch_object(&crate::rest::Fixture::live(), REMOTE, &second.id).is_err());
+        assert!(swap(stand.forge(), REMOTE, &update, &pack_of(&[]).expect("pack")).is_err());
+        assert!(fetch_object(stand.forge(), REMOTE, &second.id).is_err());
     }
 
     /// Fails by: an absent ref "deleted" with a swap anyway, or a present one
@@ -4922,15 +4933,14 @@ mod tests {
     fn deleting_an_absent_ref_sends_nothing() {
         let stand = standing(&[], Vec::new());
         assert_eq!(
-            delete_ref(&crate::rest::Fixture::live(), REMOTE, "refs/heads/gone")
-                .expect("idempotent"),
+            delete_ref(stand.forge(), REMOTE, "refs/heads/gone").expect("idempotent"),
             Outcome::Applied
         );
         assert_eq!(stand.borrow().asked.len(), 1, "discovery only");
         let present = "3".repeat(40);
         let stand = standing(&[("refs/heads/here", &present)], Vec::new());
         assert_eq!(
-            delete_ref(&crate::rest::Fixture::live(), REMOTE, "refs/heads/here").expect("deleted"),
+            delete_ref(stand.forge(), REMOTE, "refs/heads/here").expect("deleted"),
             Outcome::Applied
         );
         let asked = stand.borrow().asked.clone();
@@ -4950,7 +4960,7 @@ mod tests {
         let head = crate::git::head_commit(&dir).expect("head");
         let stand = standing(&[], Vec::new());
         let refused = push(
-            &crate::rest::Fixture::live(),
+            stand.forge(),
             REMOTE,
             &dir,
             "refs/heads/topic",
@@ -4961,7 +4971,7 @@ mod tests {
         assert!(matches!(refused, Outcome::Rejected { .. }), "{refused:?}");
         assert_eq!(stand.borrow().asked.len(), 1, "discovery only");
         let pushed = push(
-            &crate::rest::Fixture::live(),
+            stand.forge(),
             REMOTE,
             &dir,
             "refs/heads/topic",
@@ -4990,7 +5000,7 @@ mod tests {
         let head = crate::git::head_commit(&dir).expect("head");
         let stand = standing(&[("refs/heads/topic", &head)], Vec::new());
         let pushed = push(
-            &crate::rest::Fixture::live(),
+            stand.forge(),
             REMOTE,
             &dir,
             "refs/heads/topic",
@@ -5003,7 +5013,7 @@ mod tests {
         let other = "1".repeat(40);
         let stand = standing(&[("refs/heads/topic", &other)], Vec::new());
         let refused = push(
-            &crate::rest::Fixture::live(),
+            stand.forge(),
             REMOTE,
             &dir,
             "refs/heads/topic",
@@ -5021,10 +5031,10 @@ mod tests {
         let dir = leased_clone("fetch");
         let tip = lease_of(&held_by("a", ""));
         let stand = standing(&[("refs/heads/main", &tip.id)], vec![tip.clone()]);
-        let fetched = fetch(&crate::rest::Fixture::live(), REMOTE, &dir, "main").expect("fetched");
+        let fetched = fetch(stand.forge(), REMOTE, &dir, "main").expect("fetched");
         assert_eq!(fetched.head, tip.id);
         stand.borrow_mut().status = 503;
-        assert!(fetch(&crate::rest::Fixture::live(), REMOTE, &dir, "main").is_err());
+        assert!(fetch(stand.forge(), REMOTE, &dir, "main").is_err());
     }
 
     /// Every answer a recorder column gives, over a stand-in lease, and ONE
@@ -5043,49 +5053,49 @@ mod tests {
         let holder = own_holder(&mine);
         let lease = lease_of(&held_by(&holder, "feature/next"));
         let reference = Terms::default().reference;
-        let _ = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
+        let stand = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(&crate::rest::Fixture::live(), Asked::Status, &mine, 0),
+            adjudicate(stand.forge(), Asked::Status, &mine, 0),
             Some((0, String::new()))
         );
         assert_eq!(
-            adjudicate(&crate::rest::Fixture::live(), Asked::Successor, &mine, 0),
+            adjudicate(stand.forge(), Asked::Successor, &mine, 0),
             Some((0, String::from("feature/next\n")))
         );
 
         let theirs = leased_clone("adjudicate-theirs");
         let lease = lease_of(&held_by("somebody-else", ""));
-        let _ = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
+        let stand = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(&crate::rest::Fixture::live(), Asked::Status, &theirs, 0),
+            adjudicate(stand.forge(), Asked::Status, &theirs, 0),
             Some((crate::exit::ExitCode::Violation.code(), String::new()))
         );
 
         let garbled = leased_clone("adjudicate-garbage");
         let junk = lease_object("not a lease\n", 1).expect("mint");
-        let _ = standing(&[(&reference, &junk.id)], vec![junk.clone()]);
+        let stand = standing(&[(&reference, &junk.id)], vec![junk.clone()]);
         assert_eq!(
-            adjudicate(&crate::rest::Fixture::live(), Asked::Status, &garbled, 0),
+            adjudicate(stand.forge(), Asked::Status, &garbled, 0),
             Some((crate::exit::ExitCode::Internal.code(), String::new()))
         );
 
         let free = leased_clone("adjudicate-free");
         let stand = standing(&[], Vec::new());
         assert_eq!(
-            adjudicate(&crate::rest::Fixture::live(), Asked::Successor, &free, 0),
+            adjudicate(stand.forge(), Asked::Successor, &free, 0),
             Some((0, String::from("\n")))
         );
         let lease = lease_of(&held_by("a", "renewed-next"));
         let restood = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(&crate::rest::Fixture::live(), Asked::Successor, &free, 0),
+            adjudicate(restood.forge(), Asked::Successor, &free, 0),
             Some((0, String::from("\n"))),
             "the free root's reading is reused"
         );
         assert!(restood.borrow().asked.is_empty(), "and nothing is re-read");
         assert_eq!(stand.borrow().asked.len(), 1, "one discovery, no lease ref");
         assert_eq!(
-            adjudicate(&crate::rest::Fixture::live(), Asked::Successor, &mine, 0),
+            adjudicate(restood.forge(), Asked::Successor, &mine, 0),
             Some((0, String::from("renewed-next\n"))),
             "another root takes its own"
         );
@@ -5101,7 +5111,7 @@ mod tests {
         let lease = lease_of(&held_by(&holder, ""));
         let stand = standing(&[(&terms.reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            beat(&crate::rest::Fixture::live(), &dir, &terms, Some("1.2"), 0),
+            beat(stand.forge(), &dir, &terms, Some("1.2"), 0),
             Beat::Renewed
         );
         assert!(
@@ -5113,11 +5123,8 @@ mod tests {
             "the renewal is swapped in"
         );
         let theirs = lease_of(&held_by("somebody-else", ""));
-        let _ = standing(&[(&terms.reference, &theirs.id)], vec![theirs.clone()]);
-        assert_eq!(
-            beat(&crate::rest::Fixture::live(), &dir, &terms, None, 0),
-            Beat::Quiet
-        );
+        let stand = standing(&[(&terms.reference, &theirs.id)], vec![theirs.clone()]);
+        assert_eq!(beat(stand.forge(), &dir, &terms, None, 0), Beat::Quiet);
     }
 
     /// Fails by: a process whose command line does not carry the marker read

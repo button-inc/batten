@@ -6050,9 +6050,24 @@ impl GixRepo {
 /// The environment [`batten_as`] gives a spawned engine, as the host-environment
 /// seam's scope: its pinned home, and the host variables it removes.
 pub(crate) fn spawn_env() -> batten_ambient::host::HostEnv {
+    // THE SPAWNED PATH'S PINS, NOT A COPY OF THEM (18 Dec): the scratch home
+    // with the toolchain beside it (`pin_home`) and mise's install tree with
+    // its auto-install ban (`pin_mise`). Without them a handler this case's
+    // hook spawns (`mise run -q mcp:guard`) saw an empty install tree under
+    // the scratch home and installed rust and node until its 5 s timeout,
+    // three times, so `preapprove`'s plan-mode case ran past nextest's 10 s.
+    let mut pins = batten_ambient::process::declared("batten");
+    pin_home(&mut pins);
+    pin_mise(&mut pins);
     let home = scratch_home();
     let home = home.to_string_lossy();
-    let mut env = batten_ambient::host::HostEnv::default()
+    let mut env = pins
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_string_lossy(), value?.to_string_lossy())))
+        .fold(
+            batten_ambient::host::HostEnv::default(),
+            |env, (name, value)| env.set(&name, value.into_owned()),
+        )
         .set("HOME", home.as_ref())
         .set("USERPROFILE", home.as_ref())
         .unset("GIT_CONFIG_GLOBAL");

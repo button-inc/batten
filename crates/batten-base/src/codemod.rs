@@ -548,6 +548,7 @@ pub fn redirect_calls(
 }
 
 /// Each expression statement `f(ARGS);` whose callee is one of `functions`
+/// becomes `let <bind> = f(ARGS);`, and each discarded `let _ = f(ARGS);`
 /// becomes `let <bind> = f(ARGS);` (schema 1.13): a call whose effect a case
 /// relied on now hands back the value the case holds instead (AU27, a stand-in
 /// installed for the process becomes the run's forge value). A call already
@@ -571,27 +572,49 @@ pub fn bind_calls(
             errors: errors.len(),
         });
     }
-    let mut starts: Vec<usize> = parse
-        .syntax_node()
+    let named = |expr: Option<ast::Expr>| match expr {
+        Some(ast::Expr::CallExpr(call)) => match call.expr() {
+            Some(ast::Expr::PathExpr(callee)) => {
+                functions.contains(&squeezed(&callee.syntax().text().to_string()).as_str())
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    // Each edit is (start, end, text): a bare statement gains `let <bind> = `
+    // at its start; a discarded `let _ = f(..);` has its `_` replaced, so a
+    // value the case dropped is now the one it holds (18 Dec, the lease cases
+    // re-stand a remote with `let _ = standing(..)`).
+    let root = parse.syntax_node();
+    let mut edits: Vec<(usize, usize, String)> = root
         .descendants()
         .filter_map(ast::ExprStmt::cast)
-        .filter_map(|statement| match statement.expr()? {
-            ast::Expr::CallExpr(call) => match call.expr()? {
-                ast::Expr::PathExpr(callee)
-                    if functions
-                        .contains(&squeezed(&callee.syntax().text().to_string()).as_str()) =>
-                {
-                    Some(usize::from(statement.syntax().text_range().start()))
-                }
-                _ => None,
-            },
-            _ => None,
+        .filter(|statement| named(statement.expr()))
+        .map(|statement| {
+            let start = usize::from(statement.syntax().text_range().start());
+            (start, start, format!("let {bind} = "))
         })
+        .chain(
+            root.descendants()
+                .filter_map(ast::LetStmt::cast)
+                .filter(|binding| named(binding.initializer()))
+                .filter_map(|binding| match binding.pat()? {
+                    ast::Pat::WildcardPat(wild) => {
+                        let range = wild.syntax().text_range();
+                        Some((
+                            usize::from(range.start()),
+                            usize::from(range.end()),
+                            bind.to_owned(),
+                        ))
+                    }
+                    _ => None,
+                }),
+        )
         .collect();
-    starts.sort_unstable_by_key(|start| std::cmp::Reverse(*start));
+    edits.sort_unstable_by_key(|(start, _, _)| std::cmp::Reverse(*start));
     let mut out = source.to_owned();
-    for start in starts {
-        out.insert_str(start, &format!("let {bind} = "));
+    for (start, end, text) in edits {
+        out.replace_range(start..end, &text);
     }
     Ok(out)
 }
@@ -993,8 +1016,9 @@ pub fn drop_leading_argument(
 
 /// Each bare call of `function` whose first argument's text (whitespace
 /// ignored) is one of `from` has that argument respelled `to` (schema 1.11).
-/// The definition, a method of the same name, a qualified call of another
-/// path and a call inside a macro's tokens are left. `to` outside `from` makes
+/// The definition, a method of the same name and a qualified call of another
+/// path are left; a bare call inside a macro's tokens is respelled like any
+/// other (18 Dec). `to` outside `from` makes
 /// a re-run rewrite nothing. A non-empty `within` respells only the calls
 /// inside a function of one of those names (schema 1.13): the binding `to`
 /// names exists where it was bound, not across the file.
@@ -1048,12 +1072,102 @@ pub fn respell_leading_argument(
             spans.push(usize::from(range.start())..usize::from(range.end()));
         }
     }
+    // INSIDE A MACRO'S TOKENS TOO (18 Dec, AU27): the lease cases call
+    // `assert_eq!(adjudicate(&live(), ..), ..)`, and 17 of 23 sites sat in an
+    // assertion. A call there is tokens, not a `CallExpr`, so the first
+    // argument is read up to the first comma at its depth.
+    for (span, tree) in first_arguments_in_macros(&parse.syntax_node(), function) {
+        let inside = tree.ancestors().filter_map(ast::Fn::cast).any(|item| {
+            item.name()
+                .is_some_and(|name| within.iter().any(|named| name.text() == *named))
+        });
+        if !within.is_empty() && !inside {
+            continue;
+        }
+        let written = squeezed(source.get(span.clone()).unwrap_or_default());
+        if from.iter().any(|named| squeezed(named) == written) {
+            spans.push(span);
+        }
+    }
     spans.sort_by_key(|span| std::cmp::Reverse(span.start));
+    spans.dedup();
     let mut out = source.to_owned();
     for span in spans {
         out.replace_range(span, to);
     }
     Ok(out)
+}
+
+/// The first argument of each bare call of `function` inside a macro's token
+/// trees, for [`respell_leading_argument`]: its span (its first token to its
+/// last before the comma at its depth) and the token tree it sits in.
+fn first_arguments_in_macros(
+    root: &ra_ap_syntax::SyntaxNode,
+    function: &str,
+) -> Vec<(std::ops::Range<usize>, ra_ap_syntax::SyntaxNode)> {
+    use ra_ap_syntax::SyntaxKind;
+    let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+    let mut found = Vec::new();
+    for tree in root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::TOKEN_TREE)
+    {
+        let items: Vec<_> = tree
+            .children_with_tokens()
+            .filter(|item| !trivia(item.kind()))
+            .collect();
+        for at in 0..items.len() {
+            let Some(start) = path_start(&items, at, function) else {
+                continue;
+            };
+            let bare = start
+                .checked_sub(1)
+                .and_then(|before| items.get(before))
+                .is_none_or(|before| {
+                    !matches!(
+                        before.kind(),
+                        SyntaxKind::DOT
+                            | SyntaxKind::COLON2
+                            | SyntaxKind::COLON
+                            | SyntaxKind::FN_KW
+                    )
+                });
+            let Some(args) = items.get(at + 1).and_then(|next| next.as_node()) else {
+                continue;
+            };
+            if !bare
+                || args
+                    .first_token()
+                    .is_none_or(|open| open.kind() != SyntaxKind::L_PAREN)
+            {
+                continue;
+            }
+            let inner: Vec<_> = args
+                .children_with_tokens()
+                .filter(|item| !trivia(item.kind()))
+                .collect();
+            let Some(comma) = inner
+                .iter()
+                .position(|item| item.kind() == SyntaxKind::COMMA)
+            else {
+                continue;
+            };
+            let (Some(first), Some(last)) = (
+                inner.get(1),
+                comma.checked_sub(1).and_then(|at| inner.get(at)),
+            ) else {
+                continue;
+            };
+            if comma < 2 {
+                continue;
+            }
+            found.push((
+                usize::from(first.text_range().start())..usize::from(last.text_range().end()),
+                tree.clone(),
+            ));
+        }
+    }
+    found
 }
 
 /// The first-argument spans of `function`'s bare calls inside macro token

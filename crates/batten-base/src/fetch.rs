@@ -604,30 +604,9 @@ fn network(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
 #[cfg(any(test, debug_assertions))]
 pub type StandIn = Box<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>> + Send + Sync>;
 
-/// Answer this process's calls from `remote`, in front of any stand-in
-/// installed before it ([`stand_in_everywhere`]).
-///
-/// NO `thread_local!` (18 Dec, AU5; banned, input bind ahead): the slot was
-/// per thread, and a call the library made off the case's thread (a publish's
-/// drainer, a compio task resumed elsewhere) reached the network. It is now
-/// the process's shared slot, which nextest gives each case alone. A newer
-/// stand-in no longer replaces an earlier one: a call it declines is asked of
-/// the one before, as [`stand_in_everywhere`] chains them.
-///
-/// **ONE DOOR, SO A CASE CAN STAND A REMOTE UP.** Every smart-HTTP and MCP
-/// exchange in the crate goes through [`spend`], and with the network as its
-/// only answerer the decisions over what came back (a status, an advertised
-/// ref, a session header, a refused notification) were reachable only against
-/// a live remote. It, the slot and the check in [`spend`] are compiled into
-/// debug builds alone, never a release one.
-#[cfg(any(test, debug_assertions))]
-pub fn stand_in(remote: StandIn) {
-    stand_in_everywhere(std::sync::Arc::from(remote));
-}
-
 /// What a stand-in and its case both hold: a `RefCell`'s and a `Cell`'s
-/// spelling over a lock, so a stand-in is `Send + Sync` ([`stand_in`] keeps
-/// one process slot, never a thread's) and a case reads what it recorded
+/// spelling over a lock, so a stand-in is `Send + Sync` (a run's calls may
+/// be made off the case's thread) and a case reads what it recorded
 /// with the methods it always used.
 #[cfg(any(test, debug_assertions))]
 #[derive(Debug, Default)]
@@ -672,19 +651,25 @@ impl<T: Copy> Shared<T> {
     }
 }
 
-/// A stand-in every thread of the process shares ([`stand_in_everywhere`]).
+/// A stand-in a run's clones share, on whichever thread a call is made.
 #[cfg(any(test, debug_assertions))]
 pub type SharedStandIn = std::sync::Arc<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>> + Send + Sync>;
 
 /// Who answers a run's calls before the network: the run's own stand-in, where
-/// a case handed it one, else the process's ([`stand_in_everywhere`]).
+/// a case handed it one, else nobody.
 ///
-/// **THE RUN'S, NEVER ONLY THE PROCESS'S (18 Dec, AU27).** The process kept
-/// one slot, so two runs in one process at once (F3 and F6, a small and a big
+/// **ONE DOOR, SO A CASE CAN STAND A REMOTE UP.** Every smart-HTTP and MCP
+/// exchange goes through [`spend`], and with the network as its only answerer
+/// the decisions over what came back (a status, an advertised ref, a session
+/// header, a refused notification) were reachable only against a live remote.
+///
+/// **THE RUN'S, NEVER THE PROCESS'S (18 Dec, AU27).** The process kept one
+/// slot, so two runs in one process at once (F3 and F6, a small and a big
 /// store on two threads) installed into it in turn and both were answered by
 /// the second's store. A run carries this value on its forge value
-/// (`rest::Fixture`) down to [`spend`] and [`spend_together`]. Compiled into
-/// every build; a release build's holds nothing, so it goes to the network.
+/// (`rest::Fixture`) down to [`spend`] and [`spend_together`]; the slot is
+/// deleted. Compiled into every build; a release build's holds nothing, so it
+/// goes to the network.
 #[derive(Clone, Default)]
 pub struct Answering {
     /// The run's stand-in, if a case handed it one.
@@ -693,9 +678,8 @@ pub struct Answering {
 }
 
 impl Answering {
-    /// No stand-in of the run's own: the process's, if one was installed,
-    /// else the network. Every production run, and each call that holds no
-    /// forge value.
+    /// No stand-in: the network. Every production run, and each call that
+    /// holds no forge value.
     #[must_use]
     pub const fn process() -> Self {
         Self {
@@ -714,18 +698,10 @@ impl Answering {
         }
     }
 
-    /// The stand-in this run's calls are asked of: its own in front of the
-    /// process's, or the process's alone.
+    /// The stand-in this run's calls are asked of, if it was handed one.
     #[cfg(any(test, debug_assertions))]
     fn remote(&self) -> Option<SharedStandIn> {
-        let process = STAND_IN_EVERYWHERE
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone());
-        match &self.remote {
-            Some(own) => Some(chained(own.clone(), process)),
-            None => process,
-        }
+        self.remote.clone()
     }
 }
 
@@ -758,38 +734,6 @@ impl std::fmt::Debug for Answering {
             return f.write_str("Answering(the run's stand-in)");
         }
         f.write_str("Answering(the process's)")
-    }
-}
-
-/// The process's one stand-in slot ([`stand_in`], [`stand_in_everywhere`]).
-#[cfg(any(test, debug_assertions))]
-static STAND_IN_EVERYWHERE: std::sync::Mutex<Option<SharedStandIn>> = std::sync::Mutex::new(None);
-
-/// Answer every thread's calls from `remote` until another replaces it (16
-/// Dec): the library makes some calls off the caller's thread (a publish's
-/// drainer), which a per-thread slot never answered, so they reached the
-/// network. For a test process that is one case, as nextest runs each case.
-#[cfg(any(test, debug_assertions))]
-pub fn stand_in_everywhere(remote: SharedStandIn) {
-    if let Ok(mut slot) = STAND_IN_EVERYWHERE.lock() {
-        // A NEW HOST STANDS BESIDE THE ONES BEFORE IT (17 Dec, P1c): a case
-        // with two pools installs two hosts, and the first pool's calls after
-        // the second's install were declined and went to the network. A call
-        // the newest declines is asked of the one it replaced.
-        let earlier = slot.take();
-        *slot = Some(chained(remote, earlier));
-    }
-}
-
-/// `remote`, asking `earlier` whatever `remote` declines ([`stand_in_everywhere`]).
-#[cfg(any(test, debug_assertions))]
-fn chained(remote: SharedStandIn, earlier: Option<SharedStandIn>) -> SharedStandIn {
-    match earlier {
-        None => remote,
-        Some(earlier) => std::sync::Arc::new(move |calls: &[Call<'_>]| match remote(calls) {
-            Err(why) if why.is::<Declined>() => earlier(calls),
-            answered => answered,
-        }),
     }
 }
 
@@ -1352,51 +1296,6 @@ mod tests {
         raw.iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
-    }
-
-    /// A stand-in answering `host` alone, with `status`.
-    fn host_answering(host: &'static str, status: u16) -> SharedStandIn {
-        std::sync::Arc::new(move |calls: &[Call<'_>]| {
-            calls
-                .iter()
-                .map(|call| {
-                    if call.url.starts_with(host) {
-                        Ok(Response {
-                            status,
-                            body: Vec::new(),
-                            headers: Vec::new(),
-                        })
-                    } else {
-                        Err(anyhow::Error::new(Declined))
-                    }
-                })
-                .collect()
-        })
-    }
-
-    /// A second shared stand-in keeps the first's host answered (P1c): a call
-    /// the newest declines is the earlier one's, and one neither answers is
-    /// still declined, so it goes to the network.
-    #[test]
-    fn a_second_shared_stand_in_keeps_the_first_hosts_answered() {
-        let both = chained(
-            host_answering("https://b.invalid", 202),
-            Some(host_answering("https://a.invalid", 201)),
-        );
-        let ask = |url: &str| {
-            both(&[Call {
-                url,
-                headers: &[],
-                body: None,
-                patch: false,
-                delete: false,
-                direct: false,
-                credentials: &[],
-            }])
-        };
-        assert_eq!(ask("https://a.invalid/x").expect("a")[0].status, 201);
-        assert_eq!(ask("https://b.invalid/x").expect("b")[0].status, 202);
-        assert!(ask("https://c.invalid/x").expect_err("c").is::<Declined>());
     }
 
     /// Every credential stays on its origin: the fixed names `is_credential`
