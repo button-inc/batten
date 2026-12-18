@@ -8021,6 +8021,41 @@ mod tests {
         );
     }
 
+    /// WHAT THE CHILD RECEIVES, NOT ONLY THE PLAN (CLOUD-2904): a profile a
+    /// case states in scope, as `mutant:rust` exports it, never reaches a
+    /// scrubbed child. The cases above read the plan as data; the toy sweep
+    /// run in process still handed its reach list `NEXTEST_PROFILE=mutants`
+    /// and nextest refused a tree with no such profile (G1, G2, G3, B17).
+    ///
+    /// Fails by: a step between the plan and the spawn putting a scoped name
+    /// back after the plan removed it.
+    // PROCESS-BOUNDARY: the subject is the environment a real child receives.
+    #[cfg(unix)]
+    #[test]
+    fn a_scoped_profile_never_reaches_a_scrubbed_child() {
+        let scope = batten_ambient::host::HostEnv::default().set("NEXTEST_PROFILE", "mutants");
+        let ran = batten_ambient::host::with_env(scope, || {
+            spawn_scrubbed(
+                Path::new("."),
+                Program::Command("env"),
+                &[],
+                &[],
+                runner_bound(),
+                Said::Captured,
+                suite_scrubbed,
+            )
+        })
+        .expect("run env");
+        assert!(ran.passed(), "{}", ran.output);
+        assert!(
+            !ran.stdout
+                .lines()
+                .any(|line| line.starts_with("NEXTEST_PROFILE=")),
+            "the scoped profile reached the child: {}",
+            ran.stdout
+        );
+    }
+
     /// A SEED'S OR SWEEP'S SUITE NEVER SEES ITS SUPERVISOR'S COUNTERS (#1276,
     /// 11 Dec): the command a suite runs removes `BATTEN_TASK_PID` and
     /// `BATTEN_STEP` it inherited, sets its owner, and leaves the rest.
