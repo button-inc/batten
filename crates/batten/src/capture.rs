@@ -1470,9 +1470,81 @@ pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u6
 /// Returns an error when the state root cannot be resolved or the record cannot
 /// be read.
 pub fn read(repo_root: &Path, capture: &Capture) -> Result<Vec<u8>> {
-    let path = captures_dir(repo_root)?.join(format!("{}-{}", capture.stream, capture.digest));
-    crate::fsio::stream::source_bytes(&path)
+    read_in(&captures_dir(repo_root)?, capture)
+}
+
+/// [`read`] from the capture store at `dir`, as [`store_in`] writes one.
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_in(dir: &Path, capture: &Capture) -> Result<Vec<u8>> {
+    let path = dir.join(file_name(capture));
+    // BOUNDED BY WHAT WAS WRITTEN, never by a constant: a capture is not capped
+    // when stored, so a fixed bound here would store what it then refuses to
+    // read back. The bound is the stored file's own length, so a capture that
+    // was written always reads. Every caller of this whole form parses or
+    // selects over the whole text; they move to a streamed parse under S2
+    // (CLOUD-2904). A caller that only copies the bytes on uses [`copy_to`].
+    let len = std::fs::metadata(&path)
+        .with_context(|| format!("read the capture {}", path.display()))?
+        .len();
+    crate::fsio::stream::bounded_bytes(&path, usize::try_from(len).unwrap_or(usize::MAX))
         .with_context(|| format!("read the capture {}", path.display()))
+}
+
+/// Copy the capture `capture` points at to `out`, STREAMED chunk by chunk
+/// (S1): the escape that hands a capture to a program's stdin holds no more
+/// than a chunk of it. Returns the byte count copied.
+///
+/// # Errors
+///
+/// The state root cannot be resolved, the capture cannot be read, or `out`
+/// refuses a write.
+pub fn copy_to(repo_root: &Path, capture: &Capture, out: &mut dyn std::io::Write) -> Result<u64> {
+    copy_in(&captures_dir(repo_root)?, capture, out)
+}
+
+/// [`copy_to`] from the capture store at `dir`, as [`store_in`] writes one.
+///
+/// # Errors
+///
+/// As [`copy_to`].
+pub fn copy_in(dir: &Path, capture: &Capture, out: &mut dyn std::io::Write) -> Result<u64> {
+    let path = dir.join(file_name(capture));
+    let mut copied = 0_u64;
+    let mut wrote = Ok(());
+    crate::fsio::stream::each_chunk(&path, |chunk| {
+        if wrote.is_ok() {
+            wrote = out.write_all(chunk);
+            copied += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        }
+    })
+    .with_context(|| format!("read the capture {}", path.display()))?;
+    wrote?;
+    Ok(copied)
+}
+
+/// The file name the capture `capture` points at is stored under.
+fn file_name(capture: &Capture) -> String {
+    format!("{}-{}", capture.stream, capture.digest)
+}
+
+/// Where the capture `capture` points at is stored.
+fn path_of(repo_root: &Path, capture: &Capture) -> Result<std::path::PathBuf> {
+    Ok(captures_dir(repo_root)?.join(file_name(capture)))
+}
+
+/// The stored length of the capture `capture` points at, read from its file.
+///
+/// # Errors
+///
+/// The state root cannot be resolved, or the capture is not there.
+pub fn stored_len(repo_root: &Path, capture: &Capture) -> Result<u64> {
+    let path = path_of(repo_root, capture)?;
+    Ok(std::fs::metadata(&path)
+        .with_context(|| format!("read the capture {}", path.display()))?
+        .len())
 }
 
 /// One top-level field of a stored JSON document, located in its view.
@@ -4053,6 +4125,27 @@ mod tests {
     /// `*_in` rather than the repo-rooted entry points, for `scratch_live`'s
     /// reason: resolving the state root reads the OS data directory, and a unit
     /// test must not write into a developer's.
+    /// WHAT IS WRITTEN READS BACK: a capture past every source bound is
+    /// stored, then read whole and copied streamed, both giving exactly its
+    /// bytes, and the copy counts them.
+    ///
+    /// Fails by: a read bounded by a constant (the 1 GiB cap this replaced,
+    /// or the 16 MiB parser bound before it) refusing a capture the store
+    /// accepted, or the streamed copy dropping or repeating a chunk.
+    #[test]
+    fn a_capture_that_was_written_always_reads_back() {
+        let dir = scratch_store("written-reads");
+        let bytes: Vec<u8> = (0..crate::fsio::stream::SOURCE_LIMIT + 4097)
+            .map(|at| u8::try_from(at % 251).unwrap_or(0))
+            .collect();
+        let capture = store_in(&dir, Stream::Stdout, &bytes).unwrap();
+        assert!(read_in(&dir, &capture).unwrap() == bytes, "read whole");
+        let mut copied = Vec::new();
+        let count = copy_in(&dir, &capture, &mut copied).unwrap();
+        assert_eq!(count, u64::try_from(bytes.len()).unwrap());
+        assert!(copied == bytes, "copied streamed");
+    }
+
     fn scratch_store(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("batten-calls-{}-{name}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));

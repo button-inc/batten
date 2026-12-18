@@ -7008,15 +7008,19 @@ fn run_capture_find(
         // (CLOUD-1260): the two are one escape reached by two addresses, so
         // recording only the handle-addressed one would leave the cheaper route
         // uncounted — which is exactly the shape that made a convention useless.
-        let bytes = capture::read(repo, &found.capture)?;
+        // STREAMED (S1): the escape copies the capture through, chunk by chunk;
+        // its length comes from the stored file, recorded before the write.
+        let len = capture::stored_len(repo, &found.capture)?;
         let handle = capture::Handle::parse(&found.capture.handle())?;
-        if let Err(failure) = capture::record_escape(repo, &handle, bytes.len()) {
+        if let Err(failure) =
+            capture::record_escape(repo, &handle, usize::try_from(len).unwrap_or(usize::MAX))
+        {
             writeln!(
                 err,
                 "batten: capture find: the escape was not recorded: {failure}"
             )?;
         }
-        out.write_all(&bytes)?;
+        capture::copy_to(repo, &found.capture, out)?;
     } else if json {
         writeln!(
             out,

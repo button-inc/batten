@@ -2653,18 +2653,25 @@ fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
         if stat_unchanged((&absolute, &metadata), entry, &index) {
             continue;
         }
-        let content = if metadata.is_symlink() {
-            std::fs::read_link(&absolute)
-                .map(|target| target.to_string_lossy().into_owned().into_bytes())
+        let hashed = if metadata.is_symlink() {
+            let Ok(target) = std::fs::read_link(&absolute) else {
+                changed.insert(path.to_owned());
+                continue;
+            };
+            gix::objs::compute_hash(
+                repo.object_hash(),
+                gix::object::Kind::Blob,
+                target.to_string_lossy().as_bytes(),
+            )
+            .map_err(|_| refusal())?
         } else {
-            crate::fsio::stream::source_bytes(&absolute)
+            // STREAMED (S1): a tracked file of any size hashes chunk by chunk.
+            let Ok(hashed) = file_blob_id(repo.object_hash(), &absolute) else {
+                changed.insert(path.to_owned());
+                continue;
+            };
+            hashed
         };
-        let Ok(content) = content else {
-            changed.insert(path.to_owned());
-            continue;
-        };
-        let hashed = gix::objs::compute_hash(repo.object_hash(), gix::object::Kind::Blob, &content)
-            .map_err(|_| refusal())?;
         if hashed != entry.id {
             changed.insert(path.to_owned());
         }
@@ -8742,6 +8749,34 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
 
 /// Whether the working tree's copy of an index entry differs from it — one
 /// path's `git diff --name-only`.
+/// The blob id of the file at `path`, STREAMED (S1): git's loose header, then
+/// the bytes chunk by chunk, as `compute_hash` hashes them whole, so a tracked
+/// file of any size hashes without being held. A file whose length moved while
+/// it was read is an error, never a wrong id.
+///
+/// # Errors
+///
+/// The file cannot be read, changed length mid-read, or the hash failed.
+fn file_blob_id(kind: gix::hash::Kind, path: &Path) -> std::io::Result<gix::ObjectId> {
+    let len = std::fs::metadata(path)?.len();
+    let mut hasher = gix::hash::hasher(kind);
+    hasher.update(&gix::objs::encode::loose_header(
+        gix::object::Kind::Blob,
+        len,
+    ));
+    let mut read = 0_u64;
+    crate::fsio::stream::each_chunk(path, |chunk| {
+        read += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        hasher.update(chunk);
+    })?;
+    if read != len {
+        return Err(std::io::Error::other(
+            "the file changed length while it was hashed",
+        ));
+    }
+    hasher.try_finalize().map_err(std::io::Error::other)
+}
+
 /// Whether git's stat cache proves a regular file still holds the blob its
 /// index entry records, so it need not be read and hashed (CLOUD-2974).
 ///
@@ -8935,12 +8970,21 @@ fn entry_diverges(
         return true;
     };
     let want_link = entry.mode == Mode::SYMLINK;
-    let content = if metadata.is_symlink() {
+    let hashed = if metadata.is_symlink() {
         if !want_link {
             return true;
         }
-        std::fs::read_link(&absolute)
-            .map(|target| target.to_string_lossy().into_owned().into_bytes())
+        let Ok(target) = std::fs::read_link(&absolute) else {
+            return true;
+        };
+        #[cfg(test)]
+        HASHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        gix::objs::compute_hash(
+            hash,
+            gix::object::Kind::Blob,
+            target.to_string_lossy().as_bytes(),
+        )
+        .ok()
     } else if metadata.is_file() {
         if want_link {
             return true;
@@ -8948,17 +8992,15 @@ fn entry_diverges(
         if stat_unchanged((&absolute, &metadata), entry, index) {
             return filemode && mode_diverges(&metadata, entry.mode == Mode::FILE_EXECUTABLE);
         }
-        crate::fsio::stream::source_bytes(&absolute)
+        #[cfg(test)]
+        HASHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // STREAMED (S1): a tracked file of any size hashes chunk by chunk.
+        file_blob_id(hash, &absolute).ok()
     } else {
         // A directory where the index records a file is a type change.
         return true;
     };
-    let Ok(content) = content else {
-        return true;
-    };
-    #[cfg(test)]
-    HASHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let Ok(hashed) = gix::objs::compute_hash(hash, gix::object::Kind::Blob, &content) else {
+    let Some(hashed) = hashed else {
         return true;
     };
     if hashed != entry.id {
@@ -9067,6 +9109,32 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    /// A tracked file's streamed blob id is the id git's whole-buffer hash
+    /// gives, for a small file and one past every parser's bound.
+    ///
+    /// Fails by: a status read bounded as a source (a tracked file over 16 MiB
+    /// reported changed because it would not read), or a streamed header or
+    /// chunking that disagrees with `compute_hash`.
+    #[test]
+    fn a_streamed_blob_id_is_the_whole_files() {
+        let dir = crate::scratch::scratch("git-file-blob-id");
+        for (name, bytes) in [
+            ("small", b"hello\n".to_vec()),
+            ("large", vec![b'x'; crate::fsio::stream::SOURCE_LIMIT + 3]),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, &bytes).expect("write the file");
+            let whole =
+                gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::object::Kind::Blob, &bytes)
+                    .expect("hash whole");
+            assert_eq!(
+                file_blob_id(gix::hash::Kind::Sha1, &path).expect("hash streamed"),
+                whole,
+                "{name}"
+            );
+        }
+    }
 
     /// D3 (CLOUD-2904): a walk reads no `info/exclude`, an enclosing
     /// repository's or the root's own, under a nested repository and a nested

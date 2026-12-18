@@ -15,42 +15,99 @@ use std::path::Path;
 ///
 /// The file cannot be read.
 pub fn artifact_digest(path: &Path) -> std::io::Result<String> {
-    let bytes = crate::fsio::stream::source_bytes(path)?;
-    Ok(loaded_digest(&bytes))
+    // NEVER THE WHOLE FILE (S1): a test binary runs to hundreds of MB, nearly
+    // all debug info. `ReadCache` reads only the ranges the parse asks for —
+    // the headers and the loaded sections — and a file that is not ELF is
+    // hashed chunk by chunk.
+    let file = std::fs::File::open(path)?;
+    let cache = object::read::ReadCache::new(file);
+    let mut hasher = sha2::Sha256::new();
+    if !elf_sections(&cache, &mut hasher) {
+        hasher = sha2::Sha256::new();
+        hasher.update(b"raw\0");
+        crate::fsio::stream::each_chunk(path, |chunk| hasher.update(chunk))?;
+    }
+    Ok(hex_of(hasher))
 }
 
-/// [`artifact_digest`] over bytes already read.
+/// [`artifact_digest`] over bytes already read: the in-memory oracle its
+/// streamed form is held to.
+#[cfg(test)]
 pub(crate) fn loaded_digest(bytes: &[u8]) -> String {
+    let mut hasher = sha2::Sha256::new();
+    if !elf_sections(bytes, &mut hasher) {
+        hasher = sha2::Sha256::new();
+        hasher.update(b"raw\0");
+        hasher.update(bytes);
+    }
+    hex_of(hasher)
+}
+
+/// Hash an ELF file's loaded sections into `hasher` (see
+/// [`artifact_digest`]); `false`, with `hasher` untouched, for a file that is
+/// not ELF.
+fn elf_sections<'data, R: object::ReadRef<'data>>(data: R, hasher: &mut sha2::Sha256) -> bool {
     use object::{Object as _, ObjectSection as _, SectionFlags};
     const SHF_ALLOC: u64 = 0x2;
-    let mut hasher = sha2::Sha256::new();
-    match object::File::parse(bytes) {
-        Ok(file) if file.format() == object::BinaryFormat::Elf => {
-            hasher.update(b"elf\0");
-            for section in file.sections() {
-                let SectionFlags::Elf { sh_flags } = section.flags() else {
-                    continue;
-                };
-                let name = section.name_bytes().unwrap_or_default();
-                if sh_flags & SHF_ALLOC == 0 || name == b".note.gnu.build-id" {
-                    continue;
-                }
-                let data = section.data().unwrap_or_default();
-                hasher.update((name.len() as u64).to_le_bytes());
-                hasher.update(name);
-                hasher.update((data.len() as u64).to_le_bytes());
-                hasher.update(data);
-            }
-        }
-        _ => {
-            hasher.update(b"raw\0");
-            hasher.update(bytes);
-        }
+    let Ok(file) = object::File::parse(data) else {
+        return false;
+    };
+    if file.format() != object::BinaryFormat::Elf {
+        return false;
     }
+    hasher.update(b"elf\0");
+    for section in file.sections() {
+        let SectionFlags::Elf { sh_flags } = section.flags() else {
+            continue;
+        };
+        let name = section.name_bytes().unwrap_or_default();
+        if sh_flags & SHF_ALLOC == 0 || name == b".note.gnu.build-id" {
+            continue;
+        }
+        let data = section.data().unwrap_or_default();
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name);
+        hasher.update((data.len() as u64).to_le_bytes());
+        hasher.update(data);
+    }
+    true
+}
+
+/// The lowercase hex of `hasher`'s digest.
+fn hex_of(hasher: sha2::Sha256) -> String {
     let mut hex = String::with_capacity(64);
     for byte in &hasher.finalize() {
         use std::fmt::Write as _;
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "test setup panics on failure")]
+mod tests {
+    /// An artifact larger than any parser's bound digests, streamed, to what
+    /// the in-memory form gives for the same bytes: both a non-ELF file past
+    /// `SOURCE_LIMIT` and this test binary, a real ELF of that size class.
+    ///
+    /// Fails by: the artifact read bounded as a source (`FileTooLarge`, which
+    /// held `step run test:cargo` red: "a listed binary cannot be read"), or
+    /// the streamed digest disagreeing with the in-memory one.
+    #[test]
+    fn an_artifact_past_any_source_bound_digests_as_its_bytes_do() {
+        let dir = crate::scratch::scratch("artifact-large");
+        let raw = dir.join("raw.bin");
+        let bytes = vec![7_u8; crate::fsio::stream::SOURCE_LIMIT + 1];
+        std::fs::write(&raw, &bytes).expect("write the raw artifact");
+        assert_eq!(
+            super::artifact_digest(&raw).expect("a large raw artifact digests"),
+            super::loaded_digest(&bytes)
+        );
+        let exe = std::env::current_exe().expect("this test binary");
+        let whole = crate::fsio::stream::bounded_bytes(&exe, usize::MAX).expect("read it");
+        assert_eq!(
+            super::artifact_digest(&exe).expect("an ELF artifact digests"),
+            super::loaded_digest(&whole)
+        );
+    }
 }
