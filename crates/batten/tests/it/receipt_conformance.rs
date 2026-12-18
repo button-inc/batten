@@ -962,7 +962,15 @@ pub(crate) fn wired_in_process_on(
         ..batten::lap_env::LapEnv::default()
     };
     let ran = batten_ambient::host::with_env(hosted, || {
-        batten_base::lap_env::with_env(lap, || common::run_in_with_suite(dir, args, suite))
+        batten_base::lap_env::with_env(lap, || {
+            common::run_in_entry(
+                dir,
+                args,
+                batten::Entry::in_process()
+                    .with_suite(suite)
+                    .with_forge(host.forge().clone()),
+            )
+        })
     });
     Output {
         #[cfg(unix)]
@@ -1036,6 +1044,11 @@ fn lap_wired_through(
         .env_remove("CI")
         .current_dir(dir);
     command.state_dir(state);
+    // AN IN-PROCESS DOOR READS THE HOST'S FORGE (AU27); a spawned one reads
+    // the network, where only a TLS host answers.
+    if command.runs_in_process() {
+        command.forge(host.forge());
+    }
     command
 }
 
@@ -4913,7 +4926,7 @@ fn held_store_call(id: &str) -> Outcome {
     );
     let one = wired_clone(&case, &host);
     let state = common::scratch(&format!("{case}-state")).join("state");
-    mint(&batten::rest::Fixture::live(), &one, &state, "verify");
+    mint(host.forge(), &one, &state, "verify");
     let (service, kind, verb_name) = if push {
         ("/git-receive-pack", "push", "publish")
     } else {
@@ -7767,6 +7780,10 @@ fn lap_held_through(
             .env("NO_PROXY", "127.0.0.1")
             .env("no_proxy", "127.0.0.1")
             .state_dir(state);
+        // AN IN-PROCESS DOOR READS THE HOST'S FORGE (AU27).
+        if command.runs_in_process() {
+            command.forge(host.forge());
+        }
     }
     command
 }
@@ -8429,7 +8446,7 @@ fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
     );
     let one = wired_clone(&case, &host);
     let state = common::scratch(&format!("{case}-state")).join("state");
-    mint(&batten::rest::Fixture::live(), &one, &state, "verify");
+    mint(host.forge(), &one, &state, "verify");
 
     // HELD IN PROCESS (the trophy): the push is read and never answered, and
     // the in-memory host's held reply stops the publish there, where a

@@ -1890,6 +1890,12 @@ impl Batten {
     /// case's remote answers this run alone, never the process. A spawned
     /// door's child cannot be handed a value, so it is refused there.
     #[track_caller]
+    /// Whether this door runs the engine in this process, where it can be
+    /// handed a value ([`Batten::forge`]).
+    pub(crate) const fn runs_in_process(&self) -> bool {
+        self.2
+    }
+
     pub(crate) fn forge(&mut self, forge: &batten::rest::Fixture) -> &mut Self {
         assert!(
             self.2,
@@ -6959,7 +6965,7 @@ fn exit_status(code: i32) -> std::process::ExitStatus {
 }
 
 /// [`run_in`] under `entry`, its stdin among what it carries.
-fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
+pub(crate) fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
     let command_line: Vec<std::ffi::OsString> = std::iter::once("batten")
         .chain(args.iter().copied())
         .map(std::ffi::OsString::from)

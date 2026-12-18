@@ -533,6 +533,7 @@ pub(crate) fn verb(
     // runner's own, so which slot a publish took followed the runner and its
     // filter (`06` under the lap, `0e` under a filtered nextest run).
     crate::common::in_process()
+        .forge(host.forge())
         .args(["receipt", verb])
         .current_dir(repo)
         .env(batten::land::receipts::SLOT_ENV, "6")
@@ -594,7 +595,7 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         };
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
-        record(&batten::rest::Fixture::live(), &one, &state, "verify");
+        record(host.forge(), &one, &state, "verify");
         // THE DRAINER SETTLES FIRST: the store slot it pushes in the background
         // and the verb's own push otherwise race to the host, so the request
         // order, and which push a fault lands on, followed timing on both
@@ -705,7 +706,7 @@ fn a_drainer_never_publishes_to_the_surrounding_processs_state_repo() {
     let surrounding =
         batten_ambient::host::HostEnv::default().set(batten::session::STATE_REPO_ENV, ELSEWHERE);
     batten_ambient::host::with_env(surrounding, || {
-        record(&batten::rest::Fixture::live(), &one, &state, "verify");
+        record(host.forge(), &one, &state, "verify");
         batten::land::receipts::join();
         // THE PULL'S READ FAILS, as the store contract's read-fails does:
         // that pull leaves its drainer publishing after it returns, which is
@@ -801,6 +802,7 @@ fn the_door_prints_what_main_prints_after_its_verb() {
             spawned.streamed_output().expect("publish, spawned")
         } else {
             in_process()
+                .forge(host.forge())
                 .args(["receipt", "publish"])
                 .current_dir(&one)
                 .envs(env)
@@ -841,7 +843,7 @@ fn held_call(verb_name: &str, service: &'static str, real: bool) -> Vec<String> 
         };
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
-        record(&batten::rest::Fixture::live(), &one, &state, "verify");
+        record(host.forge(), &one, &state, "verify");
         // As in the contract's other scenarios: the drainer settled, so the
         // held push is the verb's own.
         batten::land::receipts::join();
@@ -894,7 +896,7 @@ fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
         scratch(&format!("{case}-state-1")).join("state-1"),
         scratch(&format!("{case}-state-2")).join("state-2"),
     );
-    record(&batten::rest::Fixture::live(), &one, &state_one, "verify");
+    record(host.forge(), &one, &state_one, "verify");
     assert_eq!(
         status(&batten::rest::Fixture::live(), &two, &state_two, "verify").0,
         Some(2),
@@ -942,7 +944,7 @@ fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
         stdout(&pulled).starts_with(&format!("{name} {head} ")),
         "{pulled:?}"
     );
-    let (code, line) = status(&batten::rest::Fixture::live(), &two, &state_two, "verify");
+    let (code, line) = status(host.forge(), &two, &state_two, "verify");
     assert_eq!(code, Some(0), "the pulled receipt answers: {line}");
     assert!(line.ends_with(" valid\n"), "{line}");
 }
@@ -958,7 +960,7 @@ fn the_compiled_publish_refuses_a_state_repo_that_is_origin() {
     let host = crate::common::state_host::memory_host(case, vec![(ORIGIN_PATH, origin.clone())]);
     let one = wired_clone(case, &host);
     let state = scratch(&format!("{case}-state")).join("state");
-    record(&batten::rest::Fixture::live(), &one, &state, "verify");
+    record(host.forge(), &one, &state, "verify");
     let port_host = host.base.trim_start_matches("https://").to_owned();
     for spelling in [
         ORIGIN_PATH.to_owned(),
@@ -1146,6 +1148,7 @@ fn in_container_naming(
     .unwrap();
     // IN THIS PROCESS, as [`verb`]: the store answers in memory.
     crate::common::in_process()
+        .forge(host.forge())
         .args(args)
         .current_dir(repo)
         .env("PATH", path)
@@ -2312,7 +2315,7 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
 pub(crate) fn published_unanswered(case: &str, dir: &Path) {
     let bare = state_repo(case);
     let served = bare.clone();
-    batten::fetch::stand_in(Box::new(move |calls| {
+    let answering = batten::fetch::Answering::by(Box::new(move |calls| {
         let answered: Vec<batten::fetch::Response> =
             calls.iter().map(|call| serve(&served, call)).collect();
         if calls
@@ -2326,7 +2329,7 @@ pub(crate) fn published_unanswered(case: &str, dir: &Path) {
     let path = batten::record::units_path(dir).unwrap();
     let units = batten_facts::unit_store::open(&path).unwrap();
     let _ = receipts::publish_rows(
-        &batten::rest::Fixture::live(),
+        &batten::rest::Fixture::live().with_answering(answering),
         REMOTE,
         &dir.join(".git"),
         &units,

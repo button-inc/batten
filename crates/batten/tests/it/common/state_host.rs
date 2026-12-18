@@ -20,6 +20,9 @@ pub(crate) struct Host {
     arrived: std::sync::Arc<std::sync::Condvar>,
     traffic: std::sync::Arc<std::sync::Mutex<Traffic>>,
     faults: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Fault)>>>,
+    /// The forge a run against this host reads (AU27): the in-memory host's
+    /// answerer rides it, never a process-wide slot; a TLS host's is live.
+    forge: batten::rest::Fixture,
 }
 
 /// Every request a host was sent, counted: the conformance suite's `rpc`,
@@ -168,6 +171,12 @@ pub(crate) fn handle(
 }
 
 impl Host {
+    /// The forge a run against this host is handed: an in-memory host answers
+    /// only the runs it is handed to.
+    pub(crate) const fn forge(&self) -> &batten::rest::Fixture {
+        &self.forge
+    }
+
     /// Every request path this host has answered so far.
     pub(crate) fn requests(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
@@ -296,6 +305,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
         arrived: std::sync::Arc::new(std::sync::Condvar::new()),
         traffic: std::sync::Arc::new(std::sync::Mutex::new(Traffic::default())),
         faults: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        forge: batten::rest::Fixture::live(),
     };
     serve(listener, config, repos, &host);
     host
@@ -331,7 +341,7 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
     // LOWERCASE, AS A PARSED URL'S HOST IS (17 Dec): X1's `x1w-W1` host was
     // asked for as `x1w-w1`, declined, and its drainer dialled the network.
     let base = format!("https://{}.store.invalid", case.to_lowercase());
-    let host = Host {
+    let mut host = Host {
         base: base.clone(),
         // NO CERTIFICATE IS READ: nothing dials, so the bundle is never opened.
         ca: scratch(&format!("{case}-tls")).join("unused-ca.pem"),
@@ -340,6 +350,7 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
         arrived: std::sync::Arc::new(std::sync::Condvar::new()),
         traffic: std::sync::Arc::new(std::sync::Mutex::new(Traffic::default())),
         faults: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        forge: batten::rest::Fixture::live(),
     };
     let (seen, done, signal, counted, queued) = (
         std::sync::Arc::clone(&host.log),
@@ -348,11 +359,12 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
         std::sync::Arc::clone(&host.traffic),
         std::sync::Arc::clone(&host.faults),
     );
-    // EVERY THREAD OF THE CASE'S PROCESS (16 Dec): a publish's drainer calls
-    // the store off the case's thread, which a per-thread stand-in never
-    // answered, so it reached the network. Any other host is DECLINED, so a
-    // download the case needs (a tool's release) still goes out.
-    batten::fetch::stand_in_everywhere(std::sync::Arc::new(move |calls| {
+    // THE RUN'S, NEVER THE PROCESS'S (AU27): a run handed this host's forge
+    // carries the answerer to every thread it starts, its receipt drainer
+    // included (`receipts::serve`), so two hosts in one process each answer
+    // only their own runs. Any other host is DECLINED, so a download the case
+    // needs (a tool's release) still goes out.
+    let answering = batten::fetch::Answering::by(Box::new(move |calls| {
         calls
             .iter()
             .map(|call| {
@@ -395,6 +407,7 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
             })
             .collect()
     }));
+    host.forge = batten::rest::Fixture::live().with_answering(answering);
     host
 }
 

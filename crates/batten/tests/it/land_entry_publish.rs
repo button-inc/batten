@@ -28,12 +28,16 @@ struct Counts {
     posts: Shared<u32>,
 }
 
-/// Stand `bare` up as this process's remote. `rival` is called at each
-/// receive-pack advertisement GET, with its 1-based index, before it answers.
-fn stand_up(bare: PathBuf, rival: impl Fn(u32) + Send + Sync + 'static) -> Arc<Counts> {
+/// Stand `bare` up as the remote of the forge this returns, the case's own.
+/// `rival` is called at each receive-pack advertisement GET, with its 1-based
+/// index, before it answers.
+fn stand_up(
+    bare: PathBuf,
+    rival: impl Fn(u32) + Send + Sync + 'static,
+) -> (batten::rest::Fixture, Arc<Counts>) {
     let counts = Arc::new(Counts::default());
     let seen = Arc::clone(&counts);
-    batten::fetch::stand_in(Box::new(move |calls| {
+    let answering = batten::fetch::Answering::by(Box::new(move |calls| {
         Ok(calls
             .iter()
             .map(|call| {
@@ -51,7 +55,10 @@ fn stand_up(bare: PathBuf, rival: impl Fn(u32) + Send + Sync + 'static) -> Arc<C
             })
             .collect())
     }));
-    counts
+    (
+        batten::rest::Fixture::live().with_answering(answering),
+        counts,
+    )
 }
 
 /// A bare remote with `feat` at C0, and a clone on `feat` with C1 on C0.
@@ -118,14 +125,13 @@ fn sibling_push(bare: &Path, n: u32) {
 fn a_sibling_push_before_entry_is_replayed_onto_and_the_commit_is_on_the_remote() {
     let (bare, work) = fixture("land-entry-publish-sibling");
     let rival_bare = bare.clone();
-    let counts = stand_up(bare.clone(), move |get| {
+    let (forge, counts) = stand_up(bare.clone(), move |get| {
         if get == 1 {
             sibling_push(&rival_bare, 1);
         }
     });
     let sibling = ref_id(&bare, "refs/heads/feat").unwrap();
-    let published =
-        land::publish_at_entry(&batten::rest::Fixture::live(), &work, REMOTE, BRANCH).unwrap();
+    let published = land::publish_at_entry(&forge, &work, REMOTE, BRANCH).unwrap();
 
     let EntryPublish::Pushed(head) = published else {
         panic!("the entry publish answered {published:?}");
@@ -153,10 +159,9 @@ fn a_sibling_push_before_entry_is_replayed_onto_and_the_commit_is_on_the_remote(
 fn an_entry_push_raced_past_its_bound_stops_and_says_so() {
     let (bare, work) = fixture("land-entry-publish-bound");
     let rival_bare = bare.clone();
-    let counts = stand_up(bare, move |get| sibling_push(&rival_bare, get));
+    let (forge, counts) = stand_up(bare, move |get| sibling_push(&rival_bare, get));
 
-    let published =
-        land::publish_at_entry(&batten::rest::Fixture::live(), &work, REMOTE, BRANCH).unwrap();
+    let published = land::publish_at_entry(&forge, &work, REMOTE, BRANCH).unwrap();
 
     assert_eq!(published, EntryPublish::Raced(land::ENTRY_PUSH_ATTEMPTS));
     assert_eq!(published, EntryPublish::Raced(4));
@@ -173,15 +178,14 @@ fn an_entry_push_raced_past_its_bound_stops_and_says_so() {
 #[test]
 fn a_head_the_remote_already_contains_is_never_pushed_over_it() {
     let (bare, work) = fixture("land-entry-publish-behind");
-    let counts = stand_up(bare.clone(), |_| {});
-    let landed = land::push(&batten::rest::Fixture::live(), &work, REMOTE, BRANCH).unwrap();
+    let (forge, counts) = stand_up(bare.clone(), |_| {});
+    let landed = land::push(&forge, &work, REMOTE, BRANCH).unwrap();
     let land::Pushed::Landed(c1) = landed else {
         panic!("the first push answered {landed:?}");
     };
     git_in(&work, &["reset", "-q", "--hard", "HEAD~1"]);
 
-    let published =
-        land::publish_at_entry(&batten::rest::Fixture::live(), &work, REMOTE, BRANCH).unwrap();
+    let published = land::publish_at_entry(&forge, &work, REMOTE, BRANCH).unwrap();
 
     // A replay onto the remote may bring the head up to C1, and pushing C1 is
     // no rewind; pushing anything else over C1 is.
