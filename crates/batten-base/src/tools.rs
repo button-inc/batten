@@ -82,9 +82,18 @@ pub fn digest(bytes: &[u8]) -> String {
 ///
 /// The file cannot be opened or read.
 pub fn digest_file(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    digest_of(crate::fsio::stream::open(path)?)
+}
+
+/// [`digest`] of any byte source, streamed into the hasher chunk by chunk.
+///
+/// # Errors
+///
+/// The source fails a read.
+pub fn digest_of(source: impl std::io::Read) -> std::io::Result<String> {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
-    crate::fsio::stream::each_chunk(path, |chunk| hasher.update(chunk))?;
+    crate::fsio::stream::each_chunk_of(source, |chunk| hasher.update(chunk))?;
     Ok(truncated_hex(&hasher.finalize()))
 }
 
@@ -169,14 +178,10 @@ mod tests {
     }
 
     #[test]
-    fn a_streamed_file_digest_is_the_digest_of_its_bytes() {
-        let dir = std::env::temp_dir().join("batten-tools-digest-file");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let bytes = vec![7_u8; 200_000];
-        std::fs::write(dir.join("big"), &bytes).unwrap();
-        assert_eq!(digest_file(dir.join("big")).unwrap(), digest(&bytes));
-        assert!(digest_file(dir.join("absent")).is_err());
+    fn a_streamed_digest_is_the_digest_of_its_bytes() {
+        // Several chunks' worth, so a hasher fed only the first chunk differs.
+        let bytes: Vec<u8> = (0..200_000_u32).map(|n| (n % 251) as u8).collect();
+        assert_eq!(digest_of(bytes.as_slice()).unwrap(), digest(&bytes));
     }
 
     #[test]

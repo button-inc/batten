@@ -558,17 +558,30 @@ pub fn top_level(text: &str, key: &str) -> Option<toml::Value> {
 ///
 /// The file will not open. A read that fails part way ends the scan there.
 pub fn top_level_file(path: impl AsRef<Path>, key: &str) -> std::io::Result<Option<toml::Value>> {
-    let lines = crate::fsio::stream::lines(path)?;
-    Ok(top_level_of(lines.map_while(Result::ok), key))
+    Ok(top_level_in(crate::fsio::stream::open(path)?, key))
 }
 
-/// [`declared`] over the file at `path`, streamed ([`top_level_file`]).
+/// [`top_level`] over any byte source, read line by line only as far as the
+/// key or the first table header.
+pub fn top_level_in(source: impl std::io::Read, key: &str) -> Option<toml::Value> {
+    top_level_of(
+        crate::fsio::stream::lines_of(source).map_while(Result::ok),
+        key,
+    )
+}
+
+/// [`declared`] over the file at `path`, streamed ([`declared_in`]).
 ///
 /// # Errors
 ///
 /// The file will not open.
 pub fn declared_file(path: impl AsRef<Path>) -> std::io::Result<Option<Pin>> {
-    Ok(top_level_file(path, "engine")?.and_then(|value| value.try_into().ok()))
+    Ok(declared_in(crate::fsio::stream::open(path)?))
+}
+
+/// [`declared`] over any byte source, read only as far as the pin.
+pub fn declared_in(source: impl std::io::Read) -> Option<Pin> {
+    top_level_in(source, "engine")?.try_into().ok()
 }
 
 /// The one scan behind [`top_level`] and [`top_level_file`].
@@ -3174,24 +3187,54 @@ mod pin_order_tests {
         assert_eq!(pin_out_of_order("= 1\nengine = \"x\"\n"), None);
     }
 
-    /// Fails by: the streamed pin differing from the text's, the scan reading
-    /// past the first table (the tail here is not UTF-8, so a whole read
-    /// fails), or a missing file read as "no pin".
+    /// Bytes up to `limit`, then a panic on any read past it: a scan that
+    /// asks for more than it needs trips the wire.
+    struct Tripwire {
+        bytes: Vec<u8>,
+        at: usize,
+        limit: usize,
+    }
+
+    impl std::io::Read for Tripwire {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            assert!(self.at < self.limit, "read past byte {}", self.limit);
+            let end = self.limit.min(self.at + out.len()).min(self.bytes.len());
+            let count = end - self.at;
+            out[..count].copy_from_slice(&self.bytes[self.at..end]);
+            self.at = end;
+            Ok(count)
+        }
+    }
+
+    /// Fails by: the streamed pin differing from the text's, or the scan
+    /// reading past the first table: the head and the `[step]` header fill
+    /// exactly one chunk, and any read after it panics.
     #[test]
     fn the_streamed_pin_stops_at_the_first_table() {
-        let dir = std::env::temp_dir().join("batten-engine-declared-file");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a dir");
         let head = "version = 1\nengine = { release = \"v0.0.225\" }\n[step]\n";
+        let chunk = crate::fsio::stream::CHUNK;
         let mut bytes = head.as_bytes().to_vec();
-        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
-        std::fs::write(dir.join("batten.toml"), &bytes).expect("written");
-        assert_eq!(
-            super::declared_file(dir.join("batten.toml")).expect("opens"),
-            super::declared(head)
-        );
+        bytes.resize(chunk, b'#');
+        bytes.extend_from_slice(b"\nengine = { release = \"v9\" }\n");
+        let source = Tripwire {
+            bytes,
+            at: 0,
+            limit: chunk,
+        };
         assert!(super::declared(head).is_some());
-        assert!(super::declared_file(dir.join("absent")).is_err());
+        assert_eq!(super::declared_in(source), super::declared(head));
+
+        // NO PIN BEFORE THE TABLE: the answer is none, and the pin past the
+        // wire is never read.
+        let mut bytes = b"version = 1\n[step]\n".to_vec();
+        bytes.resize(chunk, b'#');
+        bytes.extend_from_slice(b"\nengine = { release = \"v9\" }\n");
+        let source = Tripwire {
+            bytes,
+            at: 0,
+            limit: chunk,
+        };
+        assert_eq!(super::declared_in(source), None);
     }
 }
 

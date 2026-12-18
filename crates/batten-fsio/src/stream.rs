@@ -317,10 +317,17 @@ fn fold<T>(
 ///
 /// The file cannot be opened.
 pub fn lines(path: impl AsRef<Path>) -> io::Result<LineStream> {
-    Ok(LineStream {
-        reader: io::BufReader::with_capacity(CHUNK, open(path)?),
+    Ok(lines_of(open(path)?))
+}
+
+/// The lines of any byte source, as [`lines`] reads a file's: the one line
+/// scan, so a consumer of lines is tested over in-memory bytes and the file
+/// is only [`open`] in front of it.
+pub fn lines_of<R: io::Read>(source: R) -> LineStream<R> {
+    LineStream {
+        reader: io::BufReader::with_capacity(CHUNK, source),
         done: false,
-    })
+    }
 }
 
 /// Hand each chunk of the file at `path` to `each` as it is read, in order,
@@ -331,11 +338,19 @@ pub fn lines(path: impl AsRef<Path>) -> io::Result<LineStream> {
 /// # Errors
 ///
 /// The file cannot be opened or read.
-pub fn each_chunk(path: impl AsRef<Path>, mut each: impl FnMut(&[u8])) -> io::Result<()> {
-    let mut stream = open(path)?;
+pub fn each_chunk(path: impl AsRef<Path>, each: impl FnMut(&[u8])) -> io::Result<()> {
+    each_chunk_of(open(path)?, each)
+}
+
+/// [`each_chunk`] over any byte source.
+///
+/// # Errors
+///
+/// The source fails a read.
+pub fn each_chunk_of(mut source: impl io::Read, mut each: impl FnMut(&[u8])) -> io::Result<()> {
     let mut buffer = vec![0_u8; CHUNK];
     loop {
-        let count = stream.read(&mut buffer)?;
+        let count = source.read(&mut buffer)?;
         if count == 0 {
             return Ok(());
         }
@@ -343,14 +358,14 @@ pub fn each_chunk(path: impl AsRef<Path>, mut each: impl FnMut(&[u8])) -> io::Re
     }
 }
 
-/// The iterator [`lines`] returns.
+/// The iterator [`lines`] and [`lines_of`] return.
 #[derive(Debug)]
-pub struct LineStream {
-    reader: io::BufReader<Stream>,
+pub struct LineStream<R = Stream> {
+    reader: io::BufReader<R>,
     done: bool,
 }
 
-impl Iterator for LineStream {
+impl<R: io::Read> Iterator for LineStream<R> {
     type Item = io::Result<String>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -527,15 +542,25 @@ mod tests {
     #[test]
     fn each_chunk_hands_on_the_whole_file_in_bounded_chunks() {
         let text: Vec<u8> = (0..(CHUNK * 2 + 7)).map(|n| (n % 251) as u8).collect();
-        let path = scratch("each-chunk", &text);
         let (mut joined, mut widest) = (Vec::new(), 0);
-        each_chunk(&path, |chunk| {
+        each_chunk_of(text.as_slice(), |chunk| {
             widest = widest.max(chunk.len());
             joined.extend_from_slice(chunk);
         })
         .expect("read");
         assert_eq!(joined, text);
         assert!(widest <= CHUNK, "no chunk is wider than CHUNK");
+    }
+
+    /// CONTRACT: the file form hands on what the in-memory form does for the
+    /// same bytes, and a missing file is an error, never an empty stream.
+    #[test]
+    fn each_chunk_over_a_file_is_each_chunk_of_its_bytes() {
+        let text = b"some bytes\n";
+        let path = scratch("each-chunk", text);
+        let mut joined = Vec::new();
+        each_chunk(&path, |chunk| joined.extend_from_slice(chunk)).expect("read");
+        assert_eq!(joined, text);
         assert!(each_chunk(path.with_extension("absent"), |_| ()).is_err());
     }
 
