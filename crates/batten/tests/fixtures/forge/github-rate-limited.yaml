@@ -1,0 +1,50 @@
+when:
+  scheme: https
+  host: api.github.com
+  path: /repos/octocat/Hello-World
+  method: GET
+then:
+  status: 403
+  header:
+  - name: date
+    value: Fri, 18 Dec 2026 20:06:49 GMT
+  - name: server
+    value: Varnish
+  - name: strict-transport-security
+    value: max-age=31536000; includeSubdomains; preload
+  - name: x-content-type-options
+    value: nosniff
+  - name: x-frame-options
+    value: deny
+  - name: x-xss-protection
+    value: 1; mode=block
+  - name: content-security-policy
+    value: default-src 'none'; style-src 'unsafe-inline'
+  - name: access-control-allow-origin
+    value: '*'
+  - name: access-control-expose-headers
+    value: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Used, X-RateLimit-Resource, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, Deprecation, Sunset
+  - name: content-type
+    value: application/json; charset=utf-8
+  - name: referrer-policy
+    value: origin-when-cross-origin, strict-origin-when-cross-origin
+  - name: x-github-media-type
+    value: github.v3; format=json
+  - name: x-ratelimit-limit
+    value: '60'
+  - name: x-ratelimit-remaining
+    value: '0'
+  - name: x-ratelimit-used
+    value: '60'
+  - name: x-ratelimit-resource
+    value: core
+  - name: x-ratelimit-reset
+    value: '1797626202'
+  - name: x-github-request-id
+    value: 4003:35229A:D5BC1:261635:6B259259
+  - name: x-github-edge-region
+    value: iad
+  - name: content-length
+    value: '278'
+  body: |
+    {"message":"API rate limit exceeded for 203.0.113.51. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)","documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting"}

@@ -282,7 +282,7 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("smart_http", "answer", "scripted_fixture_writable"),
     ("lap_env", "with_env", "lap_env_child"),
     ("clock_fake", "Fake", "on_host_clock"),
-    ("rest_fixture", "at", "serving"),
+    ("rest_fixture", "at", "live"),
 ];
 
 /// The calls that swap the network transport for a closure: a contract case
