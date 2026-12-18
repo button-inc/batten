@@ -3362,15 +3362,18 @@ pub(crate) fn write(dir: &Path, path: &str, contents: &str) {
 /// every worktree file and a commit on `HEAD`, where the pair forked two
 /// processes. Deleted files leave the tree, as `add -A` drops them.
 pub(crate) fn commit_all(dir: &Path, message: &str) {
-    // THE ENGINE'S ONE WALK, which honours `.gitignore` as `add -A` does: a
-    // fixture's ignored `target/` never enters the tree.
-    let paths = batten::git::tree_files(dir).expect("walk the worktree");
-    batten::gitwrite::commit_paths(dir, &paths, message).expect("commit the worktree in process");
+    // THROUGH THE GIT FAKE, NEVER THE ENGINE'S WRITER (AU11): a fixture the
+    // engine's own `gitwrite` built was read back by the same engine, so a
+    // shared misreading passed both. The fake answers `add -A` and `commit`
+    // as real git does (`the_git_fake_answers_as_real_git_does`).
+    git_in(dir, &["add", "-A"]);
+    git_in(dir, &["commit", "-q", "--allow-empty", "-m", message]);
 }
 
-/// `git init -b main` in `dir`, IN THIS PROCESS (CLOUD-3135).
+/// `git init -b main` in `dir`, IN THIS PROCESS (CLOUD-3135), through the git
+/// fake (AU11).
 pub(crate) fn init_main(dir: &Path) {
-    batten::gitwrite::init_on_main(dir).expect("init in process");
+    git_in(dir, &["init", "-q", "-b", "main"]);
 }
 
 /// `git rev-parse HEAD` in `dir`, IN THIS PROCESS (CLOUD-3135).

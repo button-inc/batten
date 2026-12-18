@@ -52,4 +52,13 @@ op ask status --porcelain
 op checkout -q side
 op ask rev-parse --abbrev-ref HEAD
 op ask ls-files
+op write .gitignore ignored
+op write ignored kept-out
+op write d four
+op add -A
+op commit -q --allow-empty -m four
+op commit -q --allow-empty -m empty
+op ask ls-files
+op ask log --format=%s
+op ask status --porcelain
 # OPS-END

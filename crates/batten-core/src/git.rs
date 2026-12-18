@@ -11766,14 +11766,63 @@ mod tests {
     // one.
 
     /// A repository carrying one committed file, for the `show` cases below.
-    fn show_fixture(name: &str, path: &str, contents: &[u8]) -> PathBuf {
-        // Written in process by `gitwrite`, the writer, so this reader is not
-        // judged by itself and no case spawns git (CLOUD-3135).
-        let repo = scratch(name);
-        crate::gitwrite::init_on_main(&repo).expect("init");
-        fs::write(repo.join(path), contents).unwrap();
-        crate::gitwrite::commit_paths(&repo, &[path.to_owned()], "fixture").expect("commit");
-        repo
+    /// A NOTE WRITTEN IN PROCESS IS THE TREE GIT WRITES (AU11): the same commit
+    /// built twice by real git, one noted by `git notes add`, the other by
+    /// [`append_note`]; the two notes trees are one object. The oracle is git's
+    /// own layout, never this crate's reader reading its own writer back.
+    ///
+    /// Fails by: the note filed under a path git would not file it under (a
+    /// fanout, an abbreviated id), or a body git would not store (a missing
+    /// trailing newline).
+    #[test]
+    fn a_note_written_in_process_is_the_tree_git_writes() {
+        const BODY: &str = "path=noop p50=4.6 p95=4.9";
+        let built = |args: [&str; 2]| {
+            gix_testtools::scripted_fixture_writable_with_args(
+                "note_pair.sh",
+                args,
+                gix_testtools::Creation::Execute,
+            )
+            .expect("the fixture builds")
+            .keep()
+        };
+        let (gits, ours) = (built(["note", BODY]), built(["bare", ""]));
+        let head = resolve_ref(&ours, "HEAD").unwrap().expect("a commit");
+        assert_eq!(
+            resolve_ref(&gits, "HEAD").unwrap(),
+            Some(head.clone()),
+            "the fixture's two builds are one commit"
+        );
+        append_note(&ours, "perf", &head, &format!("{BODY}\n")).expect("append");
+        let notes_tree = |dir: &Path| {
+            gix::open(dir)
+                .expect("open")
+                .find_reference("refs/notes/perf")
+                .expect("the notes ref")
+                .peel_to_tree()
+                .expect("its tree")
+                .id
+        };
+        assert_eq!(notes_tree(&ours), notes_tree(&gits));
+    }
+
+    fn show_fixture(_name: &str, path: &str, contents: &[u8]) -> PathBuf {
+        // BUILT BY REAL GIT (AU11): a gix-testtools script commits the file,
+        // so `show` is judged against git's own repository, never one this
+        // crate's writer (`gitwrite`) made, and no case spawns git. A fresh
+        // run per case: the option-shaped cases assert nothing was written.
+        let escaped = contents.iter().fold(String::new(), |mut escaped, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(escaped, "\\{byte:03o}");
+            escaped
+        });
+        gix_testtools::scripted_fixture_writable_with_args(
+            "show_file.sh",
+            [path.to_owned(), escaped],
+            gix_testtools::Creation::Execute,
+        )
+        .expect("the fixture builds")
+        .keep()
     }
 
     #[test]

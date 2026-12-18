@@ -869,7 +869,16 @@ fn the_smart_http_fake_answers_as_git_does() {
             "{service}"
         );
     }
-    for request in ["delete-current", "delete-stale", "delete-head"] {
+    // The last two cross a REAL pre-receive hook on the git side (AU12): one
+    // push it lets through, one it declines; the fake's declared refusal
+    // must answer both byte for byte.
+    for request in [
+        "delete-current",
+        "delete-stale",
+        "delete-head",
+        "push-allowed",
+        "push-declined",
+    ] {
         let fake_reply = answer(&origin, "/r/git-receive-pack", &saved(request));
         assert_eq!(
             String::from_utf8_lossy(&fake_reply),
