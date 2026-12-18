@@ -211,6 +211,11 @@ type Flat = BTreeMap<BString, (EntryKind, ObjectId)>;
 /// An index as a map: path to mode, id and stat.
 type Staged = BTreeMap<BString, (Mode, ObjectId, Stat)>;
 
+/// A [`Staged`] entry added with intent (`add -N`): no content yet. On disk it
+/// is the empty blob with git's intent-to-add flag; nothing commits it, and
+/// status reports it as added in the work tree (` A`).
+const INTENT: ObjectId = ObjectId::null(gix::hash::Kind::Sha1);
+
 impl Git<'_> {
     fn unsupported<T>(&self) -> R<T> {
         Err(no_form(self.all))
@@ -704,11 +709,13 @@ impl Git<'_> {
         let repo = self.open()?;
         let mut all = false;
         let mut force = false;
+        let mut intent = false;
         let mut specs = Vec::new();
         for arg in tail {
             match *arg {
                 "-A" | "--all" => all = true,
                 "-f" | "--force" => force = true,
+                "-N" | "--intent-to-add" => intent = true,
                 "-q" | "--quiet" | "--" => {}
                 other if other.starts_with('-') => return self.unsupported(),
                 other => specs.push(self.spec(&repo, other)),
@@ -718,6 +725,7 @@ impl Git<'_> {
             specs.push(String::new());
         }
         let mut index = staged(index_of(self), &repo)?;
+        let before: std::collections::BTreeSet<BString> = index.keys().cloned().collect();
         let filemode = self.config_bool(&repo, "core.filemode", true);
         let workdir = repo
             .workdir()
@@ -760,6 +768,16 @@ impl Git<'_> {
                 return Err(format!("fatal: pathspec '{spec}' did not match any files"));
             }
         }
+        // INTENT TO ADD (`-N`): a path new to the index is recorded with no
+        // content yet, as git records it: [`INTENT`] here, the empty blob and
+        // the intent-to-add flag on disk ([`write_staged`]).
+        if intent {
+            for (path, entry) in &mut index {
+                if !before.contains(path) {
+                    entry.1 = INTENT;
+                }
+            }
+        }
         write_staged(index_of(self), &repo, &index)?;
         Ok(String::new())
     }
@@ -770,7 +788,7 @@ impl Git<'_> {
         let mut specs = Vec::new();
         for arg in tail {
             match *arg {
-                "-q" | "--quiet" | "-r" | "-f" | "--" => {}
+                "-q" | "--quiet" | "-r" | "-f" | "--force" | "--" => {}
                 "--cached" => cached = true,
                 other if other.starts_with('-') => return self.unsupported(),
                 other => specs.push(self.spec(&repo, other)),
@@ -1659,6 +1677,8 @@ impl Git<'_> {
         for arg in tail {
             if let Some(f) = arg.strip_prefix("--format=") {
                 f.clone_into(&mut format);
+            } else if *arg == "--sort=refname" {
+                // git's own order: the refs below are listed by full name.
             } else if arg.starts_with('-') {
                 return self.unsupported();
             } else {
@@ -1666,6 +1686,7 @@ impl Git<'_> {
             }
         }
         let mut lines = Vec::new();
+        // A BTreeMap: already in full-name order, which `--sort=refname` asks.
         for (name, id) in Self::all_refs(&repo)? {
             let hit = patterns.is_empty()
                 || patterns.iter().any(|p| {
@@ -1678,9 +1699,33 @@ impl Git<'_> {
             if !hit {
                 continue;
             }
-            let kind = repo.find_object(id).map_err(s)?.kind.to_string();
+            let object = repo.find_object(id).map_err(s)?;
+            let kind = object.kind.to_string();
+            // `creatordate` is the tagger's date for an annotated tag and the
+            // committer's for anything that peels to a commit.
+            let created = if format.contains("%(creatordate:unix)") {
+                let seconds = match object.kind {
+                    gix::object::Kind::Tag => object
+                        .into_tag()
+                        .tagger()
+                        .map_err(s)?
+                        .map(|who| who.seconds()),
+                    _ => Some(
+                        object
+                            .peel_to_commit()
+                            .map_err(s)?
+                            .committer()
+                            .map_err(s)?
+                            .seconds(),
+                    ),
+                };
+                seconds.map_or_else(String::new, |at| at.to_string())
+            } else {
+                String::new()
+            };
             lines.push(
                 format
+                    .replace("%(creatordate:unix)", &created)
                     .replace("%(refname:short)", Self::short_name(&name))
                     .replace("%(refname)", &name)
                     .replace("%(objectname)", &id.to_string())
@@ -1737,20 +1782,45 @@ impl Git<'_> {
     fn ls_files(&self, tail: &[&str]) -> R<String> {
         let repo = self.open()?;
         let (mut nul, mut stage) = (false, false);
+        let (mut others, mut standard) = (false, false);
         let mut specs = Vec::new();
         for arg in tail {
             match *arg {
                 "-z" => nul = true,
                 "-s" | "--stage" => stage = true,
+                "-o" | "--others" => others = true,
+                "--exclude-standard" => standard = true,
                 "--" => {}
                 other if other.starts_with('-') => return self.unsupported(),
                 other => specs.push(self.spec(&repo, other)),
             }
         }
+        // `--others` lists what the index does not hold, ignored files too
+        // unless `--exclude-standard` applies the excludes.
+        if (standard && !others) || (others && stage) {
+            return self.unsupported();
+        }
         let prefix = self.prefix(&repo);
         let quote = self.config_bool(&repo, "core.quotePath", true) && !nul;
         let mut out = String::new();
-        for (path, (mode, id, _)) in staged(index_of(self), &repo)? {
+        let index = staged(index_of(self), &repo)?;
+        let listed: Staged = if others {
+            let workdir = repo.workdir().ok_or("ls-files: bare")?.to_path_buf();
+            walk_with(&repo, &workdir, &index, standard)?
+                .into_iter()
+                .filter(|path| !index.contains_key(path))
+                .map(|path| (path, (Mode::FILE, INTENT, Stat::default())))
+                .collect()
+        } else {
+            index
+        };
+        for (path, (mode, id, _)) in listed {
+            // The stage line shows an intent-to-add entry as git stores it.
+            let id = if id == INTENT {
+                ObjectId::empty_blob(repo.object_hash())
+            } else {
+                id
+            };
             if !prefix.is_empty() && !path.starts_with(prefix.as_bytes()) {
                 continue;
             }
@@ -1787,8 +1857,11 @@ impl Git<'_> {
         let head = flatten(&repo, Self::head_tree(&repo)?)?;
         let index = staged(index_of(self), &repo)?;
         let mut rows: BTreeMap<BString, (char, char, Option<BString>)> = BTreeMap::new();
+        // An intent-to-add entry has nothing staged: it is not in the index
+        // column, and the work tree column reads it as added.
         let staged_flat: Flat = index
             .iter()
+            .filter(|(_, (_, id, _))| *id != INTENT)
             .map(|(p, (m, id, _))| (p.clone(), (kind_of(*m), *id)))
             .collect();
         for (path, x) in changes(&head, &staged_flat) {
@@ -1813,6 +1886,10 @@ impl Git<'_> {
         }
         for (path, (mode, id, _)) in &index {
             let full = workdir.join(path.to_str_lossy().as_ref());
+            if *id == INTENT {
+                rows.entry(path.clone()).or_insert((' ', ' ', None)).1 = 'A';
+                continue;
+            }
             // A GITLINK IS MODIFIED WHEN ITS CHECKOUT'S HEAD MOVED, as git
             // reads it: the entry names a commit in the nested repository,
             // never the bytes of a file.
@@ -1919,7 +1996,14 @@ impl Git<'_> {
                 }
                 (staged_flat, now)
             }
-            (true, []) => (flatten(&repo, Self::head_tree(&repo)?)?, staged_flat),
+            // An intent-to-add entry stages nothing, so `--cached` never names it.
+            (true, []) => (
+                flatten(&repo, Self::head_tree(&repo)?)?,
+                staged_flat
+                    .into_iter()
+                    .filter(|(_, (_, id))| *id != INTENT)
+                    .collect(),
+            ),
             (false, [a, b]) => (
                 flatten(
                     &repo,
@@ -3056,10 +3140,15 @@ fn staged(index_file: Option<&Path>, repo: &Repository) -> R<Staged> {
     )
     .map_err(s)?;
     for entry in index.entries() {
-        out.insert(
-            entry.path(&index).to_owned(),
-            (entry.mode, entry.id, entry.stat),
-        );
+        let id = if entry
+            .flags
+            .contains(gix::index::entry::Flags::INTENT_TO_ADD)
+        {
+            INTENT
+        } else {
+            entry.id
+        };
+        out.insert(entry.path(&index).to_owned(), (entry.mode, id, entry.stat));
     }
     Ok(out)
 }
@@ -3067,13 +3156,15 @@ fn staged(index_file: Option<&Path>, repo: &Repository) -> R<Staged> {
 fn write_staged(index_file: Option<&Path>, repo: &Repository, map: &Staged) -> R<()> {
     let mut state = gix::index::State::new(repo.object_hash());
     for (path, (mode, id, stat)) in map {
-        state.dangerously_push_entry(
-            *stat,
-            *id,
-            gix::index::entry::Flags::empty(),
-            *mode,
-            path.as_ref(),
-        );
+        let (id, flags) = if *id == INTENT {
+            (
+                ObjectId::empty_blob(repo.object_hash()),
+                gix::index::entry::Flags::INTENT_TO_ADD | gix::index::entry::Flags::EXTENDED,
+            )
+        } else {
+            (*id, gix::index::entry::Flags::empty())
+        };
+        state.dangerously_push_entry(*stat, id, flags, *mode, path.as_ref());
     }
     state.sort_entries();
     let mut file = gix::index::File::from_state(state, index_path(index_file, repo));
@@ -3115,7 +3206,7 @@ fn index_tree(repo: &Repository, index: &Staged) -> R<ObjectId> {
             .detach())
     }
     let mut root = Dir::default();
-    for (path, (mode, id, _)) in index {
+    for (path, (mode, id, _)) in index.iter().filter(|(_, (_, id, _))| *id != INTENT) {
         let mut parts: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
         let name = parts.pop().unwrap_or_default();
         let mut at = &mut root;
@@ -3254,6 +3345,12 @@ impl Git<'_> {
 
 /// Every file under `workdir` no `.gitignore` excludes, repo-relative.
 fn walk(repo: &Repository, workdir: &Path, index: &Staged) -> R<Vec<BString>> {
+    walk_with(repo, workdir, index, true)
+}
+
+/// [`walk`], with the standard excludes applied only when `exclude` says so:
+/// `ls-files --others` without `--exclude-standard` lists ignored files too.
+fn walk_with(repo: &Repository, workdir: &Path, index: &Staged, exclude: bool) -> R<Vec<BString>> {
     let state = repo.open_index().ok();
     let empty = gix::index::State::new(repo.object_hash());
     let state_ref: &gix::index::State = state.as_deref().unwrap_or(&empty);
@@ -3285,10 +3382,11 @@ fn walk(repo: &Repository, workdir: &Path, index: &Staged) -> R<Vec<BString>> {
                     // A nested repository: tracked only as a gitlink.
                     continue;
                 }
-                let ignored = excludes
-                    .at_path(&path, Some(Mode::DIR))
-                    .map_err(s)?
-                    .is_excluded();
+                let ignored = exclude
+                    && excludes
+                        .at_path(&path, Some(Mode::DIR))
+                        .map_err(s)?
+                        .is_excluded();
                 if !ignored
                     || index
                         .keys()
@@ -3297,10 +3395,11 @@ fn walk(repo: &Repository, workdir: &Path, index: &Staged) -> R<Vec<BString>> {
                     stack.push(path);
                 }
             } else {
-                let ignored = excludes
-                    .at_path(&path, Some(Mode::FILE))
-                    .map_err(s)?
-                    .is_excluded();
+                let ignored = exclude
+                    && excludes
+                        .at_path(&path, Some(Mode::FILE))
+                        .map_err(s)?
+                        .is_excluded();
                 if !ignored {
                     out.push(key);
                 }
@@ -3479,9 +3578,10 @@ fn copy_objects_filtered(
                 others.push(commit.tree_id().map_err(s)?.detach());
                 let parents: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
                 if depth.is_some_and(|d| level >= d) {
-                    if !parents.is_empty() {
-                        boundary.push(id);
-                    }
+                    // A commit at the depth is a shallow boundary even when it
+                    // is a root: real git lists a depth-1 clone of a one-commit
+                    // history in `.git/shallow` and calls it shallow.
+                    boundary.push(id);
                 } else {
                     commits.extend(parents.into_iter().map(|p| (p, level + 1)));
                 }
@@ -3964,7 +4064,13 @@ fn the_git_fake_answers_as_real_git_does() {
         .skip(1)
         .take_while(|line| *line != "# OPS-END")
         .filter_map(|line| line.strip_prefix("op "))
-        .map(|line| line.split(' ').collect())
+        // A token the shell needed single-quoted (a format's parentheses) is
+        // the same argv with the quotes the shell removes removed here too.
+        .map(|line| {
+            line.split(' ')
+                .map(|token| token.trim_matches('\''))
+                .collect()
+        })
         .collect();
     assert!(ops.len() > 10, "the contract script lists its operations");
 
@@ -3977,7 +4083,12 @@ fn the_git_fake_answers_as_real_git_does() {
     std::fs::create_dir_all(&fake).expect("the fake's repository directory");
     let mut fake_answers = String::new();
     for op in &ops {
-        match op.as_slice() {
+        // `at DIR op...` runs the op in DIR, under the repository.
+        let (fake, op) = match op.as_slice() {
+            ["at", dir, rest @ ..] => (fake.join(dir), rest),
+            rest => (fake.clone(), rest),
+        };
+        match op {
             ["write", path, content] => {
                 std::fs::write(fake.join(path), format!("{content}\n")).expect("write");
             }
