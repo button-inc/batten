@@ -8829,8 +8829,10 @@ fn spawn_resolving_pinned<T>(
     // judge stub, a sweep row — never `batten` — and a readlink of
     // `/proc/self/exe` plus its allocation on every one of them buys a branch
     // that rarely runs.
+    // The image an in-process case named ([`crate::mutate::run_as`]), never the
+    // test harness `current_exe` would name there.
     let running = is_own_image(program)
-        .then(std::env::current_exe)
+        .then(crate::mutate::running_image)
         .and_then(Result::ok);
     let mut spawn = spawn;
     // OUTSIDE THE PINNED TOOLCHAIN, A TOOLCHAIN PROGRAM RUNS UNDER IT

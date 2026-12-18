@@ -2281,7 +2281,7 @@ pub fn run_as(image: &Path) {
 /// # Errors
 ///
 /// Neither name can be had for the running image.
-fn running_image() -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn running_image() -> std::io::Result<std::path::PathBuf> {
     if let Some(named) = IMAGE.get() {
         return Ok(named.clone());
     }
