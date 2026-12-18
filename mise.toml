@@ -1019,6 +1019,18 @@ run = [
   '''rows="$(cargo test -q -p batten --lib -- --ignored --exact mutate::tests::dump_declared_rows --nocapture)" || exit 1; out=crates/batten/tests/fixtures/sed-oracle.tsv; printf '%s\n' "$rows" | awk -F'\t' '$1 == "ROW"' | while IFS="$(printf '\t')" read -r _ path slug script; do printf '%s\t%s\t%s\n' "$path" "$slug" "$(sed -e "$script" "$path" | sha256sum | cut -d' ' -f1)"; done > "$out.new" && test -s "$out.new" && mv "$out.new" "$out"''',
 ]
 
+[tasks."fixtures:hk-plan"]
+description = "Regenerate crates/batten/tests/fixtures/hk-plan/*.json: the pinned hk's plan for each surface hk_contract projects (CLOUD-2904)"
+# HK IS THE ORACLE HERE, AS SED IS ABOVE: the suite projects these committed
+# plans and spawns no hk. Without this task the fixtures had no way to be
+# remade, so an `hk.pkl` change left them describing the old plan and
+# `hk_contract` red with nothing to run. Each surface is written to its own
+# `.new` file and moved over the committed one only when non-empty, so a
+# failed plan never empties a fixture.
+run = [
+  '''dir=crates/batten/tests/fixtures/hk-plan; for surface in check fix pre-commit; do batten hk plan "$surface" > "$dir/$surface.json.new" && test -s "$dir/$surface.json.new" && mv "$dir/$surface.json.new" "$dir/$surface.json" || exit 1; done''',
+]
+
 [tasks.fix]
 description = "Everything `fmt` does, plus clippy's autofixes and the derived artifacts — the one command that empties a messy tree"
 # The symmetric partner to `lint`: where `lint` reports every fixable thing,

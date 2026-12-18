@@ -352,7 +352,26 @@ fn the_push_asks_whether_the_engine_resolves_every_row() {
         .and_then(|step| step.get("check"))
         .and_then(command_text)
         .unwrap_or_else(|| panic!("`pre-push` runs `config-loads`: {steps:?}"));
-    assert_eq!(check, "batten config lint --unresolved");
+    // TWO LINKS, BOTH ASSERTED: the hook runs the declared step, and that step
+    // runs the unresolved-only lint (never plain `config lint`).
+    assert_eq!(check, "batten step run config-loads");
+    let config: toml::Value = toml::from_str(
+        &batten::fsio::stream::source_text(common::at_root("batten.toml"))
+            .expect("the committed config"),
+    )
+    .expect("the committed config is TOML");
+    let run = config["step"]
+        .as_array()
+        .and_then(|steps| {
+            steps
+                .iter()
+                .find(|step| step["id"].as_str() == Some("config-loads"))
+        })
+        .and_then(|step| step.get("run"))
+        .and_then(toml::Value::as_array)
+        .expect("a `config-loads` step row with a `run`");
+    let argv: Vec<&str> = run.iter().filter_map(toml::Value::as_str).collect();
+    assert_eq!(argv, ["batten", "config", "lint", "--unresolved"]);
 }
 
 /// One resolved step command as a single line: a string as written, or an
