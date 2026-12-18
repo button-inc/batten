@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "29ff75343cf22d091c4a0b4db095aea4c02c3b9407eade595dd2503deb7aa3e1" }
+engine = { source = "9f960c688a3e554b1b8f11a334ac0f1697253c8620c41e51730cbebeca3c376b" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22507,7 +22507,14 @@ run = ["batten", "config", "lint"]
 # TRACED (8 Dec, step 1): the lint loads every policy module the config names.
 # TRACED AGAIN (17 Dec): it also reads the ledger it admits by and the config
 # schema, as `config-lint:base` declares; a pass that read them was refused.
-inputs = ["batten.toml", ".batten/asked.jsonl", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs", "policy", "schema/batten.schema.json"]
+inputs = [
+  "batten.toml",
+  ".batten/asked.jsonl",
+  "crates/batten/src/lint.rs",
+  "crates/batten/src/trust.rs",
+  "policy",
+  "schema/batten.schema.json",
+]
 tools = [["batten", "step", "config"]]
 
 [[step]]
