@@ -6598,6 +6598,14 @@ fn an_in_process_verb_reads_only_its_case_never_the_host() {
     );
 }
 
+/// The sealed environment [`in_process`] runs a verb in, for a case that calls
+/// the library directly and must read what the door's verbs read (AU14): a
+/// sweep killed in a direct call and relaunched through the door keyed its
+/// journal by the host's whole environment, and the relaunch by the case's.
+pub(crate) fn case_env() -> batten_ambient::host::HostEnv {
+    in_process().env
+}
+
 pub(crate) fn in_process() -> InProcess {
     let spawn = batten();
     let env = spawn.0.get_envs().fold(

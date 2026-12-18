@@ -1328,12 +1328,17 @@ fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
     batten::mutate::run_as(std::path::Path::new(common::batten_exe()));
     batten_ambient::stop::arm(Some(stage));
     let mut said = Vec::new();
+    // UNDER THE CASE'S SEALED ENVIRONMENT, as the relaunch through the door
+    // runs (AU14): the journal is keyed by the environment, so a kill under
+    // the host's and a relaunch under the case's shared no entry.
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        batten::mutate::schema::swept_in(
-            repo,
-            (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
-            &mut said,
-        )
+        batten_ambient::host::with_env(common::case_env(), || {
+            batten::mutate::schema::swept_in(
+                repo,
+                (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
+                &mut said,
+            )
+        })
     }));
     batten_ambient::stop::arm(None);
     batten_facts::unit_store::forget_all_shared();
