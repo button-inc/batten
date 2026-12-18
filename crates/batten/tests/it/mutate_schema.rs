@@ -959,6 +959,7 @@ if std::path::Path::new(\"pin\").exists() {\n            assert_eq!(got, 2);\n  
 /// `batten mutate cargo` over `repo`'s change since `base`, off CI.
 fn cargo_sweep(repo: &std::path::Path, base: &str) -> (Option<i32>, String) {
     let output = crate::common::in_process()
+        .forge(&crate::step_journal::mutants_release())
         .args(["mutate", "cargo"])
         .current_dir(repo)
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
@@ -979,6 +980,7 @@ fn cargo_sweep(repo: &std::path::Path, base: &str) -> (Option<i32>, String) {
 /// [`cargo_sweep`] as shard `shard` (`k/n`) of the judging.
 fn cargo_sweep_on(repo: &std::path::Path, base: &str, shard: &str) -> (Option<i32>, String) {
     let output = crate::common::in_process()
+        .forge(&crate::step_journal::mutants_release())
         .args(["mutate", "cargo"])
         .current_dir(repo)
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")

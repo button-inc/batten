@@ -2494,6 +2494,8 @@ fn mutate_cargo(root: &Path, env: &[(&str, &str)]) -> (Option<i32>, String, Stri
         .args(["mutate", "cargo"])
         .current_dir(root)
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs");
+    // THE FIXTURE RELEASE ANSWERS THIS RUN ALONE (AU27), never the process.
+    command.forge(&crate::step_journal::mutants_release());
     for (name, value) in env {
         command.env(name, value);
     }

@@ -1170,12 +1170,12 @@ fn an_edit_to_an_unprobed_workspace_package_reruns_a_recorded_case() {
 /// workspace with it.
 ///
 /// A FIXTURE RELEASE, NEVER THE NETWORK (18 Dec, AU14): the row's URL is
-/// answered in process by `fetch::stand_in_everywhere` with this repository's
-/// own provisioned cargo-mutants, packed as the release's `tar_gz` and pinned
-/// by its sha256. The download used to reach github.com, and only through the
-/// host's proxy, so under a sealed environment every case naming this row read
-/// `cargo-mutants runner-absent`, and in a container with no egress it always
-/// would. The first use in a process installs the stand-in.
+/// answered in process by the forge [`mutants_release`] returns, with this
+/// repository's own provisioned cargo-mutants, packed as the release's `tar_gz`
+/// and pinned by its sha256. The download used to reach github.com, and only
+/// through the host's proxy, so under a sealed environment every case naming
+/// this row read `cargo-mutants runner-absent`, and in a container with no
+/// egress it always would. A run reading the row is handed that forge.
 pub(crate) const MUTANTS_PROVISION: MutantsProvision = MutantsProvision;
 
 /// [`MUTANTS_PROVISION`]: written as the row, serving its release.
@@ -1190,7 +1190,38 @@ impl std::fmt::Display for MutantsProvision {
 /// Where the fixture release is served: a host no resolver answers.
 const MUTANTS_RELEASE: &str = "https://cargo-mutants.fixture.invalid/cargo-mutants-27.1.0.tar.gz";
 
-/// The row, once per process, with its release stood in.
+/// The fixture release's bytes, packed once per process with the row
+/// ([`mutants_provision`]): data, never an answerer.
+static SERVED: std::sync::OnceLock<std::sync::Arc<Vec<u8>>> = std::sync::OnceLock::new();
+
+/// The forge a run reading [`MUTANTS_PROVISION`] is handed (AU27): it answers
+/// the row's URL with the fixture release and declines every other address,
+/// so a run handed it reaches the network for nothing else. Never installed
+/// for the whole process.
+pub(crate) fn mutants_release() -> batten::rest::Fixture {
+    let _ = mutants_provision();
+    let served = std::sync::Arc::clone(SERVED.get().expect("the release is packed with its row"));
+    batten::rest::Fixture::live().with_answering(batten::fetch::Answering::by(Box::new(
+        move |calls| {
+            calls
+                .iter()
+                .map(|call| {
+                    if call.url == MUTANTS_RELEASE {
+                        Ok(batten::fetch::Response {
+                            status: 200,
+                            body: served.as_ref().clone(),
+                            headers: Vec::new(),
+                        })
+                    } else {
+                        Err(anyhow::Error::new(batten::fetch::Declined))
+                    }
+                })
+                .collect()
+        },
+    )))
+}
+
+/// The row, once per process, its release packed for [`mutants_release`].
 fn mutants_provision() -> &'static str {
     static ROW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ROW.get_or_init(|| {
@@ -1235,23 +1266,7 @@ fn mutants_provision() -> &'static str {
                     hex
                 })
         };
-        let served = std::sync::Arc::new(archive);
-        batten::fetch::stand_in_everywhere(std::sync::Arc::new(move |calls| {
-            calls
-                .iter()
-                .map(|call| {
-                    if call.url == MUTANTS_RELEASE {
-                        Ok(batten::fetch::Response {
-                            status: 200,
-                            body: served.as_ref().clone(),
-                            headers: Vec::new(),
-                        })
-                    } else {
-                        Err(anyhow::Error::new(batten::fetch::Declined))
-                    }
-                })
-                .collect()
-        }));
+        let _ = SERVED.set(std::sync::Arc::new(archive));
         let platform = |name: &str| {
             format!("[provision.platforms.{name}]\nurl = \"{MUTANTS_RELEASE}\"\nsha256 = \"{sha256}\"\n\n")
         };
