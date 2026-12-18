@@ -28057,10 +28057,12 @@ fn adopt_engine_key(root: &Path, overrides: &Overrides) -> Result<Option<String>
     // the hook and `init` hand in `.`.
     let root = &git::canonical(root);
     let path = root.join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::read_to_string(&path)?;
-    if engine::declared(&text).is_some() {
+    // A PINNED CONFIG ANSWERS FROM ITS HEAD: the pin streams and stops, and
+    // only an unpinned one is read whole, for what adopting a pin needs.
+    if engine::declared_file(&path)?.is_some() {
         return Ok(None);
     }
+    let text = crate::fsio::read_to_string(&path)?;
     resolve::resolve(root, overrides)?;
     let tag = engine::release();
     if !adoptable(&tag) {
