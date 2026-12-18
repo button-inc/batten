@@ -634,6 +634,61 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
     insta::assert_snapshot!(pinned.join("\n\n"));
 }
 
+/// A DRAINER PUBLISHES ONLY WHERE ITS RUN SAID (AU14): the process around a
+/// verb names another state repository, as a cloud container's environment
+/// does, and nothing the verb's drainer does reaches it, before the verb
+/// returns or after.
+///
+/// Fails by: a read on the drainer's path (the claim lookup) arming a second
+/// drainer under the scope in force once the verb's run ended, which publishes
+/// to the surrounding process's repository (18 Dec: every run in a container
+/// with `BATTEN_STATE_REPO` set, none in CI).
+#[test]
+fn a_drainer_never_publishes_to_the_surrounding_processs_state_repo() {
+    const ELSEWHERE: &str = "elsewhere/not-this-case";
+    let case = "drainer-own-run";
+    let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
+    let host = crate::common::state_host::memory_host(
+        case,
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+    );
+    let one = wired_clone(case, &host);
+    let state = scratch(&format!("{case}-state")).join("state");
+    let surrounding =
+        batten_ambient::host::HostEnv::default().set(batten::session::STATE_REPO_ENV, ELSEWHERE);
+    batten_ambient::host::with_env(surrounding, || {
+        record(&one, &state, "verify");
+        batten::land::receipts::join();
+        // THE PULL'S READ FAILS, as the store contract's read-fails does:
+        // that pull leaves its drainer publishing after it returns, which is
+        // where the claim lookup armed the second drainer.
+        host.fault_on(READ, crate::common::state_host::Fault::Fail);
+        let pulled = verb(&one, &state, &host, STATE_PATH, "pull");
+        assert_eq!(
+            pulled.status.code(),
+            Some(3),
+            "the faulted pull: {pulled:?}"
+        );
+        batten::land::receipts::join_ended();
+    });
+    let strays: Vec<String> = host
+        .requests()
+        .into_iter()
+        .filter(|target| target.contains(ELSEWHERE))
+        .collect();
+    assert_eq!(
+        strays,
+        Vec::<String>::new(),
+        "no call reached the surrounding repository"
+    );
+    assert!(
+        host.requests()
+            .iter()
+            .any(|target| target.starts_with(&format!("/{STATE_PATH}/"))),
+        "the verbs reached their own repository"
+    );
+}
+
 /// The contract's held-push scenario: the real host reads the swap and never
 /// answers, and the publisher is killed there; the in-memory host's held
 /// reply stops the in-process publisher at the same moment. What each store
