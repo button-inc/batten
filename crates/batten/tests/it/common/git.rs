@@ -2738,6 +2738,21 @@ impl Git<'_> {
                     Self::point(&repo, name, *id, "clone")?;
                 }
             }
+        } else {
+            // TAG FOLLOWING ON A SHALLOW CLONE, as git does it: a tag comes
+            // along when the commit it names was fetched, and only its own
+            // object, never the history behind it.
+            for (name, id) in refs.iter().filter(|(n, _)| n.starts_with("refs/tags/")) {
+                let object = theirs.find_object(*id).map_err(s)?;
+                let peeled = object.clone().peel_to_commit().map_err(s)?.id;
+                if !repo.has_object(peeled) {
+                    continue;
+                }
+                if object.kind == gix::objs::Kind::Tag {
+                    repo.write_buf(object.kind, &object.data).map_err(s)?;
+                }
+                Self::point(&repo, name, *id, "clone")?;
+            }
         }
         // `origin/HEAD` IS WRITTEN FOR A SINGLE-BRANCH CLONE TOO when that
         // branch is the remote's HEAD, as git does: `--depth` implies

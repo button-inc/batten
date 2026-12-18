@@ -89,7 +89,10 @@ op ask status --porcelain
 op rm -q --cached --force e
 op ask ls-files
 op ask status --porcelain
+op tag -a -m tip v2
+op tag v3
 op clone -q --no-local --depth 1 . deep
 op at deep ask rev-parse --is-shallow-repository
 op at deep ask log --format=%s
+op at deep ask tag --list
 # OPS-END
