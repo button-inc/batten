@@ -144,7 +144,7 @@ fn produce(
     // repository answers 404 on the probe — which is the platform-gap answer — so
     // a run with no credential would record a gap that is really a denial and
     // silence every finding.
-    if crate::rest::declared_credential().is_none() {
+    if fixture.credential().is_none() {
         return could(
             "no declared forge credential is set, so a 404 could not be told from a denial",
         );

@@ -5768,8 +5768,7 @@
             "claude-code-dispatch",
             "claude-code-dispatch-ready",
             "claude-code-dispatch-archive",
-            "claude-code-state",
-            "claude-code-egress"
+            "claude-code-state"
           ]
         },
         "produces": {
@@ -6717,8 +6716,7 @@
             "claude-code-dispatch",
             "claude-code-dispatch-ready",
             "claude-code-dispatch-archive",
-            "claude-code-state",
-            "claude-code-egress"
+            "claude-code-state"
           ]
         },
         "repair": {

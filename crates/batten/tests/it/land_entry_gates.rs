@@ -260,7 +260,12 @@ fn retiring_a_landed_branch_drops_every_branch_keyed_receipt() {
     // directory would pass.
     std::fs::write(store.join("verify.deadbeef"), "x\n").expect("write a sha-keyed receipt");
 
-    let retired = batten::land::retire_branch(&dir, "file:///nonexistent", branch);
+    let retired = batten::land::retire_branch(
+        &batten::rest::Fixture::live(),
+        &dir,
+        "file:///nonexistent",
+        branch,
+    );
 
     assert_eq!(retired.receipts, families.len());
     for family in families {

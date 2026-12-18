@@ -1150,6 +1150,7 @@ fn preset_rule_sources(
     rule: &Rule,
     name: &str,
     checks: ModuleChecks,
+    siblings: &[&str],
 ) -> Result<Vec<(String, String)>> {
     let manifest = crate::preset_catalog::find(name).ok_or_else(|| {
         UsageError::raise(format!(
@@ -1196,6 +1197,7 @@ fn preset_rule_sources(
     // `clippy::too_many_lines`: a nameable step lifted out whole, which is
     // the remedy `lib.rs` takes for the same lint rather than raising a cap.
     let mut sources: Vec<(String, String)> = preset_sources(rule, manifest, name)?;
+    share_among_siblings(rule, name, siblings, &mut sources)?;
     // THE HOT PATH STRIPS A PRESET'S CASES TOO, as `read_sources` does a
     // module's (#1276). It did not, so its key was the full text's while
     // every checked load keyed the stripped one: each mediated call
@@ -1373,7 +1375,24 @@ pub fn load_from(
         // share a name and decide disjoint surfaces. Narrower rather than looser
         // for a module or a bundle, where the pair still collapses to the name
         // in practice because those decide exactly one surface.
-        claim_scope(&mut seen, source_key, rule)?;
+        // A PRESET HOLDS MANY RULES (CLOUD-2904): its rows at one scope are
+        // siblings, each enabling the verdict it is named for, so only the
+        // first claims the scope; a second row of the same id is refused by
+        // the config's own uniqueness.
+        let siblings: Vec<&str> = rule.preset.as_deref().map_or_else(Vec::new, |name| {
+            rules
+                .iter()
+                .filter(|other| {
+                    other.kind == RuleKind::Policy
+                        && other.preset.as_deref() == Some(name)
+                        && other.scope == rule.scope
+                })
+                .map(|other| other.id.as_str())
+                .collect()
+        });
+        if siblings.first().is_none_or(|first| *first == rule.id) {
+            claim_scope(&mut seen, source_key, rule)?;
+        }
 
         // The module comes from wherever the RULES came from, and that is the
         // whole of this branch. Under `--config-from <ref>` the authority is
@@ -1406,7 +1425,7 @@ pub fn load_from(
         // consumer who enabled `trunk-basd` should be told, not quietly gated by
         // nothing.
         if let Some(name) = rule.preset.as_deref() {
-            let sources = preset_rule_sources(rule, name, checks)?;
+            let sources = preset_rule_sources(rule, name, checks, &siblings)?;
             let bundle = load_checked(
                 &loading,
                 rule,
@@ -1722,6 +1741,51 @@ fn preset_sources(
         )));
     }
     Ok(sources)
+}
+
+/// A preset's modules shared among its rows at one scope (CLOUD-2904, "presets
+/// have many rules"): each row is named for a verdict, and a module raising a
+/// row's id is that row's, so every row is the sole raiser of its own verdict
+/// and carries its own severity. The FIRST row also carries every module that
+/// raises no sibling's id, the preset's verdict-less pre-approvals among them,
+/// so each module loads exactly once. A row past the first whose id no module
+/// raises decides nothing and is refused, as an empty selection is. With one
+/// row there is nothing to share: it carries every module, as before.
+fn share_among_siblings(
+    rule: &Rule,
+    name: &str,
+    siblings: &[&str],
+    sources: &mut Vec<(String, String)>,
+) -> Result<()> {
+    if siblings.len() < 2 {
+        return Ok(());
+    }
+    let first = siblings.first().is_some_and(|first| *first == rule.id);
+    sources.retain(|(_, text)| {
+        let raised = finding_ids(text);
+        raised.contains(&rule.id)
+            || (first && raised.iter().all(|id| !siblings.contains(&id.as_str())))
+    });
+    if sources.is_empty() {
+        return Err(UsageError::raise(format!(
+            "rule `{}` enables the preset `{name}` at scope `{}` beside `{}`, but no module \
+             there raises `{}`: a row beside the preset's first one is named for the verdict \
+             it enables, which is one of {}",
+            rule.id,
+            rule.scope.as_str(),
+            siblings.first().copied().unwrap_or_default(),
+            rule.id,
+            crate::preset_catalog::find(name).map_or_else(String::new, |manifest| {
+                manifest
+                    .verdicts
+                    .iter()
+                    .map(|verdict| format!("`{}`", verdict.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+        )));
+    }
+    Ok(())
 }
 
 /// The repair a provider refusal ends with (CLOUD-2658): the column and the
@@ -9703,6 +9767,66 @@ rules contains not_quoted\n";
 
     fn git_row(extra: &str) -> Rule {
         policy_row("git calls", "mediated_call", "preset = \"git\"", extra)
+    }
+
+    /// A preset holds many rules (CLOUD-2904): beside the first, a row named
+    /// for a verdict takes only the modules raising it, and the first takes the
+    /// rest, the verdict-less ones included, so every module loads once and
+    /// each row is its verdict's sole raiser. A row naming no verdict a module
+    /// raises is refused, and a lone row keeps every module.
+    ///
+    /// Fails by: a module loaded by two rows, the proxy module under the plan
+    /// row (the load refusal `claude-code-egress` was split out to dodge), or a
+    /// sibling row that decides nothing passing.
+    #[test]
+    fn a_presets_rows_share_its_modules_by_the_verdict_each_raises() {
+        let manifest = crate::preset_catalog::find("claude-code-cloud").expect("ships");
+        let row = |id: &str| policy_row(id, "mediated_call", "preset = \"claude-code-cloud\"", "");
+        let (plan, proxy) = (row("plan write refused"), row("proxy route skipped"));
+        let siblings = ["plan write refused", "proxy route skipped"];
+        let shared = |rule: &Rule| {
+            let mut sources = preset_sources(rule, manifest, "claude-code-cloud").unwrap();
+            share_among_siblings(rule, "claude-code-cloud", &siblings, &mut sources).map(|()| {
+                sources
+                    .into_iter()
+                    .map(|(pointer, _)| pointer)
+                    .collect::<BTreeSet<_>>()
+            })
+        };
+        let every = preset_sources(&plan, manifest, "claude-code-cloud").unwrap();
+        let (first, second) = (shared(&plan).unwrap(), shared(&proxy).unwrap());
+        assert_eq!(
+            second,
+            BTreeSet::from([String::from(
+                "<preset:claude-code-cloud>/forge-egress-is-proxied.rego"
+            )])
+        );
+        assert!(first.is_disjoint(&second), "no module loads twice");
+        assert_eq!(
+            first.len() + second.len(),
+            every.len(),
+            "every module loads once"
+        );
+        let stray = row("grant check other");
+        assert!(
+            share_among_siblings(
+                &stray,
+                "claude-code-cloud",
+                &["plan write refused", "grant check other"],
+                &mut preset_sources(&stray, manifest, "claude-code-cloud").unwrap(),
+            )
+            .is_err(),
+            "a sibling naming no verdict raised at its scope decides nothing"
+        );
+        let mut alone = preset_sources(&plan, manifest, "claude-code-cloud").unwrap();
+        share_among_siblings(
+            &plan,
+            "claude-code-cloud",
+            &["plan write refused"],
+            &mut alone,
+        )
+        .unwrap();
+        assert_eq!(alone.len(), every.len(), "a lone row keeps every module");
     }
 
     #[test]

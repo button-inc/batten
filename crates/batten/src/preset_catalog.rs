@@ -493,19 +493,32 @@ pub const VERSIONS_LOCK: &str = include_str!("preset_versions.lock");
 /// naming the preset, its version and both digests.
 ///
 /// A manifest must have a row at its own version, and that row's digest must be
-/// the manifest's. Rows for older versions stay as history and are not judged.
+/// the manifest's. Rows for older versions stay as history and are not judged,
+/// but every row must READ as one: a row that is not exactly a name, a version
+/// and a digest is reported, never skipped, since a skipped row is a version
+/// whose history nobody checks.
 #[must_use]
 pub fn version_drift(lock: &str, manifests: &[Manifest]) -> Vec<String> {
-    let rows: Vec<(&str, &str, &str)> = lock
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(|line| {
-            let mut columns = line.split_whitespace();
-            Some((columns.next()?, columns.next()?, columns.next()?))
-        })
-        .collect();
     let mut drift = Vec::new();
+    let mut rows: Vec<(&str, &str, &str)> = Vec::new();
+    for (index, line) in lock.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        match columns.as_slice() {
+            [name, version, digest]
+                if digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                rows.push((name, version, digest));
+            }
+            _ => drift.push(format!(
+                "preset_versions.lock:{} is not `<preset> <version> <sha256>`",
+                index + 1
+            )),
+        }
+    }
     for manifest in manifests {
         let version = manifest.version.to_string();
         let digest = manifest.digest();
@@ -1102,8 +1115,14 @@ than its producer, which writes whole or removes, and reads the same way.",
     // VERSION 1.3.0, a minor bump (admits what it refused): the preset is now
     // in force only where it detects a Claude Code cloud session
     // (`activation`, CLOUD-2904), so off it every row admits what 1.2.1
-    // refused; there it states the container is disposable. The proxy rule
-    // that detection carries is `claude-code-egress`, its own preset.
+    // refused; there it states the container is disposable.
+    //
+    // VERSION 1.4.0, a minor bump (refuses what it admitted): the proxy rule,
+    // `proxy route skipped`. A PRESET HOLDS MANY RULES (CLOUD-2904): its
+    // second mediated-call verdict is enabled by its own row, and the loader
+    // shares the preset's modules among its rows by the verdict each raises
+    // (`policy::share_among_siblings`), so each row is its verdict's sole
+    // raiser. It had been split out as `claude-code-egress` to dodge that.
     Manifest {
         name: "claude-code-cloud",
         // DETECTED, NEVER ASSUMED (18 Dec, operator): the preset is in force
@@ -1111,11 +1130,19 @@ than its producer, which writes whole or removes, and reads the same way.",
         // container is disposable. A disposable host under another harness, or
         // a developer's own Claude Code, loads none of its rows.
         activation: Some(CLAUDE_CODE_CLOUD),
-        version: semver::Version::new(1, 3, 0),
+        version: semver::Version::new(1, 4, 0),
         composition: None,
         suggested: true,
         install: None,
         modules: &[
+            PresetModule {
+                scope: RuleScope::MediatedCall,
+                provider: None,
+                pointer: "<preset:claude-code-cloud>/forge-egress-is-proxied.rego",
+                embedded_source: include_str!(
+                    "policy/presets/claude-code-cloud/forge-egress-is-proxied.rego"
+                ),
+            },
             PresetModule {
                 scope: RuleScope::Tree,
                 provider: None,
@@ -1197,6 +1224,23 @@ than its producer, which writes whole or removes, and reads the same way.",
             },
         ],
         verdicts: &[
+            VendoredVerdict {
+                id: "proxy route skipped",
+                gloss: "a call in a hosted container told to go around the agent proxy",
+                class: "A harness's cloud container reaches the network through an agent proxy \
+that adds the session's own credential to every request it carries. Around it the request still \
+arrives, so nothing fails at once: the forge answers it unauthenticated, on a small hourly \
+allowance shared by every reader of the container's address, and private repositories read as \
+absent. One session's probes around the proxy spent that allowance and every forge read after \
+them answered 403 until the hour turned.",
+                routes: &[run(
+                    "proxy route first",
+                    "make the call through the proxy the container sets, as every client here \
+does by default: drop `--noproxy`, the unset or emptied proxy variable, or the forge host from \
+`NO_PROXY`",
+                )],
+                applicability: Applicability::Advice,
+            },
             VendoredVerdict {
                 id: "plan write refused",
                 gloss: "a call that is not a read was made while the host is in plan mode",
@@ -2975,9 +3019,11 @@ archive once it exits 0",
         patterns: &[],
         codemods: &[],
     },
-    // CLOUD-2939, ITS OWN PRESET: the claude-code-cloud row's id is its class
-    // token, and a row id spelled as a class must be that class's sole raiser,
-    // so a second verdict there refused this repository's config at load.
+    // CLOUD-2939, ITS OWN PRESET. Split out when a preset could hold one
+    // verdict per scope (a second refused the config at load); since
+    // CLOUD-2904 a preset holds many (`policy::share_among_siblings`). It stays
+    // apart on its activation: it is in force on every host, where
+    // `claude-code-cloud` is in force only on its detection.
     Manifest {
         name: "claude-code-state",
         activation: None,
@@ -3006,46 +3052,6 @@ repository that may run without its state repository declares `[receipt] state_r
             routes: &[run(
                 "lease add first",
                 "attach the state repository to this session: `add_repo` with access push",
-            )],
-            applicability: Applicability::Advice,
-        }],
-        patterns: &[],
-        codemods: &[],
-    },
-    // CLOUD-2904, ITS OWN PRESET for the reason `claude-code-state` is: the
-    // claude-code-cloud row's id is its class token, and a row id spelled as a
-    // class must be that class's sole raiser. In force on the same detection,
-    // so a Claude Code cloud session never goes around its agent proxy, and
-    // nowhere else is asked.
-    Manifest {
-        name: "claude-code-egress",
-        activation: Some(CLAUDE_CODE_CLOUD),
-        version: semver::Version::new(0, 0, 1),
-        composition: None,
-        suggested: true,
-        install: None,
-        modules: &[PresetModule {
-            scope: RuleScope::MediatedCall,
-            provider: None,
-            pointer: "<preset:claude-code-egress>/forge-egress-is-proxied.rego",
-            embedded_source: include_str!(
-                "policy/presets/claude-code-egress/forge-egress-is-proxied.rego"
-            ),
-        }],
-        verdicts: &[VendoredVerdict {
-            id: "proxy route skipped",
-            gloss: "a call in a hosted container told to go around the agent proxy",
-            class: "A harness's cloud container reaches the network through an agent proxy \
-that adds the session's own credential to every request it carries. Around it the request still \
-arrives, so nothing fails at once: the forge answers it unauthenticated, on a small hourly \
-allowance shared by every reader of the container's address, and private repositories read as \
-absent. One session's probes around the proxy spent that allowance and every forge read after \
-them answered 403 until the hour turned.",
-            routes: &[run(
-                "proxy route first",
-                "make the call through the proxy the container sets, as every client here does \
-by default: drop `--noproxy`, the unset or emptied proxy variable, or the forge host from \
-`NO_PROXY`",
             )],
             applicability: Applicability::Advice,
         }],
@@ -3204,20 +3210,17 @@ mod activation_tests {
     /// Fails by: either Claude Code Cloud preset carrying another detection, or
     /// the shared one drifting from `Harness::host_signal`.
     #[test]
-    fn both_cloud_presets_detect_by_the_harness_host_signal() {
+    fn the_cloud_preset_detects_by_the_harness_host_signal() {
         use crate::hook::HarnessExt as _;
         let signal = super::CLAUDE_CODE_CLOUD.harness.host_signal();
         assert_eq!(signal, Some(super::CLAUDE_CODE_CLOUD.variable));
-        for name in ["claude-code-cloud", "claude-code-egress"] {
-            let manifest = super::MANIFESTS
-                .iter()
-                .find(|manifest| manifest.name == name);
-            assert_eq!(
-                manifest.and_then(|manifest| manifest.activation),
-                Some(super::CLAUDE_CODE_CLOUD),
-                "{name}"
-            );
-        }
+        let manifest = super::MANIFESTS
+            .iter()
+            .find(|manifest| manifest.name == "claude-code-cloud");
+        assert_eq!(
+            manifest.and_then(|manifest| manifest.activation),
+            Some(super::CLAUDE_CODE_CLOUD)
+        );
     }
 }
 
@@ -3299,6 +3302,24 @@ mod tests {
         let drift = version_drift(&lock, &[commented]);
         assert_eq!(drift.len(), 1, "{drift:?}");
         assert!(drift[0].contains("has no row"), "{drift:?}");
+    }
+
+    /// Fails by: a malformed history row skipped rather than reported, so a
+    /// version and its digest run together (`0.0.13d92…`) reads as no row and
+    /// that version's history goes unchecked.
+    #[test]
+    fn a_row_that_does_not_read_as_one_is_reported() {
+        let first = fixture(semver::Version::new(1, 0, 0), BEFORE);
+        let digest = first.digest();
+        let lock = format!("fixture 1.0.0 {digest}\nfixture 0.0.1{digest}\nfixture 0.0.2 short\n");
+        let drift = version_drift(&lock, &[first]);
+        assert_eq!(
+            drift,
+            [
+                "preset_versions.lock:2 is not `<preset> <version> <sha256>`",
+                "preset_versions.lock:3 is not `<preset> <version> <sha256>`",
+            ],
+        );
     }
 
     const MUTANT_ROW: &[PresetModule] = &[PresetModule {

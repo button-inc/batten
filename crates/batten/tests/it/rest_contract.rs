@@ -64,11 +64,11 @@ impl Route {
     /// The route this environment's evidence shows, or why it shows none: a
     /// proxy and a declared token both in reach say nothing about which one
     /// carried a request.
-    fn here() -> Result<Self, &'static str> {
+    fn here(fixture: &Fixture) -> Result<Self, &'static str> {
         let set =
             |name: &str| batten_ambient::host::var(name).is_some_and(|value| !value.is_empty());
         let proxied = set("https_proxy") || set("HTTPS_PROXY");
-        let token = batten::rest::declared_credential().is_some();
+        let token = fixture.credential().is_some();
         match (proxied, token) {
             (true, false) => Ok(Self::AgentProxy),
             (false, true) => Ok(Self::Token),
@@ -144,9 +144,9 @@ fn record_the_forge() {
         .unwrap()
         .parse()
         .unwrap();
-    batten::rest::declare(config["forge"].clone().try_into().unwrap());
+    let fixture = Fixture::live().with_forge(Some(config["forge"].clone().try_into().unwrap()));
     let (harness, route) = recording_as();
-    let read = || get(&Fixture::live(), RECORDED_READ, None);
+    let read = || get(&fixture, RECORDED_READ, None);
     let answer = if route == Route::Anonymous {
         let bare = batten_ambient::host::HostEnv::default()
             .unset("https_proxy")
@@ -154,7 +154,7 @@ fn record_the_forge() {
         batten_ambient::host::with_env(bare, read)
     } else {
         assert_eq!(
-            Route::here(),
+            Route::here(&fixture),
             Ok(route),
             "the environment is not the route named"
         );

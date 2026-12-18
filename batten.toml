@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "8e11de8656f968f523b4629a5dd1c3f0fc9a76c36dcf329826d5946bf836b3ec" }
+engine = { source = "5cfdc4521596a45f55338d74ed80d1b17646dabf67df6b737b4812c2dc518912" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -6772,13 +6772,14 @@ severity = "deny"
 # CLOUD-2904, consumer #1 first. In a Claude Code cloud session (the preset's own
 # detection; nowhere else is it in force) a call that goes around the agent proxy
 # is refused: around it the forge answers unauthenticated, on the allowance the
-# container's address shares.
+# container's address shares. One of the claude-code-cloud preset's rules: this
+# row enables the module that raises its own verdict, beside `plan write refused`.
 [[rule]]
 id = "proxy route skipped"
 no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's route names the proxied call"
 kind = "policy"
 scope = "mediated_call"
-preset = "claude-code-egress"
+preset = "claude-code-cloud"
 severity = "deny"
 
 # CLOUD-2858, consumer #1 first. The owner's ruling (2026-11-23): the gate
@@ -12132,7 +12133,6 @@ gates = [
   "claude-code-dispatch",
   "claude-code-dispatch-archive",
   "claude-code-dispatch-ready",
-  "claude-code-egress",
   "claude-code-state",
   "awk-regex",
   "cap-drift",

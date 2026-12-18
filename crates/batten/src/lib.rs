@@ -543,7 +543,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
         .map_or_default(|args| raw_args(args, host::var));
     let hook_path = raw.verb.as_deref() == Some(HOOK_VERB);
     // The hook path's parse cache is on from the first read of the authority,
-    // the prologue's included (CLOUD-2315, `config::declare_for_process`).
+    // `run`'s forge read included (CLOUD-2315, `config::declared_forge`).
     // AND THE STEP PATH'S (CLOUD-2904, promise 3): an unchanged `step check`
     // parsed the whole authority every call, 214M of its 803M instructions,
     // where the cache is keyed on the bytes, the source and the build ID.
@@ -552,22 +552,6 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // every call — 20.0M of `exec -- true`'s 24.4M instructions, warm or cold.
     if hook_path || matches!(raw.verb.as_deref(), Some("step" | "exec")) {
         config::persist_parses();
-    }
-    // THE FORGE DECLARATION IS SCOPED TO THE PROCESS, NOT TO A VERB
-    // (CLOUD-1622). `config::parse` declares on every path that loads a policy,
-    // and `land lap` is a verb that reads the forge and loads none — so its entry
-    // gates went out anonymous and the forge answered 403 about a public
-    // repository this session holds a credential for. Here, once, before the
-    // dispatch table, so no arm can be added that reads the forge and forgets.
-    // Best-effort and silent: an unreadable config is the verb's finding to
-    // report, with its span, not this line's.
-    // NO VERB, NO AUTHORITY READ (CLOUD-2904, lazy evaluation): `--version`
-    // and `--help` read no forge, and the declaration parsed the whole 583 KB
-    // authority for them, 54M of `--version`'s 60M instructions.
-    if raw.verb.is_some()
-        && let Ok(here) = std::env::current_dir()
-    {
-        config::declare_for_process(&here);
     }
     // THE HOOK CALL'S OPENS ARE ONE SCOPE FROM HERE (CLOUD-2840's perf-gate):
     // the pin follow below resolves the same repository `run_hook` then opens,
@@ -755,9 +739,9 @@ pub fn run(
         config_from,
         config_in,
     };
-    // THE PROLOGUE RAN IN `enter`, BEFORE THE PARSE (CLOUD-2840): the forge
-    // declaration, the hook's parse cache and open scope, and the pin follow.
-    // `opens` is bound for the run's whole life, as `_hook_opens` was here.
+    // THE PROLOGUE RAN IN `enter`, BEFORE THE PARSE (CLOUD-2840): the hook's
+    // parse cache and open scope, and the pin follow. `opens` is bound for the
+    // run's whole life, as `_hook_opens` was here.
     let Entry {
         pinned,
         opens: _opens,
@@ -773,7 +757,24 @@ pub fn run(
     // (CLOUD-2904 AU15), never a process-wide slot.
     let run_suite = &suite;
     // THE RUN'S FORGE, likewise a value (CLOUD-2904 AU19), never a thread's.
+    // ITS `[forge]` ROW IS THE RUN'S TOO (CLOUD-2904): read here from the
+    // authority this run stands in, before the dispatch table, so no arm can
+    // read the forge with no credential named (`land lap` loads no config,
+    // CLOUD-1622) and no run reads another's row. Best-effort and silent: an
+    // unreadable config is the verb's finding to report, with its span. A
+    // fixture handed a row already keeps it.
+    let forge = if forge.forge().is_some() {
+        forge
+    } else {
+        let declared = std::env::current_dir()
+            .ok()
+            .and_then(|here| config::declared_forge(&here));
+        forge.with_forge(declared)
+    };
     let fixture = &forge;
+    // The store's drain, armed when a verb opens it, pushes with this run's
+    // credential.
+    land::receipts::serve(fixture);
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
         // subcommand listing (a usage error, exit 1) before parse returns. Kept
@@ -858,13 +859,13 @@ pub fn run(
                 let _ = hook::NAMED_EVENT.set(event);
             }
             run_hook(
+                fixture,
                 (&mut input, harness),
                 supplied_instant(instant.as_deref())?,
                 mode,
                 &overrides,
                 pinned.as_ref(),
-                out,
-                err,
+                (out, err),
             )
         }
         // CLOUD-479. Touches NO config — this is the per-turn hot path, and the
@@ -877,7 +878,7 @@ pub fn run(
         // The receipt verbs read their own git facts; the §8 config chain does
         // not apply — a receipt records policy (as a digest), it never resolves it.
         Some(Command::Receipt { command }) => {
-            run_receipt(Path::new("."), command, &overrides, mode, out, err)
+            run_receipt(fixture, Path::new("."), command, &overrides, mode, out, err)
         }
         Some(Command::Policy { command }) => run_policy(command, &overrides, mode, out, err),
         // `lint <kind>` reads text the caller names and answers about its shape.
@@ -930,7 +931,7 @@ pub fn run(
         Some(Command::Semver { command }) => run_semver(command, mode, out, err),
         Some(Command::Perf { command }) => run_perf(&mut input, command, &overrides, out, err),
         Some(Command::Mutate { command, gates }) => {
-            run_mutate(run_suite, command, &gates, out, err)
+            run_mutate(fixture, run_suite, command, &gates, out, err)
         }
         // The landing lease (CLOUD-1274). Every arm reaches the network, which
         // is why nothing on the `check` or `hook` surface may reach this module —
@@ -974,9 +975,15 @@ pub fn run(
             out,
             err,
         ),
-        Some(Command::Session { command }) => {
-            run_session(Path::new("."), &command, mode, &overrides, out, err)
-        }
+        Some(Command::Session { command }) => run_session(
+            fixture,
+            Path::new("."),
+            &command,
+            mode,
+            &overrides,
+            out,
+            err,
+        ),
         // The adopted runner's surface contract (CLOUD-947). No config chain and
         // no rule set: the subject is the pinned binary's own answer about
         // itself, and a `batten.toml` row could only say where the artifact is —
@@ -1394,17 +1401,23 @@ pub fn run(
         },
         Some(Command::Forge { command }) => match command {
             cli::ForgeCommand::Intake { event, from } => run_forge_intake(
+                fixture,
                 (Path::new("."), &overrides),
                 &mut input,
                 event,
                 from.as_deref(),
                 mode,
+                (out, err),
+            ),
+            cli::ForgeCommand::Poll { every } => run_forge_poll(
+                fixture,
+                Path::new("."),
+                every.as_deref(),
+                mode,
+                &overrides,
                 out,
                 err,
             ),
-            cli::ForgeCommand::Poll { every } => {
-                run_forge_poll(Path::new("."), every.as_deref(), mode, &overrides, out, err)
-            }
         },
     }
 }
@@ -1421,13 +1434,13 @@ pub fn run(
 /// its refusal is recorded in the findings store instead, and its faults are
 /// a stderr pointer.
 fn run_forge_intake(
+    fixture: &crate::rest::Fixture,
     (root, overrides): (&Path, &Overrides),
     input: &mut input::Input,
     event: Option<String>,
     from: Option<&str>,
     mode: Mode,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
     let _memos = hook_call_memos(crate::config_model::Harness::ExitCode);
     let wake = match from {
@@ -1485,13 +1498,13 @@ fn run_forge_intake(
     let ring = forge_event::ring_path(Path::new(&common));
     let document = body.to_string();
     let rendered = match intake_one(
+        fixture,
         &root,
         &ring,
         envelope,
         &document,
         (mode, overrides),
-        out,
-        err,
+        (out, err),
     )? {
         Intake::Seen => return Ok(ExitCode::Success),
         Intake::Unreadable => {
@@ -1530,13 +1543,13 @@ enum Intake {
 /// findings store (CLOUD-2690): the step `forge intake` and `forge poll`
 /// share, so a pushed and a polled copy of one change fire once.
 fn intake_one(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     ring: &Path,
     envelope: hook::Envelope,
     document: &str,
     (mode, overrides): (Mode, &Overrides),
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<Intake> {
     let key = envelope
         .forge
@@ -1556,7 +1569,15 @@ fn intake_one(
         ran: None,
     };
     let harness = crate::config_model::Harness::ExitCode;
-    let dispatched = dispatch_envelope(harness, instant, mode, overrides, input, out, err)?;
+    let dispatched = dispatch_envelope(
+        fixture,
+        harness,
+        instant,
+        mode,
+        overrides,
+        input,
+        (out, err),
+    )?;
     // Appended only AFTER dispatch returns, so a crash replays the event.
     if forge_event::remember(ring, &key).is_err() {
         writeln!(err, "forge intake: the seen ring could not be written")?;
@@ -1573,6 +1594,7 @@ fn intake_one(
 /// `--every` loops, registered with `task` as `forge-poll` and ticking once
 /// per round, and a round's could-not-look is a pointer the loop survives.
 fn run_forge_poll(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     every: Option<&str>,
     mode: Mode,
@@ -1598,7 +1620,7 @@ fn run_forge_poll(
         return Ok(ExitCode::Internal);
     };
     let Some(seconds) = every else {
-        return forge_round(&root, mode, overrides, out, err);
+        return forge_round(fixture, &root, mode, overrides, out, err);
     };
     let git_dir = crate::git::store_git_dir(&root)?;
     let pid = std::process::id().to_string();
@@ -1609,7 +1631,7 @@ fn run_forge_poll(
     let stop = std::sync::atomic::AtomicBool::new(false);
     let mut round: u64 = 0;
     loop {
-        if let Ok(ExitCode::Internal) = forge_round(&root, mode, overrides, out, err) {
+        if let Ok(ExitCode::Internal) = forge_round(fixture, &root, mode, overrides, out, err) {
             writeln!(err, "forge poll: round {round} could not look")?;
         }
         round += 1;
@@ -1626,6 +1648,7 @@ fn run_forge_poll(
 
 /// One poll round: read, dispatch each event, save the cursor.
 fn forge_round(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     mode: Mode,
     overrides: &Overrides,
@@ -1665,13 +1688,13 @@ fn forge_round(
         // tokens (`input.call.forge`'s shape), never a payload (rule 4).
         let document = batten_facts::json::to_string(&envelope.forge).unwrap_or_default();
         match intake_one(
+            fixture,
             root,
             &ring,
             envelope,
             &document,
             (mode, overrides),
-            out,
-            err,
+            (out, err),
         )? {
             Intake::Seen | Intake::Dispatched(Ok(ExitCode::Success)) => {}
             Intake::Unreadable => {
@@ -6070,6 +6093,7 @@ fn run_session_verify(root: &Path, session: &str, out: &mut dyn Write) -> Result
 ///
 /// Pointer-only: one line per child, then the path of the full inventory.
 fn run_session(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     command: &cli::SessionCommand,
     mode: Mode,
@@ -6131,7 +6155,14 @@ fn run_session(
         batten_facts::json::to_vec_pretty(&session_watch::inventory_document(&reports))?,
     )?;
     writeln!(out, "inventory {}", inventory.display())?;
-    dispatch_session_endings(&watch, &reports, &dir.join("seen"), (mode, overrides), err)?;
+    dispatch_session_endings(
+        fixture,
+        &watch,
+        &reports,
+        &dir.join("seen"),
+        (mode, overrides),
+        err,
+    )?;
     Ok(match ending {
         session_watch::Ending::Nothing => {
             writeln!(
@@ -6151,6 +6182,7 @@ fn run_session(
 /// never changes the watch's exit, which answers what the child did — the
 /// handler's verdict is a finding about that, as a forge refusal is.
 fn dispatch_session_endings(
+    fixture: &crate::rest::Fixture,
     watch: &session_watch::Watch,
     reports: &[session_watch::Report],
     ring: &Path,
@@ -6183,13 +6215,13 @@ fn dispatch_session_endings(
         // pointer output, so stdout here is discarded.
         let mut handler_out = std::io::sink();
         let dispatched = dispatch_envelope(
+            fixture,
             crate::config_model::Harness::ExitCode,
             std::time::SystemTime::now(),
             mode,
             overrides,
             input,
-            &mut handler_out,
-            err,
+            (&mut handler_out, err),
         )?;
         if forge_event::remember(ring, &key).is_err() {
             writeln!(
@@ -8093,6 +8125,7 @@ fn run_checks(
 /// table, and a nested arm makes one verb's shape visible in it while every
 /// other verb's is not.
 fn run_receipt(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     command: ReceiptCommand,
     overrides: &Overrides,
@@ -8152,7 +8185,7 @@ fn run_receipt(
         // AN ASKED PUBLISH WAITS (CLOUD-1544): no exit joins the drainer, so
         // the verb that publishes on purpose drains the store before it returns.
         ReceiptCommand::Publish => {
-            let moved = run_receipt_transfer(true, overrides, out);
+            let moved = run_receipt_transfer(fixture, true, overrides, out);
             // THE STORE IS OPENED, which arms the drainer over whatever a
             // killed process left, and the join waits for that push.
             if let Ok(root) = git::repo_root(Path::new(".")) {
@@ -8166,10 +8199,12 @@ fn run_receipt(
         // reach gets the line the land lap gets, and exit `0`. The plain verb
         // keeps its exit `3` for a caller asking on purpose.
         ReceiptCommand::Pull { advisory: true } => {
-            carry_quietly(false, out);
+            carry_quietly(fixture, false, out);
             Ok(ExitCode::Success)
         }
-        ReceiptCommand::Pull { advisory: false } => run_receipt_transfer(false, overrides, out),
+        ReceiptCommand::Pull { advisory: false } => {
+            run_receipt_transfer(fixture, false, overrides, out)
+        }
     }
 }
 
@@ -8188,11 +8223,12 @@ fn run_receipt(
 /// and never a body. A remote that cannot be reached is an error, exit `3`;
 /// never `2`, because a publish that fails is not a gate's verdict.
 fn run_receipt_transfer(
+    fixture: &crate::rest::Fixture,
     publish: bool,
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    match carry(Path::new("."), publish, overrides)? {
+    match carry(fixture, Path::new("."), publish, overrides)? {
         Carried::Off => writeln!(out, "off")?,
         Carried::Refused(word) => {
             writeln!(out, "{word}")?;
@@ -8239,7 +8275,12 @@ pub fn receipt_stores(state: &Path, git_dir: &Path) -> land::receipts::Stores {
 /// Publish (`publish`) or pull this branch's receipt set and mutate state
 /// through the state repository: the one implementation the verbs, the land
 /// lap and `step run` share, so none of them can carry a different set.
-fn carry(root: &Path, publish: bool, overrides: &Overrides) -> Result<Carried> {
+fn carry(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    publish: bool,
+    overrides: &Overrides,
+) -> Result<Carried> {
     let here = root;
     let value = host::var(session::STATE_REPO_ENV);
     let origin = git::remotes(here)
@@ -8276,8 +8317,11 @@ fn carry(root: &Path, publish: bool, overrides: &Overrides) -> Result<Carried> {
             land::receipts::produced_by(&land::receipts::local_set(&stores, &branch), &producer)?;
         land::receipts::pushing_alone(|| {
             Ok(vec![
-                land::receipts::publish(&remote, &git_dir, &name, &branch, &local, seconds)?,
+                land::receipts::publish(
+                    fixture, &remote, &git_dir, &name, &branch, &local, seconds,
+                )?,
                 land::receipts::publish_mutate(
+                    fixture,
                     &remote,
                     &git_dir,
                     mutate_name,
@@ -8290,13 +8334,13 @@ fn carry(root: &Path, publish: bool, overrides: &Overrides) -> Result<Carried> {
     } else {
         let head = git::head_commit(here)?;
         let mut moved = vec![
-            land::receipts::pull(&remote, &git_dir, &name, &branch, &stores, &head)?,
-            land::receipts::pull_mutate(&remote, &git_dir, mutate_name, &stores.mutate)?,
+            land::receipts::pull(fixture, &remote, &git_dir, &name, &branch, &stores, &head)?,
+            land::receipts::pull_mutate(fixture, &remote, &git_dir, mutate_name, &stores.mutate)?,
         ];
         // THE SHARED STORE'S UNION (CLOUD-1544): every slot's rows, whichever
         // branch or container wrote them.
         if let Some(units) = record::open_units(&repo_root) {
-            let count = land::receipts::pull_rows(&remote, &git_dir, &units)?;
+            let count = land::receipts::pull_rows(fixture, &remote, &git_dir, &units)?;
             moved.push(land::receipts::Moved {
                 reference: "refs/heads/batten/store/*".to_owned(),
                 commit: crate::lease::ZERO.to_owned(),
@@ -8327,7 +8371,7 @@ fn in_flight_publish(handed: &(dyn Fn(&Path, usize) + Sync)) -> mutate::schema::
 /// finished records, to this branch's mutate ref. A publish that fails or is
 /// cut off is not an error of the stage and loses nothing local: the next
 /// count publishes again, so every failure is dropped here.
-fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
+fn publish_in_flight(fixture: &crate::rest::Fixture, root: &Path, reach: &Path, k: usize) {
     let _ = (|| -> Result<()> {
         let here = root;
         let value = host::var(session::STATE_REPO_ENV);
@@ -8351,6 +8395,7 @@ fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let records = mutate::schema::in_flight_records(reach);
         land::receipts::publish_reach_in_flight(
+            fixture,
             (&remote, &git_dir, name),
             reach,
             (k, &records),
@@ -8397,7 +8442,7 @@ mod unexported_verdict_tests {
     }
 }
 
-fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
+fn retain_at_entry(fixture: &crate::rest::Fixture, root: &Path, branch: &str, err: &mut dyn Write) {
     // `pruned` IS ALWAYS REPORTED (CLOUD-3043 E6, E7): a lap that removed
     // nothing says 0, so "landing keeps receipts" is a count, not a silence.
     let Some(budget) = config::load(&root.join(config_model::CONFIG_FILE))
@@ -8414,7 +8459,7 @@ fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
     batten_ambient::stop::at("R1");
     let pruned = retain_local(root, budget, branch, err);
     let _ = writeln!(err, "step counters pruned={pruned}");
-    retain_shared_at_entry(root, budget, branch, err);
+    retain_shared_at_entry(fixture, root, budget, branch, err);
 }
 
 /// The local side of [`retain_at_entry`]: the groups it removed, 0 where no
@@ -8440,7 +8485,13 @@ fn retain_local(root: &Path, budget: u64, branch: &str, err: &mut dyn Write) -> 
 }
 
 /// The shared side of [`retain_at_entry`].
-fn retain_shared_at_entry(root: &Path, budget: u64, branch: &str, err: &mut dyn Write) {
+fn retain_shared_at_entry(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    budget: u64,
+    branch: &str,
+    err: &mut dyn Write,
+) {
     // THE SHARED SIDE, BY THE SAME RULE AND BUDGET (CLOUD-1544): inert where
     // the state repository is unset, and never a verdict.
     let value = host::var(session::STATE_REPO_ENV);
@@ -8457,7 +8508,7 @@ fn retain_shared_at_entry(root: &Path, budget: u64, branch: &str, err: &mut dyn 
         return;
     };
     let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    match land::receipts::retain_shared((&remote, &git_dir), budget, branch, seconds) {
+    match land::receipts::retain_shared(fixture, (&remote, &git_dir), budget, branch, seconds) {
         Ok(0) => {}
         Ok(removed) => {
             let _ = writeln!(
@@ -8471,13 +8522,13 @@ fn retain_shared_at_entry(root: &Path, budget: u64, branch: &str, err: &mut dyn 
     }
 }
 
-fn carry_quietly(publish: bool, err: &mut dyn Write) {
+fn carry_quietly(fixture: &crate::rest::Fixture, publish: bool, err: &mut dyn Write) {
     // NO PRUNE AT LANDING (CLOUD-2979, owner 4 Dec): "We merge by fast forward
     // so once a branch is merged its receipts are valid on main". A branch cut
     // from the trunk after a landing finds the landed records; retention is
     // least-recently-used per (step, branch), at lap entry alone.
     let verb = if publish { "publish" } else { "pull" };
-    let line = match carry(Path::new("."), publish, &Overrides::default()) {
+    let line = match carry(fixture, Path::new("."), publish, &Overrides::default()) {
         Ok(Carried::Off) => return,
         Ok(Carried::Refused(word)) => format!("receipt {verb}: {word}"),
         Ok(Carried::Moved(moved)) => moved
@@ -14090,7 +14141,7 @@ fn run_lease(
     match command {
         // FAIL OPEN, and only here. Both `Err` arms below run rather than stop.
         cli::LeaseCommand::Authorises { branch } => {
-            let observed = lease::observe(&terms).ok();
+            let observed = lease::observe(fixture, &terms).ok();
             match lease::authorises(observed.as_ref(), &branch, now) {
                 lease::Authority::Run(why) => {
                     writeln!(out, "lease: {why}")?;
@@ -14102,17 +14153,21 @@ fn run_lease(
                 }
             }
         }
-        cli::LeaseCommand::Check => run_lease_check(&terms, now, out, err),
-        cli::LeaseCommand::Status { json } => run_lease_status(root, &terms, json, now, out, err),
-        cli::LeaseCommand::Peek { field } => run_lease_peek(&terms, &field, now, out, err),
-        cli::LeaseCommand::Held => run_lease_held(root, &terms, now, out, err),
-        cli::LeaseCommand::Acquire { branch } => {
-            run_lease_acquire(root, &terms, &branch, now, out, err)
+        cli::LeaseCommand::Check => run_lease_check(fixture, &terms, now, out, err),
+        cli::LeaseCommand::Status { json } => {
+            run_lease_status(fixture, root, &terms, json, now, out, err)
         }
-        cli::LeaseCommand::Renew => run_lease_renew(root, &terms, now, err),
-        cli::LeaseCommand::Hold => run_lease_hold(root, &terms, out, err),
-        cli::LeaseCommand::Release => run_lease_release(root, &terms, now, out, err),
-        cli::LeaseCommand::Reserve { branch } => run_lease_reserve(&terms, &branch, now, out, err),
+        cli::LeaseCommand::Peek { field } => run_lease_peek(fixture, &terms, &field, now, out, err),
+        cli::LeaseCommand::Held => run_lease_held(fixture, root, &terms, now, out, err),
+        cli::LeaseCommand::Acquire { branch } => {
+            run_lease_acquire(fixture, root, &terms, &branch, now, out, err)
+        }
+        cli::LeaseCommand::Renew => run_lease_renew(fixture, root, &terms, now, err),
+        cli::LeaseCommand::Hold => run_lease_hold(fixture, root, &terms, out, err),
+        cli::LeaseCommand::Release => run_lease_release(fixture, root, &terms, now, out, err),
+        cli::LeaseCommand::Reserve { branch } => {
+            run_lease_reserve(fixture, &terms, &branch, now, out, err)
+        }
         cli::LeaseCommand::Guard { head, branch, run } => {
             let asking = Standing {
                 head: &head,
@@ -14180,7 +14235,7 @@ fn run_land_verify_verb(
     clear_leftovers(&resolved, err)?;
     // ONE LISTING OF THE SHARED STORE, BEFORE ANY STEP (CLOUD-3044, A2):
     // a fresh container answers from what other containers published.
-    if land::receipts::pull_at_start(&resolved).is_some() {
+    if land::receipts::pull_at_start(fixture, &resolved).is_some() {
         writeln!(err, "step counters record_listings=1")?;
     }
     let verdict = run_land_verify(
@@ -14418,6 +14473,7 @@ fn run_land_on(
                 return Ok(ExitCode::Internal);
             };
             run_land_replay(
+                fixture,
                 root,
                 &url,
                 &reference,
@@ -14426,8 +14482,7 @@ fn run_land_on(
                     resolve,
                     propose: *propose,
                 },
-                out,
-                err,
+                (out, err),
             )
         }
         // NO REMOTE RESOLVED HERE ANY MORE. The staleness arm asks the FORGE
@@ -14450,7 +14505,7 @@ fn run_land_on(
             let Some(url) = land_remote(root, err)? else {
                 return Ok(ExitCode::Internal);
             };
-            run_land_push(root, &url, &branch, out)
+            run_land_push(fixture, root, &url, &branch, out)
         }
         cli::LandCommand::Lap { reference, hold } => {
             let Some(url) = land_remote(root, err)? else {
@@ -14476,7 +14531,7 @@ fn run_land_on(
             let Some(reference) = land_reference(root, reference.as_deref(), err)? else {
                 return Ok(ExitCode::Internal);
             };
-            run_land_linear(root, &url, &reference, out, err)
+            run_land_linear(fixture, root, &url, &reference, out, err)
         }
         // ANSWERED ABOVE, before the branch is resolved.
         cli::LandCommand::Corpus { .. } => Ok(ExitCode::Internal),
@@ -14572,6 +14627,7 @@ fn shallow_refused(root: &Path, verb: &str, reference: &str, err: &mut dyn Write
 ///
 /// Only a write failure on either channel; every failure to look is an exit code.
 fn run_land_linear(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     reference: &str,
@@ -14592,10 +14648,10 @@ fn run_land_linear(
     let fetched = if lapped {
         match git::resolve_ref(root, &tracking) {
             Ok(Some(tip)) => Ok(tip),
-            _ => land::advance(root, url, reference, &tracking),
+            _ => land::advance(fixture, root, url, reference, &tracking),
         }
     } else {
-        land::advance(root, url, reference, &tracking)
+        land::advance(fixture, root, url, reference, &tracking)
     };
     let tip = match fetched {
         Ok(tip) => tip,
@@ -15416,12 +15472,12 @@ fn run_land_lap(
     // RETENTION AT LAP ENTRY AND NOWHERE ELSE (CLOUD-2979): least recently used
     // (step, branch) groups go until the store fits `[records] budget`, never
     // this lap's branch. Unset, nothing goes.
-    retain_at_entry(root, branch, err);
+    retain_at_entry(fixture, root, branch, err);
     // BEFORE ANY GATE ASKS (CLOUD-1544): what a sibling container of this
     // branch already proved — its step receipts, its claim, its verdict
     // journal and reach record — is here before the claim gate and before
     // verify, so neither re-asks what is already answered.
-    carry_quietly(false, err);
+    carry_quietly(fixture, false, err);
     if let Some(code) = run_land_entry_gates(fixture, root, branch, out, err)? {
         return Ok(code);
     }
@@ -15505,7 +15561,7 @@ fn run_land_lap(
         }
         // AND AFTER THE LAST: the receipts the lap's own verbs wrote outside a
         // step (`receipt record verify`, the claim) leave with it.
-        carry_quietly(true, err);
+        carry_quietly(fixture, true, err);
         // A LAP HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (CLOUD-1544): wait
         // for the drainer's last pass, then count what the store still holds.
         land::receipts::join();
@@ -15675,8 +15731,8 @@ fn record_a_landing_at_entry(
         "land: entry — the trunk already holds {}; recording the landing a lap did not",
         short(&head)
     )?;
-    hand_back_the_lease(root, branch, out);
-    retire_the_branch(root, url, reference, branch, out)?;
+    hand_back_the_lease(fixture, root, branch, out);
+    retire_the_branch(fixture, root, url, reference, branch, out)?;
     Ok(Some(ExitCode::Success))
 }
 
@@ -15723,7 +15779,7 @@ fn publish_at_landing_entry(
     let local = git::head_commit(root).ok();
     let read = push_read(fixture, &repo, branch);
     let rival = || {
-        let reading = lease_reading(root);
+        let reading = lease_reading(fixture, root);
         lease_rival(
             reading
                 .as_ref()
@@ -15740,6 +15796,7 @@ fn publish_at_landing_entry(
         // provision here only removed and relinked it — a whole checkout, and
         // the sequence CLOUD-3126's lost tree came from. Anywhere else, provision.
         EntryPush::Push => match land::publish_at_entry(
+            fixture,
             &match early {
                 Some((at, dir)) if local.as_deref() == Some(at) => dir.to_path_buf(),
                 _ => {
@@ -15815,7 +15872,7 @@ fn reconcile_at_entry(
     };
     // ASKED LAST, only once there is something to undo: the lease read is a
     // round trip to the remote, and most entries have nothing to reconcile.
-    if !no_rival_holds_lease(root) {
+    if !no_rival_holds_lease(fixture, root) {
         return Ok(());
     }
     abandon_runs(
@@ -16422,9 +16479,8 @@ fn run_on_stop(
     let mine = match (&holder, lease::terms(root)) {
         // THROUGH `lease::holds_now`, the one reading of "is it still mine": a
         // released or expired lease is not held (review of #848).
-        (Some(holder), Ok(terms)) => {
-            lease::observe(&terms).is_ok_and(|observed| lease::holds_now(&observed, holder, now))
-        }
+        (Some(holder), Ok(terms)) => lease::observe(fixture, &terms)
+            .is_ok_and(|observed| lease::holds_now(&observed, holder, now)),
         // COULD NOT LOOK IS NOT HELD: `closes_the_tap` must not draft somebody
         // else's work.
         _ => false,
@@ -16490,7 +16546,7 @@ fn run_on_stop(
             }
             land::StopAct::HandBackLease => match (&holder, lease::terms(root)) {
                 (Some(holder), Ok(terms)) => {
-                    lease_hand_back(root, &terms, holder, now);
+                    lease_hand_back(fixture, root, &terms, holder, now);
                     writeln!(out, "land: the landing lease is handed back")?;
                 }
                 // Not an error: a lap that never took the lease owes nothing.
@@ -16595,13 +16651,13 @@ fn merge_state(fixture: &crate::rest::Fixture, repo: &str, branch: &str) -> fast
 /// lander, or by a `land` this loop replaced, is adopted from its ref and
 /// unwound here rather than pushed, whether or not anything ever places one.
 fn settle_the_bet(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     bet: &mut speculation::Bet,
     reference: &str,
     branch: &str,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<Option<ExitCode>> {
     // A ref this clone cannot read is not a bet, which is the same fail-open
     // direction every other reading here takes.
@@ -16618,7 +16674,7 @@ fn settle_the_bet(
     // trunk, and on a stale ref `base_on_main` reads FALSE for a base that has in
     // fact landed — which sends `speculation::settle` toward `Lost` and unwinds a
     // bet that actually won. See `advance_trunk`.
-    advance_trunk(root, reference);
+    advance_trunk(fixture, root, reference);
     // `land::tracking_ref`, not a second spelling of it — and the second
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
@@ -16635,7 +16691,7 @@ fn settle_the_bet(
     // of the trunk is true whoever placed the bet, and both arms below would
     // misread it.
     let base_on_main = speculation::carries(root, &base, &tracking);
-    let live = bet_liveness(root, branch, &base);
+    let live = bet_liveness(fixture, root, branch, &base);
 
     match speculation::settle(bet, main_now.as_deref(), base_on_main, live) {
         speculation::Settle::Landed => {
@@ -16659,7 +16715,9 @@ fn settle_the_bet(
         // because it takes the same action if the guard ever moves: no bet is
         // nothing to unwind.
         speculation::Settle::Pending | speculation::Settle::Nothing => Ok(None),
-        speculation::Settle::Lost => unwind_the_bet(root, url, branch, bet, reference, out, err),
+        speculation::Settle::Lost => {
+            unwind_the_bet(fixture, root, url, branch, bet, reference, (out, err))
+        }
     }
 }
 
@@ -16669,11 +16727,16 @@ fn settle_the_bet(
 /// and this resolves the reading it decides over: who holds the lease NOW, and
 /// whether the base is still on that branch. Failing open here would make a
 /// network blip the thing that lands somebody else's work.
-fn bet_liveness(root: &Path, branch: &str, base: &str) -> speculation::Live {
+fn bet_liveness(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    branch: &str,
+    base: &str,
+) -> speculation::Live {
     let Ok(terms) = lease::terms(root) else {
         return speculation::Live::Unreadable;
     };
-    let Ok(observed) = lease::observe(&terms) else {
+    let Ok(observed) = lease::observe(fixture, &terms) else {
         return speculation::Live::Unreadable;
     };
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
@@ -16708,7 +16771,13 @@ fn bet_liveness(root: &Path, branch: &str, base: &str) -> speculation::Live {
     // branch that is about to become the trunk. A SECOND ref, never `BASE_REF` —
     // reusing it would overwrite the base while asking a question about it.
     let reference = format!("refs/heads/{}", body.branch);
-    match land::advance(root, &terms.remote, &reference, speculation::LIVE_REF) {
+    match land::advance(
+        fixture,
+        root,
+        &terms.remote,
+        &reference,
+        speculation::LIVE_REF,
+    ) {
         Ok(_) if speculation::carries(root, base, speculation::LIVE_REF) => speculation::Live::Yes,
         Ok(_) => speculation::Live::No,
         Err(_) => speculation::Live::Unreadable,
@@ -16760,6 +16829,7 @@ fn run_the_step(
         // NO PROPOSALS EITHER (CLOUD-1956), for the same reason: nothing unattended
         // is handed a merge to trust.
         pipeline::Step::Replay => run_land_replay(
+            fixture,
             root,
             url,
             reference,
@@ -16768,8 +16838,7 @@ fn run_the_step(
                 resolve: &[],
                 propose: false,
             },
-            out,
-            err,
+            (out, err),
         )?,
         // A STALLED GATE SAYS SO BESIDE ITS CODE (CLOUD-2369): exit 3 alone is a
         // reclaimed gate, which laps.
@@ -16788,9 +16857,9 @@ fn run_the_step(
             let (code, stalled) = run_land_verify_seen(fixture, run_suite, &gate, out, err)?;
             return Ok((code, None, None, stalled));
         }
-        pipeline::Step::Lease => run_land_lease(root, branch, out, err)?,
+        pipeline::Step::Lease => run_land_lease(fixture, root, branch, out, err)?,
         pipeline::Step::Ready => run_land_ready(fixture, root, branch, bet, ledger, out, err)?,
-        pipeline::Step::Push => run_land_push_verified(root, url, branch, out)?,
+        pipeline::Step::Push => run_land_push_verified(fixture, root, url, branch, out)?,
         pipeline::Step::Wait => {
             let fresh_ready = ledger.take_fresh_ready();
             return run_land_wait(fixture, root, reference, branch, fresh_ready, out, err)
@@ -17002,12 +17071,12 @@ fn note_the_cooldown(
 /// each asked for a fresh trunk, and the Replay that follows them on the same
 /// row fetched it a fourth time; the first fetch answers all of them, and
 /// [`trunk_advanced`] hands it to that Replay.
-fn advance_trunk(root: &Path, reference: &str) {
+fn advance_trunk(fixture: &crate::rest::Fixture, root: &Path, reference: &str) {
     let tracking = crate::lease::tracking_ref(reference);
     advance_trunk_with(&tracking, || {
-        lease::terms(root)
-            .ok()
-            .and_then(|terms| land::advance(root, &terms.remote, reference, &tracking).ok())
+        lease::terms(root).ok().and_then(|terms| {
+            land::advance(fixture, root, &terms.remote, reference, &tracking).ok()
+        })
     });
 }
 
@@ -17047,17 +17116,17 @@ fn trunk_advanced(tracking: &str) -> bool {
 }
 
 fn unwind_the_bet(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     branch: &str,
     bet: &mut speculation::Bet,
     reference: &str,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<Option<ExitCode>> {
     // BEFORE THE TRACKING REF IS READ, because the arm below rebases onto it and
     // the drop set is computed from it. See `advance_trunk`.
-    advance_trunk(root, reference);
+    advance_trunk(fixture, root, reference);
     // DERIVED HERE rather than handed in, which is one argument and one
     // duplicated derivation fewer: both are functions of what this already
     // holds, and the caller's copies are the same two calls.
@@ -17111,7 +17180,7 @@ fn unwind_the_bet(
         // replace it. It is reported, and the next lap's own push re-attempts it
         // from a tree that no longer carries the range.
         if bet.pushed {
-            match land::push(root, url, branch) {
+            match land::push(fixture, root, url, branch) {
                 Ok(land::Pushed::Landed(head)) => writeln!(
                     out,
                     "land: the speculative range was pushed, so {branch} on the remote now reads {head} rather than another branch's commits"
@@ -17173,6 +17242,7 @@ fn unwind_the_bet(
 /// — which is CLOUD-862's state exactly, and the whole reason [`settle_the_bet`]
 /// opens by asking git.
 fn place_the_bet(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     bet: &mut speculation::Bet,
     reference: &str,
@@ -17183,7 +17253,7 @@ fn place_the_bet(
     if bet.live() {
         return Ok(());
     }
-    let Some(candidate) = holder_head(root, branch) else {
+    let Some(candidate) = holder_head(fixture, root, branch) else {
         return Ok(());
     };
     if !bet.would_rebet(&candidate) {
@@ -17193,7 +17263,7 @@ fn place_the_bet(
     // trunk and were being asked of the previous lap's. See `advance_trunk`: the
     // second guard's own comment reasons that "`run_land_replay` immediately
     // fetches a fresh trunk", which it does — one step AFTER this runs.
-    advance_trunk(root, reference);
+    advance_trunk(fixture, root, reference);
     // THIS LANDING ALREADY DECLINED TO PUBLISH ONE (CLOUD-1681). The `Push`
     // precheck unwound a bet that reached the publish, so betting again buys
     // nothing before this branch lands and costs another unwind at the same row.
@@ -17294,9 +17364,9 @@ fn place_the_bet(
 /// else is landing right now*: no terms, no lease, a lease naming nobody, and a
 /// lease this branch holds itself. [`place_the_bet`]'s header says why they all
 /// take the same exit.
-fn holder_head(root: &Path, branch: &str) -> Option<String> {
+fn holder_head(fixture: &crate::rest::Fixture, root: &Path, branch: &str) -> Option<String> {
     let terms = lease::terms(root).ok()?;
-    let observed = lease::observe(&terms).ok()?;
+    let observed = lease::observe(fixture, &terms).ok()?;
     // A LIVE HOLD ONLY (CLOUD-2242). Every lap of #1132 speculated on a branch
     // whose lease had lapsed hours before, because a parsed body was read as a
     // holder; the state makes `Live` the only spelling that bets.
@@ -17317,7 +17387,14 @@ fn holder_head(root: &Path, branch: &str) -> Option<String> {
     };
     let hold = speculation::bettable(&body.branch, &body.holder, branch, &ours)?;
     let reference = format!("refs/heads/{hold}");
-    land::advance(root, &terms.remote, &reference, speculation::LIVE_REF).ok()
+    land::advance(
+        fixture,
+        root,
+        &terms.remote,
+        &reference,
+        speculation::LIVE_REF,
+    )
+    .ok()
 }
 
 /// Forget a settled bet: the bookkeeping and the ref that outlives the process.
@@ -17364,6 +17441,7 @@ fn drop_the_bet(root: &Path, bet: &mut speculation::Bet) {
 /// Only for a stream that will not accept output; a lease that cannot be
 /// resolved is a code rather than an error, for the reason above.
 fn run_land_lease(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     out: &mut dyn Write,
@@ -17385,7 +17463,7 @@ fn run_land_lease(
         }
     };
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    run_lease_acquire(root, &terms, branch, now, out, err)
+    run_lease_acquire(fixture, root, &terms, branch, now, out, err)
 }
 
 /// What the merge confirmation decided, and the third arm is why it is a type.
@@ -17456,13 +17534,13 @@ fn landed_for_real(
             // Before the retirement rather than after: a hand-back that fails is
             // best-effort either way, and doing it first means a slow remote
             // delete cannot widen the window another branch waits through.
-            hand_back_the_lease(root, branch, out);
+            hand_back_the_lease(fixture, root, branch, out);
             // THE BRANCH HAS DONE ITS WHOLE JOB (CLOUD-349, CLOUD-1471). Only
             // here, never on a stop: an abandoned branch is evidence and has to
             // survive, while a landed one left behind is how a short-lived branch
             // becomes a long-lived one — and reusing the name afterwards is the
             // stale-tracking-ref deadlock `land::stale_tracking` records.
-            retire_the_branch(root, url, reference, branch, out)?;
+            retire_the_branch(fixture, root, url, reference, branch, out)?;
             Ok(Landing::Retired(ExitCode::Success))
         }
         fast_forward::Merged::No => {
@@ -17837,20 +17915,27 @@ fn refuse_unread_red_head(
 }
 
 /// `batten land push`: the branch to its own ref, under receive-pack's CAS.
-fn run_land_push(root: &Path, url: &str, branch: &str, out: &mut dyn Write) -> Result<ExitCode> {
-    report_push(land::push(root, url, branch)?, branch, out)
+fn run_land_push(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    url: &str,
+    branch: &str,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    report_push(land::push(fixture, root, url, branch)?, branch, out)
 }
 
 /// The lap's push: the head its gate passed, never a `HEAD` committed while the
 /// gate ran (#1276), which is the next lap's to verify.
 fn run_land_push_verified(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     branch: &str,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let head = git::head_commit(root).ok();
-    let pushed = land::push_verified(root, url, branch)?;
+    let pushed = land::push_verified(fixture, root, url, branch)?;
     if let Some(verified) = moved_past(head.as_deref(), &pushed) {
         writeln!(
             out,
@@ -17903,13 +17988,13 @@ struct ReplayAsk<'a> {
 }
 
 fn run_land_replay(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     reference: &str,
     branch: &str,
     ask: ReplayAsk<'_>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
     let ReplayAsk { resolve, propose } = ask;
     // A SHALLOW CLONE FIRST (CLOUD-2589): before the disk admission, the fetch
@@ -17923,7 +18008,7 @@ fn run_land_replay(
         return Ok(ExitCode::Violation);
     }
     let (replayed, candidates) = if propose {
-        land::replay_proposing(root, url, reference, branch, resolve)?
+        land::replay_proposing(fixture, root, url, reference, branch, resolve)?
     } else {
         // THE TIP THIS LAP'S BET PRECHECK FETCHED A MOMENT AGO IS THE TIP
         // (CLOUD-2253 A8): fetched again here it bought a round trip and no fact.
@@ -17931,7 +18016,7 @@ fn run_land_replay(
         let replayed = if trunk_advanced(&tracking) {
             land::replay_onto(root, &tracking, branch, resolve)?
         } else {
-            land::replay(root, url, reference, branch, resolve)?
+            land::replay(fixture, root, url, reference, branch, resolve)?
         };
         (replayed, Vec::new())
     };
@@ -18467,7 +18552,7 @@ fn run_land_verify(
     // A STANDALONE VERIFY IS A LAP'S ENTRY TOO (CLOUD-2979): retention runs,
     // and reports `pruned`, once per lap. Under `land lap` its own entry ran it.
     if host::var(land::LAP_GATE).is_none() {
-        retain_at_entry(root, branch, err);
+        retain_at_entry(fixture, root, branch, err);
     }
     // NOTHING REGISTERED: a standalone `land verify` arms the stall only under a
     // supervising task's own `$BATTEN_TASK_PID`.
@@ -19329,7 +19414,7 @@ fn run_lease_guard(
     let authority = match &carries {
         lease::Carries::Stale { .. } => None,
         lease::Carries::Current | lease::Carries::Unknown { .. } => {
-            let observed = lease::observe(terms).ok();
+            let observed = lease::observe(fixture, terms).ok();
             Some(lease::authorises(observed.as_ref(), branch, now))
         }
     };
@@ -19378,7 +19463,7 @@ fn run_lease_guard_unleased(
         lease::Carries::Current | lease::Carries::Unknown { .. } => {
             let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
             lease::terms_from_environment(host::var).map(|terms| {
-                let observed = lease::observe(&terms).ok();
+                let observed = lease::observe(fixture, &terms).ok();
                 lease::authorises(observed.as_ref(), branch, now)
             })
         }
@@ -19977,10 +20062,10 @@ fn run_land_entry_gates(
                 err,
                 "::error:: land: {} entry gate(s) are declared and {repo}'s pull requests could not be read ({status}), so they cannot be asked{}",
                 gates.len(),
-                if crate::rest::declared_credential().is_some() {
+                if fixture.credential().is_some() {
                     ""
                 } else {
-                    " — and no forge credential is declared for this process, so the read went out unauthenticated"
+                    " — and no forge credential is declared for this run, so the read went out unauthenticated"
                 }
             )?;
             return Ok(Some(ExitCode::Internal));
@@ -20028,7 +20113,12 @@ fn run_land_entry_gates(
 /// reason: the landing already succeeded, and a cleanup step reported as failure
 /// makes a good outcome look broken. A lease this clone does not hold is not an
 /// error either — `lease_hand_back` already decides that.
-fn hand_back_the_lease(root: &Path, branch: &str, out: &mut dyn Write) {
+fn hand_back_the_lease(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    branch: &str,
+    out: &mut dyn Write,
+) {
     let Ok(terms) = lease::terms(root) else {
         return;
     };
@@ -20036,7 +20126,7 @@ fn hand_back_the_lease(root: &Path, branch: &str, out: &mut dyn Write) {
         return;
     };
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    lease_hand_back(root, &terms, &holder, now);
+    lease_hand_back(fixture, root, &terms, &holder, now);
     let _ = writeln!(out, "land: handed the landing lease back after {branch}");
 }
 
@@ -20046,6 +20136,7 @@ fn hand_back_the_lease(root: &Path, branch: &str, out: &mut dyn Write) {
 /// [`land::retire_branch`]'s posture and its reason: the landing already
 /// succeeded, so reporting cleanup as failure would make it look broken.
 fn retire_the_branch(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     reference: &str,
@@ -20057,7 +20148,7 @@ fn retire_the_branch(
     // a ref that cannot be written leaves the reading as stale as it was, and the
     // landing already succeeded.
     let _ = land::record_landed_trunk(root, reference, branch);
-    let retired = land::retire_branch(root, url, branch);
+    let retired = land::retire_branch(fixture, root, url, branch);
     // COUNTS AND BOOLEANS. `Retired` has nowhere to put a finding's text, which
     // is non-negotiable rule 4 held in the TYPE rather than in this call site.
     writeln!(
@@ -20276,7 +20367,7 @@ fn run_land_wait(
     // or on a forge fault; a budget of asks was a deadline in other units, and a
     // CI path longer than it was abandoned on every lap.
     let trunk = trunk_watch(reference, &base, &config.repo, config.interval);
-    let holding = Heartbeat::for_clone(root);
+    let holding = Heartbeat::for_clone(fixture, root);
     let primed = wait_primer(take_ready_reading(&config.repo, &sha), fresh_ready);
     let (waited, red) = land::wait_reading(
         fixture,
@@ -20494,6 +20585,8 @@ fn say_what_the_wait_saw(
 /// retired, leaving one reader and no writer.
 struct Heartbeat<'clone> {
     root: &'clone Path,
+    /// The run's forge, whose credential every beat's lease write carries.
+    fixture: &'clone crate::rest::Fixture,
     terms: Option<lease::Terms>,
     /// Where the task registry lives; `None` leaves the beat renewing without a
     /// token, the same fail-open the rest of this struct takes.
@@ -20515,9 +20608,10 @@ struct Heartbeat<'clone> {
 }
 
 impl<'clone> Heartbeat<'clone> {
-    fn for_clone(root: &'clone Path) -> Self {
+    fn for_clone(fixture: &'clone crate::rest::Fixture, root: &'clone Path) -> Self {
         Self {
             root,
+            fixture,
             terms: lease::terms(root).ok(),
             git_dir: crate::git::found_store_git_dir(root),
             pid: std::process::id(),
@@ -20599,7 +20693,7 @@ impl<'clone> Heartbeat<'clone> {
         // the lap boundary — never here, where a release would drop the lease
         // inside this holder's own matrix and let a second lander start.
         if let lease::Beat::StandDown(from) =
-            lease::beat(self.root, terms, progress.as_deref(), now)
+            lease::beat(self.fixture, self.root, terms, progress.as_deref(), now)
             && let Ok(mut asked) = self.stood_down.lock()
         {
             asked.get_or_insert(from);
@@ -20694,13 +20788,15 @@ fn asks_before_the_step(
         // would otherwise build on somebody else's commits.
         Some(pipeline::Precheck::BetSettled) => {
             forget_trunk_advance();
-            if let Some(code) = settle_the_bet(root, url, bet, reference, branch, out, err)? {
+            if let Some(code) =
+                settle_the_bet(fixture, root, url, bet, reference, branch, (out, err))?
+            {
                 return Ok(Answered::Stop(code));
             }
             // AND ONLY THEN IS A NEW ONE PLACED. Placing before settling would
             // stack a second borrowed range on an unsettled first, and the undo
             // point recorded for the second would already be speculative.
-            place_the_bet(root, bet, reference, branch, out)?;
+            place_the_bet(fixture, root, bet, reference, branch, out)?;
             Ok(Answered::Go)
         }
         Some(pipeline::Precheck::BaseMoved)
@@ -20708,7 +20804,7 @@ fn asks_before_the_step(
         {
             Ok(Answered::Lap)
         }
-        Some(pipeline::Precheck::LeaseHeld) if !still_holds_lease(root) => {
+        Some(pipeline::Precheck::LeaseHeld) if !still_holds_lease(fixture, root) => {
             // The refusal is written HERE rather than by the caller, because the
             // lap's arms are then one shape: unwind, then lap or stop. Pointer
             // only (rule 4) — the branch and the reason, never the lease body.
@@ -20733,7 +20829,9 @@ fn asks_before_the_step(
                 out,
                 "land: a speculation is still outstanding, so this head is not publishable — unwinding and lapping onto real trunk"
             )?;
-            if let Some(code) = unwind_the_bet(root, url, branch, bet, reference, out, err)? {
+            if let Some(code) =
+                unwind_the_bet(fixture, root, url, branch, bet, reference, (out, err))?
+            {
                 // The unwind itself refused — a tree it could not rewind is the
                 // one thing that stops rather than laps, because carrying on
                 // would push another branch's commits under this one.
@@ -20781,8 +20879,8 @@ fn asks_before_the_step(
 /// will not read, a ref that will not fetch: the rest of the lease surface fails
 /// open on these because the cost is a wasted matrix, but the cost here is two
 /// landers writing one trunk (`pipeline::Precheck::LeaseHeld`).
-fn still_holds_lease(root: &Path) -> bool {
-    lease_reading(root)
+fn still_holds_lease(fixture: &crate::rest::Fixture, root: &Path) -> bool {
+    lease_reading(fixture, root)
         .is_some_and(|(observed, holder, now)| lease::holds_now(&observed, &holder, now))
 }
 
@@ -20790,10 +20888,13 @@ fn still_holds_lease(root: &Path) -> bool {
 /// one lookup [`still_holds_lease`] and [`no_rival_holds_lease`] ask their
 /// complementary questions of. `None` is could-not-look, which both read as
 /// `false`.
-fn lease_reading(root: &Path) -> Option<(lease::Observed, String, i64)> {
+fn lease_reading(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+) -> Option<(lease::Observed, String, i64)> {
     let terms = lease::terms(root).ok()?;
     let (_, holder) = lease_identity(root).ok()?;
-    let observed = lease::observe(&terms).ok()?;
+    let observed = lease::observe(fixture, &terms).ok()?;
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
     Some((observed, holder, now))
 }
@@ -20806,8 +20907,8 @@ fn lease_reading(root: &Path) -> Option<(lease::Observed, String, i64)> {
 /// **Could-not-look is `false`**, so an unreadable lease leaves the forge as it
 /// is: the cost of acting wrongly is another lander's matrix, of not acting a
 /// matrix this landing's own push makes moot.
-fn no_rival_holds_lease(root: &Path) -> bool {
-    lease_reading(root).is_some_and(|(observed, holder, now)| {
+fn no_rival_holds_lease(fixture: &crate::rest::Fixture, root: &Path) -> bool {
+    lease_reading(fixture, root).is_some_and(|(observed, holder, now)| {
         lease::authorises_this_clone(&observed, &holder, now)
     })
 }
@@ -20834,12 +20935,13 @@ fn lease_stall_beats() -> i64 {
 /// a well-meant fix races a real holder, so both refusals name what is wrong and
 /// leave the decision to a human.
 fn run_lease_check(
+    fixture: &crate::rest::Fixture,
     terms: &lease::Terms,
     now: i64,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let observed = match lease::observe(terms) {
+    let observed = match lease::observe(fixture, terms) {
         Ok(observed) => observed,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -20914,6 +21016,7 @@ fn report_health(
 /// waving one matrix through costs one matrix, and stopping the fleet over a
 /// question about THIS clone costs every branch in it.
 fn run_lease_status(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
     json: bool,
@@ -20921,7 +21024,7 @@ fn run_lease_status(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let observed = match lease::observe(terms) {
+    let observed = match lease::observe(fixture, terms) {
         Ok(observed) => observed,
         Err(reason) => {
             // COULD NOT LOOK IS NOT UNHELD. Reporting it as an unheld lease is
@@ -21088,13 +21191,14 @@ fn lease_report(
 /// head" is a legitimate reading a waiter handles by staying on trunk, not an
 /// error it should report — and `2` stays reserved for could-not-look.
 fn run_lease_peek(
+    fixture: &crate::rest::Fixture,
     terms: &lease::Terms,
     field: &str,
     now: i64,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let observed = match lease::observe(terms) {
+    let observed = match lease::observe(fixture, terms) {
         Ok(observed) => observed,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -21136,6 +21240,7 @@ fn run_lease_peek(
 /// proves it is alive: with a beat left, either the heartbeat renews and the lease
 /// keeps rolling, or it does not and this check would have failed anyway.
 fn run_lease_held(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
     now: i64,
@@ -21150,7 +21255,7 @@ fn run_lease_held(
         }
     };
     let _ = local;
-    let observed = match lease::observe(terms) {
+    let observed = match lease::observe(fixture, terms) {
         Ok(observed) => observed,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -21184,6 +21289,7 @@ fn run_lease_held(
 /// part a rival can get wrong; what is dropped is a sleep, which is the part the
 /// caller owns.
 fn run_lease_acquire(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
     branch: &str,
@@ -21198,7 +21304,7 @@ fn run_lease_acquire(
             return Ok(ExitCode::Internal);
         }
     };
-    let observed = match lease::observe(terms) {
+    let observed = match lease::observe(fixture, terms) {
         Ok(observed) => observed,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -21253,7 +21359,15 @@ fn run_lease_acquire(
                     // which is what makes it the eviction path that is safe
                     // under a false suspicion. `turn`'s steal arms are the
                     // unsafe ones and they are unchanged.
-                    ask_the_holder_to_stand_down(terms, &observed, body, &holder, now, out, err)?;
+                    ask_the_holder_to_stand_down(
+                        fixture,
+                        terms,
+                        &observed,
+                        body,
+                        &holder,
+                        now,
+                        (out, err),
+                    )?;
                     Ok(ExitCode::Violation)
                 }
                 // **A REF THAT IS NOT A LEASE IS A WAIT, NOT AN INTERNAL ERROR**
@@ -21300,7 +21414,7 @@ fn run_lease_acquire(
                 return Ok(ExitCode::Violation);
             }
             let body = lease::claim(terms, &holder, branch, &head, now);
-            match lease::cas(terms, &observed, &body, now) {
+            match lease::cas(fixture, terms, &observed, &body, now) {
                 Ok(lease::Outcome::Applied) => {
                     lease_receipt(root, branch, now + terms.ttl);
                     writeln!(out, "lease: {why}")?;
@@ -21346,18 +21460,18 @@ fn run_lease_acquire(
 /// this clone's problem. Retrying would be the tight spin `run_lease_acquire`'s
 /// own CAS arm refuses for the same reason.
 fn ask_the_holder_to_stand_down(
+    fixture: &crate::rest::Fixture,
     terms: &lease::Terms,
     observed: &lease::Observed,
     body: &lease::Body,
     holder: &str,
     now: i64,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<()> {
     if !lease::worth_asking(body, holder) {
         return Ok(());
     }
-    match lease::cas(terms, observed, &lease::notice(body, holder), now) {
+    match lease::cas(fixture, terms, observed, &lease::notice(body, holder), now) {
         // Pointer-only: who was asked and which build, never the body.
         Ok(lease::Outcome::Applied) => writeln!(
             out,
@@ -21398,6 +21512,7 @@ fn still_cooling(
 
 /// `lease renew`: extend this clone's lease by one term.
 fn run_lease_renew(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
     now: i64,
@@ -21410,7 +21525,7 @@ fn run_lease_renew(
             return Ok(ExitCode::Internal);
         }
     };
-    let observed = match lease::observe(terms) {
+    let observed = match lease::observe(fixture, terms) {
         Ok(observed) => observed,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -21427,7 +21542,7 @@ fn run_lease_renew(
     // from, so it carries the token it found rather than erasing it. A renew that
     // cleared it would make the lease unstealable-forever to every rival.
     let renewed = lease::renewal(terms, body, None, now);
-    match lease::cas(terms, &observed, &renewed, now) {
+    match lease::cas(fixture, terms, &observed, &renewed, now) {
         Ok(lease::Outcome::Applied) => {
             lease_receipt(root, &body.branch, now + terms.ttl);
             Ok(ExitCode::Success)
@@ -21451,6 +21566,7 @@ fn run_lease_renew(
 /// because past that the remaining TTL is about to run out anyway and continuing
 /// to believe we hold it is the one thing this must never do.
 fn run_lease_hold(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
     out: &mut dyn Write,
@@ -21474,6 +21590,7 @@ fn run_lease_hold(
     // `lease_renewed` and `lease_hold_bail`.
     let beat_note = host::var("LEASE_BEAT_NOTE").unwrap_or_default();
     let stop_note = host::var("LEASE_STOP_NOTE").unwrap_or_default();
+    let bail = |now, end| lease_hold_bail(fixture, root, terms, &holder, now, end, &stop_note);
     let mut misses = 0_u32;
     loop {
         // The interval is the lease's own `beat`, and the loop's exit condition is
@@ -21498,7 +21615,7 @@ fn run_lease_hold(
                 "lease: the land holding this lease (pid {pid}) is gone; releasing rather than \
                  renewing for nobody"
             )?;
-            lease_hold_bail(root, terms, &holder, now, HoldEnd::HolderGone, &stop_note);
+            bail(now, HoldEnd::HolderGone);
             return Ok(ExitCode::Violation);
         }
         // The complementary case, and the one liveness cannot see: the land is
@@ -21522,7 +21639,7 @@ fn run_lease_hold(
                 "lease: the land holding this lease {why}; releasing and stopping it rather than \
                  holding the fleet"
             )?;
-            lease_hold_bail(root, terms, &holder, now, HoldEnd::Stalled, &stop_note);
+            bail(now, HoldEnd::Stalled);
             lease_bail_reason(&git_dir, &why);
             // Re-corroborated immediately before the signal, never inferred from
             // the probe at the top of this beat: pids recycle inside twenty
@@ -21534,7 +21651,7 @@ fn run_lease_hold(
             }
             return Ok(ExitCode::Violation);
         }
-        let Ok(observed) = lease::observe(terms) else {
+        let Ok(observed) = lease::observe(fixture, terms) else {
             misses += 1;
             if misses >= 3 {
                 writeln!(
@@ -21563,7 +21680,7 @@ fn run_lease_hold(
         // unstealable-forever to every rival.
         let token = progress.map(lease::Progress::token);
         let renewed = lease::renewal(terms, body, token.as_deref(), now);
-        if let Ok(lease::Outcome::Applied) = lease::cas(terms, &observed, &renewed, now) {
+        if let Ok(lease::Outcome::Applied) = lease::cas(fixture, terms, &observed, &renewed, now) {
             lease_renewed(root, &body.branch, now + terms.ttl, &beat_note);
             misses = 0;
         } else {
@@ -21599,8 +21716,14 @@ fn run_lease_hold(
 /// is [`land_census_window`]'s, where the landing returns; `lease hold`'s is
 /// [`lease_hold_bail`]'s, on the one bail it chose; `lease release`'s is
 /// [`note_release`]'s.
-fn lease_hand_back(root: &Path, terms: &lease::Terms, holder: &str, now: i64) {
-    let Ok(observed) = lease::observe(terms) else {
+fn lease_hand_back(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    terms: &lease::Terms,
+    holder: &str,
+    now: i64,
+) {
+    let Ok(observed) = lease::observe(fixture, terms) else {
         return;
     };
     let lease::Observed::Held { body, .. } = &observed else {
@@ -21609,7 +21732,7 @@ fn lease_hand_back(root: &Path, terms: &lease::Terms, holder: &str, now: i64) {
     if body.holder != holder {
         return;
     }
-    if lease::cas(terms, &observed, &lease::tombstone(body), now).is_ok() {
+    if lease::cas(fixture, terms, &observed, &lease::tombstone(body), now).is_ok() {
         lease_receipt_clear(root, &body.branch);
     }
 }
@@ -21633,6 +21756,7 @@ enum HoldEnd {
 /// way, and gating the note on the swap would leave that landing's last beat
 /// reading as a container death.
 fn lease_hold_bail(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
     holder: &str,
@@ -21640,7 +21764,7 @@ fn lease_hold_bail(
     end: HoldEnd,
     stop_note: &str,
 ) {
-    lease_hand_back(root, terms, holder, now);
+    lease_hand_back(fixture, root, terms, holder, now);
     if end == HoldEnd::Stalled {
         note_declared(root, stop_note);
     }
@@ -21729,6 +21853,7 @@ fn lease_renewed(root: &Path, branch: &str, expires: i64, beat_note: &str) {
 /// this fires on every exit path, including ones that never acquired, and exiting
 /// non-zero there would turn an orderly cleanup into a reported failure.
 fn run_lease_release(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
     now: i64,
@@ -21742,7 +21867,7 @@ fn run_lease_release(
             return Ok(ExitCode::Internal);
         }
     };
-    let observed = match lease::observe(terms) {
+    let observed = match lease::observe(fixture, terms) {
         Ok(observed) => observed,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -21766,7 +21891,7 @@ fn run_lease_release(
         _ => return Ok(ExitCode::Success),
     };
     let dead = lease::tombstone(body);
-    match lease::cas(terms, &observed, &dead, now) {
+    match lease::cas(fixture, terms, &observed, &dead, now) {
         Ok(lease::Outcome::Applied) => {
             // The receipt GOES rather than ageing out: a release is a declaration
             // that this clone no longer holds it, and leaving one would let the
@@ -21793,13 +21918,14 @@ fn run_lease_release(
 
 /// `lease reserve`: take the one slot behind the current holder.
 fn run_lease_reserve(
+    fixture: &crate::rest::Fixture,
     terms: &lease::Terms,
     branch: &str,
     now: i64,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let observed = match lease::observe(terms) {
+    let observed = match lease::observe(fixture, terms) {
         Ok(observed) => observed,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -21834,7 +21960,7 @@ fn run_lease_reserve(
         return Ok(ExitCode::Violation);
     }
     let reserved = lease::reservation(held, branch);
-    match lease::cas(terms, &observed, &reserved, now) {
+    match lease::cas(fixture, terms, &observed, &reserved, now) {
         Ok(lease::Outcome::Applied) => {
             writeln!(
                 out,
@@ -22125,6 +22251,7 @@ fn mutate_table(
 /// nicety — a gate whose declared suite cannot be resolved or run must never be
 /// reported as "every mutation caught".
 fn run_mutate(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     command: cli::MutateCommand,
     gates: &[String],
@@ -22141,7 +22268,7 @@ fn run_mutate(
     let resolved = anchor.canonicalize().unwrap_or_else(|_| anchor.to_owned());
     let root: &Path = &resolved;
     if command == cli::MutateCommand::Cargo {
-        return run_mutate_cargo(run_suite, root, out, err);
+        return run_mutate_cargo(fixture, run_suite, root, out, err);
     }
     let declared = match mutate_table(root, err)? {
         Ok(declared) => declared,
@@ -22193,7 +22320,7 @@ fn run_mutate(
             let command = table.map_or(&[][..], |table| table.command.as_slice());
             run_mutate_sweep(root, names, command, out, err)
         }
-        cli::MutateCommand::Cargo => run_mutate_cargo(run_suite, root, out, err),
+        cli::MutateCommand::Cargo => run_mutate_cargo(fixture, run_suite, root, out, err),
     }
 }
 
@@ -22218,6 +22345,7 @@ impl Drop for SeedHold {
 /// ONE AT A TIME AND NEVER BESIDE A LAP: it holds its own singleton, and a lap
 /// holding the land singleton leaves it owed until that lap ends.
 fn run_reach_seed(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     out: &mut dyn Write,
@@ -22292,7 +22420,7 @@ fn run_reach_seed(
                     "mutate cargo: reach seed keyed nothing at the seal of {k} record(s): {why:#}"
                 ),
             };
-            publish_in_flight(root, reach, k);
+            publish_in_flight(fixture, root, reach, k);
         })),
         out,
     )?;
@@ -22443,6 +22571,7 @@ fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
 }
 
 fn run_mutate_cargo(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     out: &mut dyn Write,
@@ -22451,7 +22580,7 @@ fn run_mutate_cargo(
     // THE REACH SEED IS DETACHED ON PURPOSE (CLOUD-2842): it outlives the step
     // that spawned it, so it is dispatched before the orphan watch below.
     if host::var(mutate::resume::SEED_ENV).is_some() {
-        return run_reach_seed(run_suite, root, out, err);
+        return run_reach_seed(fixture, run_suite, root, out, err);
     }
     // AN ORPHANED SWEEP ENDS ITSELF (CLOUD-2854), its suites and its lock too.
     mutate::watch_parent();
@@ -22552,7 +22681,7 @@ fn run_mutate_cargo(
         (judges, scope),
         Some(&handback),
         Some(&in_flight_publish(&|reach, k| {
-            publish_in_flight(root, reach, k);
+            publish_in_flight(fixture, root, reach, k);
         })),
         out,
     )?;
@@ -24901,6 +25030,7 @@ fn install_pending_for(
 /// (`[receipt] state_repo_optional`), no module on the call, or
 /// [`session::STATE_REPO_ENV`] unset, and nothing is probed.
 fn state_repo_for(
+    fixture: &crate::rest::Fixture,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> Option<batten_facts::json::Value> {
@@ -24917,13 +25047,9 @@ fn state_repo_for(
         .unwrap_or_default()
         .into_iter()
         .find_map(|(name, url)| (name == "origin").then_some(url));
-    state_repo_hold(
-        &git_dir,
-        &value,
-        origin.as_deref(),
-        now_unix(),
-        land::receipts::access,
-    )
+    state_repo_hold(&git_dir, &value, origin.as_deref(), now_unix(), |url| {
+        land::receipts::access(fixture, url)
+    })
 }
 
 /// The record [`state_repo_for`] keeps under the git dir: `granted`, or
@@ -25051,6 +25177,7 @@ struct CallFacts {
 }
 
 fn call_facts(
+    fixture: &crate::rest::Fixture,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
@@ -25066,7 +25193,7 @@ fn call_facts(
         land_live,
         install_pending: install_pending_for(policy, envelope, harness),
         session_parent: session_parent_for(policy, envelope),
-        state_repo: state_repo_for(policy, envelope),
+        state_repo: state_repo_for(fixture, policy, envelope),
         lap_held,
         commit_stamp: commit_stamp_for(policy, envelope),
         unread_history: unread_history(envelope),
@@ -25276,6 +25403,7 @@ fn hook_call_memos(
 }
 
 fn run_hook(
+    fixture: &crate::rest::Fixture,
     // What the call is read from: the entry's stdin, in the host's dialect.
     (input, harness): (&mut input::Input, crate::config_model::Harness),
     // Resolved by the dispatch (CLOUD-1170) — see `Recency::now`.
@@ -25285,8 +25413,7 @@ fn run_hook(
     // The pinned engine `follow_pin` resolved and deliberately did not spawn
     // (CLOUD-2376): the envelope has to be read before a child can be handed it.
     pinned: Option<&FollowTarget>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
     let _memos = hook_call_memos(harness);
     // THE HARNESS, BOUND FOR THE FACTS THAT DIFFER PER HOST (CLOUD-2709).
@@ -25315,6 +25442,7 @@ fn run_hook(
     // Seeded from this session's authority first (CLOUD-2204), and every record
     // a backgrounded call owes is written before anything below reads one.
     dispatch_envelope(
+        fixture,
         harness,
         instant,
         mode,
@@ -25325,8 +25453,7 @@ fn run_hook(
             spilled: &spilled,
             ran: followed.ran,
         },
-        out,
-        err,
+        (out, err),
     )?
     .rendered
 }
@@ -25346,6 +25473,7 @@ fn run_hook(
 ///
 /// As [`run`] for the `adjudicate` verb, a deny included.
 pub fn adjudicate_payload(
+    fixture: &crate::rest::Fixture,
     harness: crate::config_model::Harness,
     // The clock the verb reads, or `--instant`'s epoch second when a case pins it.
     instant: std::time::SystemTime,
@@ -25353,7 +25481,7 @@ pub fn adjudicate_payload(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    adjudicate_payload_promoted(harness, instant, false, payload, out, err)
+    adjudicate_payload_promoted(fixture, harness, instant, false, payload, out, err)
 }
 
 /// [`adjudicate_payload`] with `--fail-on-warning` given or not, as the
@@ -25364,6 +25492,7 @@ pub fn adjudicate_payload(
 ///
 /// As [`adjudicate_payload`].
 pub fn adjudicate_payload_promoted(
+    fixture: &crate::rest::Fixture,
     harness: crate::config_model::Harness,
     instant: std::time::SystemTime,
     promoted: bool,
@@ -25399,6 +25528,7 @@ pub fn adjudicate_payload_promoted(
         ..Overrides::default()
     };
     dispatch_envelope(
+        fixture,
         harness,
         instant,
         mode,
@@ -25409,8 +25539,7 @@ pub fn adjudicate_payload_promoted(
             spilled: &spilled,
             ran: None,
         },
-        out,
-        err,
+        (out, err),
     )?
     .rendered
 }
@@ -25566,13 +25695,13 @@ fn subagent_report_boundary(
 /// exactly the Facts, config load, handlers, actions and `adjudicate` a
 /// harness hook gets. Nothing is rebuilt; there is no second dispatcher.
 fn dispatch_envelope(
+    fixture: &crate::rest::Fixture,
     harness: crate::config_model::Harness,
     instant: std::time::SystemTime,
     mode: Mode,
     overrides: &Overrides,
     input: HookInput<'_>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<HookDispatch> {
     let HookInput {
         raw,
@@ -25580,7 +25709,7 @@ fn dispatch_envelope(
         spilled,
         ran,
     } = input;
-    settle_envelope(overrides, &mut envelope);
+    settle_envelope(fixture, overrides, &mut envelope);
     // The capability table, consulted before anything keys on the event
     // (CLOUD-45). A host that does not declare this event fires nothing and
     // allows — never an error, never a deny: an absent capability is a statement
@@ -25654,7 +25783,7 @@ fn dispatch_envelope(
     // become the reason work stops; the retry will simply deny again with the
     // same `Fix::Run`, which is the safe direction and a visible one.
     let call = (harness, &envelope, spilled, overrides);
-    if let Some(escaped) = post_tool(call, (out, err), &mut advice)? {
+    if let Some(escaped) = post_tool(fixture, call, (out, err), &mut advice)? {
         return Ok(escaped);
     }
     // THE SAME CORRECTION AGAIN, ONE SELECTOR LATER (CLOUD-924). The paragraph
@@ -25813,7 +25942,7 @@ fn dispatch_envelope(
     // `tracked-artifacts` ceiling — which is every repository today — spawns no
     // git and opens nothing. `None` is could-not-look and allows.
     let ((tasks, task_bodies), extracted) = session_facts(policy, &envelope);
-    let call = call_facts(policy, &envelope, harness);
+    let call = call_facts(fixture, policy, &envelope, harness);
     let facts = hook::Facts {
         singleton: &call.singleton,
         land_live: &call.land_live,
@@ -28605,6 +28734,7 @@ fn annotate_peer_messages(
 /// spilled leaf is put back for them, up to the cap, while [`rewrite_post_tool`]
 /// still points the model at it.
 fn post_tool(
+    fixture: &crate::rest::Fixture,
     (harness, envelope, spilled, overrides): (
         crate::config_model::Harness,
         &hook::Envelope,
@@ -28625,11 +28755,11 @@ fn post_tool(
     }
     note_directive_read(Path::new("."), envelope);
     if spilled.is_empty() {
-        record_post_tool(overrides, envelope, harness, advice);
+        record_post_tool(fixture, overrides, envelope, harness, advice);
     } else {
         let mut recorded = envelope.clone();
         recorded.result = stream_input::restore(&envelope.result, spilled);
-        record_post_tool(overrides, &recorded, harness, advice);
+        record_post_tool(fixture, overrides, &recorded, harness, advice);
     }
     // RECORD BEFORE REWRITE: eviction runs in `record_post_tool`, so the
     // captures the rewrite stores and points at land after it and need no
@@ -30822,6 +30952,7 @@ fn dispatch_row_state(store: &Path, key: &str) -> &'static str {
 /// the authoritative record and the row count a derived view of it, so projecting
 /// first would permit a build where the count survived and the bytes did not.
 fn record_post_tool(
+    fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
@@ -30886,7 +31017,7 @@ fn record_post_tool(
     // what it decided, which is what a board write's refinement column IS.
     // Ordered after so a recorder can never be the reason a receipt goes
     // unwritten — the two are independent, and the cheaper one goes first.
-    write_records(overrides, envelope);
+    write_records(fixture, overrides, envelope);
 }
 
 /// Record this context's read of each row a `--history` call named (CLOUD-2144).
@@ -33654,7 +33785,7 @@ fn stop_handler_advice(overrides: &Overrides, raw: &str) -> Vec<refusal::Refusal
 /// differs is that a recorder may SPAWN — see [`crate::recorder::run_program`]'s
 /// inventory row — so the tool match is load-bearing rather than an economy, and
 /// it is checked inside `append_all` before any program is reached.
-fn write_records(overrides: &Overrides, envelope: &hook::Envelope) {
+fn write_records(fixture: &crate::rest::Fixture, overrides: &Overrides, envelope: &hook::Envelope) {
     // The cheap question first, for `record_mints`' reason: a post-tool event for
     // a tool no row names is nearly every call, and `perf-gate` holds the
     // mediated path to a ratio.
@@ -33662,6 +33793,7 @@ fn write_records(overrides: &Overrides, envelope: &hook::Envelope) {
         return;
     }
     write_records_for(
+        fixture,
         overrides,
         &envelope.raw_tool,
         &envelope.input,
@@ -33673,9 +33805,13 @@ fn write_records(overrides: &Overrides, envelope: &hook::Envelope) {
 /// What `run_hook` settles before anything reads the envelope: write targets
 /// relativised against this session's authority (CLOUD-1133, CLOUD-2204), and
 /// the records owed by backgrounded calls that have since exited (CLOUD-2214).
-fn settle_envelope(overrides: &Overrides, envelope: &mut hook::Envelope) {
+fn settle_envelope(
+    fixture: &crate::rest::Fixture,
+    overrides: &Overrides,
+    envelope: &mut hook::Envelope,
+) {
     envelope.relativise_writes(seed_hook_authority(envelope));
-    resolve_backgrounded(overrides, envelope);
+    resolve_backgrounded(fixture, overrides, envelope);
 }
 
 /// Replay every backgrounded call whose task has since exited (CLOUD-2214).
@@ -33684,7 +33820,11 @@ fn settle_envelope(overrides: &Overrides, envelope: &mut hook::Envelope) {
 /// place by the first call after the task's notification rather than the
 /// second. One `read_dir` of a directory that is nearly always absent is the
 /// whole cost when nothing is pending.
-fn resolve_backgrounded(overrides: &Overrides, envelope: &hook::Envelope) {
+fn resolve_backgrounded(
+    fixture: &crate::rest::Fixture,
+    overrides: &Overrides,
+    envelope: &hook::Envelope,
+) {
     let Ok(git_dir) = crate::git::store_git_dir(hook_authority_root()) else {
         return;
     };
@@ -33699,6 +33839,7 @@ fn resolve_backgrounded(overrides: &Overrides, envelope: &hook::Envelope) {
             .and_then(batten_facts::json::Value::as_str)
             .and_then(hook::mediated_mcp_call);
         write_records_for(
+            fixture,
             overrides,
             &pending.tool,
             &pending.input,
@@ -33731,6 +33872,7 @@ fn whole_stdout(mut result: batten_facts::json::Value) -> batten_facts::json::Va
 /// [`write_records`] over a tool, input and result, so a deferred call replays
 /// through the same rows a foreground one is recorded by.
 fn write_records_for(
+    fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     raw_tool: &str,
     input: &batten_facts::json::Value,
@@ -33745,10 +33887,9 @@ fn write_records_for(
     // row's `requires` reads as could-not-look. Resolved by the caller, once,
     // as `Envelope::mediated`.
     let selected_tool = mediated.map_or(raw_tool, |(tool, _)| tool.as_str());
-    let Some(result) = facts::payload_in(raw) else {
+    let Some(result) = facts::payload_in(raw).map(whole_stdout) else {
         return;
     };
-    let result = whole_stdout(result);
     let Ok(policy) = load_policy_tables(overrides) else {
         return;
     };
@@ -33866,6 +34007,7 @@ fn write_records_for(
                 now,
             };
             crate::recorder::append_all(
+                fixture,
                 recorders,
                 &git_dir,
                 &branch,
@@ -42700,7 +42842,7 @@ mod tests {
             "the tracking ref starts absent"
         );
         super::forget_trunk_advance();
-        super::advance_trunk(&repo, "main");
+        super::advance_trunk(&crate::rest::Fixture::live(), &repo, "main");
         assert_eq!(
             crate::git::resolve_ref(&repo, &tracking).expect("read the tracking ref"),
             Some(tip),
@@ -43486,9 +43628,25 @@ mod tests {
             ..lease::Terms::default()
         };
         let note = format!("touch {}", marker.display());
-        lease_hold_bail(&root, &terms, "someone", 42, HoldEnd::HolderGone, &note);
+        lease_hold_bail(
+            &crate::rest::Fixture::live(),
+            &root,
+            &terms,
+            "someone",
+            42,
+            HoldEnd::HolderGone,
+            &note,
+        );
         assert!(!marker.exists(), "a dead lander is not a chosen stop");
-        lease_hold_bail(&root, &terms, "someone", 42, HoldEnd::Stalled, &note);
+        lease_hold_bail(
+            &crate::rest::Fixture::live(),
+            &root,
+            &terms,
+            "someone",
+            42,
+            HoldEnd::Stalled,
+            &note,
+        );
         assert!(marker.exists(), "stopping a stalled lander is");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -43636,6 +43794,7 @@ mod tests {
         let watch = session_watch::Watch::new(Vec::new());
         let mut err = Vec::new();
         dispatch_session_endings(
+            &crate::rest::Fixture::live(),
             &watch,
             &reports,
             &ring,

@@ -639,7 +639,7 @@ fn run_forge_fetch(
     // (CLOUD-2080), never a constant here: a status read as "nothing graded" is
     // a refusal turned into a clean answer, so widening the set is a weakening
     // `trust.rs` reports and `config lint` puts to the recorded question.
-    if crate::rest::declared_nothing_graded(answer.status) {
+    if fixture.nothing_graded(answer.status) {
         writeln!(
             err,
             "record forge: the forge has no such commit yet, so nothing is graded; nothing recorded"

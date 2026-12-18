@@ -5831,7 +5831,15 @@ pub(crate) fn adjudicate_under(
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
     let answered = batten_ambient::host::with_env(env, || {
-        batten::adjudicate_payload_promoted(harness, instant, promoted, payload, &mut out, &mut err)
+        batten::adjudicate_payload_promoted(
+            &batten::rest::Fixture::live(),
+            harness,
+            instant,
+            promoted,
+            payload,
+            &mut out,
+            &mut err,
+        )
     });
     let code = match answered {
         Ok(code) => code.code(),

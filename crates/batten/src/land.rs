@@ -165,12 +165,13 @@ fn columnar(value: &str) -> String {
 /// A transport failure, a reference the remote does not advertise, or an odb that
 /// will not take the objects.
 pub(crate) fn advance(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
     reference: &str,
     tracking: &str,
 ) -> Result<String> {
-    let fetched = crate::lease::fetch(remote, root, reference)
+    let fetched = crate::lease::fetch(fixture, remote, root, reference)
         .with_context(|| format!("land: fetch {reference} from the remote"))?;
     // EMPTY IS NOT A FAILURE — `Fetched::objects` is empty when the odb already
     // had the commit, which is the common case on a quiet base. Writing an empty
@@ -359,6 +360,7 @@ pub fn stale_tracking(local: &[String], advertised: &[String], prefix: &str) -> 
 /// for every lap: the driver passes `&[]` so an unattended loop can never apply
 /// one, which is [`crate::gitwrite::rebase_resolving`]'s whole precondition.
 pub fn replay(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
     reference: &str,
@@ -366,7 +368,7 @@ pub fn replay(
     resolutions: &[String],
 ) -> Result<Replay> {
     let tracking = crate::lease::tracking_ref(reference);
-    advance(root, remote, reference, &tracking)?;
+    advance(fixture, root, remote, reference, &tracking)?;
     replay_onto(root, &tracking, branch, resolutions)
 }
 
@@ -532,6 +534,7 @@ pub fn regenerate(
 /// As [`replay`], plus a git dir that will not resolve or a candidate that will
 /// not write.
 pub fn replay_proposing(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
     reference: &str,
@@ -539,7 +542,7 @@ pub fn replay_proposing(
     resolutions: &[String],
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
     let tracking = crate::lease::tracking_ref(reference);
-    advance(root, remote, reference, &tracking)?;
+    advance(fixture, root, remote, reference, &tracking)?;
     replay_onto_proposing(root, &tracking, branch, resolutions)
 }
 
@@ -1986,9 +1989,14 @@ impl Pushed {
 ///
 /// A transport failure, an unreadable report, or a HEAD this clone cannot
 /// resolve. A rejected update is [`Pushed::Raced`] rather than an error.
-pub fn push(root: &Path, remote: &str, branch: &str) -> Result<Pushed> {
+pub fn push(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Pushed> {
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
-    push_commit(root, remote, branch, head)
+    push_commit(fixture, root, remote, branch, head)
 }
 
 /// How many pushes a landing's entry publish attempts before it stops
@@ -2050,14 +2058,19 @@ pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
 ///
 /// None today: every failure is an [`EntryPublish`] arm, because the entry
 /// publish is durability and never stops a landing on a transport error.
-pub fn publish_at_entry(root: &Path, remote: &str, branch: &str) -> Result<EntryPublish> {
+pub fn publish_at_entry(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<EntryPublish> {
     let tracking = crate::lease::tracking_ref(branch);
     let reference = format!("refs/heads/{branch}");
     let mut attempts: u32 = 0;
     let mut last_tip: Option<String> = None;
     loop {
         attempts += 1;
-        match push(root, remote, branch) {
+        match push(fixture, root, remote, branch) {
             Ok(Pushed::Landed(head)) => return Ok(EntryPublish::Pushed(head)),
             Ok(Pushed::Raced) => {}
             Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
@@ -2065,7 +2078,7 @@ pub fn publish_at_entry(root: &Path, remote: &str, branch: &str) -> Result<Entry
         if attempts >= ENTRY_PUSH_ATTEMPTS {
             return Ok(EntryPublish::Raced(attempts));
         }
-        let tip = match advance(root, remote, &reference, &tracking) {
+        let tip = match advance(fixture, root, remote, &reference, &tracking) {
             Ok(tip) => tip,
             Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
         };
@@ -2189,18 +2202,29 @@ pub fn last_verified(root: &Path, branch: &str) -> Option<String> {
 /// # Errors
 ///
 /// No passing verdict on record for this branch, or [`push`]'s.
-pub fn push_verified(root: &Path, remote: &str, branch: &str) -> Result<Pushed> {
+pub fn push_verified(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Pushed> {
     let verified = last_verified(root, branch).with_context(|| {
         format!("land: {branch}'s latest gate run did not pass, so there is no head to push")
     })?;
-    push_commit(root, remote, branch, verified)
+    push_commit(fixture, root, remote, branch, verified)
 }
 
 /// Push `head` to `branch`'s own ref under receive-pack's compare-and-swap.
-fn push_commit(root: &Path, remote: &str, branch: &str, head: String) -> Result<Pushed> {
+fn push_commit(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+    head: String,
+) -> Result<Pushed> {
     let reference = format!("refs/heads/{branch}");
     let admit = |old: &str| admitted(root, branch, old, &head);
-    let outcome = crate::lease::push(remote, root, &reference, &head, &admit)
+    let outcome = crate::lease::push(fixture, remote, root, &reference, &head, &admit)
         .with_context(|| format!("land: push {reference}"))?;
     let pushed = match outcome {
         crate::lease::Outcome::Applied => Pushed::Landed(head),
@@ -4970,10 +4994,15 @@ pub struct Retired {
 /// commit the remote deleted. Deleting the remote branch without pruning the
 /// tracking ref manufactures exactly that state.
 #[must_use]
-pub fn retire_branch(root: &Path, remote: &str, branch: &str) -> Retired {
+pub fn retire_branch(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Retired {
     let reference = format!("refs/heads/{branch}");
     let remote_gone = matches!(
-        crate::lease::delete_ref(remote, &reference),
+        crate::lease::delete_ref(fixture, remote, &reference),
         Ok(crate::lease::Outcome::Applied)
     );
     // `tracking_ref`, never a second spelling of it (review of #848). This file
@@ -8222,7 +8251,7 @@ mod tests {
             running: Vec::new(),
         };
         super::record_red_head(&root, "work/gone", "abc", &reading).unwrap();
-        let retired = super::retire_branch(&root, "", "work/gone");
+        let retired = super::retire_branch(&crate::rest::Fixture::live(), &root, "", "work/gone");
         assert!(!retired.remote, "an unreachable remote deleted nothing");
         assert_eq!(retired.receipts, 3);
         assert!(store.join("board-writes.work-gone-2").exists());

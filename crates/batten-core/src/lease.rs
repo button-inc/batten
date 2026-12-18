@@ -142,16 +142,18 @@ impl Advertisement {
 /// convention its own documentation and tooling use, so it is what a reader
 /// grepping for this will recognise.
 ///
-/// The credential is [`crate::rest::declared_credential`]'s, read here rather
-/// than through a reader of this module's own: the four spawns CLOUD-1338
-/// removed all justified themselves with *"this crate carries no HTTP client
-/// that resolves a forge credential"*, so the reader has one home.
-fn headers(accept: &str, content_type: Option<&str>) -> Vec<(String, String)> {
-    headers_for(
-        accept,
-        content_type,
-        crate::rest::declared_credential().as_deref(),
-    )
+/// The credential is the run's ([`crate::rest::Fixture::credential`]), read
+/// here rather than through a reader of this module's own: the four spawns
+/// CLOUD-1338 removed all justified themselves with *"this crate carries no
+/// HTTP client that resolves a forge credential"*, so the reader has one home.
+/// THE RUN'S, NEVER THE PROCESS'S (CLOUD-2904): a second run in one process
+/// carries its own `[forge]` row's credential.
+fn headers(
+    fixture: &crate::rest::Fixture,
+    accept: &str,
+    content_type: Option<&str>,
+) -> Vec<(String, String)> {
+    headers_for(accept, content_type, fixture.credential().as_deref())
 }
 
 /// [`headers`]'s decision, over a credential the caller already resolved.
@@ -222,11 +224,15 @@ fn base64_of(raw: &str) -> String {
 /// A non-200 answer, a body that is not a well-formed advertisement, or a
 /// transport failure — all could-not-look (exit `3`), never a verdict about the
 /// lease. A lease gate that could not read the lease has not judged it.
-pub fn advertise(remote: &str, service: Service) -> Result<Advertisement> {
+pub fn advertise(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    service: Service,
+) -> Result<Advertisement> {
     if let Some(path) = local_remote(remote) {
         return local::advertise(path);
     }
-    let response = discovery(remote, service)?;
+    let response = discovery(fixture, remote, service)?;
     if response.status != 200 {
         return Err(anyhow::anyhow!(
             "lease: ref discovery answered {} rather than 200",
@@ -246,8 +252,12 @@ pub fn advertise(remote: &str, service: Service) -> Result<Advertisement> {
 ///
 /// A transport failure, which is could-not-look and never an answer about
 /// access: a remote that did not answer has not said the session lacks it.
-pub fn discovery_status(remote: &str, service: Service) -> Result<u16> {
-    Ok(discovery(remote, service)?.status)
+pub fn discovery_status(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    service: Service,
+) -> Result<u16> {
+    Ok(discovery(fixture, remote, service)?.status)
 }
 
 /// The bare repository a `file://` remote names, or `None` for any other scheme
@@ -362,7 +372,11 @@ mod local {
 
 /// One ref-discovery exchange with `remote` for `service`: the answer as the
 /// transport returned it, whatever its status.
-fn discovery(remote: &str, service: Service) -> Result<fetch::Response> {
+fn discovery(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    service: Service,
+) -> Result<fetch::Response> {
     let url = format!(
         "{}/info/refs?service={}",
         remote.trim_end_matches('/'),
@@ -370,7 +384,7 @@ fn discovery(remote: &str, service: Service) -> Result<fetch::Response> {
     );
     let responses = fetch::spend(&[Call {
         url: &url,
-        headers: &headers("*/*", None),
+        headers: &headers(fixture, "*/*", None),
         body: None,
         direct: false,
         patch: false,
@@ -669,7 +683,12 @@ pub fn receive_pack_body(update: &Update, pack: &[u8]) -> Result<Vec<u8>> {
 /// A transport failure or an unreadable report: could-not-look, exit `3`. **Every
 /// lease gate fails OPEN on that**, per the landing loop's own asymmetry — the
 /// cost of failing open is one matrix and the cost of failing closed is the fleet.
-pub fn swap(remote: &str, update: &Update, pack: &[u8]) -> Result<Outcome> {
+pub fn swap(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    update: &Update,
+    pack: &[u8],
+) -> Result<Outcome> {
     if let Some(path) = local_remote(remote) {
         return local::swap(path, update, pack);
     }
@@ -683,6 +702,7 @@ pub fn swap(remote: &str, update: &Update, pack: &[u8]) -> Result<Outcome> {
     let responses = fetch::spend(&[Call {
         url: &url,
         headers: &headers(
+            fixture,
             &format!("application/x-{}-result", Service::ReceivePack.as_str()),
             Some(&content_type),
         ),
@@ -1492,7 +1512,7 @@ fn pack_header(rest: &[u8]) -> Result<(u8, usize, usize)> {
 /// not carry the id that was asked for. The last is the load-bearing one: a
 /// server answering with some OTHER object is not an answer about this lease, and
 /// accepting it would let a stale or unrelated body decide who holds the matrix.
-pub fn fetch_object(remote: &str, id: &str) -> Result<Object> {
+pub fn fetch_object(fixture: &crate::rest::Fixture, remote: &str, id: &str) -> Result<Object> {
     if let Some(path) = local_remote(remote) {
         return local::fetch_object(path, id);
     }
@@ -1507,6 +1527,7 @@ pub fn fetch_object(remote: &str, id: &str) -> Result<Object> {
     let responses = fetch::spend(&[Call {
         url: &url,
         headers: &headers(
+            fixture,
             &format!("application/x-{}-result", Service::UploadPack.as_str()),
             Some(&format!(
                 "application/x-{}-request",
@@ -2416,7 +2437,7 @@ pub fn holds_now(observed: &Observed, holder: &str, now: i64) -> bool {
 /// second to could-not-look for the rest of the run. Only a reading that
 /// succeeded is worth pairing, because only that one has something for the
 /// second column to agree with.
-fn paired_reading(root: &Path) -> Option<(Terms, Observed)> {
+fn paired_reading(fixture: &crate::rest::Fixture, root: &Path) -> Option<(Terms, Observed)> {
     static READING: std::sync::Mutex<Option<(std::path::PathBuf, Terms, Observed)>> =
         std::sync::Mutex::new(None);
 
@@ -2427,7 +2448,7 @@ fn paired_reading(root: &Path) -> Option<(Terms, Observed)> {
         return Some((resolved.clone(), observed.clone()));
     }
     let resolved = terms(root).ok()?;
-    let observed = observe(&resolved).ok()?;
+    let observed = observe(fixture, &resolved).ok()?;
     *held = Some((root.to_path_buf(), resolved.clone(), observed.clone()));
     Some((resolved, observed))
 }
@@ -2483,9 +2504,14 @@ pub enum Asked {
 /// is what makes the cache a PAIRING rather than a staleness bet: the question
 /// is never "is this current", it is "do these two answers describe one lease".
 #[must_use]
-pub fn adjudicate(asked: Asked, root: &Path, now: i64) -> Option<(i32, String)> {
+pub fn adjudicate(
+    fixture: &crate::rest::Fixture,
+    asked: Asked,
+    root: &Path,
+    now: i64,
+) -> Option<(i32, String)> {
     let unknown = Some((crate::exit::ExitCode::Internal.code(), String::new()));
-    let Some((_resolved, observed)) = paired_reading(root) else {
+    let Some((_resolved, observed)) = paired_reading(fixture, root) else {
         return unknown;
     };
     match asked {
@@ -2541,12 +2567,12 @@ pub fn adjudicate(asked: Asked, root: &Path, now: i64) -> Option<(i32, String)> 
 /// lease. **An unreachable remote read as free is the misread that lets two
 /// sessions land at once**, so it is an error here and every caller decides for
 /// itself which way to fail.
-pub fn observe(terms: &Terms) -> Result<Observed> {
-    let advertisement = advertise(&terms.remote, Service::ReceivePack)?;
+pub fn observe(fixture: &crate::rest::Fixture, terms: &Terms) -> Result<Observed> {
+    let advertisement = advertise(fixture, &terms.remote, Service::ReceivePack)?;
     let Some(sha) = advertisement.refs.get(&terms.reference) else {
         return Ok(Observed::Absent);
     };
-    let object = fetch_object(&terms.remote, sha)?;
+    let object = fetch_object(fixture, &terms.remote, sha)?;
     // A LEASE WE CANNOT PARSE IS ONE WE DO NOT UNDERSTAND, and treating it as free
     // would be the same misread as an unreachable remote. It stays HELD to every
     // decision here — and is reported as what it is rather than as a hold, which
@@ -2578,7 +2604,13 @@ pub fn observe(terms: &Terms) -> Result<Observed> {
 /// A transport failure or an unreadable report. A LOST RACE IS NOT AN ERROR — it
 /// is [`Outcome::Rejected`], because reporting a rival's win as a failure makes
 /// every caller that fails open on could-not-look fail open on a lease it lost.
-pub fn cas(terms: &Terms, observed: &Observed, body: &Body, now: i64) -> Result<Outcome> {
+pub fn cas(
+    fixture: &crate::rest::Fixture,
+    terms: &Terms,
+    observed: &Observed,
+    body: &Body,
+    now: i64,
+) -> Result<Outcome> {
     let old = match observed {
         Observed::Absent => ZERO,
         Observed::Held { sha, .. } | Observed::Garbage { sha, .. } => sha.as_str(),
@@ -2595,7 +2627,7 @@ pub fn cas(terms: &Terms, observed: &Observed, body: &Body, now: i64) -> Result<
         new: object.id.clone(),
         name: terms.reference.clone(),
     };
-    swap(&terms.remote, &update, &pack_of(&[object])?)
+    swap(fixture, &terms.remote, &update, &pack_of(&[object])?)
 }
 
 /// The body a fresh claim mints.
@@ -2775,11 +2807,17 @@ pub enum Beat {
 }
 
 #[must_use]
-pub fn beat(root: &Path, terms: &Terms, progress: Option<&str>, now: i64) -> Beat {
+pub fn beat(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    terms: &Terms,
+    progress: Option<&str>,
+    now: i64,
+) -> Beat {
     let Ok((_, holder)) = identity(root) else {
         return Beat::Quiet;
     };
-    let Ok(observed) = observe(terms) else {
+    let Ok(observed) = observe(fixture, terms) else {
         return Beat::Quiet;
     };
     if !holds_now(&observed, &holder, now) {
@@ -2793,7 +2831,10 @@ pub fn beat(root: &Path, terms: &Terms, progress: Option<&str>, now: i64) -> Bea
     // actually wrote rather than of our own copy of it.
     let asked = stand_down_requested(body, &holder).map(str::to_owned);
     let renewed = renewal(terms, body, progress, now);
-    if !matches!(cas(terms, &observed, &renewed, now), Ok(Outcome::Applied)) {
+    if !matches!(
+        cas(fixture, terms, &observed, &renewed, now),
+        Ok(Outcome::Applied)
+    ) {
         return Beat::Quiet;
     }
     // THE RENEWAL FIRST, THE NOTICE SECOND. A holder that reported the notice
@@ -3631,8 +3672,12 @@ fn successor_clause(body: &Body) -> String {
 ///
 /// A transport failure or an unreadable report. A ref that already reads
 /// something else is [`Outcome::Rejected`], not an error.
-pub fn delete_ref(remote: &str, reference: &str) -> Result<Outcome> {
-    let advertisement = advertise(remote, Service::ReceivePack)?;
+pub fn delete_ref(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    reference: &str,
+) -> Result<Outcome> {
+    let advertisement = advertise(fixture, remote, Service::ReceivePack)?;
     let old = advertisement.head_of(reference);
     if old == ZERO {
         // Already gone. Idempotent in effect, so idempotent in what it reports —
@@ -3645,7 +3690,7 @@ pub fn delete_ref(remote: &str, reference: &str) -> Result<Outcome> {
         new: ZERO.to_owned(),
         name: reference.to_owned(),
     };
-    swap(remote, &update, &pack_of(&[])?)
+    swap(fixture, remote, &update, &pack_of(&[])?)
 }
 
 /// Push `head` to `reference` on `remote`, replacing the remote's value only
@@ -3681,13 +3726,14 @@ pub fn delete_ref(remote: &str, reference: &str) -> Result<Outcome> {
 /// not enumerate. **A lost race is not an error** — it is [`Outcome::Rejected`],
 /// for the reason [`cas`] states.
 pub fn push(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
     head: &str,
     admit: &dyn Fn(&str) -> bool,
 ) -> Result<Outcome> {
-    let advertisement = advertise(remote, Service::ReceivePack)?;
+    let advertisement = advertise(fixture, remote, Service::ReceivePack)?;
     let old = advertisement.head_of(reference);
     // THE REF ALREADY READS `head`, SO THE PUSH IS DONE (CLOUD-2253 A6). A swap
     // of a value for itself loses nothing `admit` guards, and sending one built
@@ -3723,7 +3769,7 @@ pub fn push(
         new: head.to_owned(),
         name: reference.to_owned(),
     };
-    swap(remote, &update, &pack_of(&objects)?)
+    swap(fixture, remote, &update, &pack_of(&objects)?)
 }
 
 /// The id `remote` advertises for `qualified`, or a usage error naming the ref.
@@ -3770,8 +3816,13 @@ fn advertised_head<'a>(
 /// not read. **A ref the remote does not have is an error, not an empty fetch** —
 /// "there is nothing to fetch" and "the thing you named is not there" are
 /// different answers and only one of them is safe to continue from.
-pub fn fetch(remote: &str, repo: &std::path::Path, reference: &str) -> Result<Fetched> {
-    fetch_filtered(remote, repo, reference, true)
+pub fn fetch(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    repo: &std::path::Path,
+    reference: &str,
+) -> Result<Fetched> {
+    fetch_filtered(fixture, remote, repo, reference, true)
 }
 
 /// [`fetch`], with `blobs` false asking for the commits and trees alone
@@ -3784,12 +3835,13 @@ pub fn fetch(remote: &str, repo: &std::path::Path, reference: &str) -> Result<Fe
 ///
 /// As [`fetch`].
 pub fn fetch_filtered(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
     blobs: bool,
 ) -> Result<Fetched> {
-    fetch_negotiated(remote, repo, reference, blobs, true)
+    fetch_negotiated(fixture, remote, repo, reference, blobs, true)
 }
 
 /// `reference`'s WHOLE closure, blobs included, whatever this clone holds
@@ -3807,20 +3859,26 @@ pub fn fetch_filtered(
 /// # Errors
 ///
 /// As [`fetch`].
-pub fn fetch_complete(remote: &str, repo: &std::path::Path, reference: &str) -> Result<Fetched> {
-    fetch_negotiated(remote, repo, reference, true, false)
+pub fn fetch_complete(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    repo: &std::path::Path,
+    reference: &str,
+) -> Result<Fetched> {
+    fetch_negotiated(fixture, remote, repo, reference, true, false)
 }
 
 /// [`fetch_filtered`] and [`fetch_complete`]'s one body: `negotiate` false
 /// sends no `have` and skips the "already in hand" shortcut.
 fn fetch_negotiated(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
     blobs: bool,
     negotiate: bool,
 ) -> Result<Fetched> {
-    retry_moved(|| fetch_advertised(remote, repo, reference, blobs, negotiate))
+    retry_moved(|| fetch_advertised(fixture, remote, repo, reference, blobs, negotiate))
 }
 
 /// `attempt` again while it answers [`Moved`], up to [`MOVED_ATTEMPTS`]
@@ -3857,13 +3915,14 @@ impl std::error::Error for Moved {}
 
 /// One advertisement and one request: [`fetch_negotiated`]'s attempt.
 fn fetch_advertised(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
     blobs: bool,
     negotiate: bool,
 ) -> Result<Fetched> {
-    let advertisement = advertise(remote, Service::UploadPack)?;
+    let advertisement = advertise(fixture, remote, Service::UploadPack)?;
     // **QUALIFIED, BECAUSE THE ADVERTISEMENT IS KEYED BY FULL REF NAME.**
     // `Advertisement::refs` says so in its own field doc and `head_of` is an
     // exact map lookup, but every driver-level caller carries `reference` SHORT
@@ -3929,6 +3988,7 @@ fn fetch_advertised(
             Service::UploadPack.as_str()
         ),
         headers: &headers(
+            fixture,
             &format!("application/x-{}-result", Service::UploadPack.as_str()),
             Some(&format!(
                 "application/x-{}-request",
@@ -3986,6 +4046,7 @@ fn fetch_advertised(
 /// A transport failure, a non-200 answer, a want the server no longer reaches
 /// ([`Moved`]), or a pack that will not read.
 pub fn fetch_heads(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &std::path::Path,
     advertisement: &Advertisement,
@@ -4036,6 +4097,7 @@ pub fn fetch_heads(
             Service::UploadPack.as_str()
         ),
         headers: &headers(
+            fixture,
             &format!("application/x-{}-result", Service::UploadPack.as_str()),
             Some(&format!(
                 "application/x-{}-request",
@@ -4789,14 +4851,15 @@ mod tests {
     fn a_served_advertisement_is_read() {
         let tip = "1".repeat(40);
         let stand = standing(&[("refs/heads/main", &tip)], Vec::new());
-        let advertised = advertise(REMOTE, Service::ReceivePack).expect("advertised");
+        let advertised = advertise(&crate::rest::Fixture::live(), REMOTE, Service::ReceivePack)
+            .expect("advertised");
         assert_eq!(advertised.head_of("refs/heads/main"), tip);
         assert_eq!(
             stand.borrow().asked,
             [format!("{REMOTE}/info/refs?service=git-receive-pack")]
         );
         stand.borrow_mut().status = 401;
-        assert!(advertise(REMOTE, Service::ReceivePack).is_err());
+        assert!(advertise(&crate::rest::Fixture::live(), REMOTE, Service::ReceivePack).is_err());
     }
 
     /// Fails by: a `200` report read as a failed push, or the object a pack
@@ -4812,13 +4875,30 @@ mod tests {
             name: String::from("refs/heads/x"),
         };
         assert_eq!(
-            swap(REMOTE, &update, &pack_of(&[]).expect("pack")).expect("swapped"),
+            swap(
+                &crate::rest::Fixture::live(),
+                REMOTE,
+                &update,
+                &pack_of(&[]).expect("pack")
+            )
+            .expect("swapped"),
             Outcome::Applied
         );
-        assert_eq!(fetch_object(REMOTE, &second.id).expect("fetched"), second);
+        assert_eq!(
+            fetch_object(&crate::rest::Fixture::live(), REMOTE, &second.id).expect("fetched"),
+            second
+        );
         stand.borrow_mut().status = 500;
-        assert!(swap(REMOTE, &update, &pack_of(&[]).expect("pack")).is_err());
-        assert!(fetch_object(REMOTE, &second.id).is_err());
+        assert!(
+            swap(
+                &crate::rest::Fixture::live(),
+                REMOTE,
+                &update,
+                &pack_of(&[]).expect("pack")
+            )
+            .is_err()
+        );
+        assert!(fetch_object(&crate::rest::Fixture::live(), REMOTE, &second.id).is_err());
     }
 
     /// Fails by: an absent ref "deleted" with a swap anyway, or a present one
@@ -4827,14 +4907,15 @@ mod tests {
     fn deleting_an_absent_ref_sends_nothing() {
         let stand = standing(&[], Vec::new());
         assert_eq!(
-            delete_ref(REMOTE, "refs/heads/gone").expect("idempotent"),
+            delete_ref(&crate::rest::Fixture::live(), REMOTE, "refs/heads/gone")
+                .expect("idempotent"),
             Outcome::Applied
         );
         assert_eq!(stand.borrow().asked.len(), 1, "discovery only");
         let present = "3".repeat(40);
         let stand = standing(&[("refs/heads/here", &present)], Vec::new());
         assert_eq!(
-            delete_ref(REMOTE, "refs/heads/here").expect("deleted"),
+            delete_ref(&crate::rest::Fixture::live(), REMOTE, "refs/heads/here").expect("deleted"),
             Outcome::Applied
         );
         let asked = stand.borrow().asked.clone();
@@ -4853,12 +4934,26 @@ mod tests {
         let dir = leased_clone("push");
         let head = crate::git::head_commit(&dir).expect("head");
         let stand = standing(&[], Vec::new());
-        let refused = push(REMOTE, &dir, "refs/heads/topic", &head, &|_| false)
-            .expect("a refusal is an outcome");
+        let refused = push(
+            &crate::rest::Fixture::live(),
+            REMOTE,
+            &dir,
+            "refs/heads/topic",
+            &head,
+            &|_| false,
+        )
+        .expect("a refusal is an outcome");
         assert!(matches!(refused, Outcome::Rejected { .. }), "{refused:?}");
         assert_eq!(stand.borrow().asked.len(), 1, "discovery only");
-        let pushed =
-            push(REMOTE, &dir, "refs/heads/topic", &head, &|old| old == ZERO).expect("pushed");
+        let pushed = push(
+            &crate::rest::Fixture::live(),
+            REMOTE,
+            &dir,
+            "refs/heads/topic",
+            &head,
+            &|old| old == ZERO,
+        )
+        .expect("pushed");
         assert_eq!(pushed, Outcome::Applied);
         assert!(
             String::from_utf8_lossy(&stand.borrow().sent[2])
@@ -4879,14 +4974,28 @@ mod tests {
         let dir = leased_clone("push-noop");
         let head = crate::git::head_commit(&dir).expect("head");
         let stand = standing(&[("refs/heads/topic", &head)], Vec::new());
-        let pushed = push(REMOTE, &dir, "refs/heads/topic", &head, &|_| false)
-            .expect("an unchanged ref is an outcome");
+        let pushed = push(
+            &crate::rest::Fixture::live(),
+            REMOTE,
+            &dir,
+            "refs/heads/topic",
+            &head,
+            &|_| false,
+        )
+        .expect("an unchanged ref is an outcome");
         assert_eq!(pushed, Outcome::Applied);
         assert_eq!(stand.borrow().asked.len(), 1, "discovery only");
         let other = "1".repeat(40);
         let stand = standing(&[("refs/heads/topic", &other)], Vec::new());
-        let refused = push(REMOTE, &dir, "refs/heads/topic", &head, &|_| false)
-            .expect("a refusal is an outcome");
+        let refused = push(
+            &crate::rest::Fixture::live(),
+            REMOTE,
+            &dir,
+            "refs/heads/topic",
+            &head,
+            &|_| false,
+        )
+        .expect("a refusal is an outcome");
         assert!(matches!(refused, Outcome::Rejected { .. }), "{refused:?}");
         assert_eq!(stand.borrow().asked.len(), 1, "discovery only");
     }
@@ -4897,10 +5006,10 @@ mod tests {
         let dir = leased_clone("fetch");
         let tip = lease_of(&held_by("a", ""));
         let stand = standing(&[("refs/heads/main", &tip.id)], vec![tip.clone()]);
-        let fetched = fetch(REMOTE, &dir, "main").expect("fetched");
+        let fetched = fetch(&crate::rest::Fixture::live(), REMOTE, &dir, "main").expect("fetched");
         assert_eq!(fetched.head, tip.id);
         stand.borrow_mut().status = 503;
-        assert!(fetch(REMOTE, &dir, "main").is_err());
+        assert!(fetch(&crate::rest::Fixture::live(), REMOTE, &dir, "main").is_err());
     }
 
     /// Every answer a recorder column gives, over a stand-in lease, and ONE
@@ -4921,11 +5030,11 @@ mod tests {
         let reference = Terms::default().reference;
         let _ = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(Asked::Status, &mine, 0),
+            adjudicate(&crate::rest::Fixture::live(), Asked::Status, &mine, 0),
             Some((0, String::new()))
         );
         assert_eq!(
-            adjudicate(Asked::Successor, &mine, 0),
+            adjudicate(&crate::rest::Fixture::live(), Asked::Successor, &mine, 0),
             Some((0, String::from("feature/next\n")))
         );
 
@@ -4933,7 +5042,7 @@ mod tests {
         let lease = lease_of(&held_by("somebody-else", ""));
         let _ = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(Asked::Status, &theirs, 0),
+            adjudicate(&crate::rest::Fixture::live(), Asked::Status, &theirs, 0),
             Some((crate::exit::ExitCode::Violation.code(), String::new()))
         );
 
@@ -4941,27 +5050,27 @@ mod tests {
         let junk = lease_object("not a lease\n", 1).expect("mint");
         let _ = standing(&[(&reference, &junk.id)], vec![junk.clone()]);
         assert_eq!(
-            adjudicate(Asked::Status, &garbled, 0),
+            adjudicate(&crate::rest::Fixture::live(), Asked::Status, &garbled, 0),
             Some((crate::exit::ExitCode::Internal.code(), String::new()))
         );
 
         let free = leased_clone("adjudicate-free");
         let stand = standing(&[], Vec::new());
         assert_eq!(
-            adjudicate(Asked::Successor, &free, 0),
+            adjudicate(&crate::rest::Fixture::live(), Asked::Successor, &free, 0),
             Some((0, String::from("\n")))
         );
         let lease = lease_of(&held_by("a", "renewed-next"));
         let restood = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(Asked::Successor, &free, 0),
+            adjudicate(&crate::rest::Fixture::live(), Asked::Successor, &free, 0),
             Some((0, String::from("\n"))),
             "the free root's reading is reused"
         );
         assert!(restood.borrow().asked.is_empty(), "and nothing is re-read");
         assert_eq!(stand.borrow().asked.len(), 1, "one discovery, no lease ref");
         assert_eq!(
-            adjudicate(Asked::Successor, &mine, 0),
+            adjudicate(&crate::rest::Fixture::live(), Asked::Successor, &mine, 0),
             Some((0, String::from("renewed-next\n"))),
             "another root takes its own"
         );
@@ -4976,7 +5085,10 @@ mod tests {
         let terms = terms(&dir).expect("terms");
         let lease = lease_of(&held_by(&holder, ""));
         let stand = standing(&[(&terms.reference, &lease.id)], vec![lease.clone()]);
-        assert_eq!(beat(&dir, &terms, Some("1.2"), 0), Beat::Renewed);
+        assert_eq!(
+            beat(&crate::rest::Fixture::live(), &dir, &terms, Some("1.2"), 0),
+            Beat::Renewed
+        );
         assert!(
             stand
                 .borrow()
@@ -4987,7 +5099,10 @@ mod tests {
         );
         let theirs = lease_of(&held_by("somebody-else", ""));
         let _ = standing(&[(&terms.reference, &theirs.id)], vec![theirs.clone()]);
-        assert_eq!(beat(&dir, &terms, None, 0), Beat::Quiet);
+        assert_eq!(
+            beat(&crate::rest::Fixture::live(), &dir, &terms, None, 0),
+            Beat::Quiet
+        );
     }
 
     /// Fails by: a process whose command line does not carry the marker read
@@ -6700,7 +6815,8 @@ mod tests {
             .expect("`live-remote` names the ref in BATTEN_LIVE_FETCH_REF");
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let repo = std::path::Path::new(".");
-        let fetched = fetch(&remote, repo, &reference).expect("fetch");
+        let fetched =
+            fetch(&crate::rest::Fixture::live(), &remote, repo, &reference).expect("fetch");
         assert_eq!(fetched.head.len(), 40, "the head must be a full sha");
         // Every object must hash to the id the reader computed for it — the pack
         // reader derives the id from the bytes, so a delta applied wrongly yields
@@ -6736,7 +6852,8 @@ mod tests {
             .expect("`live-remote` names the ref in BATTEN_LIVE_ROUNDTRIP_REF");
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let repo = std::path::Path::new(".");
-        let fetched = fetch(&remote, repo, &reference).expect("fetch");
+        let fetched =
+            fetch(&crate::rest::Fixture::live(), &remote, repo, &reference).expect("fetch");
         let written =
             crate::gitwrite::write_objects(repo, &fetched.objects).expect("write the objects");
         // Every object must be findable afterwards, by the id the reader derived.
@@ -6778,7 +6895,8 @@ mod tests {
         let reference = batten_ambient::host::var("BATTEN_LIVE_DELETE_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_DELETE_REF");
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
-        let outcome = delete_ref(&remote, &reference).expect("delete");
+        let outcome =
+            delete_ref(&crate::rest::Fixture::live(), &remote, &reference).expect("delete");
         assert_eq!(outcome, Outcome::Applied, "the scratch delete must apply");
     }
 
@@ -6798,7 +6916,15 @@ mod tests {
         let repo = std::path::Path::new(".");
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let head = crate::git::head_commit(repo).expect("head");
-        let outcome = push(&remote, repo, &reference, &head, &|_| true).expect("push");
+        let outcome = push(
+            &crate::rest::Fixture::live(),
+            &remote,
+            repo,
+            &reference,
+            &head,
+            &|_| true,
+        )
+        .expect("push");
         assert_eq!(outcome, Outcome::Applied, "the scratch push must apply");
     }
 
@@ -6970,7 +7096,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            headers("a/b", None)[0],
+            headers(&crate::rest::Fixture::live(), "a/b", None)[0],
             ("Accept".to_owned(), "a/b".to_owned())
         );
     }
@@ -7542,13 +7668,19 @@ mod file_remote {
         lease_object(text, 1_700_000_000).expect("mint")
     }
 
-    fn create(remote: &str, name: &str, object: &Object) -> Outcome {
+    fn create(
+        fixture: &crate::rest::Fixture,
+        remote: &str,
+        name: &str,
+        object: &Object,
+    ) -> Outcome {
         let update = Update {
             old: ZERO.to_owned(),
             new: object.id.clone(),
             name: name.to_owned(),
         };
         swap(
+            fixture,
             remote,
             &update,
             &pack_of(std::slice::from_ref(object)).expect("pack"),
@@ -7563,12 +7695,18 @@ mod file_remote {
         let (_dir, remote) = bare("lease-file-fetch-remote");
         let object = minted("holder: a\nexpires: 1\nnonce: aa\n");
         assert_eq!(
-            create(&remote, "refs/heads/main", &object),
+            create(
+                &crate::rest::Fixture::live(),
+                &remote,
+                "refs/heads/main",
+                &object
+            ),
             Outcome::Applied
         );
         let local = crate::scratch::scratch("lease-file-fetch-local");
         crate::gitwrite::init_bare_on_main(&local).expect("bare");
-        let fetched = fetch(&remote, &local, "main").expect("fetched");
+        let fetched =
+            fetch(&crate::rest::Fixture::live(), &remote, &local, "main").expect("fetched");
         assert_eq!(fetched.head, object.id);
         assert!(
             fetched
@@ -7582,7 +7720,10 @@ mod file_remote {
             crate::git::resolve_ref(&local, "refs/remotes/origin/main").expect("read"),
             Some(object.id.clone())
         );
-        assert_eq!(fetch_object(&remote, &object.id).expect("object"), object);
+        assert_eq!(
+            fetch_object(&crate::rest::Fixture::live(), &remote, &object.id).expect("object"),
+            object
+        );
     }
 
     /// Fails by: a fetch that gives up on the first `not our ref` (the race a
@@ -7631,9 +7772,15 @@ mod file_remote {
     fn a_file_remote_advertises_zero_for_an_absent_ref() {
         let (_dir, remote) = bare("lease-file-absent");
         let object = minted("holder: a\nexpires: 1\nnonce: ab\n");
-        create(&remote, "refs/heads/main", &object);
+        create(
+            &crate::rest::Fixture::live(),
+            &remote,
+            "refs/heads/main",
+            &object,
+        );
         for service in [Service::UploadPack, Service::ReceivePack] {
-            let advertisement = advertise(&remote, service).expect("advertised");
+            let advertisement =
+                advertise(&crate::rest::Fixture::live(), &remote, service).expect("advertised");
             assert_eq!(advertisement.head_of("refs/heads/main"), object.id);
             assert_eq!(advertisement.head_of("refs/heads/absent"), ZERO);
         }
@@ -7646,12 +7793,17 @@ mod file_remote {
         let (dir, remote) = bare("lease-file-swap");
         let object = minted("holder: a\nexpires: 1\nnonce: ac\n");
         assert_eq!(
-            create(&remote, "refs/heads/lease", &object),
+            create(
+                &crate::rest::Fixture::live(),
+                &remote,
+                "refs/heads/lease",
+                &object
+            ),
             Outcome::Applied
         );
         assert!(crate::git::has_object(&dir, &object.id));
         assert_eq!(
-            advertise(&remote, Service::ReceivePack)
+            advertise(&crate::rest::Fixture::live(), &remote, Service::ReceivePack)
                 .expect("advertised")
                 .head_of("refs/heads/lease"),
             object.id
@@ -7665,22 +7817,36 @@ mod file_remote {
         let (_dir, remote) = bare("lease-file-stale");
         let first = minted("holder: a\nexpires: 1\nnonce: ad\n");
         let second = minted("holder: b\nexpires: 1\nnonce: ae\n");
-        create(&remote, "refs/heads/lease", &first);
+        create(
+            &crate::rest::Fixture::live(),
+            &remote,
+            "refs/heads/lease",
+            &first,
+        );
         let update = Update {
             old: second.id.clone(),
             new: second.id.clone(),
             name: "refs/heads/lease".to_owned(),
         };
         let outcome = swap(
+            &crate::rest::Fixture::live(),
             &remote,
             &update,
             &pack_of(std::slice::from_ref(&second)).expect("pack"),
         )
         .expect("answered");
         assert!(matches!(outcome, Outcome::Rejected { .. }), "{outcome:?}");
-        assert_eq!(create(&remote, "refs/heads/lease", &second), outcome);
         assert_eq!(
-            advertise(&remote, Service::ReceivePack)
+            create(
+                &crate::rest::Fixture::live(),
+                &remote,
+                "refs/heads/lease",
+                &second
+            ),
+            outcome
+        );
+        assert_eq!(
+            advertise(&crate::rest::Fixture::live(), &remote, Service::ReceivePack)
                 .expect("advertised")
                 .head_of("refs/heads/lease"),
             first.id
@@ -7694,18 +7860,29 @@ mod file_remote {
         let (_dir, remote) = bare("lease-file-delete");
         let held = minted("holder: a\nexpires: 1\nnonce: af\n");
         let other = minted("holder: b\nexpires: 1\nnonce: b0\n");
-        create(&remote, "refs/heads/lease", &held);
+        create(
+            &crate::rest::Fixture::live(),
+            &remote,
+            "refs/heads/lease",
+            &held,
+        );
         let delete = |old: &str| {
             let update = Update {
                 old: old.to_owned(),
                 new: ZERO.to_owned(),
                 name: "refs/heads/lease".to_owned(),
             };
-            swap(&remote, &update, &pack_of(&[]).expect("pack")).expect("answered")
+            swap(
+                &crate::rest::Fixture::live(),
+                &remote,
+                &update,
+                &pack_of(&[]).expect("pack"),
+            )
+            .expect("answered")
         };
         assert!(matches!(delete(&other.id), Outcome::Rejected { .. }));
         let remote_head = |remote: &str| {
-            advertise(remote, Service::ReceivePack)
+            advertise(&crate::rest::Fixture::live(), remote, Service::ReceivePack)
                 .expect("advertised")
                 .head_of("refs/heads/lease")
                 .to_owned()
@@ -7714,7 +7891,8 @@ mod file_remote {
         assert_eq!(delete(&held.id), Outcome::Applied);
         assert_eq!(remote_head(&remote), ZERO);
         assert_eq!(
-            delete_ref(&remote, "refs/heads/lease").expect("idempotent"),
+            delete_ref(&crate::rest::Fixture::live(), &remote, "refs/heads/lease")
+                .expect("idempotent"),
             Outcome::Applied
         );
     }
@@ -7725,14 +7903,22 @@ mod file_remote {
     fn a_file_remote_that_will_not_open_is_could_not_look() {
         let dir = crate::scratch::scratch("lease-file-absent-repo");
         let remote = format!("file://{}", dir.join("nowhere").display());
-        assert!(advertise(&remote, Service::UploadPack).is_err());
-        assert!(fetch_object(&remote, ZERO).is_err());
+        assert!(advertise(&crate::rest::Fixture::live(), &remote, Service::UploadPack).is_err());
+        assert!(fetch_object(&crate::rest::Fixture::live(), &remote, ZERO).is_err());
         let update = Update {
             old: ZERO.to_owned(),
             new: ZERO.to_owned(),
             name: "refs/heads/lease".to_owned(),
         };
-        assert!(swap(&remote, &update, &pack_of(&[]).expect("pack")).is_err());
+        assert!(
+            swap(
+                &crate::rest::Fixture::live(),
+                &remote,
+                &update,
+                &pack_of(&[]).expect("pack")
+            )
+            .is_err()
+        );
     }
 }
 

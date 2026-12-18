@@ -436,56 +436,9 @@ pub struct Since {
     pub stop: bool,
 }
 
-/// What the loaded config declared about the forge, set once per process.
-///
-/// **A process-scoped declaration rather than a threaded parameter, and the
-/// choice is argued rather than convenient.** Fifteen call sites across six
-/// modules reach [`get`], [`post`] and [`post_json`], and most sit in functions
-/// with no `Config` in scope — threading one would change signatures up six call
-/// chains to deliver a value that is the same for every one of them, since a
-/// process runs against exactly one repository. That is the shape [`FIXTURE`]
-/// below already takes for the same reason.
-///
-/// **One writer, one reader.** [`declare`] is called from the config loader and
-/// nowhere else, and [`credential`] is the only thing that reads it — so this is
-/// not a second authority over "which variable holds the credential", which is
-/// the property the module header insists on.
-///
-/// Unset reads as `None`, which is could-not-look: a caller reaching the REST
-/// tier before any config was loaded gets an unauthenticated request and the
-/// 401/403 its callers already report, never a token borrowed from a default.
-static DECLARED: std::sync::OnceLock<Forge> = std::sync::OnceLock::new();
-
-/// Record what the consumer declared, once.
-///
-/// Later calls are ignored rather than refused: a process loads one config, and a
-/// second load of the same file must not be able to change the credential a
-/// request in flight would use.
-pub fn declare(forge: Forge) {
-    let _ = DECLARED.set(forge);
-}
-
-/// [`credential`] against what this process was told, for the one caller outside
-/// this module that needs the token rather than a built header.
-///
-/// [`crate::lease`] speaks git's smart-HTTP transport directly, so it builds its
-/// own `Authorization` line over a different endpoint family — but it reads the
-/// credential through here, which is what keeps one answer to "which variable
-/// holds it" rather than two.
-pub fn declared_credential() -> Option<String> {
-    credential(DECLARED.get())
-}
-
 /// The check-runs statuses read as "nothing graded" when `[forge]` declares no
 /// `nothing_graded` (CLOUD-2080): the endpoint's "no commit found for SHA".
 pub const NOTHING_GRADED_DEFAULT: &[u16] = &[422];
-
-/// Whether the consumer's effective `nothing_graded` covers `status`
-/// (CLOUD-2080). With no `[forge]`, or no key in it, that is
-/// [`NOTHING_GRADED_DEFAULT`].
-pub fn declared_nothing_graded(status: u16) -> bool {
-    nothing_graded(DECLARED.get(), status)
-}
 
 /// The effective `nothing_graded` list: the declared one, else the default.
 #[must_use]
@@ -497,12 +450,6 @@ pub fn effective_nothing_graded(forge: Option<&Forge>) -> Vec<u16> {
 
 fn nothing_graded(forge: Option<&Forge>, status: u16) -> bool {
     effective_nothing_graded(forge).contains(&status)
-}
-
-/// The forge this process declared, for a case asserting the declaration.
-#[cfg(any(test, debug_assertions))]
-pub fn declared() -> Option<&'static Forge> {
-    DECLARED.get()
 }
 
 /// The bearer token this forge needs, or `None`.
@@ -577,7 +524,7 @@ fn pick(forge: &Forge, lookup: impl Fn(&str) -> Option<String>) -> Option<String
 /// **An absent credential is not an error.** A public repository needs none, and
 /// a private one answers `401` — which every caller here already reports as
 /// could-not-look rather than as a verdict about the work.
-fn headers(conditional: Option<&str>, json_body: bool) -> Vec<(String, String)> {
+fn headers(fixture: &Fixture, conditional: Option<&str>, json_body: bool) -> Vec<(String, String)> {
     let mut headers = vec![
         (String::from("Accept"), ACCEPT.to_owned()),
         // **REQUIRED, AND ITS ABSENCE IS A 403 ON EVERY CALL.** The forge
@@ -609,7 +556,7 @@ fn headers(conditional: Option<&str>, json_body: bool) -> Vec<(String, String)> 
     if let Some(etag) = conditional {
         headers.push((String::from("If-None-Match"), etag.to_owned()));
     }
-    if let Some(token) = credential(DECLARED.get()) {
+    if let Some(token) = fixture.credential() {
         headers.push((String::from("Authorization"), format!("Bearer {token}")));
     }
     headers
@@ -857,7 +804,7 @@ pub fn download(fixture: &Fixture, path: &str) -> Option<(u16, Vec<u8>)> {
         )?;
         return Some((answer.status, answer.body.into_bytes()));
     }
-    let mut headers = headers(None, false);
+    let mut headers = headers(fixture, None, false);
     for (name, value) in &mut headers {
         if name.eq_ignore_ascii_case("accept") {
             *value = String::from("application/octet-stream");
@@ -918,13 +865,22 @@ const FIXTURE: &str = "BATTEN_REST_FIXTURE";
 pub struct Fixture {
     /// The fixture directory every exchange is answered from, if any.
     dir: Option<std::path::PathBuf>,
+    /// The `[forge]` row this run's config declared, if any: where its
+    /// credential is read from and which statuses read as nothing graded.
+    /// THE RUN'S, NEVER THE PROCESS'S (CLOUD-2904): a process-wide slot kept
+    /// the first run's row, so a second run in one process sent the first's
+    /// credential.
+    forge: Option<Forge>,
 }
 
 impl Fixture {
     /// The live forge: every production run.
     #[must_use]
     pub const fn live() -> Self {
-        Self { dir: None }
+        Self {
+            dir: None,
+            forge: None,
+        }
     }
 
     /// Every exchange answered from the fixture directory `dir`, as
@@ -933,7 +889,36 @@ impl Fixture {
     pub fn at(dir: impl Into<std::path::PathBuf>) -> Self {
         Self {
             dir: Some(dir.into()),
+            forge: None,
         }
+    }
+
+    /// This value, answering for the `[forge]` row `forge` the run's config
+    /// declared.
+    #[must_use]
+    pub fn with_forge(self, forge: Option<Forge>) -> Self {
+        Self { forge, ..self }
+    }
+
+    /// The `[forge]` row this run declared, if any.
+    #[must_use]
+    pub fn forge(&self) -> Option<&Forge> {
+        self.forge.as_ref()
+    }
+
+    /// [`credential`] against the row this run declared: the bearer token,
+    /// for the caller outside this module that builds its own header
+    /// ([`crate::lease`] speaks git's smart-HTTP transport).
+    #[must_use]
+    pub fn credential(&self) -> Option<String> {
+        credential(self.forge.as_ref())
+    }
+
+    /// Whether this run's effective `nothing_graded` covers `status`
+    /// (CLOUD-2080): the declared list, else [`NOTHING_GRADED_DEFAULT`].
+    #[must_use]
+    pub fn nothing_graded(&self, status: u16) -> bool {
+        nothing_graded(self.forge.as_ref(), status)
     }
 
     /// This run's [`download`], as the function value a caller that takes its
@@ -1150,9 +1135,9 @@ struct Wire {
 /// taken before the wire is built — so the `Content-Type` an empty body must not
 /// claim, and the method a body's default is overridden to, were read by no
 /// case at all.
-fn wire(etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Wire {
+fn wire(fixture: &Fixture, etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Wire {
     Wire {
-        headers: headers(etag, body.is_some_and(|bytes| !bytes.is_empty())),
+        headers: headers(fixture, etag, body.is_some_and(|bytes| !bytes.is_empty())),
         patch: chosen == Method::Patch,
         delete: chosen == Method::Delete,
     }
@@ -1183,7 +1168,7 @@ fn exchange(
         headers,
         patch,
         delete,
-    } = wire(etag, body, chosen);
+    } = wire(fixture, etag, body, chosen);
     let mut answers = fetch::spend(&[Call {
         url: &url,
         headers: &headers,
@@ -1238,7 +1223,7 @@ pub fn get_many(fixture: &Fixture, paths: &[String]) -> Vec<Option<Answer>> {
     let urls: Vec<String> = paths.iter().map(|path| format!("{API}/{path}")).collect();
     let wires: Vec<Wire> = paths
         .iter()
-        .map(|_| wire(None, None, Method::ByBody))
+        .map(|_| wire(fixture, None, None, Method::ByBody))
         .collect();
     let calls: Vec<Call<'_>> = urls
         .iter()
@@ -1394,12 +1379,13 @@ mod tests {
     #[test]
     fn the_wire_claims_json_only_for_a_body_and_overrides_only_the_chosen_method() {
         let json = |wire: &Wire| wire.headers.iter().any(|(name, _)| name == "Content-Type");
-        let posted = wire(None, Some(b"{}"), Method::ByBody);
+        let live = Fixture::live();
+        let posted = wire(&live, None, Some(b"{}"), Method::ByBody);
         assert!(json(&posted) && !posted.patch && !posted.delete);
-        assert!(!json(&wire(None, Some(&[]), Method::ByBody)));
-        let patched = wire(None, Some(b"{}"), Method::Patch);
+        assert!(!json(&wire(&live, None, Some(&[]), Method::ByBody)));
+        let patched = wire(&live, None, Some(b"{}"), Method::Patch);
         assert!(json(&patched) && patched.patch && !patched.delete);
-        let deleted = wire(None, None, Method::Delete);
+        let deleted = wire(&live, None, None, Method::Delete);
         assert!(!json(&deleted) && deleted.delete && !deleted.patch);
     }
 
@@ -1546,13 +1532,13 @@ mod tests {
     /// that never reaches the wire makes the news arrive late.
     #[test]
     fn the_validator_is_attached_only_when_one_was_read() {
-        let first = headers(None, false);
+        let first = headers(&Fixture::live(), None, false);
         assert!(
             !first.iter().any(|(name, _)| name == "If-None-Match"),
             "nothing to validate against yet: {first:?}"
         );
 
-        let second = headers(Some("W/\"a\""), false);
+        let second = headers(&Fixture::live(), Some("W/\"a\""), false);
         assert!(
             second
                 .iter()
@@ -1568,12 +1554,12 @@ mod tests {
     #[test]
     fn a_json_body_declares_its_type_and_a_bodyless_call_does_not() {
         assert!(
-            headers(None, true)
+            headers(&Fixture::live(), None, true)
                 .iter()
                 .any(|(name, value)| name == "Content-Type" && value == "application/json"),
         );
         assert!(
-            !headers(None, false)
+            !headers(&Fixture::live(), None, false)
                 .iter()
                 .any(|(name, _)| name == "Content-Type"),
         );
@@ -1766,29 +1752,45 @@ mod tests {
         assert!(row.probe);
     }
 
-    /// Other cases in this binary declare forges of their own (any config load
-    /// with a `[forge]` table does) and `declare` keeps the first, so this
-    /// case only READS: it never decides what another case sees. The graded
-    /// statuses are held to whatever is declared, read off its own field rather
-    /// than through the helper the readers share, and to the documented default
-    /// where nothing is.
+    /// A run's fixture answers the `[forge]` row IT was handed (CLOUD-2904):
+    /// its graded statuses are the row's where it declares them, the
+    /// documented default where it does not, and two values in one process
+    /// never answer for each other.
+    ///
+    /// Fails by: a fixture reading another run's row, or the default applied
+    /// over a declared list.
     #[test]
-    fn the_declared_forge_answers_its_credential_and_its_graded_statuses() {
-        let ruling = declared();
-        assert_eq!(declared_credential(), credential(ruling));
-        let expected = |status: u16| {
-            ruling
-                .and_then(|forge| forge.nothing_graded.as_deref())
-                .unwrap_or(NOTHING_GRADED_DEFAULT)
-                .contains(&status)
+    fn each_run_answers_its_own_forge_rows_graded_statuses() {
+        let declared = Fixture::live().with_forge(Some(Forge {
+            nothing_graded: Some(vec![404]),
+            ..Forge::default()
+        }));
+        let bare = Fixture::live();
+        assert!(declared.nothing_graded(404) && !declared.nothing_graded(422));
+        assert!(bare.nothing_graded(422) && !bare.nothing_graded(404));
+        assert_eq!(bare.credential(), None);
+        // Two runs alive at once, each naming its own variable: each request's
+        // bearer is its own row's, never the other's (rest::DECLARED was one
+        // row per process, so the second run sent the first's token).
+        let named = |name: &str| {
+            Fixture::live().with_forge(Some(Forge {
+                credential_names: vec![name.to_owned()],
+                ..Forge::default()
+            }))
         };
-        for status in [422, 404] {
-            assert_eq!(
-                declared_nothing_graded(status),
-                expected(status),
-                "status {status}"
-            );
-        }
+        let (one, two) = (named("BATTEN_REST_ONE"), named("BATTEN_REST_TWO"));
+        let env = batten_ambient::host::HostEnv::default()
+            .set("BATTEN_REST_ONE", "token-one")
+            .set("BATTEN_REST_TWO", "token-two");
+        let bearer = |fixture: &Fixture| {
+            headers(fixture, None, false)
+                .into_iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value)
+        };
+        let (first, second) = batten_ambient::host::with_env(env, || (bearer(&one), bearer(&two)));
+        assert_eq!(first.as_deref(), Some("Bearer token-one"));
+        assert_eq!(second.as_deref(), Some("Bearer token-two"));
     }
 }
 

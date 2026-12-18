@@ -102,24 +102,11 @@ pub fn parse_shared(text: &str, source: &str) -> Result<std::sync::Arc<Config>> 
     crate::engine::check(text, source, crate::engine::running_stamp)?;
     let config = parse_remembered(text, source)?;
     check_min_version(&config, source)?;
-    // A WRITER of the forge declaration (CLOUD-1622). Every config LOAD funnels
-    // through here — `load`, `load_authority`, `load_site` — so recording it once
-    // at the gate keeps the REST tier's credential reader a single authority
-    // instead of a parameter threaded up fifteen call chains. `declare` ignores a
-    // later call, so a second parse cannot move the credential a request in flight
-    // would use.
-    //
-    // IT IS NOT THE ONLY WRITER, AND AN EARLIER REVISION SAID IT WAS. That claim
-    // was about loads and was read as if it were about forge READS, which are not
-    // the same set: `land lap` makes a forge read (its entry gates look the pull
-    // request up) and loads no config at all, so the declaration never fired, the
-    // request went out anonymous, and GitHub answered 403 — a live credential on a
-    // public repository, refused because nothing had named it. That is this seam's
-    // own failure mode wearing the fix's clothes. [`declare_for_process`] is the
-    // writer that covers a verb which reads the forge without loading policy.
-    if let Some(forge) = config.forge_raw().clone() {
-        crate::rest::declare(forge);
-    }
+    // NO FORGE WRITE HERE (CLOUD-2904): a load once declared the `[forge]` row
+    // into a process-wide slot, which kept the first run's credential for every
+    // run after it. The run reads its own row at its start
+    // ([`declared_forge`], from `run`), onto the run's `rest::Fixture`, which
+    // covers a verb that loads no config too (`land lap`, CLOUD-1622).
     Ok(config)
 }
 
@@ -153,7 +140,12 @@ pub fn parse_shared(text: &str, source: &str) -> Result<std::sync::Arc<Config>> 
 /// The outer shape here is lenient so no row is built; [`crate::rest::Forge`]
 /// stays strict, so a `[forge]` key this build predates declares nothing rather
 /// than half a table.
-pub fn declare_for_process(dir: &Path) {
+///
+/// **THE RUN'S ROW, NEVER THE PROCESS'S** (CLOUD-2904): returned for the run's
+/// own [`crate::rest::Fixture`], so a second run in one process reads its own
+/// authority's `[forge]`, never the first's.
+#[must_use]
+pub fn declared_forge(dir: &Path) -> Option<crate::rest::Forge> {
     #[cfg(test)]
     DECLARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = dir.join(CONFIG_FILE);
@@ -165,24 +157,20 @@ pub fn declare_for_process(dir: &Path) {
     // A verb that needs the rest decodes it itself, at the cost it always paid.
     let named = canonical_source(&path.to_string_lossy());
     if let Some(slice) = cached_forge_slice(&path, &named) {
-        declare_forge_slice(&slice);
-        return;
+        return forge_of_slice(&slice);
     }
     // THE PARSE OF EXACTLY THESE BYTES, WITHOUT READING THEM, where the stamp
     // names them (2026-11-16): the read was most of this prologue's cost.
     if let Some(config) = warm_config(&path, &path.to_string_lossy()) {
-        if let Some(forge) = config.forge_raw().clone() {
-            crate::rest::declare(forge);
-        }
         // ONCE PER AUTHORITY: the slice the next call answers from, so a warm
         // parse is decoded here at most once per edit of these bytes.
         if let Ok(text) = read_text(&path) {
             store_forge_slice(&text, &named, &forge_text(&text));
         }
-        return;
+        return config.forge_raw().clone();
     }
     let Ok(text) = read_text(&path) else {
-        return;
+        return None;
     };
     // THE VALIDATED AUTHORITY, WHEN IT IS ALREADY CACHED FOR THESE BYTES
     // (CLOUD-2315). This prologue runs on every hook call, and the lenient parse
@@ -190,8 +178,8 @@ pub fn declare_for_process(dir: &Path) {
     // 7.85 ms of a call budgeted at 10. Where the parse cache holds a validated
     // `Config` for exactly this text, its `forge` IS the answer; anywhere else the
     // lenient read stands as it was.
-    if declared_from_cache(&text, &path.to_string_lossy()) {
-        return;
+    if let CachedForge::Held(forge) = forge_from_cache(&text, &path.to_string_lossy()) {
+        return forge;
     }
     // THE ONE TABLE, NOT THE DOCUMENT (CLOUD-3139). The lenient parse used to
     // tokenize the whole authority to read `forge`: 54.8 M of `batten spec`'s
@@ -199,20 +187,20 @@ pub fn declare_for_process(dir: &Path) {
     // the `forge` sections only, which is every place TOML can define `forge`.
     let slice = forge_text(&text);
     store_forge_slice(&text, &named, &slice);
-    declare_forge_slice(&slice);
+    forge_of_slice(&slice)
 }
 
-/// Declare the `forge` a [`forge_text`] slice defines, if it parses and has one.
-fn declare_forge_slice(slice: &str) {
+/// The `forge` a [`forge_text`] slice defines, if it parses and has one.
+fn forge_of_slice(slice: &str) -> Option<crate::rest::Forge> {
     /// The one table this read needs. No `deny_unknown_fields`: every other
     /// key in the authority is some other reader's.
     #[derive(serde::Deserialize)]
     struct ForgeOnly {
         forge: Option<crate::rest::Forge>,
     }
-    if let Ok(ForgeOnly { forge: Some(forge) }) = toml::from_str::<ForgeOnly>(slice) {
-        crate::rest::declare(forge);
-    }
+    toml::from_str::<ForgeOnly>(slice)
+        .ok()
+        .and_then(|only| only.forge)
 }
 
 /// Bump on any change to what a forge-slice entry holds.
@@ -3525,16 +3513,12 @@ fn warm_config(path: &Path, source: &str) -> Option<std::sync::Arc<Config>> {
 }
 
 /// [`warm_config`] under every gate [`parse_shared`] applies: the engine pin,
-/// read off the file's head ([`read_head`]), the version floor, and the
-/// `[forge]` declaration.
+/// read off the file's head ([`read_head`]) and the version floor.
 fn warm_parse(path: &Path, source: &str) -> Option<Result<std::sync::Arc<Config>>> {
     let config = warm_config(path, source)?;
     let gated = || -> Result<std::sync::Arc<Config>> {
         crate::engine::check(&read_head(path)?, source, crate::engine::running_stamp)?;
         check_min_version(&config, source)?;
-        if let Some(forge) = config.forge_raw().clone() {
-            crate::rest::declare(forge);
-        }
         Ok(std::sync::Arc::clone(&config))
     };
     Some(gated())
@@ -3649,28 +3633,34 @@ fn entry_for(named: &str, extension: &str) -> Option<std::path::PathBuf> {
 /// Bump on any change to how a digest record is written ([`record_digest`]).
 const DIGEST_CACHE_FORMAT: &str = "batten-config-digest-1";
 
-/// Declare the `[forge]` table of the validated `Config` the parse cache holds
-/// for exactly `text` from `source`, and say whether it held one; never a parse,
-/// and off unless the cache is on for this process. The decoded `Config` is
-/// moved into the memo for the resolve that follows rather than cloned out to a
-/// caller that reads one table.
-fn declared_from_cache(text: &str, source: &str) -> bool {
+/// What the parse cache answered for one config's `[forge]` table.
+#[derive(Debug)]
+enum CachedForge {
+    /// The cache held a validated `Config` for these bytes: its row, itself
+    /// `None` where the config declares none.
+    Held(Option<crate::rest::Forge>),
+    /// The cache held nothing for these bytes, or is off for this process.
+    Missed,
+}
+
+/// The `[forge]` table of the validated `Config` the parse cache holds for
+/// exactly `text` from `source`; never a parse, and off unless the cache is on
+/// for this process. The decoded `Config` is moved into the memo for the
+/// resolve that follows rather than cloned out to a caller that reads one
+/// table.
+fn forge_from_cache(text: &str, source: &str) -> CachedForge {
     if !PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
-        return false;
+        return CachedForge::Missed;
     }
-    let forge = with_remembered(text, source, |config| config.forge_raw().clone()).or_else(|| {
-        let config = read_cached_parse(&parse_cache_path(source)?, &parse_cache_key(text, source))?;
-        let forge = config.forge_raw().clone();
-        remember(text, source, std::sync::Arc::new(config));
-        Some(forge)
-    });
-    let Some(forge) = forge else {
-        return false;
-    };
-    if let Some(forge) = forge {
-        crate::rest::declare(forge);
-    }
-    true
+    with_remembered(text, source, |config| config.forge_raw().clone())
+        .or_else(|| {
+            let config =
+                read_cached_parse(&parse_cache_path(source)?, &parse_cache_key(text, source))?;
+            let forge = config.forge_raw().clone();
+            remember(text, source, std::sync::Arc::new(config));
+            Some(forge)
+        })
+        .map_or(CachedForge::Missed, CachedForge::Held)
 }
 
 /// The digest [`read_text`] took of `text`, when `text` IS the allocation it
@@ -3899,7 +3889,7 @@ fn write_cached_parse(path: &Path, key: &str, config: &Config) {
     }
 }
 
-/// How many times this process ran [`declare_for_process`], for a case that
+/// How many times this process ran [`declared_forge`], for a case that
 /// holds a verb-less call to reading no authority.
 #[cfg(test)]
 pub(crate) static DECLARES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -5105,11 +5095,14 @@ mod tests {
         let text = "version = 1\n# switched\n";
         parse_remembered_with(text, "batten.toml", false).unwrap();
         assert!(
-            !declared_from_cache(text, "batten.toml"),
+            matches!(forge_from_cache(text, "batten.toml"), CachedForge::Missed),
             "off, even when remembered"
         );
         persist_parses();
-        assert!(declared_from_cache(text, "batten.toml"));
+        assert!(matches!(
+            forge_from_cache(text, "batten.toml"),
+            CachedForge::Held(_)
+        ));
     }
 
     /// An authority in contained state with the parse cache on, its canonical
@@ -5156,14 +5149,14 @@ mod tests {
         let dir = path.parent().unwrap().to_path_buf();
         let slices = || FORGE_SLICES.load(std::sync::atomic::Ordering::Relaxed);
         let before = slices();
-        crate::cache::clock::at(later, || declare_for_process(&dir));
+        crate::cache::clock::at(later, || declared_forge(&dir));
         assert_eq!(
             slices(),
             before + 1,
             "premise: the first declaration slices"
         );
         forget_reads();
-        crate::cache::clock::at(later, || declare_for_process(&dir));
+        crate::cache::clock::at(later, || declared_forge(&dir));
         if cfg!(unix) {
             assert_eq!(slices(), before + 1, "the second answered from the cache");
         }
@@ -5234,12 +5227,9 @@ mod tests {
     #[test]
     fn a_believed_authority_declares_its_forge_without_reading_its_text() {
         let path = planted_parse("config-warm-declare");
-        declare_for_process(path.parent().unwrap());
+        let declared = declared_forge(path.parent().unwrap());
         let expected = cfg!(unix).then(|| vec![String::from("BATTEN_FORGE_WARM")]);
-        assert_eq!(
-            crate::rest::declared().map(|forge| forge.credential_names.clone()),
-            expected
-        );
+        assert_eq!(declared.map(|forge| forge.credential_names), expected);
     }
 
     /// The head is the top-level lines and stops at the first table header,
@@ -5555,18 +5545,19 @@ mod tests {
     ///
     /// Measured, not imagined — it is what `land lap`'s entry gates did, and the
     /// 403 they reported was read as an environment fault for most of a session.
-    /// The repair is that the declaration is scoped to the PROCESS, so the gate
-    /// is over `run`'s prologue rather than over any one verb: the call must
-    /// stand before the dispatch table, where no arm added later can route around
-    /// it. Scanning the source is the only thing that can see "before" — a
+    /// The repair is that the declaration is the RUN's — `run` reads the
+    /// authority's `[forge]` row into the run's `rest::Fixture` (unless the
+    /// caller handed one) — so the gate is over `run`'s prologue rather than
+    /// over any one verb: the read must stand before the dispatch table, where
+    /// no arm added later can route around it. Scanning the source is the only thing that can see "before" — a
     /// behavioural test can only observe the arm it happens to call, which is
     /// precisely the reasoning that let the hole open.
     #[test]
     fn the_forge_is_declared_before_the_dispatch_table_any_verb_enters() {
         let entry = run_body();
         let declaration = entry
-            .find("config::declare_for_process(")
-            .expect("`run` declares the forge for this process");
+            .find("config::declared_forge(")
+            .expect("`run` reads the forge for this run");
         let dispatch = entry
             .find("\n    match command {")
             .expect("`run`'s dispatch table is still spelled the way this gate finds it");
@@ -5583,7 +5574,7 @@ mod tests {
     fn the_declaration_gate_reads_two_landmarks_that_exist() {
         let entry = run_body();
         assert_eq!(
-            entry.matches("config::declare_for_process(").count(),
+            entry.matches("config::declared_forge(").count(),
             1,
             "one writer, so the ordering the gate asserts is the only ordering"
         );
@@ -6719,14 +6710,14 @@ mod tests {
         )
         .unwrap();
         let before = config_parses();
-        declare_for_process(&dir);
+        let declared = declared_forge(&dir);
         assert_eq!(
             config_parses(),
             before,
             "the prologue's forge read must not load the whole authority"
         );
         assert_eq!(
-            crate::rest::declared().map(|forge| forge.credential_names.clone()),
+            declared.map(|forge| forge.credential_names),
             Some(vec![String::from("BATTEN_FORGE_ALONE")]),
             "the forge is still declared"
         );

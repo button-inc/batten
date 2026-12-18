@@ -314,7 +314,8 @@ pub fn add_leading_argument(
         .filter(|_| defines_here)
     {
         let named = ast::HasName::name(&definition).is_some_and(|name| name.text() == defined);
-        if !named {
+        // A same-named function of a nested module is another item (CLOUD-2904).
+        if !named || in_a_module_defining(definition.syntax(), defined) {
             continue;
         }
         if let Some(params) = definition.param_list() {
@@ -3652,24 +3653,95 @@ fn path_start(items: &[ra_ap_syntax::SyntaxElement], at: usize, function: &str) 
     Some(index)
 }
 
-/// Whether a bare call to `function` at `call` names a local instead: a `let`
-/// or parameter binding `function` in its enclosing function (a test's
-/// `let sweep = |..| ..; sweep(..)`), which is no call of the function. A
-/// qualified name is never a local.
+/// Whether a bare call to `function` at `call` names a local instead: a
+/// binding of `function` IN SCOPE AT THE CALL (a test's
+/// `let sweep = |..| ..; sweep(..)`, or a parameter of the enclosing
+/// function), which is no call of the function. A qualified name is never a
+/// local. A binding the call cannot see is no shadow: a `let`'s own name in
+/// its initializer (`let headers = headers(..)`), or another closure's
+/// parameter (`let json = |wire: &Wire| ..; wire(..)`), CLOUD-2904.
 fn shadowed(call: &ra_ap_syntax::SyntaxNode, function: &str) -> bool {
     !function.contains("::")
-        && call
+        && (call
             .ancestors()
             .find_map(ast::Fn::cast)
             .is_some_and(|enclosing| {
                 enclosing
-                    .syntax()
-                    .descendants()
-                    .filter_map(ast::IdentPat::cast)
-                    .any(|bound| {
-                        ast::HasName::name(&bound).is_some_and(|name| name.text() == function)
-                    })
+                    .param_list()
+                    .is_some_and(|params| binds_name(params.syntax(), function))
+                    || bound_at(call, &enclosing, function)
             })
+            || in_a_module_defining(call, function))
+}
+
+/// Whether `node` sits in an inline module that defines its own free
+/// function `name` while the file defines one at its top level: there a bare
+/// `name` is the module's item, another function (`lease.rs`'s
+/// `mod local { fn swap }` beside the forge's `swap`, CLOUD-2904).
+fn in_a_module_defining(node: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    let Some(file) = node.ancestors().find_map(ast::SourceFile::cast) else {
+        return false;
+    };
+    defines_free(file.items(), name)
+        && node
+            .ancestors()
+            .find_map(ast::Module::cast)
+            .and_then(|module| module.item_list())
+            .is_some_and(|list| defines_free(list.items(), name))
+}
+
+/// Whether `items` hold a free function (no `self`) named `name`.
+fn defines_free(mut items: impl Iterator<Item = ast::Item>, name: &str) -> bool {
+    items.any(|item| match item {
+        ast::Item::Fn(one) => {
+            ast::HasName::name(&one).is_some_and(|got| got.text() == name)
+                && one
+                    .param_list()
+                    .is_none_or(|params| params.self_param().is_none())
+        }
+        _ => false,
+    })
+}
+
+/// Whether `node` binds `name` itself: an identifier pattern in it, not one
+/// inside a nested block or closure (those scopes end before any site after).
+fn binds_name(node: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    node.descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(|bound| ast::HasName::name(bound).is_some_and(|bound| bound.text() == name))
+        .any(|bound| {
+            !bound
+                .syntax()
+                .ancestors()
+                .take_while(|up| up != node)
+                .any(|up| {
+                    ast::BlockExpr::can_cast(up.kind()) || ast::ClosureExpr::can_cast(up.kind())
+                })
+        })
+}
+
+/// Whether a rebinding of `name` is IN SCOPE AT `site` inside `owner`: an
+/// earlier `let` in an enclosing block, or the pattern of an enclosing
+/// closure, match arm, `for`, `if let` or `while let`. A rebinding the site
+/// cannot see (a later `let`, another closure's parameter) is no shadow, and
+/// `owner`'s own parameters are not looked at.
+fn bound_at(site: &ra_ap_syntax::SyntaxNode, owner: &ast::Fn, name: &str) -> bool {
+    let start = site.text_range().start();
+    site.ancestors()
+        .take_while(|up| up != owner.syntax())
+        .any(|up| {
+            // A `let`'s own pattern is not in scope in its initializer.
+            if ast::LetStmt::can_cast(up.kind()) {
+                return false;
+            }
+            let in_block = ast::StmtList::can_cast(up.kind());
+            up.children()
+                .filter(|child| child.text_range().end() <= start)
+                .any(|child| match ast::LetStmt::cast(child.clone()) {
+                    Some(stmt) => stmt.pat().is_some_and(|pat| binds_name(pat.syntax(), name)),
+                    None => !in_block && binds_name(&child, name),
+                })
+        })
 }
 
 /// Whether a call's first argument `first` already passes [`add_leading_argument`]'s
@@ -3814,50 +3886,12 @@ fn here_to_param_once(
                 .any(|one| spelled(&one.syntax().to_string()) == declared)
         })
     };
-    // Whether `node` binds the name itself: an identifier pattern in it, not
-    // one inside a nested block or closure (those scopes end before the site).
-    let binds = |node: &ra_ap_syntax::SyntaxNode| {
-        node.descendants()
-            .filter_map(ast::IdentPat::cast)
-            .filter(|bound| bound.name().is_some_and(|name| name.text() == param))
-            .any(|bound| {
-                !bound
-                    .syntax()
-                    .ancestors()
-                    .take_while(|up| up != node)
-                    .any(|up| {
-                        ast::BlockExpr::can_cast(up.kind()) || ast::ClosureExpr::can_cast(up.kind())
-                    })
-            })
-    };
-    // A SHADOW IN SCOPE AT THE SITE hands it the rebinding, not the parameter:
-    // an earlier `let` in an enclosing block, or the pattern of an enclosing
-    // closure, match arm, `for`, `if let` or `while let`. A rebinding the site
-    // cannot see (a later `let`, another closure's parameter) is no shadow.
-    let shadowed_at = |site: &ra_ap_syntax::SyntaxNode, owner: &ast::Fn| {
-        let start = site.text_range().start();
-        site.ancestors()
-            .take_while(|up| up != owner.syntax())
-            .any(|up| {
-                // A `let`'s own pattern is not in scope in its initializer.
-                if ast::LetStmt::can_cast(up.kind()) {
-                    return false;
-                }
-                let in_block = ast::StmtList::can_cast(up.kind());
-                up.children()
-                    .filter(|child| child.text_range().end() <= start)
-                    .any(|child| match ast::LetStmt::cast(child.clone()) {
-                        Some(stmt) => stmt.pat().is_some_and(|pat| binds(pat.syntax())),
-                        None => !in_block && binds(&child),
-                    })
-            })
-    };
     // The site's nearest enclosing function takes `param`, and no rebinding
     // of it is in scope there.
     let sees = |site: &ra_ap_syntax::SyntaxNode| {
         site.ancestors()
             .find_map(ast::Fn::cast)
-            .is_some_and(|owner| takes(&owner) && !shadowed_at(site, &owner))
+            .is_some_and(|owner| takes(&owner) && !bound_at(site, &owner, param))
     };
     let mut edits: Vec<std::ops::Range<usize>> = Vec::new();
     for call in parse

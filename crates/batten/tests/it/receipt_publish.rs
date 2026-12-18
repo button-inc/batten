@@ -136,13 +136,23 @@ fn status(repo: &Path, state: &Path, check: &str) -> (Option<i32>, String) {
 fn publish(repo: &Path, state: &Path, name: &str, seconds: i64) -> receipts::Moved {
     let local = receipts::local_set(&stores(state, repo), BRANCH);
     let local = receipts::produced_by(&local, PRODUCER).expect("a producer");
-    receipts::publish(REMOTE, &repo.join(".git"), name, BRANCH, &local, seconds).expect("publish")
+    receipts::publish(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &repo.join(".git"),
+        name,
+        BRANCH,
+        &local,
+        seconds,
+    )
+    .expect("publish")
 }
 
 /// Pull `name` into `repo`.
 fn pull(repo: &Path, state: &Path, name: &str) -> receipts::Moved {
     let head = crate::common::head(repo).trim().to_owned();
     receipts::pull(
+        &batten::rest::Fixture::live(),
         REMOTE,
         &repo.join(".git"),
         name,
@@ -220,12 +230,25 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
     {
         let writer = batten_facts::unit_store::open(&batten::record::units_path(&one).unwrap())
             .expect("the first clone's store");
-        receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+        receipts::publish_rows(
+            &batten::rest::Fixture::live(),
+            REMOTE,
+            &one.join(".git"),
+            &writer,
+            1,
+        )
+        .expect("publish");
     }
     {
         let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
             .expect("the second clone's store");
-        receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+        receipts::pull_rows(
+            &batten::rest::Fixture::live(),
+            REMOTE,
+            &two.join(".git"),
+            &reader,
+        )
+        .expect("pull");
     }
     let (code, line) = status(&two, &state_two, "verify");
     assert_eq!(code, Some(0), "the pulled slot row answers: {line}");
@@ -1275,14 +1298,30 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         "k1\tcaught\tm1\nk2\tmissed\tm2\n",
         Some(&sealed),
     );
-    let first = receipts::publish_mutate(REMOTE, &one.join(".git"), &name, &a, PRODUCER, 10)
-        .expect("publish");
+    let first = receipts::publish_mutate(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &name,
+        &a,
+        PRODUCER,
+        10,
+    )
+    .expect("publish");
     assert_eq!(
         first.count, 3,
         "one chunk, one archive part, its stamp: {first:?}"
     );
-    let again = receipts::publish_mutate(REMOTE, &one.join(".git"), &name, &a, PRODUCER, 11)
-        .expect("publish again");
+    let again = receipts::publish_mutate(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &name,
+        &a,
+        PRODUCER,
+        11,
+    )
+    .expect("publish again");
     assert_eq!(again.commit, first.commit, "nothing new moves nothing");
 
     let two = second_clone(case, &one);
@@ -1291,7 +1330,14 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         "k3\tcaught\tm3\nk1\tcaught\tm1\n",
         None,
     );
-    let pulled = receipts::pull_mutate(REMOTE, &two.join(".git"), &name, &b).expect("pull");
+    let pulled = receipts::pull_mutate(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &name,
+        &b,
+    )
+    .expect("pull");
     assert_eq!(
         pulled.count, 2,
         "one line appended, one proven record merged: {pulled:?}"
@@ -1312,7 +1358,14 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
     );
 
     let c = mutate_state(&format!("{case}-c"), "", Some(&"b".repeat(64)));
-    receipts::pull_mutate(REMOTE, &two.join(".git"), &name, &c).expect("pull over a record");
+    receipts::pull_mutate(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &name,
+        &c,
+    )
+    .expect("pull over a record");
     assert_eq!(
         batten::fsio::stream::source_text(c.join("reach/sealed")).unwrap(),
         "b".repeat(64),
@@ -1348,17 +1401,41 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
             let (_, ()) = batten_ambient::thread::both(
                 move || {
                     stand_up(bare, |_| {});
-                    receipts::publish_mutate(REMOTE, &two.join(".git"), &name, &b, PRODUCER, 2)
-                        .expect("the rival publishes")
+                    receipts::publish_mutate(
+                        &batten::rest::Fixture::live(),
+                        REMOTE,
+                        &two.join(".git"),
+                        &name,
+                        &b,
+                        PRODUCER,
+                        2,
+                    )
+                    .expect("the rival publishes")
                 },
                 || (),
             );
         }
     });
-    receipts::publish_mutate(REMOTE, &one.join(".git"), &name, &a, PRODUCER, 1).expect("publish");
+    receipts::publish_mutate(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &name,
+        &a,
+        PRODUCER,
+        1,
+    )
+    .expect("publish");
 
     let fresh = mutate_state(&format!("{case}-fresh"), "", None);
-    let pulled = receipts::pull_mutate(REMOTE, &one.join(".git"), &name, &fresh).expect("pull");
+    let pulled = receipts::pull_mutate(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &name,
+        &fresh,
+    )
+    .expect("pull");
     let journal = batten::mutate::schema::journal_text(&fresh.join("verdicts"));
     assert!(
         journal.contains("ka\tcaught\tma\n"),
@@ -1574,10 +1651,30 @@ fn two_writers_on_one_branch_both_survive() {
         .unwrap();
     b.put(batten_facts::unit_store::STEP, b"key-b", b"value-b", "c1")
         .unwrap();
-    receipts::publish_rows(REMOTE, &one.join(".git"), &a, 1).expect("publish a");
-    receipts::publish_rows(REMOTE, &one.join(".git"), &b, 2).expect("publish b");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &a,
+        1,
+    )
+    .expect("publish a");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &b,
+        2,
+    )
+    .expect("publish b");
     let reader = units_at(case, "reader");
-    let pulled = receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    let pulled = receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+    )
+    .expect("pull");
     assert_eq!(pulled, 2, "both rows pulled");
     let step = batten_facts::unit_store::STEP;
     assert_eq!(
@@ -1610,9 +1707,22 @@ fn a_reader_in_the_writers_clone_pulls_what_the_writer_published() {
     writer
         .put(batten_facts::unit_store::STEP, b"key-w", b"value-w", "c1")
         .unwrap();
-    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
     let reader = units_at(case, "reader");
-    let pulled = receipts::pull_rows(REMOTE, &one.join(".git"), &reader).expect("pull");
+    let pulled = receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &reader,
+    )
+    .expect("pull");
     assert_eq!(pulled, 1, "the published row is pulled");
     assert_eq!(
         reader
@@ -1663,7 +1773,14 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
     writer
         .put(batten_facts::unit_store::STEP, b"key-w", b"value-w", "c1")
         .unwrap();
-    let published = receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    let published = receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
     assert!(moved.get(), "the rival moved the first slot");
     assert_eq!(
         published.reference,
@@ -1671,7 +1788,13 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
         "the writer took the next slot"
     );
     let reader = units_at(case, "reader");
-    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+    )
+    .expect("pull");
     assert_eq!(
         reader
             .get(batten_facts::unit_store::STEP, b"key-w")
@@ -1704,10 +1827,29 @@ fn a_pull_of_slots_already_held_is_one_listing() {
     writer
         .put(batten_facts::unit_store::STEP, b"key-h", b"value-h", "c1")
         .unwrap();
-    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
-    receipts::pull_rows(REMOTE, &one.join(".git"), &writer).expect("the first pull");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+    )
+    .expect("the first pull");
     calls.set(0);
-    let pulled = receipts::pull_rows(REMOTE, &one.join(".git"), &writer).expect("pull");
+    let pulled = receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+    )
+    .expect("pull");
     assert_eq!(pulled, 0, "nothing new");
     assert_eq!(calls.get(), 1, "one listing and no fetch");
 }
@@ -1727,10 +1869,23 @@ fn a_branch_cut_after_a_landing_reads_the_landed_rows() {
     writer
         .put(batten_facts::unit_store::STEP, b"key-l", b"value-l", "c1")
         .unwrap();
-    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
     let reader = units_at(case, "reader");
     reader.set_origin("verify", "cut-after-landing");
-    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+    )
+    .expect("pull");
     assert_eq!(
         reader
             .get(batten_facts::unit_store::STEP, b"key-l")
@@ -1803,15 +1958,34 @@ fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
     writer.put(step, b"key-old", b"value-old", "c1").unwrap();
     writer.set_origin("s", "newer");
     writer.put(step, b"key-new", b"value-new", "c2").unwrap();
-    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
-    let removed =
-        receipts::retain_shared((REMOTE, &one.join(".git")), 0, "newer", 2).expect("retain");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
+    let removed = receipts::retain_shared(
+        &batten::rest::Fixture::live(),
+        (REMOTE, &one.join(".git")),
+        0,
+        "newer",
+        2,
+    )
+    .expect("retain");
     assert_eq!(
         removed, 1,
         "the oldest group went and the own branch stayed"
     );
     let reader = units_at(case, "reader");
-    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+    )
+    .expect("pull");
     assert_eq!(
         reader.get(step, b"key-old").unwrap(),
         None,
@@ -1862,11 +2036,24 @@ fn a_claim_crosses_as_its_record_alone() {
             .is_some(),
         "mint put the claim record in A's store"
     );
-    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
     drop(writer);
     let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
         .expect("B's store");
-    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+    )
+    .expect("pull");
     assert!(
         reader
             .get(batten_facts::unit_store::CLAIM, key.as_bytes())
@@ -1916,11 +2103,24 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     let carry = |from: &Path, to: &Path| {
         let writer = batten_facts::unit_store::open(&batten::record::units_path(from).unwrap())
             .expect("writer's store");
-        receipts::publish_rows(REMOTE, &from.join(".git"), &writer, 1).expect("publish");
+        receipts::publish_rows(
+            &batten::rest::Fixture::live(),
+            REMOTE,
+            &from.join(".git"),
+            &writer,
+            1,
+        )
+        .expect("publish");
         drop(writer);
         let reader = batten_facts::unit_store::open(&batten::record::units_path(to).unwrap())
             .expect("reader's store");
-        receipts::pull_rows(REMOTE, &to.join(".git"), &reader).expect("pull");
+        receipts::pull_rows(
+            &batten::rest::Fixture::live(),
+            REMOTE,
+            &to.join(".git"),
+            &reader,
+        )
+        .expect("pull");
     };
     carry(&one, &two);
     assert_eq!(
@@ -1976,10 +2176,23 @@ pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
         .put(step, b"key-ok", b"accepted-value", "c1")
         .unwrap();
     writer.put(step, b"key-no", b"refused-value", "c1").unwrap();
-    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
     let unpushed = writer.unexported(step).unwrap().len();
     let reader = units_at(case, "reader");
-    receipts::pull_rows(REMOTE, &one.join(".git"), &reader).expect("pull");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &reader,
+    )
+    .expect("pull");
     let accepted = reader.get(step, b"key-ok").unwrap().as_deref() == Some(&b"accepted-value"[..]);
     let refused = reader.get(step, b"key-no").unwrap().is_some();
     let dropped = usize::from(writer.get(step, b"key-no").unwrap().is_some() && !refused);
@@ -2014,7 +2227,14 @@ pub(crate) fn pulled_into_clones(
     let step = batten_facts::unit_store::STEP;
     writer.put(step, b"key-a", b"value-a", "c1").unwrap();
     writer.put(step, b"key-b", b"value-b", "c1").unwrap();
-    receipts::publish_rows(REMOTE, &source.join(".git"), &writer, 1).expect("publish");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &source.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
     git_in(source, &["config", "uploadpack.allowFilter", "true"]);
     let url = format!("file://{}", source.display());
     kinds
@@ -2028,7 +2248,13 @@ pub(crate) fn pulled_into_clones(
             git_in(source, &args);
             let before = objects_in(&clone);
             let reader = units_at(case, &format!("reader-{index}"));
-            receipts::pull_rows(REMOTE, &clone.join(".git"), &reader).expect("pull");
+            receipts::pull_rows(
+                &batten::rest::Fixture::live(),
+                REMOTE,
+                &clone.join(".git"),
+                &reader,
+            )
+            .expect("pull");
             let pulled = [&b"key-a"[..], b"key-b"]
                 .iter()
                 .filter(|key| reader.get(step, key).unwrap().is_some())
@@ -2087,9 +2313,22 @@ pub(crate) fn store_answers(
         .iter()
         .all(|key| writer.get(step, key).unwrap().is_some());
     let unexported = writer.unexported(step).unwrap().len();
-    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish");
     let reader = open(&two);
-    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+    )
+    .expect("pull");
     let pulled = [&b"fixture-a"[..], b"fixture-b"]
         .iter()
         .all(|key| reader.get(step, key).unwrap().is_some());
@@ -2152,11 +2391,25 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
         let key = format!("unit-{unit}");
         units.put(step, key.as_bytes(), b"pass", "c1").unwrap();
     }
-    receipts::publish_rows(REMOTE, &one.join(".git"), &units, 1).expect("publish the base");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &units,
+        1,
+    )
+    .expect("publish the base");
     let before = rows_of(&bare);
     *tally.lock().unwrap() = Some(ChangePublished::default());
     units.put(step, b"unit-0-changed", b"pass", "c2").unwrap();
-    receipts::publish_rows(REMOTE, &one.join(".git"), &units, 2).expect("publish the change");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &units,
+        2,
+    )
+    .expect("publish the change");
     let mut change = tally.lock().unwrap().take().unwrap_or_default();
     change.kinds = rows_of(&bare)
         .difference(&before)
@@ -2215,10 +2468,23 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
         let key = format!("unit-{unit}");
         writer.put(step, key.as_bytes(), b"pass", "c1").unwrap();
     }
-    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish the base");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &one.join(".git"),
+        &writer,
+        1,
+    )
+    .expect("publish the base");
     let two = second_clone(case, &one);
     let reader = open(&two);
-    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("the fresh pull");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+    )
+    .expect("the fresh pull");
     let keys = (0..units)
         .filter(|unit| {
             let key = format!("unit-{unit}");
@@ -2226,9 +2492,22 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
         })
         .count();
     *read.lock().unwrap() = Some(0);
-    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("the lap's pull");
+    receipts::pull_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+    )
+    .expect("the lap's pull");
     reader.put(step, b"unit-0", b"pass", "c2").unwrap();
-    receipts::publish_rows(REMOTE, &two.join(".git"), &reader, 2).expect("the open unit");
+    receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &two.join(".git"),
+        &reader,
+        2,
+    )
+    .expect("the open unit");
     FreshLap {
         keys,
         bytes_read: read.lock().unwrap().take().unwrap_or_default(),
@@ -2255,7 +2534,13 @@ pub(crate) fn published_unanswered(case: &str, dir: &Path) {
     }));
     let path = batten::record::units_path(dir).unwrap();
     let units = batten_facts::unit_store::open(&path).unwrap();
-    let _ = receipts::publish_rows(REMOTE, &dir.join(".git"), &units, 1);
+    let _ = receipts::publish_rows(
+        &batten::rest::Fixture::live(),
+        REMOTE,
+        &dir.join(".git"),
+        &units,
+        1,
+    );
 }
 
 /// Every row path the state repository's refs hold, as `<ref> <path>`.
@@ -2326,7 +2611,8 @@ pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool
         serve_counted(bare.clone(), pushes.clone());
         let first = units_at(case, "first");
         first.put(step, b"key-first", b"value-first", "c0").unwrap();
-        receipts::publish_rows(REMOTE, &git, &first, 1).expect("the first publish");
+        receipts::publish_rows(&batten::rest::Fixture::live(), REMOTE, &git, &first, 1)
+            .expect("the first publish");
     }
     let before = pushes.load(Ordering::Relaxed);
     // EVERY WRITER AT ONCE, one worker each. THE STAND-IN IS PER THREAD: each
@@ -2337,14 +2623,15 @@ pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool
         let units = units_at(case, &format!("w{n}"));
         let key = format!("key-{n}");
         units.put(step, key.as_bytes(), b"value", "c1").unwrap();
-        receipts::publish_rows(REMOTE, &git, &units, 2).is_ok()
+        receipts::publish_rows(&batten::rest::Fixture::live(), REMOTE, &git, &units, 2).is_ok()
     })
     .into_iter()
     .map(|wrote| usize::from(wrote.expect("a writer")))
     .sum();
     serve_counted(bare, pushes.clone());
     let reader = units_at(case, "reader");
-    let readable = receipts::pull_rows(REMOTE, &git, &reader).expect("pull");
+    let readable =
+        receipts::pull_rows(&batten::rest::Fixture::live(), REMOTE, &git, &reader).expect("pull");
     Wave {
         green,
         pushes: pushes.load(Ordering::Relaxed) - before,

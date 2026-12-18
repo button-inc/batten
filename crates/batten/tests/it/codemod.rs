@@ -575,6 +575,55 @@ fn a_local_of_the_same_name_is_not_threaded() {
     );
 }
 
+/// A binding the call cannot see is no shadow (CLOUD-2904): a `let`'s own
+/// name in its initializer, and another closure's parameter, leave the call a
+/// call of the function; a parameter of the enclosing function shadows it.
+///
+/// Fails by: either call skipped, as a whole-function scan of every binding
+/// skipped them, or the parameter's call threaded.
+#[test]
+fn a_binding_out_of_scope_at_the_call_is_no_shadow() {
+    const OUT_OF_SCOPE: &str = "fn wire(e: u8) -> W { w(e) }\n\
+                                fn own() { let wire = wire(1); }\n\
+                                fn other() { let json = |wire: &W| x(wire); json(&wire(2)); }\n\
+                                fn param(wire: impl Fn(u8)) { wire(3); }\n";
+    let threaded =
+        codemod::add_leading_argument(OUT_OF_SCOPE, Edition::E2024, "wire", ("f: &F", "f", "f"))
+            .expect("parses");
+    assert_eq!(
+        threaded,
+        "fn wire(f: &F, e: u8) -> W { w(e) }\n\
+         fn own() { let wire = wire(f, 1); }\n\
+         fn other() { let json = |wire: &W| x(wire); json(&wire(f, 2)); }\n\
+         fn param(wire: impl Fn(u8)) { wire(3); }\n"
+    );
+}
+
+/// A bare name is the file's own function (CLOUD-2904): a same-named function
+/// of a nested module, and a bare call of it inside that module, are another
+/// item and left; a module that defines no such function still sees the
+/// file's (a `tests` module's call is threaded).
+///
+/// Fails by: `mod local { fn swap }` taking the parameter it never reads, as
+/// the `rest-declared-lease` recipe did to `lease.rs`.
+#[test]
+fn a_nested_modules_same_named_function_is_another_item() {
+    const NESTED: &str = "fn swap(r: u8) -> O { o(r) }\n\
+                          fn cas() { swap(1); local::swap(2); }\n\
+                          mod local { pub(super) fn swap(p: u8) -> O { q(p) } fn inner() { swap(3); } }\n\
+                          mod tests { use super::*; fn t() { swap(4); } }\n";
+    let threaded =
+        codemod::add_leading_argument(NESTED, Edition::E2024, "swap", ("f: &F", "f", "f"))
+            .expect("parses");
+    assert_eq!(
+        threaded,
+        "fn swap(f: &F, r: u8) -> O { o(r) }\n\
+         fn cas() { swap(f, 1); local::swap(2); }\n\
+         mod local { pub(super) fn swap(p: u8) -> O { q(p) } fn inner() { swap(3); } }\n\
+         mod tests { use super::*; fn t() { swap(f, 4); } }\n"
+    );
+}
+
 /// A scope a case installed becomes a value it holds (CLOUD-2904 AU19): a
 /// block body is spliced, an expression body kept, a call inside a macro's
 /// arguments rewritten, and a qualified call of another function, a call whose

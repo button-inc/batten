@@ -225,8 +225,12 @@ pub fn access_of(answer: &Result<u16>) -> Access {
 
 /// [`Access`] to the state repository at `remote`: one ref discovery.
 #[must_use]
-pub fn access(remote: &str) -> Access {
-    access_of(&lease::discovery_status(remote, Service::UploadPack))
+pub fn access(fixture: &crate::rest::Fixture, remote: &str) -> Access {
+    access_of(&lease::discovery_status(
+        fixture,
+        remote,
+        Service::UploadPack,
+    ))
 }
 
 /// Resolve the state repository from the variable's value and the origin.
@@ -786,8 +790,14 @@ fn entries(body: &[u8]) -> Result<Vec<lease::TreeEntry>> {
 
 /// Read what `remote` holds at `name`, fetching into `repo`'s transport, with
 /// `claim` the one claim receipt the ref may carry.
-fn held(remote: &str, repo: &Path, name: &str, claim: &str) -> Result<Held> {
-    held_by(remote, repo, name, |path, bytes| {
+fn held(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    repo: &Path,
+    name: &str,
+    claim: &str,
+) -> Result<Held> {
+    held_by(fixture, remote, repo, name, |path, bytes| {
         admissible(path, bytes, claim)
     })
 }
@@ -797,6 +807,7 @@ fn held(remote: &str, repo: &Path, name: &str, claim: &str) -> Result<Held> {
 /// `producer/` sibling, so pairing them, as [`held_by`] does, read a held slot
 /// as empty and the next publish's swap dropped every row it held (CLOUD-1544).
 fn held_slot(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -804,7 +815,7 @@ fn held_slot(
 ) -> Result<Held> {
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "read receipts");
-    let advertised = lease::advertise(remote, Service::UploadPack)?;
+    let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     if advertised.head_of(name) == ZERO {
         return Ok(Held {
             head: ZERO.to_owned(),
@@ -813,7 +824,7 @@ fn held_slot(
             known: std::collections::BTreeSet::new(),
         });
     }
-    let fetched = lease::fetch(remote, repo, name)?;
+    let fetched = lease::fetch(fixture, remote, repo, name)?;
     // KEPT, so the next exchange is a delta (see [`cache_ref`]). Best effort:
     // a clone that will not take the objects still reads them from the answer.
     if !fetched.objects.is_empty() && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
@@ -842,12 +853,13 @@ fn held_slot(
 /// [`held_slot`], with only the entries that carry their `producer/` sibling:
 /// what a receipt set or the mutate ref holds.
 fn held_by(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
     keep: impl Fn(&str, &[u8]) -> bool,
 ) -> Result<Held> {
-    let held = held_slot(remote, repo, name, keep)?;
+    let held = held_slot(fixture, remote, repo, name, keep)?;
     Ok(Held {
         set: paired(held.set),
         ..held
@@ -940,6 +952,7 @@ pub struct Moved {
 /// A transport failure (could-not-look, exit `3`), or [`CAS_TRIES`] swaps lost
 /// in a row.
 pub fn publish(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -949,10 +962,11 @@ pub fn publish(
 ) -> Result<Moved> {
     let claim = claim_of(branch);
     publish_with(
+        fixture,
         remote,
         repo,
         name,
-        || held(remote, repo, name, &claim),
+        || held(fixture, remote, repo, name, &claim),
         (
             |_: &BTreeMap<String, Vec<u8>>| Ok(local.clone()),
             |_: &mut BTreeMap<String, Vec<u8>>| {},
@@ -970,6 +984,7 @@ pub fn publish(
 ///
 /// As [`publish`].
 pub fn publish_mutate(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -978,10 +993,11 @@ pub fn publish_mutate(
     seconds: i64,
 ) -> Result<Moved> {
     publish_with(
+        fixture,
         remote,
         repo,
         name,
-        || held_mutate(remote, repo, name),
+        || held_mutate(fixture, remote, repo, name),
         (
             |theirs: &BTreeMap<String, Vec<u8>>| {
                 mutate_additions(mutate, theirs, producer, seconds)
@@ -1009,6 +1025,7 @@ pub fn publish_mutate(
 ///
 /// As [`publish`], or an `additions` that fails.
 fn publish_with(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -1032,7 +1049,15 @@ fn publish_with(
             }
         };
         let local = additions(&theirs.set)?;
-        match attempt((remote, repo, name), theirs, local, &prune, true, seconds)? {
+        match attempt(
+            fixture,
+            (remote, repo, name),
+            theirs,
+            local,
+            &prune,
+            true,
+            seconds,
+        )? {
             Ok(moved) => return Ok(moved),
             Err(reason) => last = reason,
         }
@@ -1048,6 +1073,7 @@ fn publish_with(
 /// One union and swap onto `name`: `Ok(Ok(moved))` when it applied or there
 /// was nothing to move, `Ok(Err(reason))` when the swap was refused.
 fn attempt(
+    fixture: &crate::rest::Fixture,
     (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
     local: BTreeMap<String, Vec<u8>>,
@@ -1110,7 +1136,7 @@ fn attempt(
         };
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
         crate::recorder::record_wait_entry(repo, "push receipts");
-        match lease::swap(remote, &update, &pack)? {
+        match lease::swap(fixture, remote, &update, &pack)? {
             Outcome::Applied => {
                 // The pushed set is this clone's newest reading: kept, so the
                 // next fetch is answered from the odb.
@@ -1136,6 +1162,7 @@ fn attempt(
 /// content-keyed, so a path the slot already holds takes this checkout's bytes,
 /// as the union did. A lost swap is `Err`, and the caller tries the next slot.
 fn publish_slot(
+    fixture: &crate::rest::Fixture,
     run: &State,
     (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
@@ -1150,9 +1177,13 @@ fn publish_slot(
     // to the observed path, whose answer is the authoritative one.
     match crate::git::resolve_ref(repo, &cache_ref(name)) {
         Ok(Some(cached)) => {
-            if let Ok(Ok(moved)) =
-                publish_over((remote, repo, name, store), entries, seconds, &cached)
-            {
+            if let Ok(Ok(moved)) = publish_over(
+                fixture,
+                (remote, repo, name, store),
+                entries,
+                seconds,
+                &cached,
+            ) {
                 return Ok(Ok(moved));
             }
         }
@@ -1162,14 +1193,15 @@ fn publish_slot(
         // the caller takes the next slot (conformance P4), as it would after
         // a fresh listing; the absence is spent, so the next push lists.
         Ok(None) if take_listed_absent(run, remote, name) => {
-            return publish_over((remote, repo, name, store), entries, seconds, ZERO);
+            return publish_over(fixture, (remote, repo, name, store), entries, seconds, ZERO);
         }
         _ => {}
     }
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "read receipts");
-    let advertised = lease::advertise(remote, Service::UploadPack)?;
+    let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     publish_over(
+        fixture,
         (remote, repo, name, store),
         entries,
         seconds,
@@ -1190,6 +1222,7 @@ fn take_listed_absent(run: &State, remote: &str, name: &str) -> bool {
 /// [`publish_slot`] over the slot tip `observed` (`ZERO` for none): the
 /// patch, the commit and the swap that expects `observed`.
 fn publish_over(
+    fixture: &crate::rest::Fixture,
     (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
@@ -1210,7 +1243,7 @@ fn publish_over(
     } else if let Some(root) = local_root {
         (observed.to_owned(), Some(root), BTreeMap::new())
     } else {
-        let fetched = lease::fetch(remote, repo, name)?;
+        let fetched = lease::fetch(fixture, remote, repo, name)?;
         if !fetched.objects.is_empty()
             && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
         {
@@ -1264,7 +1297,7 @@ fn publish_over(
     // K15, THE PACK BUILT AND THE SWAP NOT SENT (conformance X1–X4).
     batten_ambient::stop::at("K15");
     batten_ambient::stop::fail("K15")?;
-    match lease::swap(remote, &update, &pack)? {
+    match lease::swap(fixture, remote, &update, &pack)? {
         Outcome::Applied => {
             if crate::gitwrite::write_objects(repo, &objects).is_ok() {
                 let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
@@ -1475,12 +1508,13 @@ fn unexported_entries(
 ///
 /// A remote that cannot be read, or one that refused every slot.
 pub fn publish_rows(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     units: &batten_facts::unit_store::Units,
     seconds: i64,
 ) -> Result<Moved> {
-    publish_batch(&state(), remote, repo, units, seconds, None)
+    publish_batch(fixture, &state(), remote, repo, units, seconds, None)
 }
 
 /// One write's rows: (table, key) for each row it put.
@@ -1499,7 +1533,44 @@ fn rewritten_during_push(run: &State) {
 
 /// [`publish_rows`] over the unexported rows of `only` (every unexported row
 /// for `None`).
+/// Records a pushed batch: its rows marked exported, then counted, then any
+/// row rewritten while the push was in flight left for the next pass.
+fn mark_pushed(run: &State, units: &batten_facts::unit_store::Units, marks: &[Mark]) {
+    // ONE WRITE PER TABLE, NEVER ONE PER ROW: each write transaction costs a
+    // sync to the latest commit, and a push of N rows marked row by row paid it
+    // N times.
+    let mut by_table: BTreeMap<&str, Vec<KeyValue<'_>>> = BTreeMap::new();
+    for (table, key, value) in marks {
+        by_table
+            .entry(table)
+            .or_default()
+            .push((key.as_slice(), value.as_slice()));
+    }
+    for (table, pushed) in &by_table {
+        let _ = units.mark_exported_unchanged(table, pushed);
+    }
+    // U1 COMES AFTER THE MARK (conformance X4): a run stopped there has its
+    // pushed rows marked, so the next run pushes none of them again. Counted
+    // before the marks, a stop left them unexported and the next run spent
+    // itself re-pushing them.
+    for (_, key, _) in marks {
+        pushed_receipt(key);
+    }
+    // A ROW REWRITTEN DURING THIS PUSH STAYS UNEXPORTED, and this process's
+    // next pass publishes it whole.
+    if marks.iter().any(|(table, key, _)| {
+        units
+            .row(table, key)
+            .ok()
+            .flatten()
+            .is_some_and(|row| !row.exported)
+    }) {
+        rewritten_during_push(run);
+    }
+}
+
 fn publish_batch(
+    fixture: &crate::rest::Fixture,
     run: &State,
     remote: &str,
     repo: &Path,
@@ -1508,40 +1579,15 @@ fn publish_batch(
     only: Option<&Batch>,
 ) -> Result<Moved> {
     let (entries, marks) = unexported_entries(units, only)?;
-    let refused = match publish_entries(run, (remote, repo, &units.store_id()), &entries, seconds)?
-    {
+    let refused = match publish_entries(
+        fixture,
+        run,
+        (remote, repo, &units.store_id()),
+        &entries,
+        seconds,
+    )? {
         Ok(moved) => {
-            // ONE WRITE PER TABLE, NEVER ONE PER ROW: each write transaction
-            // costs a sync to the latest commit, and a push of N rows marked
-            // row by row paid it N times.
-            let mut by_table: BTreeMap<&str, Vec<KeyValue<'_>>> = BTreeMap::new();
-            for (table, key, value) in &marks {
-                by_table
-                    .entry(table)
-                    .or_default()
-                    .push((key.as_slice(), value.as_slice()));
-            }
-            for (table, pushed) in &by_table {
-                let _ = units.mark_exported_unchanged(table, pushed);
-            }
-            // U1 COMES AFTER THE MARK (conformance X4): a run stopped there has
-            // its pushed rows marked, so the next run pushes none of them again.
-            // Counted before the marks, a stop left them unexported and the
-            // next run spent itself re-pushing them.
-            for (_, key, _) in &marks {
-                pushed_receipt(key);
-            }
-            // A ROW REWRITTEN DURING THIS PUSH STAYS UNEXPORTED, and this
-            // process's next pass publishes it whole.
-            if marks.iter().any(|(table, key, _)| {
-                units
-                    .row(table, key)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|row| !row.exported)
-            }) {
-                rewritten_during_push(run);
-            }
+            mark_pushed(run, units, &marks);
             return Ok(moved);
         }
         Err(last) => last,
@@ -1589,7 +1635,13 @@ fn publish_batch(
         if subset.is_empty() {
             continue;
         }
-        match publish_entries(run, (remote, repo, &units.store_id()), &subset, seconds)? {
+        match publish_entries(
+            fixture,
+            run,
+            (remote, repo, &units.store_id()),
+            &subset,
+            seconds,
+        )? {
             Ok(pushed) => {
                 moved.count += pushed.count;
                 moved.reference = pushed.reference;
@@ -1652,6 +1704,7 @@ fn pushed_receipt(key: &[u8]) {
 ///
 /// A transport failure on every slot: a store that could not be reached.
 fn publish_entries(
+    fixture: &crate::rest::Fixture,
     run: &State,
     (remote, repo, store): (&str, &Path, &str),
     entries: &BTreeMap<String, Vec<u8>>,
@@ -1671,7 +1724,7 @@ fn publish_entries(
         }
         // A SLOT WHOSE TIP MOVED UNDER ITS FETCH IS A LOST SWAP (conformance
         // P4): the next slot is tried, within the same bound.
-        match publish_slot(run, (remote, repo, &name, store), entries, seconds) {
+        match publish_slot(fixture, run, (remote, repo, &name, store), entries, seconds) {
             Ok(Ok(moved)) => return Ok(Ok(moved)),
             // A STORE RULE'S REFUSAL IS ITS VERDICT ON THE CONTENT, NOT A LOST
             // SWAP (conformance X13): every slot reads the same rows and refuses
@@ -1695,6 +1748,9 @@ fn publish_entries(
 /// What the drainer publishes from and to, set by [`arm`]: one clone and its
 /// state remote at a time.
 struct Drain {
+    /// The forge of the run that armed it: whose credential every push and
+    /// pull of this drain carries, never another run's.
+    fixture: crate::rest::Fixture,
     remote: String,
     repo: std::path::PathBuf,
     units: std::sync::Arc<batten_facts::unit_store::Units>,
@@ -1744,6 +1800,9 @@ pub(crate) struct State {
     /// The slots the last pull in this run listed as absent, and the remote it
     /// listed: [`publish_slot`]'s observation for a slot it holds no tip of.
     listed_absent: std::sync::Mutex<Option<(String, std::collections::BTreeSet<String>)>>,
+    /// The run's forge ([`serve`]), which [`arm`] hands its drain: the
+    /// store's open arms it with no fixture of its own to pass.
+    forge: std::sync::Mutex<crate::rest::Fixture>,
 }
 
 impl State {
@@ -1763,6 +1822,7 @@ impl State {
             pushed: std::sync::atomic::AtomicUsize::new(0),
             dropped: std::sync::atomic::AtomicUsize::new(0),
             listed_absent: std::sync::Mutex::new(None),
+            forge: std::sync::Mutex::new(crate::rest::Fixture::live()),
         }
     }
 }
@@ -1909,13 +1969,25 @@ pub fn answer_only() -> Run<AnswersOnly> {
 /// unexported are pushed at once. Inert, and arming nothing, where the state
 /// repository is unset or unusable, so an unset `BATTEN_STATE_REPO` makes no
 /// network call.
+/// Hand the run in scope its forge (CLOUD-2904): the drain [`arm`] installs
+/// for it pushes and pulls with this run's credential. `run` serves the one
+/// it carries before any verb opens a store.
+pub fn serve(fixture: &crate::rest::Fixture) {
+    if let Ok(mut forge) = state().forge.lock() {
+        forge.clone_from(fixture);
+    }
+}
+
 pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>) {
-    {
+    let fixture = {
         let run = state();
         if !run.publishes || run.answering.load(std::sync::atomic::Ordering::SeqCst) > 0 {
             return;
         }
-    }
+        run.forge
+            .lock()
+            .map_or_else(|_| crate::rest::Fixture::live(), |forge| forge.clone())
+    };
     // A RUNNING LAP OF THIS CHECKOUT EXPORTS FOR IT (8 Dec): a hook or hand
     // call outside the lap writes the local store only, as a step inside it
     // does. Measured: 174 pushes in a lap's first 130 s while no unit had run,
@@ -1951,13 +2023,13 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
         let Ok(mut held) = run.drain.lock() else {
             return;
         };
-        if held
-            .as_ref()
-            .is_some_and(|drain| drain.remote == remote && drain.repo == repo)
-        {
+        if held.as_ref().is_some_and(|drain| {
+            drain.remote == remote && drain.repo == repo && drain.fixture == fixture
+        }) {
             return;
         }
         *held = Some(std::sync::Arc::new(Drain {
+            fixture,
             remote,
             repo,
             units: std::sync::Arc::clone(units),
@@ -2115,7 +2187,15 @@ fn drain(run: &State) {
     while run.dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
         let push = |only: Option<&Batch>| {
             let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
-            match publish_batch(run, &drain.remote, &drain.repo, &drain.units, seconds, only) {
+            match publish_batch(
+                &drain.fixture,
+                run,
+                &drain.remote,
+                &drain.repo,
+                &drain.units,
+                seconds,
+                only,
+            ) {
                 Ok(moved) => {
                     run.pushed
                         .fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
@@ -2157,7 +2237,7 @@ fn drain(run: &State) {
 #[must_use]
 pub fn refresh() -> usize {
     armed().map_or(0, |drain| {
-        pull_rows(&drain.remote, &drain.repo, &drain.units).unwrap_or(0)
+        pull_rows(&drain.fixture, &drain.remote, &drain.repo, &drain.units).unwrap_or(0)
     })
 }
 
@@ -2198,7 +2278,7 @@ pub fn pushed_line() -> Option<String> {
 /// no network call, where the state repository is unset or unusable; else
 /// the rows imported, the listing counted in `record_listings`.
 #[must_use]
-pub fn pull_at_start(root: &Path) -> Option<usize> {
+pub fn pull_at_start(fixture: &crate::rest::Fixture, root: &Path) -> Option<usize> {
     let value = batten_ambient::host::var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
@@ -2214,7 +2294,7 @@ pub fn pull_at_start(root: &Path) -> Option<usize> {
     // that could not open the store died of it (F5: verify exited 3 after
     // 71 of 79 steps).
     let units = batten_facts::unit_store::open(&crate::record::units_path(root).ok()?).ok()?;
-    pull_rows(&remote, &repo, &units).ok()
+    pull_rows(fixture, &remote, &repo, &units).ok()
 }
 
 /// On a normal exit: wait for the drainer, then drain once more here, so a
@@ -2308,13 +2388,14 @@ fn moved_slots(
 ///
 /// A remote that cannot be listed or a slot that cannot be fetched.
 pub fn pull_rows(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     units: &batten_facts::unit_store::Units,
 ) -> Result<usize> {
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "read receipts");
-    let advertised = lease::advertise(remote, Service::UploadPack)?;
+    let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     let mut count = 0;
     let moved = moved_slots(&state(), (remote, repo, &units.store_id()), &advertised);
     // THE WHOLE OF EVERY MOVED SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050).
@@ -2323,7 +2404,8 @@ pub fn pull_rows(
     // drew a 408 after 10 s, because the forge checks each wanted blob's
     // reachability. A `want` per slot TIP is sixteen commits at most. Keys this
     // store already holds cost bytes in that pack, never a round trip.
-    let (mut listings, mut blobs) = slot_listings(remote, repo, &advertised, &moved, false)?;
+    let (mut listings, mut blobs) =
+        slot_listings(fixture, remote, repo, &advertised, &moved, false)?;
     // A CLONE THAT ONCE FETCHED `blob:none` (CLOUD-3050): the delta above
     // leaves out blobs its `have` commits reach, so every slot with a row whose
     // blob is in neither the answer nor the odb goes round once more, whole,
@@ -2337,7 +2419,7 @@ pub fn pull_rows(
         })
         .cloned()
         .collect();
-    let (whole, more) = slot_listings(remote, repo, &advertised, &gapped, true)?;
+    let (whole, more) = slot_listings(fixture, remote, repo, &advertised, &gapped, true)?;
     listings.extend(whole);
     blobs.extend(more);
     for (name, tip) in &moved {
@@ -2523,6 +2605,7 @@ type SlotListings = (
 /// one, each with its own advertisement and its own request, so a pull was up
 /// to 33 round trips at 0.37–0.62 s an advertisement.
 fn slot_listings(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     advertised: &lease::Advertisement,
@@ -2533,7 +2616,7 @@ fn slot_listings(
         return Ok((BTreeMap::new(), BTreeMap::new()));
     }
     let wants: Vec<String> = slots.iter().map(|(_, tip)| tip.clone()).collect();
-    let fetched = lease::fetch_heads(remote, repo, advertised, &wants, true, !complete)?;
+    let fetched = lease::fetch_heads(fixture, remote, repo, advertised, &wants, true, !complete)?;
     if fetched.is_empty() || crate::gitwrite::write_objects(repo, &fetched).is_ok() {
         for (name, tip) in slots {
             let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), tip);
@@ -2596,6 +2679,7 @@ const RETAIN_PASSES: usize = 64;
 ///
 /// A remote that cannot be read or written.
 pub fn retain_shared(
+    fixture: &crate::rest::Fixture,
     (remote, repo): (&str, &Path),
     budget: u64,
     own_branch: &str,
@@ -2606,12 +2690,12 @@ pub fn retain_shared(
     for _ in 0..RETAIN_PASSES {
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
         crate::recorder::record_wait_entry(repo, "read receipts");
-        let advertised = lease::advertise(remote, Service::UploadPack)?;
+        let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
         let mut slots = Vec::new();
         for n in 0..SLOTS {
             let name = slot_ref(n);
             if advertised.head_of(&name) != ZERO {
-                let held = held_slot(remote, repo, &name, |_, _| true)?;
+                let held = held_slot(fixture, remote, repo, &name, |_, _| true)?;
                 slots.push((name, held));
             }
         }
@@ -2660,7 +2744,7 @@ pub fn retain_shared(
                 .map(|(path, bytes)| (path.clone(), bytes.clone()))
                 .collect();
             if kept.len() != held.set.len() {
-                let _ = replace_slot((remote, repo, &name), held, &kept, seconds)?;
+                let _ = replace_slot(fixture, (remote, repo, &name), held, &kept, seconds)?;
             }
         }
         removed += 1;
@@ -2671,6 +2755,7 @@ pub fn retain_shared(
 /// Swap slot `name` from what `theirs` read to exactly `set`: the one write
 /// that removes rows, where [`attempt`] only ever unions. Whether it applied.
 fn replace_slot(
+    fixture: &crate::rest::Fixture,
     (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
     set: &BTreeMap<String, Vec<u8>>,
@@ -2697,7 +2782,10 @@ fn replace_slot(
     };
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "push receipts");
-    let applied = matches!(lease::swap(remote, &update, &pack)?, Outcome::Applied);
+    let applied = matches!(
+        lease::swap(fixture, remote, &update, &pack)?,
+        Outcome::Applied
+    );
     if applied && crate::gitwrite::write_objects(repo, &objects).is_ok() {
         let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
     }
@@ -2849,6 +2937,7 @@ fn destination(path: &str, stores: &Stores, head: &str) -> Option<std::path::Pat
 /// A transport failure (could-not-look, exit `3`), or a store that cannot be
 /// written.
 pub fn pull(
+    fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -2856,7 +2945,7 @@ pub fn pull(
     stores: &Stores,
     head: &str,
 ) -> Result<Moved> {
-    let theirs = held(remote, repo, name, &claim_of(branch))?;
+    let theirs = held(fixture, remote, repo, name, &claim_of(branch))?;
     let mut count = 0;
     let units = batten_facts::unit_store::open(&stores.steps).ok();
     for (path, bytes) in &theirs.set {
@@ -3346,6 +3435,7 @@ fn in_flight_additions(
 ///
 /// As [`publish`].
 pub fn publish_reach_in_flight(
+    fixture: &crate::rest::Fixture,
     (remote, repo, name): (&str, &Path, &str),
     reach: &Path,
     (k, records): (usize, &[std::path::PathBuf]),
@@ -3355,10 +3445,11 @@ pub fn publish_reach_in_flight(
     let tree = crate::fsio::stream::whole_text(reach.join("tree")).unwrap_or_default();
     let tree = tree.trim();
     publish_with(
+        fixture,
         remote,
         repo,
         name,
-        || held_mutate(remote, repo, name),
+        || held_mutate(fixture, remote, repo, name),
         (
             |theirs: &BTreeMap<String, Vec<u8>>| {
                 in_flight_additions(reach, theirs, (tree, k, records), producer, seconds)
@@ -3546,8 +3637,13 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
 }
 
 /// Read `remote`'s mutate ref `name`, through [`admissible_mutate`].
-fn held_mutate(remote: &str, repo: &Path, name: &str) -> Result<Held> {
-    held_by(remote, repo, name, admissible_mutate)
+fn held_mutate(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    repo: &Path,
+    name: &str,
+) -> Result<Held> {
+    held_by(fixture, remote, repo, name, admissible_mutate)
 }
 
 /// Merge the reach records `pulled` holds into the local reach directory
@@ -3735,8 +3831,14 @@ fn newer_verdicts(local: &str, theirs: &str) -> String {
 ///
 /// A transport failure (could-not-look, exit `3`), or a store that cannot be
 /// written.
-pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Result<Moved> {
-    let theirs = held_mutate(remote, repo, name)?;
+pub fn pull_mutate(
+    fixture: &crate::rest::Fixture,
+    remote: &str,
+    repo: &Path,
+    name: &str,
+    mutate: &Path,
+) -> Result<Moved> {
+    let theirs = held_mutate(fixture, remote, repo, name)?;
     let local = journal_rows(mutate);
     let text: String = theirs
         .set
