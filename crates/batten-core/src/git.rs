@@ -8508,6 +8508,10 @@ fn config_fact(file: &gix::config::File, key: &str) -> ConfigFact {
     let Some(sections) = file.sections_by_name(parsed.section_name) else {
         return fact;
     };
+    // THE VALUE IN FORCE FOLLOWS GIT'S SCOPE PRECEDENCE, never section order:
+    // a user file appended after the repository's own (`open_configured`)
+    // came last, and last-one-wins then put global above local.
+    let mut winning = None;
     for section in sections {
         if section.header().subsection_name() != parsed.subsection_name {
             continue;
@@ -8525,13 +8529,31 @@ fn config_fact(file: &gix::config::File, key: &str) -> ConfigFact {
             },
             value: raw.map(|text| text.to_string()),
         };
-        fact.scopes.insert(
-            config_scope(section.meta().source).to_owned(),
-            value.clone(),
-        );
-        fact.effective = Some(value);
+        let source = section.meta().source;
+        fact.scopes
+            .insert(config_scope(source).to_owned(), value.clone());
+        let rank = scope_rank(source);
+        if winning.is_none_or(|held| rank >= held) {
+            winning = Some(rank);
+            fact.effective = Some(value);
+        }
     }
     fact
+}
+
+/// Where a scope stands in git's precedence, lowest first: within one scope the
+/// last value wins, across scopes the higher one does.
+const fn scope_rank(source: gix::config::Source) -> u8 {
+    match source {
+        gix::config::Source::GitInstallation | gix::config::Source::System => 0,
+        gix::config::Source::Git | gix::config::Source::User => 1,
+        gix::config::Source::Local => 2,
+        gix::config::Source::Worktree => 3,
+        gix::config::Source::Env
+        | gix::config::Source::Cli
+        | gix::config::Source::Api
+        | gix::config::Source::EnvOverride => 4,
+    }
 }
 
 /// git's own name for the scope a config source belongs to — the word `git
