@@ -1013,9 +1013,14 @@ than its producer, which writes whole or removes, and reads the same way.",
     // VERSION 1.2.1, a patch bump (decides alike): the plan-mode helpers take
     // the document as an argument so they decide alike on bytecode
     // (`ffe374050`, `7ebec5f9e`); no call is admitted or refused differently.
+    //
+    // VERSION 1.3.0, a minor bump (refuses what it admitted): in a hosted
+    // container a call that goes around the agent proxy is refused
+    // (CLOUD-2904): around it the forge answers unauthenticated, on an
+    // allowance the container's address shares.
     Manifest {
         name: "claude-code-cloud",
-        version: semver::Version::new(1, 2, 1),
+        version: semver::Version::new(1, 3, 0),
         composition: None,
         suggested: true,
         install: None,
@@ -1058,6 +1063,14 @@ than its producer, which writes whole or removes, and reads the same way.",
                 pointer: "<preset:claude-code-cloud>/plan-mode-refuses-writes.rego",
                 embedded_source: include_str!(
                     "policy/presets/claude-code-cloud/plan-mode-refuses-writes.rego"
+                ),
+            },
+            PresetModule {
+                scope: RuleScope::MediatedCall,
+                provider: None,
+                pointer: "<preset:claude-code-cloud>/forge-egress-is-proxied.rego",
+                embedded_source: include_str!(
+                    "policy/presets/claude-code-cloud/forge-egress-is-proxied.rego"
                 ),
             },
             PresetModule {
@@ -1110,6 +1123,23 @@ preset exists to remove — so the call is refused instead, and nobody has to an
 read, the plan file itself, and leaving plan mode are never refused, nor are the two remedies \
 other gates name while they hold the session: its setup dispatch and its state-repository attach.",
                 routes: &[run("plan run first", "ExitPlanMode, then make the call")],
+                applicability: Applicability::Advice,
+            },
+            VendoredVerdict {
+                id: "proxy route skipped",
+                gloss: "a call in a hosted container told to go around the agent proxy",
+                class: "A harness's cloud container reaches the network through an agent proxy \
+that adds the session's own credential to every request it carries. Around it the request still \
+arrives, so nothing fails at once: the forge answers it unauthenticated, on a small hourly \
+allowance shared by every reader of the container's address, and private repositories read as \
+absent. One session's probes around the proxy spent that allowance and every forge read after \
+them answered 403 until the hour turned.",
+                routes: &[run(
+                    "proxy route first",
+                    "make the call through the proxy the container sets, as every client here \
+does by default: drop `--noproxy`, the unset or emptied proxy variable, or the forge host from \
+`NO_PROXY`",
+                )],
                 applicability: Applicability::Advice,
             },
             VendoredVerdict {

@@ -887,6 +887,51 @@ fn an_implementer_subagent_is_not_preapproved_in_plan_mode() {
     assert_plan_refused(&implementer);
 }
 
+/// The decision and reason the hook answers `payload` with, under `vars`.
+fn decided_with(vars: &[(&str, &str)], payload: &str) -> (String, String) {
+    documents_with(vars, payload)
+        .iter()
+        .find_map(|document| {
+            let inner = document.get("hookSpecificOutput")?;
+            Some((
+                inner.get("permissionDecision")?.as_str()?.to_owned(),
+                inner.get("permissionDecisionReason")?.as_str()?.to_owned(),
+            ))
+        })
+        .unwrap_or_default()
+}
+
+/// In a hosted container a call told to go around the agent proxy is refused
+/// (CLOUD-2904): the engine reads the host from the harness's own statement,
+/// `CLAUDE_CODE_REMOTE=true`, and the preset refuses on it.
+///
+/// Fails by: the engine not filling `input.call.host` from the environment, or
+/// the preset not reading a client's `--noproxy`.
+#[test]
+fn a_proxy_bypass_in_a_cloud_container_is_refused() {
+    let around = shell(
+        "auto",
+        "curl -s --noproxy '*' https://api.github.com/rate_limit",
+    );
+    let (decision, reason) = decided_with(&[("CLAUDE_CODE_REMOTE", "true")], &around);
+    assert_eq!(decision, "deny", "{reason}");
+    assert!(reason.contains("proxy route skipped"), "{reason}");
+}
+
+/// On a developer's machine the same call is theirs to make: their proxy, if
+/// any, is their own, and a personal token is their route.
+///
+/// Fails by: the preset refusing without reading the host.
+#[test]
+fn a_proxy_bypass_on_a_machine_is_left_alone() {
+    let around = shell(
+        "auto",
+        "curl -s --noproxy '*' https://api.github.com/rate_limit",
+    );
+    let (_, reason) = decided_with(&[], &around);
+    assert!(!reason.contains("proxy route skipped"), "{reason}");
+}
+
 /// A worktree spawn stays refused in auto mode on a disposable host: the deny
 /// is composed first. The host is declared, since CLOUD-2709 refuses a worktree
 /// only where the harness says the machine is disposable.
