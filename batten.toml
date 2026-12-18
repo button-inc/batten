@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "9f960c688a3e554b1b8f11a334ac0f1697253c8620c41e51730cbebeca3c376b" }
+engine = { source = "7455551abeeb5e81872f679f617d1d601637b6f99bb22ca30f9db8185a7e221d" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -20669,6 +20669,54 @@ tools = [
   ["rustup", "target", "list", "--installed"],
   ["batten", "step", "config", "--", "pattern"],
   ["batten", "step", "at-commit"],
+  ["rustc", "-vV"],
+  ["cargo", "--version"],
+]
+
+# THE SHIPPED PROFILE TYPE-CHECKS IN THE LAP (CLOUD-2904 AU21): every other lap
+# build is `dev`, so an item gated on `debug_assertions` and called from code
+# that ships compiled everywhere but the `dist` matrix. `land.rs` called
+# `stop::reraise()` ungated and the tip failed `cargo build --release` with
+# E0425 while the lap stayed green. Non-test targets only: the test hooks are
+# `debug_assertions`-gated, so a release-profile test build cannot compile by
+# construction (`cross-check`'s reason). A check, not a build: no LTO, no link.
+[[step]]
+id = "release-check"
+group = "cross"
+depends_on = ["tree-clean"]
+run = [
+  "cargo",
+  "check",
+  "--workspace",
+  "--lib",
+  "--bins",
+  "--profile",
+  "dist",
+  "--message-format=short",
+]
+inputs = [
+  "crates",
+  "vendor",
+  "Cargo.toml",
+  "Cargo.lock",
+  "batten.toml",
+  "policy",
+  "bench",
+  ".cargo",
+  ".config",
+  ".mise",
+  ".mise.toml",
+  ".mise.local.toml",
+  ".miserc.toml",
+  ".rtx.toml",
+  ".rtx.local.toml",
+  ".tool-versions",
+  "mise",
+  "mise.local.toml",
+  "mise.local.lock",
+  "vendor/regorus/Cargo.toml",
+]
+tools = [
   ["rustc", "-vV"],
   ["cargo", "--version"],
 ]

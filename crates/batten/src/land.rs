@@ -3423,6 +3423,7 @@ pub fn verify_raced(
     crate::exec::clear_cancel(&owner);
     // A STOP RAISED IN THE GATE ENDS THE LAP HERE, as a kill there ended the
     // process: the gate answered the race only so this wait could end.
+    #[cfg(debug_assertions)]
     batten_ambient::stop::reraise();
 
     settle_race(
