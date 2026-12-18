@@ -467,15 +467,15 @@ fn a_whole_file_read_is_classed_by_its_consumer() {
 fn two_parameters_fold_into_one_pair() {
     const SOURCE: &str = "fn v(root: &Path, x: u8, overrides: &Overrides, out: &mut O) -> R { g() }\n\
                           fn w() { v(here, 1, &o, out); s.v(here, 1, &o, out); other::v(here, 1, &o, out); }\n";
-    let once = codemod::pair_arguments(SOURCE, Edition::E2024, "v", ("root", "overrides"))
+    let once = codemod::pair_arguments(SOURCE, Edition::E2024, "v", ("root", "overrides"), None)
         .expect("parses");
     assert_eq!(
         once,
         "fn v((root, overrides): (&Path, &Overrides), x: u8, out: &mut O) -> R { g() }\n\
          fn w() { v((here, &o), 1, out); s.v(here, 1, &o, out); other::v(here, 1, &o, out); }\n"
     );
-    let twice =
-        codemod::pair_arguments(&once, Edition::E2024, "v", ("root", "overrides")).expect("parses");
+    let twice = codemod::pair_arguments(&once, Edition::E2024, "v", ("root", "overrides"), None)
+        .expect("parses");
     assert_eq!(twice, once, "a second run rewrites nothing");
     let threaded = codemod::add_leading_argument(
         &once,
@@ -499,6 +499,79 @@ fn two_parameters_fold_into_one_pair() {
         .expect("parses"),
         method,
         "a method of the same name is another function"
+    );
+}
+
+/// A test calling `land::verify` holds no definition to read the pair's
+/// places from; given them, only the calls the qualified name names fold,
+/// once, and `add-leading-argument` reads the folded pair as threaded.
+#[test]
+fn a_pair_folds_by_position_where_no_definition_is() {
+    const CALLER: &str = "fn w() { land::verify(s, here, 1, out); s.verify(s, here, 1); verify(s, here, 1, out); }\n";
+    let pair = |source: &str, at| {
+        codemod::pair_arguments(source, Edition::E2024, "land::verify", ("s", "root"), at)
+            .expect("parses")
+    };
+    assert_eq!(
+        pair(CALLER, None),
+        CALLER,
+        "without positions a file holding no definition is left"
+    );
+    let paired = pair(CALLER, Some((0, 1)));
+    assert_eq!(
+        paired,
+        "fn w() { land::verify((s, here), 1, out); s.verify(s, here, 1); verify(s, here, 1, out); }\n",
+        "positions fold only the calls the qualified name names"
+    );
+    assert_eq!(
+        pair(&paired, Some((0, 1))),
+        paired,
+        "a call already holding the pair is left"
+    );
+    assert_eq!(
+        codemod::add_leading_argument(&paired, Edition::E2024, "land::verify", ("s: &S", "s", "s"))
+            .expect("parses"),
+        paired,
+        "a pair leading with the argument is already threaded"
+    );
+}
+
+/// A qualified call inside a macro's tokens (`matches!(batten::land::verify(..))`)
+/// is threaded by its whole path, once; another path's function of the same
+/// last name is not.
+#[test]
+fn a_qualified_call_in_a_macro_is_threaded_once() {
+    const IN_MACRO: &str = "fn w() { assert!(matches!(batten::land::verify(here, 1), V)); assert!(other::verify(here)); }\n";
+    let thread = |source: &str| {
+        codemod::add_leading_argument(
+            source,
+            Edition::E2024,
+            "batten::land::verify",
+            ("s: &S", "s", "s"),
+        )
+        .expect("parses")
+    };
+    let threaded = thread(IN_MACRO);
+    assert_eq!(
+        threaded,
+        "fn w() { assert!(matches!(batten::land::verify(s, here, 1), V)); assert!(other::verify(here)); }\n"
+    );
+    assert_eq!(thread(&threaded), threaded, "and only once");
+}
+
+/// A local binding of the function's name (`let (_, sweep) = fixture();`) is no
+/// call of the function, in code or in a macro's tokens.
+#[test]
+fn a_local_of_the_same_name_is_not_threaded() {
+    const CLOSURE: &str = "fn sweep(r: &P) -> u8 { 1 }\n\
+                           fn case() { let (_, sweep) = fixture(); sweep(1); assert_eq!(sweep(2), 3); }\n\
+                           fn other() { sweep(&p); }\n";
+    assert_eq!(
+        codemod::add_leading_argument(CLOSURE, Edition::E2024, "sweep", ("s: &S", "s", "s"))
+            .expect("parses"),
+        "fn sweep(s: &S, r: &P) -> u8 { 1 }\n\
+         fn case() { let (_, sweep) = fixture(); sweep(1); assert_eq!(sweep(2), 3); }\n\
+         fn other() { sweep(s, &p); }\n"
     );
 }
 

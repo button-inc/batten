@@ -1680,7 +1680,7 @@ fn a_published_bet_reaches_the_gate_and_an_absent_one_publishes_nothing() {
         String::from("speculated-base"),
     )];
     let verified = batten::land::verify(
-        &dir,
+        (&batten::mutate::schema::RunSuite::default(), &dir),
         "work",
         &command,
         &published,
@@ -1700,7 +1700,7 @@ fn a_published_bet_reaches_the_gate_and_an_absent_one_publishes_nothing() {
     assert!(
         matches!(
             batten::land::verify(
-                &dir,
+                (&batten::mutate::schema::RunSuite::default(), &dir),
                 "work",
                 &command,
                 &[],

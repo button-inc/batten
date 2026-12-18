@@ -6755,11 +6755,12 @@ pub fn changed_tests(root: &Path, registry: &Registry, base: &str) -> Result<boo
 ///
 /// `runner` cannot be spawned, refuses, or prints no listing.
 pub fn list_mutants(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     runner: &Path,
     diff: Option<&Path>,
 ) -> Result<Vec<schema::Listed>> {
-    if let Some(suite) = schema::installed_suite() {
+    if let Some(suite) = schema::installed_suite(run_suite) {
         return suite.mutants(root, diff).map(within_selection);
     }
     let args = cargo_mutants_argv((diff, None), ["--list", "--json"].map(String::from));
@@ -8178,17 +8179,37 @@ mod tests {
             path
         };
         let diff = root.join("change.diff");
-        let got = list_mutants(&root, &runner("lists", 0), Some(&diff)).expect("listed");
+        let got = list_mutants(
+            &crate::mutate::schema::RunSuite::default(),
+            &root,
+            &runner("lists", 0),
+            Some(&diff),
+        )
+        .expect("listed");
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].name, "m");
         assert_eq!(
             crate::fsio::stream::source_text(root.join("args")).expect("args"),
             format!("mutants\n--in-diff\n{}\n--list\n--json\n", diff.display())
         );
-        assert!(list_mutants(&root, &runner("refuses", 1), Some(&diff)).is_err());
+        assert!(
+            list_mutants(
+                &crate::mutate::schema::RunSuite::default(),
+                &root,
+                &runner("refuses", 1),
+                Some(&diff)
+            )
+            .is_err()
+        );
         // THE WHOLE WORKSPACE (CLOUD-2849): no diff is `--workspace`, never an
         // `--in-diff` with nothing after it.
-        list_mutants(&root, &runner("whole", 0), None).expect("listed");
+        list_mutants(
+            &crate::mutate::schema::RunSuite::default(),
+            &root,
+            &runner("whole", 0),
+            None,
+        )
+        .expect("listed");
         assert_eq!(
             crate::fsio::stream::source_text(root.join("args")).expect("args"),
             "mutants\n--workspace\n--list\n--json\n"

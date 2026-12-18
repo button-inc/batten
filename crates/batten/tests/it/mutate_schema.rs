@@ -3,6 +3,7 @@
 //! each verdict judged by switch, and a second sweep reusing the first's.
 
 use crate::common;
+use std::path::Path;
 
 /// The fixture crate's library. Each function is the site of one verdict.
 const LIB: &str = "pub fn add(a: u8, b: u8) -> u8 {\n    a + b\n}\n\
@@ -641,6 +642,7 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
         batten::own_image::run_as(std::path::Path::new(common::batten_exe()));
         let mut said = Vec::new();
         let code = batten::mutate::schema::swept_in(
+            &batten::mutate::schema::RunSuite::default(),
             &repo,
             (&file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
             &mut said,
@@ -1335,6 +1337,7 @@ fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         batten_ambient::host::with_env(common::case_env(), || {
             batten::mutate::schema::swept_in(
+                &batten::mutate::schema::RunSuite::default(),
                 repo,
                 (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
                 &mut said,
@@ -1893,5 +1896,101 @@ fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
         status.exit_status(),
         Some(3),
         "the recorder ends itself once its owner is gone"
+    );
+}
+
+/// A suite that answers every listing with its own name, as an error, so a
+/// caller can tell which suite its run drove.
+struct Named(&'static str);
+
+impl batten::mutate::schema::Suite for Named {
+    fn mutants(
+        &self,
+        _: &Path,
+        _: Option<&Path>,
+    ) -> anyhow::Result<Vec<batten::mutate::schema::Listed>> {
+        Err(anyhow::anyhow!(self.0))
+    }
+
+    fn compile(
+        &self,
+        _: &Path,
+        _: &[String],
+        _: &[(String, String)],
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        Err(anyhow::anyhow!(self.0))
+    }
+
+    fn binaries(
+        &self,
+        _: (&Path, &Path, &Path),
+        _: &std::collections::BTreeSet<&str>,
+    ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
+        Err(anyhow::anyhow!(self.0))
+    }
+
+    fn cases(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: (&Path, &Path),
+    ) -> Option<std::collections::BTreeSet<batten::mutate::schema::Case>> {
+        None
+    }
+
+    fn run(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: &[String],
+        _: &[(String, String)],
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        Err(anyhow::anyhow!(self.0))
+    }
+
+    fn archive(
+        &self,
+        _: &Path,
+        _: &[String],
+        _: &Path,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        Err(self.0.to_owned())
+    }
+
+    fn run_journaled(
+        &self,
+        _: &Path,
+        _: &batten::mutate::resume::JournaledRun,
+    ) -> anyhow::Result<bool> {
+        Err(anyhow::anyhow!(self.0))
+    }
+}
+
+/// AU15 (CLOUD-2904): the suite is a value one run carries, never a slot the
+/// process shares. Under the old `with_suite` slot two in-process runs drove
+/// whichever fake was installed last; here two runs at once each list through
+/// their own, every time.
+#[test]
+fn two_runs_at_once_each_drive_their_own_suite() {
+    let listed_by = |suite: batten::mutate::schema::RunSuite| {
+        (0..200)
+            .map(|_| {
+                batten::mutate::list_mutants(&suite, Path::new("."), Path::new("no-runner"), None)
+                    .expect_err("the fake answers every listing with its name")
+                    .to_string()
+            })
+            .collect::<std::collections::BTreeSet<String>>()
+    };
+    let (first, second) = batten_ambient::thread::both(
+        || listed_by(batten::mutate::schema::RunSuite::fake(Named("first"))),
+        || listed_by(batten::mutate::schema::RunSuite::fake(Named("second"))),
+    );
+    assert_eq!(
+        first,
+        std::collections::BTreeSet::from([String::from("first")])
+    );
+    assert_eq!(
+        second,
+        std::collections::BTreeSet::from([String::from("second")])
     );
 }

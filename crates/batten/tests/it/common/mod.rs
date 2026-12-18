@@ -6753,7 +6753,12 @@ impl InProcess {
                 .unwrap_or(batten::mutate::schema::REACH_PUBLISH_FLOOR);
             let mut out = Vec::new();
             let code = batten_ambient::host::with_env(self.env, || {
-                batten::mutate::schema::swept_in(&dir, (path, jobs, floor), &mut out)
+                batten::mutate::schema::swept_in(
+                    &batten::mutate::schema::RunSuite::default(),
+                    &dir,
+                    (path, jobs, floor),
+                    &mut out,
+                )
             });
             return Ok(Output {
                 status: exit_status(i32::from(code)),
@@ -6983,6 +6988,16 @@ fn run_entered(
 
 /// [`run_in`] with `stdin` piped to the verb, as [`run_with_stdin`] pipes it:
 /// the verb reads it through `batten::input`, scoped to this thread.
+/// [`run_in`] with `suite` as the run's suite tool (AU15): a fake answers this
+/// run alone, never another in-process run beside it.
+pub(crate) fn run_in_with_suite(
+    dir: &Path,
+    args: &[&str],
+    suite: batten::mutate::schema::RunSuite,
+) -> Ran {
+    run_in_entry(dir, args, batten::Entry::in_process().with_suite(suite))
+}
+
 pub(crate) fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: &str) -> Ran {
     run_in_entry(dir, args, batten::Entry::in_process().with_stdin(stdin))
 }

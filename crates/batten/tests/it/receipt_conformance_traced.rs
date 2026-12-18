@@ -38,17 +38,15 @@ fn the_suite_fake_records_what_the_real_suite_does() {
         let units = crate::receipt_conformance::PROMISE_UNITS;
         crate::receipt_conformance::journaled_into(&dir, &ledger, units);
         let state = crate::common::scratch(&format!("{name}-state")).join("state");
-        let seeded = if fake {
-            batten::mutate::schema::with_suite(
-                PromiseSuite {
-                    units,
-                    ledger: None,
-                },
-                || seed_reach(&dir, name, (&host, &state)),
-            )
+        let suite = if fake {
+            batten::mutate::schema::RunSuite::fake(PromiseSuite {
+                units,
+                ledger: None,
+            })
         } else {
-            seed_reach(&dir, name, (&host, &state))
+            batten::mutate::schema::RunSuite::real()
         };
+        let seeded = seed_reach(suite, &dir, name, (&host, &state));
         assert!(seeded.status.success(), "{name}: {seeded:?}");
         sealed_under(&dir, &state)
     };
@@ -401,6 +399,7 @@ impl batten::mutate::schema::Suite for PromiseSuite {
 /// foreground: the command `resume::request_seed` spawns detached once the lap
 /// releases the land lock.
 pub(crate) fn seed_reach(
+    suite: batten::mutate::schema::RunSuite,
     dir: &Path,
     case: &str,
     wiring: (&crate::common::state_host::Host, &Path),
@@ -421,9 +420,9 @@ pub(crate) fn seed_reach(
         crate::common::run_in(dir, &["provision", "apply"])
     });
     assert_eq!(provisioned.code, 0, "{}", provisioned.err);
-    crate::receipt_conformance::wired_in_process(
-        dir,
-        case,
+    crate::receipt_conformance::wired_in_process_on(
+        suite,
+        (dir, case),
         wiring,
         &["mutate", "cargo"],
         // AS A LAP'S STAGE STARTS IT (#1276, 10 Dec): the seed inherits the

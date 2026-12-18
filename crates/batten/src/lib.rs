@@ -349,6 +349,9 @@ pub struct Entry {
     /// The free-space readings and temp directory a library caller scoped
     /// ([`Entry::with_disk`]); `None` reads the volume and `TMPDIR`.
     disk: Option<(String, std::path::PathBuf)>,
+    /// The suite the run's reach drives ([`Entry::with_suite`]); cargo and
+    /// nextest where none was handed (CLOUD-2904 AU15).
+    suite: mutate::schema::RunSuite,
 }
 
 impl Entry {
@@ -371,6 +374,7 @@ impl Entry {
             stdin: None,
             boot_time: None,
             disk: None,
+            suite: mutate::schema::RunSuite::real(),
         }
     }
 
@@ -397,6 +401,15 @@ impl Entry {
     #[doc(hidden)]
     pub fn with_disk(mut self, free: &str, temp: &Path) -> Self {
         self.disk = Some((free.to_owned(), temp.to_path_buf()));
+        self
+    }
+
+    /// This entry with `suite` as the suite its run's reach drives, in place of
+    /// cargo and nextest (CLOUD-2904 AU15): a value of this run, so two
+    /// in-process runs in one process each drive their own.
+    #[doc(hidden)]
+    pub fn with_suite(mut self, suite: mutate::schema::RunSuite) -> Self {
+        self.suite = suite;
         self
     }
 
@@ -605,6 +618,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             stdin: None,
             boot_time: None,
             disk: None,
+            suite: mutate::schema::RunSuite::default(),
         }),
         Followed::Nothing => Entered::Parse(Entry {
             pinned: None,
@@ -613,6 +627,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             stdin: None,
             boot_time: None,
             disk: None,
+            suite: mutate::schema::RunSuite::default(),
         }),
     })
 }
@@ -728,8 +743,12 @@ pub fn run(
         stdin,
         boot_time,
         disk,
+        suite,
     } = entry;
     let mut input = input::Input::new(stdin, boot_time, disk);
+    // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED
+    // (CLOUD-2904 AU15), never a process-wide slot.
+    let run_suite = &suite;
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
         // subcommand listing (a usage error, exit 1) before parse returns. Kept
@@ -877,7 +896,9 @@ pub fn run(
         }
         Some(Command::Semver { command }) => run_semver(command, mode, out, err),
         Some(Command::Perf { command }) => run_perf(&mut input, command, &overrides, out, err),
-        Some(Command::Mutate { command, gates }) => run_mutate(command, &gates, out, err),
+        Some(Command::Mutate { command, gates }) => {
+            run_mutate(run_suite, command, &gates, out, err)
+        }
         // The landing lease (CLOUD-1274). Every arm reaches the network, which
         // is why nothing on the `check` or `hook` surface may reach this module —
         // `policy/module-layering.rego` forbids both edges over the resolved use
@@ -892,7 +913,7 @@ pub fn run(
         Some(Command::Land { command }) => {
             // A LAND THAT RETURNS ENDS ITS LAP CGROUP (9 Dec): a stop at the
             // disk floor returned with the step's own group leaders running.
-            let ended = run_land(Path::new("."), &command, out, err);
+            let ended = run_land(run_suite, Path::new("."), &command, out, err);
             exec::end_own_lap_cgroup();
             ended
         }
@@ -1125,7 +1146,7 @@ pub fn run(
                     && !in_a_lap(Path::new("."))
                     && has_land_remote(Path::new("."))
                 {
-                    return step_run_as_lap(&step, out, err);
+                    return step_run_as_lap(run_suite, &step, out, err);
                 }
                 if let Some(filterset) = select {
                     let command = match crate::step::resolve_command(
@@ -1138,8 +1159,9 @@ pub fn run(
                             return Ok(crate::step::answer_no_files(&step, err));
                         }
                     };
-                    let ran =
-                        leased(|| crate::step::run_selected(&step, &filterset, &command, err));
+                    let ran = leased(|| {
+                        crate::step::run_selected(run_suite, &step, &filterset, &command, err)
+                    });
                     land::receipts::join_if_written();
                     return ran;
                 }
@@ -1176,7 +1198,14 @@ pub fn run(
                 // and a step that wrote waits for its rows before it exits,
                 // so its receipt and its record leave together (A6b).
                 let ran = leased(|| {
-                    run_step_watched(Path::new("."), &step, (&args, shards), &command, err)
+                    run_step_watched(
+                        run_suite,
+                        Path::new("."),
+                        &step,
+                        (&args, shards),
+                        &command,
+                        err,
+                    )
                 });
                 land::receipts::join_if_written();
                 ran
@@ -1193,9 +1222,9 @@ pub fn run(
                     groups.truncate(1);
                 }
                 if staged {
-                    crate::step::run_graph_staged(&groups, jobs.as_deref(), err)
+                    crate::step::run_graph_staged(run_suite, &groups, jobs.as_deref(), err)
                 } else {
-                    crate::step::run_graph(&groups, jobs.as_deref(), err)
+                    crate::step::run_graph(run_suite, &groups, jobs.as_deref(), err)
                 }
             }
             cli::StepCommand::Cover => crate::step::run_cover(std::path::Path::new("."), out, err),
@@ -14041,6 +14070,7 @@ fn clear_leftovers(root: &Path, err: &mut dyn Write) -> Result<()> {
 
 /// `land verify`: the gate run by hand, its receipts drained before it answers.
 fn run_land_verify_verb(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     branch: &str,
     out: &mut dyn Write,
@@ -14064,7 +14094,15 @@ fn run_land_verify_verb(
     if land::receipts::pull_at_start(&resolved).is_some() {
         writeln!(err, "step counters record_listings=1")?;
     }
-    let verdict = run_land_verify(root, &standing, branch, None, &boundary, out, err);
+    let verdict = run_land_verify(
+        (run_suite, root),
+        &standing,
+        branch,
+        None,
+        &boundary,
+        out,
+        err,
+    );
     // A LAP'S RECEIPTS LEAVE WITH IT (CLOUD-1544, conformance P1, P8b):
     // no node process joins its drainer at exit, so a container whose
     // last process is this verb kept every row its nodes' pushes had
@@ -14107,6 +14145,7 @@ fn run_land_verify_verb(
 /// there were, never a hunk and never a conflict marker — which is the whole of
 /// what a conflict consists of and exactly what a report must not carry.
 fn run_land(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     command: &cli::LandCommand,
     out: &mut dyn Write,
@@ -14133,7 +14172,7 @@ fn run_land(
         writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
         return Ok(ExitCode::Internal);
     };
-    run_land_on(command, root, &branch, out, err)
+    run_land_on(run_suite, command, root, &branch, out, err)
 }
 
 /// `batten land verify` in the repository at `root`, in this process, with
@@ -14145,6 +14184,7 @@ fn run_land(
 ///
 /// As the verb's: a configuration or I/O failure the lap cannot answer.
 pub fn land_verify_in(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     env: lap_env::LapEnv,
     out: &mut dyn Write,
@@ -14155,13 +14195,21 @@ pub fn land_verify_in(
             writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
             return Ok(ExitCode::Internal);
         };
-        run_land_on(&cli::LandCommand::Verify, root, &branch, out, err)
+        run_land_on(
+            run_suite,
+            &cli::LandCommand::Verify,
+            root,
+            &branch,
+            out,
+            err,
+        )
     })
 }
 
 /// `step run <step>` with no arguments, in this process: the node an
 /// in-process graph runs (CLOUD-2904), as the `step run` verb runs it.
 fn run_node_in_process<'run>(
+    run_suite: &'run crate::mutate::schema::RunSuite,
     root: &'run Path,
     step: &'run str,
     err: &'run mut Vec<u8>,
@@ -14176,7 +14224,7 @@ fn run_node_in_process<'run>(
         {
             return answered;
         }
-        let ran = run_step_watched_on(root, step, (&[], None), &command, err).await;
+        let ran = run_step_watched_on(run_suite, root, step, (&[], None), &command, err).await;
         land::receipts::join_if_written();
         ran
     })
@@ -14229,6 +14277,7 @@ fn land_branch(root: &Path, err: &mut dyn Write) -> Option<String> {
 
 /// [`run_land`]'s arms that key by `branch`.
 fn run_land_on(
+    run_suite: &crate::mutate::schema::RunSuite,
     command: &cli::LandCommand,
     root: &Path,
     branch: &str,
@@ -14253,7 +14302,7 @@ fn run_land_on(
     // or its gate ran on under init holding the land singleton.
     mutate::watch_parent_as("land");
     match command {
-        cli::LandCommand::Verify => run_land_verify_verb(root, &branch, out, err),
+        cli::LandCommand::Verify => run_land_verify_verb(run_suite, root, &branch, out, err),
         cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),
         cli::LandCommand::HeadIs => run_land_head_is(
             &host::var("COMMENT_BODY").unwrap_or_default(),
@@ -14314,7 +14363,15 @@ fn run_land_on(
             let Some(reference) = land_reference(root, reference.as_deref(), err)? else {
                 return Ok(ExitCode::Internal);
             };
-            run_land_lap(root, &url, &reference, &branch, *hold, out, err)
+            run_land_lap(
+                (run_suite, root),
+                &url,
+                &reference,
+                &branch,
+                *hold,
+                out,
+                err,
+            )
         }
         cli::LandCommand::Linear { reference } => {
             let Some(url) = land_remote(root, err)? else {
@@ -15162,7 +15219,7 @@ fn release_pinned(text: Option<&str>) -> bool {
 }
 
 fn run_land_lap(
-    root: &Path,
+    (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
     url: &str,
     reference: &str,
     branch: &str,
@@ -15340,7 +15397,7 @@ fn run_land_lap(
             }));
             watch
         });
-        let (ended, lines) = disk_watch::around(watch, || run_land_laps(run, out, err));
+        let (ended, lines) = disk_watch::around(watch, || run_land_laps(run_suite, run, out, err));
         for line in &lines {
             writeln!(err, "land: {line}")?;
         }
@@ -15711,7 +15768,12 @@ fn stop_held(
     Ok(code)
 }
 
-fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+fn run_land_laps(
+    run_suite: &crate::mutate::schema::RunSuite,
+    run: Laps<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let Laps {
         root,
         url,
@@ -15839,7 +15901,15 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // exactly when it stopped being true.
             guard.phase(step.as_str(), lap);
             let (code, verdict, asked, stalled) = hold.time(step, || {
-                run_the_step(step, this_lap, &bet, &boundary, &mut ledger, out, err)
+                run_the_step(
+                    (run_suite, step),
+                    this_lap,
+                    &bet,
+                    &boundary,
+                    &mut ledger,
+                    out,
+                    err,
+                )
             })?;
             // The wait is the only step with readings to carry, and both are
             // latched rather than acted on here — see `honour_the_notice`.
@@ -16532,7 +16602,7 @@ fn bet_liveness(root: &Path, branch: &str, base: &str) -> speculation::Live {
 /// an unanswered wait are both a lap, and a peer's stand-down notice, which is
 /// latched by the caller and honoured at a lap boundary.
 fn run_the_step(
-    step: pipeline::Step,
+    (run_suite, step): (&crate::mutate::schema::RunSuite, pipeline::Step),
     asked: Asked<'_>,
     bet: &speculation::Bet,
     boundary: &exec::Boundary,
@@ -16586,7 +16656,7 @@ fn run_the_step(
                 registered,
                 boundary,
             };
-            let (code, stalled) = run_land_verify_seen(&gate, out, err)?;
+            let (code, stalled) = run_land_verify_seen(run_suite, &gate, out, err)?;
             return Ok((code, None, None, stalled));
         }
         pipeline::Step::Lease => run_land_lease(root, branch, out, err)?,
@@ -17819,6 +17889,7 @@ fn disk_watcher<'a>(
 /// clippy, the test build, semver, deny, the cross and darwin links — goes
 /// through this verb, so watching here covers them without a wrapper per task.
 fn run_step_watched(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     step: &str,
     args: (&[String], Option<u32>),
@@ -17853,7 +17924,7 @@ fn run_step_watched(
     // already drained, not none of them.
     exec::on_child_write(wake_on_pass);
     let (ran, lines) = disk_watch::around(watch, || {
-        crate::step::run_step(step, args, command, watched, &mut *err)
+        crate::step::run_step(run_suite, step, args, command, watched, &mut *err)
     });
     for line in &lines {
         let _ = writeln!(err, "step run {step}: {line}");
@@ -17867,6 +17938,7 @@ fn run_step_watched(
 /// watched body on a blocking thread with its own runtime, never a `block_on`
 /// nested inside the graph's.
 async fn run_step_watched_on(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     step: &str,
     args: (&[String], Option<u32>),
@@ -17879,14 +17951,18 @@ async fn run_step_watched_on(
     if let Some(root) = covered {
         crate::exec::end_with_starter();
         exec::on_child_write(wake_on_pass);
-        return crate::step::run_step_on(step, args, command, Some(&root), err).await;
+        return crate::step::run_step_on(run_suite, step, args, command, Some(&root), err).await;
     }
     let (step, shards) = (step.to_owned(), args.1);
     let (owned_args, command) = (args.0.to_vec(), command.to_vec());
     let owned_root = root.to_path_buf();
+    // THE RUN'S SUITE CROSSES TO THE BLOCKING THREAD AS AN OWNED VALUE (AU15):
+    // one `Arc` clone, as the root and argv beside it are owned copies.
+    let owned_suite = run_suite.clone();
     let (ran, said) = compio::runtime::spawn_blocking(move || {
         let mut said = Vec::new();
         let ran = run_step_watched(
+            &owned_suite,
             &owned_root,
             &step,
             (&owned_args, shards),
@@ -18060,13 +18136,19 @@ fn in_a_lap(root: &Path) -> bool {
 /// construction: the frozen tree at `HEAD`, the singleton, the receipt pull,
 /// and the incremental receipts the next lap reuses. `--hold` stops it before
 /// any push.
-fn step_run_as_lap(step: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+fn step_run_as_lap(
+    run_suite: &crate::mutate::schema::RunSuite,
+    step: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let env = lap_env::LapEnv {
         verify: Some(format!("batten step graph run {step}")),
         ..lap_env::from_host()
     };
     lap_env::with_env(env, || {
         run_land(
+            run_suite,
             Path::new("."),
             &cli::LandCommand::Lap {
                 reference: None,
@@ -18238,7 +18320,7 @@ fn guard_compile(rustc_args: &[std::ffi::OsString]) {
 }
 
 fn run_land_verify(
-    root: &Path,
+    (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
     bet: &speculation::Bet,
     branch: &str,
     reference: Option<&str>,
@@ -18261,7 +18343,7 @@ fn run_land_verify(
         registered: None,
         boundary,
     };
-    run_land_verify_seen(&gate, out, err).map(|(code, _)| code)
+    run_land_verify_seen(run_suite, &gate, out, err).map(|(code, _)| code)
 }
 
 /// `land placed` (CLOUD-2707): ADVICE, never a refusal. Verifying without
@@ -18416,6 +18498,7 @@ fn lap_markers(root: &Path) -> Vec<(String, String)> {
 /// (CLOUD-2982): the Usage, disk and receipt returns, an error, and every
 /// verdict. Where nothing ran, or the counts cannot be read, the line is zeros.
 fn run_land_verify_seen(
+    run_suite: &crate::mutate::schema::RunSuite,
     gate: &VerifyGate<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -18428,6 +18511,7 @@ fn run_land_verify_seen(
     let mut counted: Option<(PathBuf, u32)> = None;
     let wall = std::time::Instant::now();
     let result = run_land_verify_gate(
+        run_suite,
         gate,
         (last.as_deref(), pulled, &receipt),
         &mut counted,
@@ -18604,6 +18688,7 @@ fn land_verify_receipt(root: &Path) -> String {
 }
 
 fn run_land_verify_gate(
+    run_suite: &crate::mutate::schema::RunSuite,
     gate: &VerifyGate<'_>,
     (last, pulled, receipt): (Option<&str>, bool, &str),
     counted: &mut Option<(PathBuf, u32)>,
@@ -18712,7 +18797,7 @@ fn run_land_verify_gate(
         environment: &environment,
     };
     let verified = land::verify_raced(
-        root,
+        (run_suite, root),
         branch,
         gate,
         trunk,
@@ -21871,6 +21956,7 @@ fn mutate_table(
 /// nicety — a gate whose declared suite cannot be resolved or run must never be
 /// reported as "every mutation caught".
 fn run_mutate(
+    run_suite: &crate::mutate::schema::RunSuite,
     command: cli::MutateCommand,
     gates: &[String],
     out: &mut dyn Write,
@@ -21886,7 +21972,7 @@ fn run_mutate(
     let resolved = anchor.canonicalize().unwrap_or_else(|_| anchor.to_owned());
     let root: &Path = &resolved;
     if command == cli::MutateCommand::Cargo {
-        return run_mutate_cargo(root, out, err);
+        return run_mutate_cargo(run_suite, root, out, err);
     }
     let declared = match mutate_table(root, err)? {
         Ok(declared) => declared,
@@ -21938,7 +22024,7 @@ fn run_mutate(
             let command = table.map_or(&[][..], |table| table.command.as_slice());
             run_mutate_sweep(root, names, command, out, err)
         }
-        cli::MutateCommand::Cargo => run_mutate_cargo(root, out, err),
+        cli::MutateCommand::Cargo => run_mutate_cargo(run_suite, root, out, err),
     }
 }
 
@@ -21962,7 +22048,12 @@ impl Drop for SeedHold {
 ///
 /// ONE AT A TIME AND NEVER BESIDE A LAP: it holds its own singleton, and a lap
 /// holding the land singleton leaves it owed until that lap ends.
-fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+fn run_reach_seed(
+    run_suite: &crate::mutate::schema::RunSuite,
+    root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let git_dir = crate::git::store_git_dir(root)?;
     let pid = std::process::id().to_string();
     match task::singleton_acquire(&git_dir, mutate::resume::SEED_TASK, &pid, SINGLETON_RECHECK) {
@@ -21992,7 +22083,7 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         return Ok(ExitCode::Internal);
     };
     let listed_over = mutate::cover::source_digest(root)?;
-    let listed = mutate::list_mutants(root, &runner, None)?;
+    let listed = mutate::list_mutants(run_suite, root, &runner, None)?;
     writeln!(
         out,
         "mutate cargo: reach seed over {} mutant(s) of the workspace",
@@ -22007,7 +22098,7 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         threads: None,
     };
     let swept = mutate::schema::sweep(
-        &git::WorktreeRoot::at(root)?,
+        (run_suite, &git::WorktreeRoot::at(root)?),
         &listed,
         &listed_over,
         (one, scope),
@@ -22182,11 +22273,16 @@ fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
     Ok(Some((shard, phase, registry)))
 }
 
-fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+fn run_mutate_cargo(
+    run_suite: &crate::mutate::schema::RunSuite,
+    root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     // THE REACH SEED IS DETACHED ON PURPOSE (CLOUD-2842): it outlives the step
     // that spawned it, so it is dispatched before the orphan watch below.
     if host::var(mutate::resume::SEED_ENV).is_some() {
-        return run_reach_seed(root, out, err);
+        return run_reach_seed(run_suite, root, out, err);
     }
     // AN ORPHANED SWEEP ENDS ITSELF (CLOUD-2854), its suites and its lock too.
     mutate::watch_parent();
@@ -22262,7 +22358,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
     // THE WHOLE LISTING IS BUILT AND REACHED, AND THE SHARD NARROWS ONLY THE
     // JUDGING (CLOUD-2789): sliced here, each shard built a different schema
     // and paid its own build and reach run, which one job now pays for all.
-    let listed = mutate::list_mutants(root, &runner, listing)?;
+    let listed = mutate::list_mutants(run_suite, root, &runner, listing)?;
     mutate_counters(err, (baseline.as_deref(), base.as_deref()), listed.len());
     let scope = mutate::schema::Scope { shard, phase };
     let Some(judges) = judges_on(machine, listed.len(), &sources, (out, err))? else {
@@ -22281,7 +22377,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         disk: Some((mutate::JobCost::declared_disk_mb()?, floor)),
     };
     let swept = mutate::schema::sweep(
-        &git::WorktreeRoot::at(root)?,
+        (run_suite, &git::WorktreeRoot::at(root)?),
         &listed,
         &listed_over,
         (judges, scope),

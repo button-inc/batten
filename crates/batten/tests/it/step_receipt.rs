@@ -853,7 +853,14 @@ fn run_failing(dir: &Path, code: &str) -> (i32, String) {
         dir.join("bin/fail").display().to_string(),
     ];
     let mut err = Vec::new();
-    let exit = match batten::step::run_step("mystep", (&[], None), &command, None, &mut err) {
+    let exit = match batten::step::run_step(
+        &batten::mutate::schema::RunSuite::default(),
+        "mystep",
+        (&[], None),
+        &command,
+        None,
+        &mut err,
+    ) {
         Ok(code) => code.code(),
         Err(error) => error
             .downcast_ref::<batten::Passthrough>()

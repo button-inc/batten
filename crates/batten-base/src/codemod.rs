@@ -361,6 +361,7 @@ pub fn add_leading_argument(
         if !callee
             .path()
             .is_some_and(|path| names_function(&path, function))
+            || shadowed(call.syntax(), function)
         {
             continue;
         }
@@ -374,11 +375,11 @@ pub fn add_leading_argument(
             // IDEMPOTENT: a call that already passes it first is left too,
             // spelled as the argument or as the parameter's own name (a later
             // `here-to-param` respells the one into the other).
-            let named = param.split(':').next().unwrap_or(param).trim();
-            if args.args().next().is_some_and(|first| {
-                let first = spelled(&first.syntax().to_string());
-                first == spelled(passed) || first == named
-            }) {
+            if args
+                .args()
+                .next()
+                .is_some_and(|first| leads_with(&first, passed, param))
+            {
                 continue;
             }
             if let Some(insert) = after_open(args.syntax(), passed, empty) {
@@ -386,9 +387,7 @@ pub fn add_leading_argument(
             }
         }
     }
-    if !function.contains("::") {
-        inserts.extend(macro_calls(&root, function, (arg, test_arg)));
-    }
+    inserts.extend(macro_calls(&root, function, (arg, test_arg)));
     // Spliced from the end, so each offset still holds when it is used.
     inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     inserts.dedup();
@@ -419,11 +418,13 @@ fn macro_calls(
             .children_with_tokens()
             .filter(|item| !trivia(item.kind()))
             .collect();
-        for (at, item) in items.iter().enumerate() {
-            let named = item
-                .as_token()
-                .is_some_and(|token| token.kind() == SyntaxKind::IDENT && token.text() == function);
-            let bare = at
+        for at in 0..items.len() {
+            // A QUALIFIED NAME MATCHES ITS WHOLE PATH (`batten::land::verify`):
+            // its segments and their `::` read back from the last identifier.
+            let Some(start) = path_start(&items, at, function) else {
+                continue;
+            };
+            let bare = start
                 .checked_sub(1)
                 .and_then(|before| items.get(before))
                 .is_none_or(|before| {
@@ -441,7 +442,7 @@ fn macro_calls(
             let Some(open) = args.first_token() else {
                 continue;
             };
-            if !named || !bare || open.kind() != SyntaxKind::L_PAREN {
+            if !bare || open.kind() != SyntaxKind::L_PAREN || shadowed(&tree, function) {
                 continue;
             }
             let empty = args
@@ -457,7 +458,10 @@ fn macro_calls(
                 .and_then(|rest| rest.strip_suffix(')'))
                 .unwrap_or(&inside);
             let wanted = spelled(passed);
-            if inside == wanted || inside.starts_with(&format!("{wanted},")) {
+            if inside == wanted
+                || inside.starts_with(&format!("{wanted},"))
+                || inside.starts_with(&format!("({wanted},"))
+            {
                 continue;
             }
             let text = if empty {
@@ -3079,6 +3083,13 @@ pub fn fold_read(source: &str, edition: Edition, fold: Fold<'_>) -> Result<Strin
 /// A definition already taking the pair, or lacking either name, is left, and
 /// so are its calls.
 ///
+/// A file holding no definition of `function` pairs nothing unless `at` names
+/// the pair's positions: then each call that `function` names (qualified, as
+/// `land::verify`) and that passes more than both positions has its arguments
+/// at `at` folded, the same as a call beside the definition. A call whose
+/// argument at the first position is already a tuple is left, so a second run
+/// rewrites nothing.
+///
 /// # Errors
 ///
 /// [`CouldNotLook`] when the parser reports any error over `source`.
@@ -3087,6 +3098,7 @@ pub fn pair_arguments(
     edition: Edition,
     function: &str,
     (first, second): (&str, &str),
+    at: Option<(usize, usize)>,
 ) -> Result<String, CouldNotLook> {
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
@@ -3102,7 +3114,10 @@ pub fn pair_arguments(
         .find(|one| ast::HasName::name(one).is_some_and(|name| name.text() == function))
         .and_then(|one| one.param_list())
     else {
-        return Ok(source.to_owned());
+        return Ok(at.map_or_else(
+            || source.to_owned(),
+            |at| paired_calls(source, &root, function, at),
+        ));
     };
     let listed: Vec<ast::Param> = params.params().collect();
     let named = |name: &str| {
@@ -3169,6 +3184,120 @@ pub fn pair_arguments(
         edited.replace_range(range, &text);
     }
     Ok(edited)
+}
+
+/// Where the path `function` (`batten::land::verify`, or a bare `verify`) that
+/// ends at token `at` of a macro's token tree `items` starts, when it does:
+/// its segments read back from the last, each `::` spelled as one `::` token
+/// or as two `:` (a token tree's lexing).
+fn path_start(items: &[ra_ap_syntax::SyntaxElement], at: usize, function: &str) -> Option<usize> {
+    use ra_ap_syntax::SyntaxKind;
+    let mut index = at;
+    let segments: Vec<&str> = function.split("::").collect();
+    for (nth, segment) in segments.iter().rev().enumerate() {
+        let token = items.get(index)?.as_token()?;
+        if token.kind() != SyntaxKind::IDENT || token.text() != *segment {
+            return None;
+        }
+        if nth + 1 == segments.len() {
+            break;
+        }
+        let before = index.checked_sub(1)?;
+        index = match items.get(before)?.kind() {
+            SyntaxKind::COLON2 => before.checked_sub(1)?,
+            SyntaxKind::COLON if items.get(before.checked_sub(1)?)?.kind() == SyntaxKind::COLON => {
+                before.checked_sub(2)?
+            }
+            _ => return None,
+        };
+    }
+    Some(index)
+}
+
+/// Whether a bare call to `function` at `call` names a local instead: a `let`
+/// or parameter binding `function` in its enclosing function (a test's
+/// `let sweep = |..| ..; sweep(..)`), which is no call of the function. A
+/// qualified name is never a local.
+fn shadowed(call: &ra_ap_syntax::SyntaxNode, function: &str) -> bool {
+    !function.contains("::")
+        && call
+            .ancestors()
+            .find_map(ast::Fn::cast)
+            .is_some_and(|enclosing| {
+                enclosing
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::IdentPat::cast)
+                    .any(|bound| {
+                        ast::HasName::name(&bound).is_some_and(|name| name.text() == function)
+                    })
+            })
+}
+
+/// Whether a call's first argument `first` already passes [`add_leading_argument`]'s
+/// value: spelled as `passed`, as `param`'s own name, or as a tuple leading
+/// with either, which is where [`pair_arguments`] folds it.
+fn leads_with(first: &ast::Expr, passed: &str, param: &str) -> bool {
+    let named = param.split(':').next().unwrap_or(param).trim();
+    let threaded = |expr: &ast::Expr| {
+        let spelt = spelled(&expr.syntax().to_string());
+        spelt == spelled(passed) || spelt == named
+    };
+    threaded(first)
+        || matches!(first, ast::Expr::TupleExpr(tuple)
+            if tuple.fields().next().is_some_and(|lead| threaded(&lead)))
+}
+
+/// [`pair_arguments`] over a file holding no definition: each call `function`
+/// names with more than both positions `at`, and no tuple already at the
+/// first, has those two arguments folded into one tuple at the first.
+fn paired_calls(
+    source: &str,
+    root: &ra_ap_syntax::SyntaxNode,
+    function: &str,
+    (at, other): (usize, usize),
+) -> String {
+    let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        if !callee
+            .path()
+            .is_some_and(|path| names_function(&path, function))
+        {
+            continue;
+        }
+        let Some(args) = call.arg_list() else {
+            continue;
+        };
+        let passed: Vec<ast::Expr> = args.args().collect();
+        if other == 0
+            || at >= other
+            || passed.len() <= other
+            || matches!(passed[at], ast::Expr::TupleExpr(_))
+        {
+            continue;
+        }
+        let range = |node: &ra_ap_syntax::SyntaxNode| {
+            usize::from(node.text_range().start())..usize::from(node.text_range().end())
+        };
+        spans.push((
+            range(passed[at].syntax()),
+            format!("({}, {})", passed[at].syntax(), passed[other].syntax()),
+        ));
+        spans.push((
+            usize::from(passed[other - 1].syntax().text_range().end())
+                ..usize::from(passed[other].syntax().text_range().end()),
+            String::new(),
+        ));
+    }
+    spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in spans {
+        edited.replace_range(range, &text);
+    }
+    edited
 }
 
 /// One pass of [`here_to_param`].

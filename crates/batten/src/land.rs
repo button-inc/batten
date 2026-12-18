@@ -2769,7 +2769,7 @@ pub fn verified_by_receipt(root: &Path, branch: &str, receipt: &str) -> Result<O
 /// start the program. A gate that RAN and refused is [`Verified::Refused`], not
 /// an error: that is an answer about the tree.
 pub fn verify(
-    root: &Path,
+    (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
     branch: &str,
     command: &[String],
     published: &[(String, String)],
@@ -2876,17 +2876,20 @@ pub fn verify(
         crate::build_lease::take(target, crate::build_lease::Side::Lap, std::process::id())?;
     }
     let classified = match in_process {
-        Some(groups) => graph_in_process(&started, &groups, &published).map(|(code, bytes)| {
-            let found = crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
-            // STORED AND POINTED AT, as the spawned gate's output is
-            // (CLOUD-2223): an in-process graph named no log (#1276).
-            if let Ok(capture) =
-                crate::capture::store(&started, crate::capture::Stream::Stderr, &bytes)
-            {
-                log = vec![capture.handle()];
-            }
-            (code, found)
-        }),
+        Some(groups) => {
+            graph_in_process(run_suite, &started, &groups, &published).map(|(code, bytes)| {
+                let found =
+                    crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
+                // STORED AND POINTED AT, as the spawned gate's output is
+                // (CLOUD-2223): an in-process graph named no log (#1276).
+                if let Ok(capture) =
+                    crate::capture::store(&started, crate::capture::Stream::Stderr, &bytes)
+                {
+                    log = vec![capture.handle()];
+                }
+                (code, found)
+            })
+        }
         None => crate::exec::classify_bounded(
             &started,
             command,
@@ -2939,6 +2942,7 @@ pub fn verify(
 /// (CLOUD-2904): the gate thread sees no scope it was not handed, so the race
 /// reads its caller's scope before it starts the thread, as it does the forge's.
 fn verify_in_scope(
+    run_suite: &crate::mutate::schema::RunSuite,
     lap: Option<crate::lap_env::LapEnv>,
     (root, branch): (&Path, &str),
     gate: Gate<'_>,
@@ -2947,7 +2951,7 @@ fn verify_in_scope(
 ) -> Result<Verified> {
     let run = || {
         verify(
-            root,
+            (run_suite, root),
             branch,
             gate.command,
             gate.published,
@@ -2983,6 +2987,7 @@ fn graph_groups(command: &[String]) -> Option<Vec<String>> {
 /// lines go to this process's stderr, as a spawned gate's echo did, and are
 /// returned for the output patterns. The working directory is put back.
 fn graph_in_process(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     groups: &[String],
     published: &[(String, String)],
@@ -3007,8 +3012,9 @@ fn graph_in_process(
     // THE GATE'S OWN WORDS IN ITS LOG (#1276): the nodes' children write into
     // the collection, as a spawned graph's wrote into the stderr its caller
     // stored, and the graph's own lines follow them.
-    let (ran, children) =
-        crate::exec::collect_child_output(|| crate::step::run_graph(groups, None, &mut lines));
+    let (ran, children) = crate::exec::collect_child_output(|| {
+        crate::step::run_graph(run_suite, groups, None, &mut lines)
+    });
     let lines = [children.merged, lines].concat();
     drop(restore);
     // ITS PROGRESS LINES ONLY, as a spawned gate's capture echoed them
@@ -3284,7 +3290,7 @@ fn trunk_watched<'a>(
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
 pub fn verify_raced(
-    root: &Path,
+    (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
     branch: &str,
     gate: Gate<'_>,
     trunk: Option<(&crate::main_watch::Config, &str)>,
@@ -3342,6 +3348,7 @@ pub fn verify_raced(
     let runtime = batten_ambient::runtime::shared().context("land: build the race's runtime")?;
     let raced = runtime.block_on(async {
         let gate_job = gate_on_pool(
+            run_suite,
             (root, branch, gate),
             (boundary, ceiling),
             (lap, host, forge.clone()),
@@ -3442,6 +3449,7 @@ pub fn verify_raced(
 /// arguments owned, the caller's forge and host scopes re-entered on the pool,
 /// and its answer sent only if it claims the race first.
 fn gate_on_pool(
+    run_suite: &crate::mutate::schema::RunSuite,
     (root, branch, gate): (&Path, &str, Gate<'_>),
     (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
     (lap, host, gate_forge): (
@@ -3462,6 +3470,8 @@ fn gate_on_pool(
         gate.environment.to_vec(),
     );
     let (boundary, ceiling) = (boundary.clone(), ceiling.cloned());
+    // THE RUN'S SUITE IS OWNED ON THE POOL (AU15), as every argument beside it.
+    let run_suite = run_suite.clone();
     compio::runtime::spawn_blocking(move || {
         crate::rest::in_scope(gate_forge, || {
             let gate = Gate {
@@ -3469,7 +3479,16 @@ fn gate_on_pool(
                 published: &published,
                 environment: &environment,
             };
-            let run = || verify_in_scope(lap, (&root, &branch), gate, &boundary, ceiling.as_ref());
+            let run = || {
+                verify_in_scope(
+                    &run_suite,
+                    lap,
+                    (&root, &branch),
+                    gate,
+                    &boundary,
+                    ceiling.as_ref(),
+                )
+            };
             // A GATE THAT UNWINDS STILL ANSWERS THE RACE (17 Dec): it sent
             // nothing, and the race waited on its channel for ever, a real lap
             // on any panic and an in-process one on an armed stop (X6b's K5).
@@ -7306,8 +7325,11 @@ mod tests {
     #[test]
     fn an_unconfigured_verify_command_refuses_rather_than_guessing() {
         let Err(problem) = verify(
-            &crate::fixture_root::fixture_root(
-                "an_unconfigured_verify_command_refuses_rather_than_guessing",
+            (
+                &crate::mutate::schema::RunSuite::default(),
+                &crate::fixture_root::fixture_root(
+                    "an_unconfigured_verify_command_refuses_rather_than_guessing",
+                ),
             ),
             "work",
             &[],

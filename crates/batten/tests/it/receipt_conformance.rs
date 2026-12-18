@@ -850,6 +850,23 @@ fn lap_wired_env(
 pub(crate) fn wired_in_process(
     dir: &Path,
     case: &str,
+    wiring: (&crate::common::state_host::Host, &Path),
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> Output {
+    wired_in_process_on(
+        batten::mutate::schema::RunSuite::real(),
+        (dir, case),
+        wiring,
+        args,
+        envs,
+    )
+}
+
+/// [`wired_in_process`] with `suite` as the run's suite tool (AU15).
+pub(crate) fn wired_in_process_on(
+    suite: batten::mutate::schema::RunSuite,
+    (dir, case): (&Path, &str),
     (host, state): (&crate::common::state_host::Host, &Path),
     args: &[&str],
     envs: &[(&str, &str)],
@@ -945,7 +962,7 @@ pub(crate) fn wired_in_process(
         ..batten::lap_env::LapEnv::default()
     };
     let ran = batten_ambient::host::with_env(hosted, || {
-        batten_base::lap_env::with_env(lap, || common::run_in(dir, args))
+        batten_base::lap_env::with_env(lap, || common::run_in_with_suite(dir, args, suite))
     });
     Output {
         #[cfg(unix)]
@@ -1336,7 +1353,14 @@ fn lap_in_process(dir: &Path, case: &str) -> Output {
         ..batten::lap_env::LapEnv::default()
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = batten::land_verify_in(dir, env, &mut out, &mut err).map_or(2, |code| code as i32);
+    let code = batten::land_verify_in(
+        &batten::mutate::schema::RunSuite::real(),
+        dir,
+        env,
+        &mut out,
+        &mut err,
+    )
+    .map_or(2, |code| code as i32);
     Output {
         // A unix wait status carries the code in its second byte; a Windows
         // one is the code itself (`common::adjudicate_output`'s shape).
@@ -4505,7 +4529,12 @@ fn case_g5(case: &Case) -> Outcome {
         stdout(&first),
         stderr(&first)
     );
-    let seeded = crate::receipt_conformance_traced::seed_reach(&dir, &case.id, (&host, &state));
+    let seeded = crate::receipt_conformance_traced::seed_reach(
+        batten::mutate::schema::RunSuite::real(),
+        &dir,
+        &case.id,
+        (&host, &state),
+    );
     assert!(
         seeded.status.success(),
         "the seed: {}{}",
@@ -4573,12 +4602,14 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
     let verify = ["land", "verify"];
     let first = lap_wired_env(&one, name, (&host, &states.0), &verify, &no_seed);
     assert!(first.status.success(), "{}", stderr(&first));
-    let seeded = batten::mutate::schema::with_suite(
-        crate::receipt_conformance_traced::PromiseSuite {
+    let seeded = crate::receipt_conformance_traced::seed_reach(
+        batten::mutate::schema::RunSuite::fake(crate::receipt_conformance_traced::PromiseSuite {
             units,
             ledger: None,
-        },
-        || crate::receipt_conformance_traced::seed_reach(&one, name, (&host, &states.0)),
+        }),
+        &one,
+        name,
+        (&host, &states.0),
     );
     assert!(
         seeded.status.success(),
@@ -4697,12 +4728,14 @@ fn reach_seeded(
 ) {
     // THE SUITE FAKED AT ITS BOUNDARY (CLOUD-3135): the seed is setup, and its
     // cargo-mutants, compile, listing and traced run cost 9.35 s of N2's 11.9.
-    let seeded = batten::mutate::schema::with_suite(
-        crate::receipt_conformance_traced::PromiseSuite {
+    let seeded = crate::receipt_conformance_traced::seed_reach(
+        batten::mutate::schema::RunSuite::fake(crate::receipt_conformance_traced::PromiseSuite {
             units: PROMISE_UNITS,
             ledger: None,
-        },
-        || crate::receipt_conformance_traced::seed_reach(one, id, (host, state)),
+        }),
+        one,
+        id,
+        (host, state),
     );
     assert!(
         seeded.status.success(),
@@ -11400,12 +11433,15 @@ fn promise_step(
     wiring: (&crate::common::state_host::Host, &Path),
     envs: &[(&str, &str)],
 ) -> Output {
-    batten::mutate::schema::with_suite(
-        crate::receipt_conformance_traced::PromiseSuite {
+    wired_in_process_on(
+        batten::mutate::schema::RunSuite::fake(crate::receipt_conformance_traced::PromiseSuite {
             units: PROMISE_UNITS,
             ledger: Some(ledger.to_path_buf()),
-        },
-        || wired_in_process(dir, id, wiring, &["step", "run", "fixture-unit"], envs),
+        }),
+        (dir, id),
+        wiring,
+        &["step", "run", "fixture-unit"],
+        envs,
     )
 }
 

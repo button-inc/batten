@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 8, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 9, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -429,6 +429,11 @@ pub enum Step {
         functions: Vec<String>,
         /// The two parameter names, in the tuple's order.
         pair: [String; 2],
+        /// The pair's positions at a call, for a file holding no definition
+        /// (a test calling `land::verify`): its calls are folded there
+        /// (schema 1.9). Absent, such a file is left.
+        #[serde(default)]
+        at: Option<[usize; 2]>,
     },
     /// In every function taking the parameter `param` (as written, `root:
     /// &Path`), each call spelled as one of `here` (`Path::new(".")`) becomes
@@ -573,7 +578,11 @@ fn door_step(
                 empty_is_default: *empty_is_default,
             },
         ),
-        Step::PairArguments { functions, pair } => {
+        Step::PairArguments {
+            functions,
+            pair,
+            at,
+        } => {
             let mut text = text.to_owned();
             for function in functions {
                 text = crate::codemod::pair_arguments(
@@ -581,6 +590,7 @@ fn door_step(
                     edition,
                     function,
                     (pair[0].as_str(), pair[1].as_str()),
+                    at.map(|[first, second]| (first, second)),
                 )?;
             }
             Ok(text)

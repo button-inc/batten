@@ -4331,7 +4331,7 @@ pub const ROUNDS: usize = 12;
 ///
 /// An error no mutant owns, or no clean build within [`ROUNDS`].
 pub fn build(
-    root: &Sources,
+    (run_suite, root): (&RunSuite, &Sources),
     work: &std::path::Path,
     target: &std::path::Path,
     mutants: &[Listed],
@@ -4373,9 +4373,9 @@ pub fn build(
         // keeps going, so a round waits only on a dependency's own refusals.
         // Clean, the build the reach run reads confirms it; its units are the
         // ones just built, so it compiles only what `build` does not (examples).
-        let found = compile(work, &discover, &env)?;
+        let found = compile(run_suite, work, &discover, &env)?;
         let ran = if found.passed() {
-            compile(work, &args, &env)?
+            compile(run_suite, work, &args, &env)?
         } else {
             found
         };
@@ -8475,12 +8475,13 @@ fn empty_scratch_parent(target: &std::path::Path) -> std::io::Result<()> {
 ///
 /// When `out` cannot be written.
 fn filtered_config(
+    run_suite: &RunSuite,
     mut text: String,
     (work, state, base): (&std::path::Path, &std::path::Path, &std::path::Path),
     (binaries, metadata): (&std::path::Path, &std::path::Path),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<String> {
-    let listed = match installed_suite() {
+    let listed = match installed_suite(run_suite) {
         Some(suite) => suite.cases(work, state, (binaries, metadata)),
         None => listed_cases(work, state, (binaries, metadata)),
     };
@@ -8540,6 +8541,7 @@ async fn seal_while_running(
 /// One suite run, with the in-flight watcher beside it when one is asked for:
 /// the run's answer, and the finished-record counts the watcher sealed at.
 fn suite_watched(
+    run_suite: &RunSuite,
     work: &std::path::Path,
     base: &std::path::Path,
     args: &[String],
@@ -8553,7 +8555,7 @@ fn suite_watched(
     let watching = in_flight.map(|in_flight| {
         Box::pin(seal_while_running(base, in_flight, &sealed_at)) as crate::capture::Watching<'_>
     });
-    let ran = match installed_suite() {
+    let ran = match installed_suite(run_suite) {
         Some(suite) => {
             drop(watching);
             suite.run(work, base, args, env)
@@ -8675,43 +8677,51 @@ pub trait Suite: Send + Sync {
     ) -> anyhow::Result<bool>;
 }
 
-/// The suite a case installed with [`with_suite`]; cargo and nextest when none.
-static SUITE: std::sync::Mutex<Option<std::sync::Arc<dyn Suite>>> = std::sync::Mutex::new(None);
+/// THE SUITE ONE RUN DRIVES, A VALUE PASSED DOWN FROM THE RUN (CLOUD-2904 AU15):
+/// cargo and nextest where it holds none, else the fake a case handed the run
+/// (`Entry::with_suite`). It replaces a process-wide slot, under which two
+/// in-process runs in one process drove whichever fake was installed last.
+#[derive(Clone, Default)]
+pub struct RunSuite(Option<std::sync::Arc<dyn Suite>>);
 
-/// Run `body` with `suite` answering reach's suite operations in place of
-/// cargo and nextest; the previous one is restored on the way out, unwinding
-/// included.
-pub fn with_suite<T>(suite: impl Suite + 'static, body: impl FnOnce() -> T) -> T {
-    /// Puts the suite it replaced back when dropped.
-    struct Restore(Option<std::sync::Arc<dyn Suite>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Ok(mut slot) = SUITE.lock() {
-                *slot = self.0.take();
-            }
-        }
+impl RunSuite {
+    /// A run whose reach drives cargo and nextest: the binary's, and every
+    /// run no case handed a fake.
+    #[must_use]
+    pub const fn real() -> Self {
+        Self(None)
     }
-    let _restore = Restore(
-        SUITE
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.replace(std::sync::Arc::new(suite))),
-    );
-    body()
+
+    /// A run whose reach drives `suite` in place of cargo and nextest.
+    #[must_use]
+    pub fn fake(suite: impl Suite + 'static) -> Self {
+        Self(Some(std::sync::Arc::new(suite)))
+    }
 }
 
-/// The installed fake suite, if a case installed one ([`with_suite`]).
-pub(crate) fn installed_suite() -> Option<std::sync::Arc<dyn Suite>> {
-    SUITE.lock().ok().and_then(|slot| slot.clone())
+impl std::fmt::Debug for RunSuite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "RunSuite(fake)"
+        } else {
+            "RunSuite(real)"
+        })
+    }
+}
+
+/// The fake suite `run_suite` holds, if the run was handed one.
+pub(crate) fn installed_suite(run_suite: &RunSuite) -> Option<std::sync::Arc<dyn Suite>> {
+    run_suite.0.clone()
 }
 
 /// One compile of a [`build`] round: the installed suite's, else cargo's.
 fn compile(
+    run_suite: &RunSuite,
     work: &std::path::Path,
     args: &[String],
     env: &[(String, String)],
 ) -> anyhow::Result<super::Ran> {
-    match installed_suite() {
+    match installed_suite(run_suite) {
         Some(suite) => suite.compile(work, args, env),
         None => super::spawn(
             work,
@@ -8733,7 +8743,7 @@ fn compile(
 ///
 /// A case failed unmutated, or the run could not be made.
 pub fn record_reach(
-    work: &std::path::Path,
+    (run_suite, work): (&RunSuite, &std::path::Path),
     target: &std::path::Path,
     state: &std::path::Path,
     packages: &BTreeSet<&str>,
@@ -8794,12 +8804,13 @@ pub fn record_reach(
     // build relinks the checkout's binary, and its path then names nothing.
     std::fs::copy(super::running_image()?, &staged)?;
     std::fs::rename(&staged, &recorder)?;
-    let (binaries, metadata) = match installed_suite() {
+    let (binaries, metadata) = match installed_suite(run_suite) {
         Some(suite) => suite.binaries((work, target, state), packages)?,
         None => suite_binaries((work, target, state), packages)?,
     };
     let text = super::cover::wrapped_config(work, &recorder, RECORD_ARG, &state.join("nextest"))?;
-    let text = filtered_config(text, (work, state, &base), (&binaries, &metadata), out)?;
+    let dirs = (work, state, base.as_path());
+    let text = filtered_config(run_suite, text, dirs, (&binaries, &metadata), out)?;
     let at = stage_took(out, "reach listing", at)?;
     crate::durable::replace(&config, text)?;
     let args = reach_args(&config, (&binaries, &metadata));
@@ -8824,7 +8835,7 @@ pub fn record_reach(
     let mut suite = || -> anyhow::Result<bool> {
         empty_scratch_parent(target)?;
         let shown = Shown::originals(root, work, rendered)?;
-        let (ran, sealed_at) = suite_watched(work, &base, &args, &env, in_flight);
+        let (ran, sealed_at) = suite_watched(run_suite, work, &base, &args, &env, in_flight);
         drop(shown);
         for k in sealed_at {
             crate::mutate::progress!(
@@ -12812,7 +12823,10 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
         .get(3)
         .and_then(|f| f.parse().ok())
         .unwrap_or(REACH_PUBLISH_FLOOR);
+    // A SPAWNED SWEEP DRIVES THE REAL SUITE (AU15): a fake is a value of the
+    // run that handed it, and no value crosses into a child process.
     Some(std::process::ExitCode::from(swept_in(
+        &RunSuite::default(),
         std::path::Path::new("."),
         (path, jobs, floor),
         &mut crate::exec::stdout(),
@@ -12823,6 +12837,7 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
 /// `dir` and said to `out`: its exit code. The process verb and an in-process
 /// case share it, so a stop point reaches the same sweep either way.
 pub fn swept_in(
+    run_suite: &crate::mutate::schema::RunSuite,
     dir: &std::path::Path,
     (path, jobs, floor): (&str, usize, usize),
     out: &mut dyn std::io::Write,
@@ -12840,7 +12855,7 @@ pub fn swept_in(
         let listed_over = super::cover::source_digest(tree.path())?;
         let mutants = listing(&crate::fsio::stream::source_text(path)?)?;
         sweep(
-            &tree,
+            (run_suite, &tree),
             &mutants,
             &listed_over,
             (
@@ -14443,7 +14458,7 @@ fn cargo_dirs(target: &std::path::Path) -> Vec<String> {
 /// The tree cannot be staged, the schema does not build, or the unmutated
 /// suite fails.
 pub fn sweep(
-    tree: &crate::git::WorktreeRoot,
+    (run_suite, tree): (&RunSuite, &crate::git::WorktreeRoot),
     mutants: &[Listed],
     listed_over: &str,
     (judges, scope): (super::Judges, Scope),
@@ -14502,6 +14517,7 @@ pub fn sweep(
         schema,
         unprobed,
     } = build_journaled(
+        run_suite,
         (root, &work, &target),
         mutants,
         (&site_keys, &mut cache, &cache_path),
@@ -14519,8 +14535,8 @@ pub fn sweep(
     let format = sweep_format(live, mutants, &schema, unprobed, &resource_ids);
     let skipped = unswitched(&classic, &unviable);
     let (reach, digests, seconds, red) = reached(
+        (run_suite, root),
         (work.as_path(), target.as_path(), state.as_path()),
-        root,
         mutants,
         (&schema, &site_keys, &skipped, &format),
         (&resource_ids, resources.as_str()),
@@ -14980,6 +14996,7 @@ fn announce_reuse(
 ///
 /// The build fails as [`build`] does, or the journal cannot be written.
 fn build_journaled(
+    run_suite: &RunSuite,
     (root, work, target): (&Sources, &std::path::Path, &std::path::Path),
     mutants: &[Listed],
     (site_keys, cache, cache_path): (
@@ -15035,7 +15052,15 @@ fn build_journaled(
         }
         journal(cache_path, &lines)
     };
-    build(root, work, target, mutants, known, &mut keep, out)
+    build(
+        (run_suite, root),
+        work,
+        target,
+        mutants,
+        known,
+        &mut keep,
+        out,
+    )
 }
 
 /// What each case ran, by probe id, and the tree paths it read.
@@ -15505,8 +15530,8 @@ fn case_own_text(
 }
 
 fn reached(
+    (run_suite, root): (&RunSuite, &Sources),
     (work, target, state): (&std::path::Path, &std::path::Path, &std::path::Path),
-    root: &Sources,
     mutants: &[Listed],
     (schema, site_keys, classic, format): (&Schema, &[Option<String>], &BTreeSet<u32>, &Format),
     ids: (&std::collections::BTreeMap<String, String>, &str),
@@ -15563,7 +15588,7 @@ fn reached(
     stage_took(out, "reach context", started)?;
     let before = (case_derivations(), case_unheld());
     let (reach, passed, whole) = record_reach(
-        work,
+        (run_suite, work),
         target,
         state,
         &packages,
@@ -19188,7 +19213,7 @@ mod tests {
         assert!(base.join(SEALED).is_file(), "a red run is sealed");
         let mut said = Vec::new();
         let (resumed, passed, whole) = record_reach(
-            &work,
+            (&RunSuite::default(), &work),
             &state.join("target"),
             &state,
             &BTreeSet::new(),
@@ -20127,7 +20152,10 @@ mod tests {
         assert!(hold(&state).unwrap().is_none(), "a second hold is refused");
         let mut out = Vec::new();
         let swept = sweep(
-            &crate::git::WorktreeRoot::at(&root).expect("tree"),
+            (
+                &RunSuite::default(),
+                &crate::git::WorktreeRoot::at(&root).expect("tree"),
+            ),
             &[],
             "",
             (
@@ -20176,7 +20204,10 @@ mod tests {
             disk: None,
         };
         let refused = sweep(
-            &crate::git::WorktreeRoot::at(&root).expect("tree"),
+            (
+                &RunSuite::default(),
+                &crate::git::WorktreeRoot::at(&root).expect("tree"),
+            ),
             &[],
             "",
             (

@@ -3079,6 +3079,7 @@ fn declared_command(step: &str) -> Option<Vec<String>> {
 /// key material: a sharded pass covers the cases an unsharded one does. Any
 /// other command runs as declared.
 pub fn run_step(
+    run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     (args, shards): (&[String], Option<u32>),
     command: &[String],
@@ -3096,6 +3097,7 @@ pub fn run_step(
         .context("step run: build the runtime")
         .and_then(|runtime| {
             runtime.block_on(run_step_once(
+                run_suite,
                 Path::new("."),
                 step,
                 (args, shards),
@@ -3188,6 +3190,7 @@ fn pin_refusal(text: &str, source: &str) -> Option<String> {
 
 /// [`run_step`]'s body: one check, run and record.
 async fn run_step_once(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     step: &str,
     (args, shards): (&[String], Option<u32>),
@@ -3224,11 +3227,11 @@ async fn run_step_once(
     // THE BUILD IS TIMED APART FROM THE RUN (CLOUD-2789): `stage … ran` times
     // the command alone, so a step that waited minutes on its suite's build
     // showed a 9 s run inside a 594 s wall, and nothing named where it went.
-    let archived =
-        match archive_timed(step, command, (&settings, &published, &mut report), err).await {
-            Ok(archived) => archived,
-            Err(code) => return code,
-        };
+    let run: (_, &[(String, String)], _) = (&settings, &published, &mut report);
+    let archived = match archive_timed(run_suite, step, command, run, err).await {
+        Ok(archived) => archived,
+        Err(code) => return code,
+    };
     let artifacts = archived.as_ref().map(|(_, artifacts)| artifacts);
     let answer = check(root, step, args, Some(command), (artifacts, start.as_ref()));
     let _ = writeln!(err, "{}", answer.line(step));
@@ -3267,6 +3270,7 @@ async fn run_step_once(
     // a row that declares itself [`UNTRACED`] (CLOUD-2789).
     let traced = traced_for(step, &answer);
     let (ran, trace_files) = run_miss(
+        run_suite,
         (step, &running),
         (journaled.as_ref(), archive, shards),
         traced.as_ref(),
@@ -3789,6 +3793,7 @@ pub(crate) fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<Str
 ///
 /// The run itself could not be started.
 pub fn run_selected(
+    run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     filterset: &str,
     command: &[String],
@@ -3813,6 +3818,7 @@ pub fn run_selected(
     let published = published_to(step, None, None);
     let journaled = (argv.clone(), root.clone());
     let (ran, _) = run_miss_now(
+        run_suite,
         (step, &argv),
         (Some(&journaled), None, None),
         None,
@@ -4025,6 +4031,7 @@ type Archived = (std::path::PathBuf, Artifacts);
 /// build's own failure, or could-not-look where it cannot be archived or read.
 /// [`archive_suite`], timed: a suite that built says `stage <step> built <s>`.
 async fn archive_timed(
+    run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     command: &[String],
     exec: (
@@ -4035,7 +4042,7 @@ async fn archive_timed(
     err: &mut dyn Write,
 ) -> Result<Option<Archived>, Result<ExitCode>> {
     let building = std::time::Instant::now();
-    let archived = archive_suite(Path::new("."), command, exec, err).await?;
+    let archived = archive_suite(run_suite, Path::new("."), command, exec, err).await?;
     if archived.is_some() {
         let _ = writeln!(
             err,
@@ -4047,6 +4054,7 @@ async fn archive_timed(
 }
 
 async fn archive_suite(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     command: &[String],
     (settings, published, report): (
@@ -4094,7 +4102,7 @@ async fn archive_suite(
     // THE SUITE TOOL AT ITS BOUNDARY (CLOUD-3135): an installed fake builds
     // the archive and names its binaries, as nextest's do, so a case's lap
     // keys its cases on the digests its seed recorded.
-    if let Some(suite) = crate::mutate::schema::installed_suite() {
+    if let Some(suite) = crate::mutate::schema::installed_suite(run_suite) {
         let tree = crate::git::worktree_root(Path::new(".")).unwrap_or(root);
         return match suite.archive(&tree, command, &archive) {
             Ok(artifacts) => Ok(Some((archive, artifacts))),
@@ -4449,6 +4457,7 @@ async fn watch_progress(
 /// command is a journaled nextest run ([`run_sharded`]), else once as
 /// `running`, under the tracer where one answers; with the trace files to lint.
 async fn run_miss(
+    run_suite: &crate::mutate::schema::RunSuite,
     (step, running): (&str, &[String]),
     plan: MissPlan<'_>,
     traced: Option<&(String, std::path::PathBuf)>,
@@ -4458,7 +4467,7 @@ async fn run_miss(
     // A LINE EVERY `PROGRESS_EVERY` CASES, NOT AT THE END ALONE (CLOUD-2970
     // part 11): a journaled step was silent for its whole run.
     let root = plan.0.map(|(_, root)| root.path());
-    run_unwatched(running, plan, traced, io, err, &|| {
+    run_unwatched(run_suite, running, plan, traced, io, err, &|| {
         progress_beside(step, root)
     })
     .await
@@ -4467,6 +4476,7 @@ async fn run_miss(
 /// [`run_miss`] from a frame not yet async: the one blocking edge, which
 /// leaves once `run_step_once` is awaited by the node (CLOUD-3135).
 fn run_miss_now(
+    run_suite: &crate::mutate::schema::RunSuite,
     command: (&str, &[String]),
     plan: MissPlan<'_>,
     traced: Option<&(String, std::path::PathBuf)>,
@@ -4474,7 +4484,7 @@ fn run_miss_now(
     err: &mut dyn Write,
 ) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
     match batten_ambient::runtime::shared() {
-        Ok(runtime) => runtime.block_on(run_miss(command, plan, traced, io, err)),
+        Ok(runtime) => runtime.block_on(run_miss(run_suite, command, plan, traced, io, err)),
         Err(why) => (
             Err(anyhow::Error::new(why).context("step run: build the runtime")),
             Vec::new(),
@@ -4484,6 +4494,7 @@ fn run_miss_now(
 
 /// [`run_miss`] without its progress watcher.
 async fn run_unwatched(
+    run_suite: &crate::mutate::schema::RunSuite,
     running: &[String],
     (journaled, archive, shards): MissPlan<'_>,
     traced: Option<&(String, std::path::PathBuf)>,
@@ -4499,7 +4510,7 @@ async fn run_unwatched(
     // the lap from what `wrap` decided, held, expected and wrapped, with each
     // wrapped case kept by the real journal.
     if let (Some(suite), Some((_, root)), Some(run)) = (
-        crate::mutate::schema::installed_suite(),
+        crate::mutate::schema::installed_suite(run_suite),
         journaled,
         crate::mutate::resume::last_wrap(),
     ) {
@@ -6283,6 +6294,7 @@ fn ancestor_of(dir: &str, spec: &str) -> bool {
 ///
 /// An index that will not read, or a staged worktree that will not link.
 pub fn run_graph_staged(
+    run_suite: &crate::mutate::schema::RunSuite,
     groups: &[String],
     jobs: Option<&str>,
     err: &mut dyn Write,
@@ -6293,12 +6305,12 @@ pub fn run_graph_staged(
     let index = crate::gitwrite::index_commit(&here)?;
     let range = (crate::git::head_commit(&here)?, index.clone());
     if crate::git::unstaged(&here)? == 0 {
-        return run_graph_over(Path::new("."), groups, jobs, Some(&range), err);
+        return run_graph_over(run_suite, Path::new("."), groups, jobs, Some(&range), err);
     }
     let tree = crate::lap_tree::staged(&here, &index)?;
     std::env::set_current_dir(&tree.dir)
         .with_context(|| format!("step graph: {} will not enter", tree.dir.display()))?;
-    let ran = run_graph_over(Path::new("."), groups, jobs, Some(&range), err);
+    let ran = run_graph_over(run_suite, Path::new("."), groups, jobs, Some(&range), err);
     std::env::set_current_dir(&here)
         .with_context(|| format!("step graph: {} will not re-enter", here.display()))?;
     ran
@@ -6322,8 +6334,13 @@ pub fn run_graph_staged(
 /// # Errors
 ///
 /// An I/O error when a line cannot be written.
-pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> Result<ExitCode> {
-    run_graph_over(Path::new("."), groups, jobs, None, err)
+pub fn run_graph(
+    run_suite: &crate::mutate::schema::RunSuite,
+    groups: &[String],
+    jobs: Option<&str>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    run_graph_over(run_suite, Path::new("."), groups, jobs, None, err)
 }
 
 /// The rows of `rows` this lap's share takes (CLOUD-1544): a row is this
@@ -6390,6 +6407,7 @@ fn rows_by_id<'steps>(
 /// [`run_graph`], with `${FILES}` rows narrowed to the paths `range`'s two
 /// commits differ in (CLOUD-2974).
 fn run_graph_over(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     groups: &[String],
     jobs: Option<&str>,
@@ -6462,7 +6480,15 @@ fn run_graph_over(
     let mut because: BTreeMap<String, String> = BTreeMap::new();
     let mut worst = 0_i32;
     for (group, rows, bound) in &phases {
-        let outcome = graph_phase(root, group, rows, (*bound, range), &mut done, err);
+        let outcome = graph_phase(
+            run_suite,
+            root,
+            group,
+            rows,
+            (*bound, range),
+            &mut done,
+            err,
+        );
         reraise_stop();
         because.extend(outcome.because.clone());
         for line in &outcome.lines {
@@ -6580,6 +6606,7 @@ fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, 
 /// One group of [`run_graph`]: its rows, run as child processes, against the
 /// codes every earlier group left in `done`.
 fn graph_phase<'a>(
+    run_suite: &'a crate::mutate::schema::RunSuite,
     root: &'a Path,
     group: &str,
     rows: &[&'a Step],
@@ -6686,7 +6713,8 @@ fn graph_phase<'a>(
             // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
             // which may sit outside the §7 table; anything else is a spawn that
             // never decided, which is internal.
-            let ran = run_node(root, row, narrowed.is_none(), &argv, &settings, &mut report).await;
+            let whole = narrowed.is_none();
+            let ran = run_node(run_suite, root, row, whole, &argv, &settings, &mut report).await;
             let code = node_code(&row.id, ran, &mut report);
             // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
             // nodes included: they take no receipt, and `step cover` reads this.
@@ -6746,6 +6774,7 @@ fn node_code(step: &str, ran: Result<ExitCode>, report: &mut Vec<u8>) -> i32 {
 /// keyed and handed no paths, its lines echoed to stderr; else spawned, as
 /// every node of a spawned graph is.
 async fn run_node(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     row: &Step,
     unnarrowed: bool,
@@ -6770,7 +6799,7 @@ async fn run_node(
     // its awaits, never on a blocking thread around a nested `block_on`. AN
     // UNWIND STAYS THE NODE'S: an armed stop's is recorded, as a worker's was.
     let mut lines = Vec::new();
-    let ran = Unwinding(runner(root, &row.id, &mut lines))
+    let ran = Unwinding(runner(run_suite, root, &row.id, &mut lines))
         .await
         .map_err(|panic| {
             stopped_on_worker(panic.as_ref());
@@ -6868,7 +6897,12 @@ fn reraise_stop() {
 /// The library's `step run <id>`, for a node a graph run in process runs in
 /// process (CLOUD-2904): installed by the library, so this module never names
 /// the verb's caller. A FUTURE, awaited on the graph's runtime (CLOUD-3135).
-pub type NodeRunner = for<'run> fn(&'run Path, &'run str, &'run mut Vec<u8>) -> NodeRun<'run>;
+pub type NodeRunner = for<'run> fn(
+    &'run crate::mutate::schema::RunSuite,
+    &'run Path,
+    &'run str,
+    &'run mut Vec<u8>,
+) -> NodeRun<'run>;
 
 /// One in-process node's run, as [`NodeRunner`] starts it.
 pub type NodeRun<'run> =
@@ -6881,6 +6915,7 @@ pub type NodeRun<'run> =
 ///
 /// As [`run_step`].
 pub async fn run_step_on(
+    run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     (args, shards): (&[String], Option<u32>),
     command: &[String],
@@ -6888,7 +6923,16 @@ pub async fn run_step_on(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let wall = std::time::Instant::now();
-    let code = run_step_once(Path::new("."), step, (args, shards), command, watched, err).await;
+    let code = run_step_once(
+        run_suite,
+        Path::new("."),
+        step,
+        (args, shards),
+        command,
+        watched,
+        err,
+    )
+    .await;
     settled(step, wall, code, err)
 }
 
