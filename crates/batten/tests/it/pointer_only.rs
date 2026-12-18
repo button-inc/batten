@@ -2097,6 +2097,23 @@ const CENSUS: &[Verb] = &[
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
+    // A recipe dry run: `<name> pending <files>` or `<name> current`, a name and
+    // repo-relative paths, never a line of the source it would rewrite.
+    Verb {
+        path: "codemod list",
+        args: &[],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
+    // A recipe applied: `rewrote N of P parsed, S scanned`, counts alone; the
+    // rewritten text goes to the files, never to stdout. With no path named it
+    // is a usage error, which carries no content either.
+    Verb {
+        path: "codemod run",
+        args: &[],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
     // The subject convention, same object and same discipline (CLOUD-701). A
     // subject carries whatever its author typed, so echoing it back is the gate
     // republishing arbitrary content — which is exactly what the shell task this
