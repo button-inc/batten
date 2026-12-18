@@ -509,9 +509,14 @@ pub(crate) fn verb(
     // IN THIS PROCESS (CLOUD-3135): the store answers in memory on this
     // process's threads (`state_host::memory_host`), which a spawned engine
     // never reaches.
+    // THE SLOT IS THE CASE'S, NEVER THE HARNESS'S: unstated, the first slot is
+    // a hash of the process's command line, which in process is the test
+    // runner's own, so which slot a publish took followed the runner and its
+    // filter (`06` under the lap, `0e` under a filtered nextest run).
     crate::common::in_process()
         .args(["receipt", verb])
         .current_dir(repo)
+        .env(batten::land::receipts::SLOT_ENV, "6")
         .env(batten::session::STATE_REPO_ENV, state_repo)
         .env("SSL_CERT_FILE", &host.ca)
         .env("NO_PROXY", "127.0.0.1")

@@ -85,40 +85,40 @@ shell_call(words) := {"call": {
 
 # One case per spelling, each `with` at the top of its body: a `with` inside
 # `every` is a nested query, which leaves bytecode for the interpreter.
-refused if "proxy route skipped" in {v.rule | some v in violation}
+proxy_route_refused if "proxy route skipped" in {v.rule | some v in violation}
 
 test_a_noproxy_flag_is_refused if {
-	refused with input as shell_call(["curl", "-s", "--noproxy", "*", "https://api.github.com/rate_limit"])
+	proxy_route_refused with input as shell_call(["curl", "-s", "--noproxy", "*", "https://api.github.com/rate_limit"])
 }
 
 test_a_no_proxy_flag_is_refused if {
-	refused with input as shell_call(["wget", "--no-proxy", "https://api.github.com"])
+	proxy_route_refused with input as shell_call(["wget", "--no-proxy", "https://api.github.com"])
 }
 
 test_an_unset_proxy_variable_is_refused if {
-	refused with input as shell_call(["env", "-u", "HTTPS_PROXY", "curl", "https://api.github.com"])
+	proxy_route_refused with input as shell_call(["env", "-u", "HTTPS_PROXY", "curl", "https://api.github.com"])
 }
 
 test_a_shell_unset_is_refused if {
-	refused with input as shell_call(["unset", "https_proxy"])
+	proxy_route_refused with input as shell_call(["unset", "https_proxy"])
 }
 
 test_an_emptied_proxy_variable_is_refused if {
-	refused with input as shell_call(["HTTPS_PROXY=", "gh", "api", "user"])
+	proxy_route_refused with input as shell_call(["HTTPS_PROXY=", "gh", "api", "user"])
 }
 
 test_the_forge_in_no_proxy_is_refused if {
-	refused with input as shell_call(["NO_PROXY=api.github.com", "curl", "https://api.github.com"])
+	proxy_route_refused with input as shell_call(["NO_PROXY=api.github.com", "curl", "https://api.github.com"])
 }
 
 test_a_proxied_read_is_left_alone if {
-	not refused with input as shell_call(["curl", "-s", "https://api.github.com/rate_limit"])
+	not proxy_route_refused with input as shell_call(["curl", "-s", "https://api.github.com/rate_limit"])
 }
 
 test_another_unset_is_left_alone if {
-	not refused with input as shell_call(["env", "-u", "GH_PAGER", "gh", "api", "user"])
+	not proxy_route_refused with input as shell_call(["env", "-u", "GH_PAGER", "gh", "api", "user"])
 }
 
 test_a_local_no_proxy_is_left_alone if {
-	not refused with input as shell_call(["NO_PROXY=localhost", "cargo", "test"])
+	not proxy_route_refused with input as shell_call(["NO_PROXY=localhost", "cargo", "test"])
 }
