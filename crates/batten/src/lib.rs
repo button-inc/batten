@@ -738,6 +738,11 @@ pub fn run(
         config_in,
         command,
     } = cli;
+    // THE EVALUATOR CENSUS IS THIS RUN'S (CLOUD-2904): `-vv` reports what this
+    // verb evaluated, so a second run in one process never reads the first's
+    // counts. Concurrent runs in one process still share it, owed to the run's
+    // own value with the rest of its process-wide state (task 58).
+    policy::reset_run_census();
     batten_core::lease::supply_local_writes(batten_core::lease::LocalWrites {
         write_objects: batten_core::gitwrite::write_objects,
         compare_and_swap_ref: batten_core::gitwrite::compare_and_swap_ref,

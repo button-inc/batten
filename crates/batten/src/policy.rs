@@ -2519,6 +2519,15 @@ impl std::fmt::Display for Execution {
 static EXECUTIONS: std::sync::Mutex<BTreeMap<(String, Execution), usize>> =
     std::sync::Mutex::new(BTreeMap::new());
 
+/// Start a run's census from nothing: [`execution_census`] and
+/// [`coverage_cases`] then count only what the run evaluates (CLOUD-2904).
+pub fn reset_run_census() {
+    if let Ok(mut held) = EXECUTIONS.lock() {
+        held.clear();
+    }
+    COVERAGE_CASES.store(0, Ordering::Relaxed);
+}
+
 /// Count one verdict evaluation of `bundle`.
 fn record_execution(bundle: &Bundle) {
     record_as(&bundle.id, bundle.execution());
