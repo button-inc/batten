@@ -1966,9 +1966,9 @@ mod tests {
     fn serving_mcp(
         session: &'static str,
         acknowledged: u16,
-    ) -> std::rc::Rc<std::cell::RefCell<Vec<Option<String>>>> {
-        let carried = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen = std::rc::Rc::clone(&carried);
+    ) -> std::sync::Arc<batten_base::fetch::Shared<Vec<Option<String>>>> {
+        let carried = std::sync::Arc::new(batten_base::fetch::Shared::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&carried);
         crate::fetch::stand_in(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
             Ok(calls
                 .iter()
@@ -2037,8 +2037,8 @@ mod tests {
     /// carry it on (CLOUD-2543).
     #[test]
     fn a_call_declares_every_header_the_source_authenticates_with() {
-        let declared = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen = std::rc::Rc::clone(&declared);
+        let declared = std::sync::Arc::new(batten_base::fetch::Shared::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&declared);
         crate::fetch::stand_in(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
             Ok(calls
                 .iter()

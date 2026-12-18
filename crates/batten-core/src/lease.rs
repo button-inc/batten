@@ -4677,11 +4677,11 @@ mod tests {
         sent: Vec<Vec<u8>>,
     }
 
-    type Shared = std::rc::Rc<std::cell::RefCell<Stand>>;
+    type Shared = std::sync::Arc<batten_base::fetch::Shared<Stand>>;
 
     /// A remote answering `200` over `refs`, serving `objects`.
     fn standing(refs: &[(&str, &str)], objects: Vec<Object>) -> Shared {
-        let stand = std::rc::Rc::new(std::cell::RefCell::new(Stand {
+        let stand = std::sync::Arc::new(batten_base::fetch::Shared::new(Stand {
             status: 200,
             refs: refs
                 .iter()
@@ -4694,7 +4694,7 @@ mod tests {
         // It answers this thread's smart-HTTP calls: an advertisement for
         // `info/refs`, `NAK` and a pack for upload-pack, and an applied report
         // for receive-pack.
-        let answering = std::rc::Rc::clone(&stand);
+        let answering = std::sync::Arc::clone(&stand);
         let remote: fetch::StandIn = Box::new(move |calls: &[Call<'_>]| {
             let mut stand = answering.borrow_mut();
             let mut answers = Vec::new();

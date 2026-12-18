@@ -47,9 +47,9 @@ fn serve(bare: &Path, call: &batten::fetch::Call<'_>) -> batten::fetch::Response
     }
 }
 
-/// Stand the bare repository at `bare` up as this thread's remote, calling
+/// Stand the bare repository at `bare` up as this process's remote, calling
 /// `before` with each call first.
-fn stand_up(bare: PathBuf, before: impl Fn(&batten::fetch::Call<'_>) + 'static) {
+fn stand_up(bare: PathBuf, before: impl Fn(&batten::fetch::Call<'_>) + Send + Sync + 'static) {
     batten::fetch::stand_in(Box::new(move |calls| {
         Ok(calls
             .iter()
@@ -316,7 +316,7 @@ fn a_lost_swap_retries_and_keeps_the_rivals_receipts() {
     let case = "receipt-publish-cas-loss";
     let bare = state_repo(case);
     let name = receipts::reference("work").unwrap();
-    let rival = std::cell::Cell::new(false);
+    let rival = batten_base::fetch::Shared::new(false);
     let (bare_for_rival, name_for_rival) = (bare.clone(), name.clone());
     stand_up(bare.clone(), move |call| {
         if call.url.ends_with("/git-receive-pack") && !rival.replace(true) {
@@ -1260,7 +1260,7 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
     let two = second_clone(case, &one);
     let a = mutate_state(&format!("{case}-a"), "ka\tcaught\tma\n", None);
     let b = mutate_state(&format!("{case}-b"), "kb\tmissed\tmb\n", None);
-    let rival = std::cell::Cell::new(false);
+    let rival = batten_base::fetch::Shared::new(false);
     let (bare_for_rival, name_for_rival) = (bare.clone(), name.clone());
     stand_up(bare.clone(), move |call| {
         if call.url.ends_with("/git-receive-pack") && !rival.replace(true) {
@@ -1395,8 +1395,8 @@ fn no_publish_of_any_ref_reaches_origin() {
 fn a_published_pack_carries_each_object_once() {
     let case = "receipt-publish-unique-objects";
     let bare = state_repo(case);
-    let packs = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Vec<String>>::new()));
-    let seen = std::rc::Rc::clone(&packs);
+    let packs = std::sync::Arc::new(batten_base::fetch::Shared::new(Vec::<Vec<String>>::new()));
+    let seen = std::sync::Arc::clone(&packs);
     stand_up(bare.clone(), move |call| {
         if call.url.ends_with("/git-receive-pack") {
             let body = call.body.unwrap_or_default();
@@ -1579,7 +1579,7 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
     )
     .trim()
     .to_owned();
-    let moved = std::rc::Rc::new(std::cell::Cell::new(false));
+    let moved = std::sync::Arc::new(batten_base::fetch::Shared::new(false));
     let (hook_bare, hook_ref, hook_moved) = (bare.clone(), start.clone(), moved.clone());
     stand_up(bare.clone(), move |call| {
         if call.url.ends_with("/git-receive-pack") && !hook_moved.replace(true) {
@@ -1623,7 +1623,7 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
 fn a_pull_of_slots_already_held_is_one_listing() {
     let case = "store-held-pull";
     let bare = state_repo(case);
-    let calls = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let calls = std::sync::Arc::new(batten_base::fetch::Shared::new(0_usize));
     let counted = calls.clone();
     stand_up(bare.clone(), move |_| counted.set(counted.get() + 1));
     let one = first_clone(case);

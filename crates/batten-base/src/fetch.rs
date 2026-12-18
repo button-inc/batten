@@ -453,12 +453,7 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
     // into debug builds alone (CLOUD-2907: `debug_assertions`, not a feature,
     // so a test build and a `cargo run` share one unit), so a release build
     // goes straight to the network.
-    #[cfg(any(test, debug_assertions))]
-    if let Some(answers) = STAND_IN.with(|slot| slot.borrow().as_ref().map(|remote| remote(calls)))
-    {
-        return answers;
-    }
-    // THE PROCESS'S SHARED STAND-IN TOO ([`stand_in_everywhere`]), as
+    // THE PROCESS'S SHARED STAND-IN ([`stand_in_everywhere`]), as
     // [`spend_together`] reads it. A sequence is one conversation with one
     // host, so one declined call sends the whole sequence to the network.
     #[cfg(any(test, debug_assertions))]
@@ -521,15 +516,11 @@ pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
                 })
                 .collect::<Vec<_>>()
         };
-        let answered = STAND_IN
-            .with(|slot| slot.borrow().as_ref().map(|remote| ask(remote.as_ref())))
-            .or_else(|| {
-                STAND_IN_EVERYWHERE
-                    .lock()
-                    .ok()
-                    .and_then(|slot| slot.clone())
-                    .map(|remote| ask(remote.as_ref()))
-            });
+        let answered = STAND_IN_EVERYWHERE
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .map(|remote| ask(remote.as_ref()));
         if let Some(mut answers) = answered {
             // A CALL THE STAND-IN DECLINES GOES TO THE NETWORK ([`Declined`]):
             // a fake store answers its own host, never a download elsewhere.
@@ -605,15 +596,17 @@ fn network(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
 }
 
 #[cfg(any(test, debug_assertions))]
-pub type StandIn = Box<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>>>;
+pub type StandIn = Box<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>> + Send + Sync>;
 
-#[cfg(any(test, debug_assertions))]
-thread_local! {
-    /// The remote a case stands up on its own thread, if any.
-    static STAND_IN: std::cell::RefCell<Option<StandIn>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Answer this thread's calls from `remote` until another replaces it.
+/// Answer this process's calls from `remote`, in front of any stand-in
+/// installed before it ([`stand_in_everywhere`]).
+///
+/// NO `thread_local!` (18 Dec, AU5; banned, input bind ahead): the slot was
+/// per thread, and a call the library made off the case's thread (a publish's
+/// drainer, a compio task resumed elsewhere) reached the network. It is now
+/// the process's shared slot, which nextest gives each case alone. A newer
+/// stand-in no longer replaces an earlier one: a call it declines is asked of
+/// the one before, as [`stand_in_everywhere`] chains them.
 ///
 /// **ONE DOOR, SO A CASE CAN STAND A REMOTE UP.** Every smart-HTTP and MCP
 /// exchange in the crate goes through [`spend`], and with the network as its
@@ -623,23 +616,68 @@ thread_local! {
 /// debug builds alone, never a release one.
 #[cfg(any(test, debug_assertions))]
 pub fn stand_in(remote: StandIn) {
-    STAND_IN.with(|slot| slot.replace(Some(remote)));
+    stand_in_everywhere(std::sync::Arc::from(remote));
+}
+
+/// What a stand-in and its case both hold: a `RefCell`'s and a `Cell`'s
+/// spelling over a lock, so a stand-in is `Send + Sync` ([`stand_in`] keeps
+/// one process slot, never a thread's) and a case reads what it recorded
+/// with the methods it always used.
+#[cfg(any(test, debug_assertions))]
+#[derive(Debug, Default)]
+pub struct Shared<T>(std::sync::Mutex<T>);
+
+#[cfg(any(test, debug_assertions))]
+impl<T> Shared<T> {
+    /// `value`, shared.
+    pub const fn new(value: T) -> Self {
+        Self(std::sync::Mutex::new(value))
+    }
+
+    /// The value, held until the guard drops. A case that panicked while
+    /// holding it left it as it was, which is what the next reader sees.
+    pub fn borrow(&self) -> std::sync::MutexGuard<'_, T> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The value, to change ([`Shared::borrow`]).
+    pub fn borrow_mut(&self) -> std::sync::MutexGuard<'_, T> {
+        self.borrow()
+    }
+
+    /// Replace the value.
+    pub fn set(&self, value: T) {
+        *self.borrow() = value;
+    }
+
+    /// Replace the value, returning the one it held.
+    pub fn replace(&self, value: T) -> T {
+        std::mem::replace(&mut *self.borrow(), value)
+    }
+}
+
+#[cfg(any(test, debug_assertions))]
+impl<T: Copy> Shared<T> {
+    /// A copy of the value.
+    pub fn get(&self) -> T {
+        *self.borrow()
+    }
 }
 
 /// A stand-in every thread of the process shares ([`stand_in_everywhere`]).
 #[cfg(any(test, debug_assertions))]
 pub type SharedStandIn = std::sync::Arc<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>> + Send + Sync>;
 
-/// The process's shared stand-in, consulted where a thread has none of its own.
+/// The process's one stand-in slot ([`stand_in`], [`stand_in_everywhere`]).
 #[cfg(any(test, debug_assertions))]
 static STAND_IN_EVERYWHERE: std::sync::Mutex<Option<SharedStandIn>> = std::sync::Mutex::new(None);
 
 /// Answer every thread's calls from `remote` until another replaces it (16
 /// Dec): the library makes some calls off the caller's thread (a publish's
-/// drainer), which [`stand_in`]'s per-thread slot never answered, so they
-/// reached the network. A thread's own stand-in still wins. For a test process
-/// that is one case, as nextest runs each case; a unit test sharing a process
-/// with others keeps [`stand_in`].
+/// drainer), which a per-thread slot never answered, so they reached the
+/// network. For a test process that is one case, as nextest runs each case.
 #[cfg(any(test, debug_assertions))]
 pub fn stand_in_everywhere(remote: SharedStandIn) {
     if let Ok(mut slot) = STAND_IN_EVERYWHERE.lock() {

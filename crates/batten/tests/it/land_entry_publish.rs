@@ -7,9 +7,10 @@
 //! the raced arm, because `advance` fetches over smart-HTTP only.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
+
+use batten_base::fetch::Shared;
 
 use crate::common::smart_http::{answer, commit, first_parent_subjects, ref_id, written};
 use crate::common::{git_in, init_repo, scratch};
@@ -23,15 +24,15 @@ const BRANCH: &str = "feat";
 /// The receive-pack advertisement GETs and POSTs the stand-in served.
 #[derive(Default)]
 struct Counts {
-    gets: Cell<u32>,
-    posts: Cell<u32>,
+    gets: Shared<u32>,
+    posts: Shared<u32>,
 }
 
-/// Stand `bare` up as this thread's remote. `rival` is called at each
+/// Stand `bare` up as this process's remote. `rival` is called at each
 /// receive-pack advertisement GET, with its 1-based index, before it answers.
-fn stand_up(bare: PathBuf, rival: impl Fn(u32) + 'static) -> Rc<Counts> {
-    let counts = Rc::new(Counts::default());
-    let seen = Rc::clone(&counts);
+fn stand_up(bare: PathBuf, rival: impl Fn(u32) + Send + Sync + 'static) -> Arc<Counts> {
+    let counts = Arc::new(Counts::default());
+    let seen = Arc::clone(&counts);
     batten::fetch::stand_in(Box::new(move |calls| {
         Ok(calls
             .iter()
