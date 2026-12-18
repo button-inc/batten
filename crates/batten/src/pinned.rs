@@ -550,13 +550,19 @@ fn record_lapsed(root: &Path) -> bool {
 /// ONE MEMO FOR BOTH ENTRY POINTS, so a root that asks eagerly and then lazily —
 /// or the reverse — still asks the pin once. Two memos would make the bound
 /// depend on which door the caller came through.
+///
+/// KEYED BY THE PIN AS IT STANDS TOO (CLOUD-2904): by root alone, a pin edited
+/// within one process (an in-process case rewriting `rust-toolchain.toml`, or
+/// an install landing) was answered with the toolchain it named before. The
+/// key is the one the on-disk record is checked against, [`key`] over
+/// [`configs`], so the memo is never older than the record it stands in for.
 fn memoised(root: &Path, ask: impl FnOnce(&Path) -> PinnedFacts) -> PinnedFacts {
-    static MEMO: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::BTreeMap<PathBuf, PinnedFacts>>,
-    > = std::sync::OnceLock::new();
-    let memo = MEMO.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    type Memo = std::collections::BTreeMap<(PathBuf, Option<String>), PinnedFacts>;
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
+    let memo = MEMO.get_or_init(|| std::sync::Mutex::new(Memo::new()));
+    let at = (root.to_path_buf(), key(&configs(root)));
     if let Ok(seen) = memo.lock()
-        && let Some(answer) = seen.get(root)
+        && let Some(answer) = seen.get(&at)
     {
         return answer.clone();
     }
@@ -583,7 +589,7 @@ fn memoised(root: &Path, ask: impl FnOnce(&Path) -> PinnedFacts) -> PinnedFacts 
         let _removed = std::fs::remove_file(path);
     }
     if let Ok(mut seen) = memo.lock() {
-        seen.insert(root.to_owned(), resolved.clone());
+        seen.insert(at, resolved.clone());
     }
     resolved
 }
@@ -674,23 +680,19 @@ fn installed_versions(installs: &Path) -> Vec<PathBuf> {
 /// installs per process, and batten work is never routed through it; a
 /// pinned variable other than the toolchain is no longer compared.
 ///
-/// Asked once per root per process. No pin answers `false`: could-not-look
-/// never reroutes a spawn.
+/// Asked every time. No pin answers `false`: could-not-look never reroutes a
+/// spawn.
+///
+/// NEVER CACHED FOR THE PROCESS (CLOUD-2904): a memo keyed by root answered a
+/// second in-process run with the first's verdict, though each run states its
+/// own `RUSTUP_TOOLCHAIN` and a case may rewrite the pin. Both reads are a
+/// line of one file and one variable.
 #[must_use]
 pub fn outside(root: &Path) -> bool {
-    static SEEN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, bool>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
-    if let Some(known) = SEEN.lock().ok().and_then(|seen| seen.get(root).copied()) {
-        return known;
-    }
-    let answer = outside_of(
+    outside_of(
         toolchain_pin(root).as_deref(),
         batten_ambient::host::var("RUSTUP_TOOLCHAIN").as_deref(),
-    );
-    if let Ok(mut seen) = SEEN.lock() {
-        seen.insert(root.to_path_buf(), answer);
-    }
-    answer
+    )
 }
 
 /// Whether a process whose `RUSTUP_TOOLCHAIN` is `here` stands outside the
@@ -1305,6 +1307,58 @@ mod tests {
                 outside_of(None, None),
             ],
             [true, true, false, false]
+        );
+    }
+
+    /// Two runs in one process over the same root, each stating its own
+    /// `RUSTUP_TOOLCHAIN`, each get their own verdict (CLOUD-2904).
+    ///
+    /// Fails by: a per-process memo answering the second run with the first's.
+    #[test]
+    fn each_run_is_judged_against_its_own_toolchain() {
+        use batten_ambient::host::{HostEnv, with_env};
+        let dir = crate::scratch::scratch("pinned-outside-per-run");
+        std::fs::write(
+            dir.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.100.1\"\n",
+        )
+        .expect("write the pin");
+        let under = |toolchain: &str| {
+            with_env(
+                HostEnv::default().set("RUSTUP_TOOLCHAIN", toolchain),
+                || outside(&dir),
+            )
+        };
+        assert!(!under("1.100.1"), "the pinned channel is inside");
+        assert!(under("stable"), "another channel, asked second, is outside");
+    }
+
+    /// The pin's answer is asked again once the pin itself changes within the
+    /// process, and not before (CLOUD-2904).
+    ///
+    /// Fails by: a memo keyed by root alone answering the edited pin with the
+    /// toolchain it named before.
+    #[test]
+    fn an_edited_pin_is_asked_again() {
+        let dir = crate::scratch::scratch("pinned-memo-edited");
+        let pin = |channel: &str| {
+            std::fs::write(
+                dir.join("rust-toolchain.toml"),
+                format!("[toolchain]\nchannel = \"{channel}\"\n"),
+            )
+            .expect("write the pin");
+        };
+        let answered = |name: &str| memoised(&dir, |_| Look::Is(BTreeSet::from([name.to_owned()])));
+        pin("1.100.0");
+        assert_eq!(
+            answered("first"),
+            answered("unasked"),
+            "an unchanged pin is asked once"
+        );
+        pin("1.100.1");
+        assert_eq!(
+            answered("second"),
+            Look::Is(BTreeSet::from([String::from("second")]))
         );
     }
 

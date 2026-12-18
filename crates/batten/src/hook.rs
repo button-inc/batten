@@ -12376,22 +12376,14 @@ fn find_execs(name: &str, arguments: &[&str]) -> Vec<Vec<String>> {
 /// in a workspace, the `default-members` (else `members`) that resolve to one
 /// binary between them. `None` where that is not exactly one — cargo then
 /// refuses to guess too. Read from the working directory's manifest, or the
-/// `--manifest-path` the argv names, and cached per manifest for the process.
+/// `--manifest-path` the argv names, every time.
+///
+/// NEVER CACHED FOR THE PROCESS (CLOUD-2904): a per-process memo keyed by the
+/// path as written answered a second in-process run from the first, though
+/// `Cargo.toml` named another directory's manifest or the file had changed.
+/// A hook process judges one call, so the memo saved nothing there.
 fn default_binary(manifest: Option<&str>) -> Option<String> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, Option<String>>>,
-    > = std::sync::OnceLock::new();
-    let path = manifest.map_or_else(
-        || std::path::PathBuf::from("Cargo.toml"),
-        std::path::PathBuf::from,
-    );
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(known) = cache.lock().ok()?.get(&path) {
-        return known.clone();
-    }
-    let resolved = manifest_binary(&path);
-    cache.lock().ok()?.insert(path, resolved.clone());
-    resolved
+    manifest_binary(Path::new(manifest.unwrap_or("Cargo.toml")))
 }
 
 /// [`default_binary`]'s reading of one manifest.
@@ -23532,6 +23524,26 @@ deny contains "refused by themodule" if {
     /// A fresh, canonical scratch directory for `case`, reaped with its process.
     fn scratch_root(case: &str) -> PathBuf {
         crate::git::canonical(&crate::scratch::scratch(&format!("hook-{case}")))
+    }
+
+    /// The binary a bare `cargo run` starts is read from the manifest as it is
+    /// now, never from an earlier call in the same process (CLOUD-2904).
+    ///
+    /// Fails by: a per-process memo answering the second call with `first`.
+    #[test]
+    fn a_changed_manifest_names_its_new_binary() {
+        let root = scratch_root("default-binary");
+        let manifest = root.join("Cargo.toml");
+        let named = |binary: &str| {
+            std::fs::write(
+                &manifest,
+                format!("[package]\nname = \"p\"\ndefault-run = \"{binary}\"\n"),
+            )
+            .expect("write the manifest");
+            default_binary(manifest.to_str())
+        };
+        assert_eq!(named("first"), Some(String::from("first")));
+        assert_eq!(named("second"), Some(String::from("second")));
     }
 
     /// A target that does not exist yet is relativized through its deepest
