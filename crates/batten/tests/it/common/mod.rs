@@ -7096,6 +7096,89 @@ fn a_scoped_var_answers_as_a_childs_own_environment_does() {
     }
 }
 
+/// Every setting a lap reads through `lap_env`, by name.
+const LAP_SETTINGS: [&str; 9] = [
+    batten::lap_env::VERIFY,
+    batten::lap_env::WORKFLOW,
+    batten::lap_env::REPO,
+    batten::lap_env::ENTRY_GATES,
+    batten::lap_env::BODY_GATES,
+    batten::lap_env::BODY_SOURCE,
+    batten::lap_env::VERIFY_RECEIPT,
+    batten::lap_env::BEAT_NOTE,
+    batten::lap_env::STOP_NOTE,
+];
+
+/// What `lap_env::var` answers for every lap setting, one `name=value` line
+/// each (`<unset>` where none): the answer both sides of the contract give.
+fn lap_settings_said() -> String {
+    use std::fmt::Write as _;
+    LAP_SETTINGS.iter().fold(String::new(), |mut said, name| {
+        let value = batten::lap_env::var(name).unwrap_or_else(|| "<unset>".to_owned());
+        let _ = writeln!(said, "{name}={value}");
+        said
+    })
+}
+
+/// A child that prints, framed, what `lap_env::var` answers for every lap
+/// setting in its own process environment: the real side of the `lap_env`
+/// contract.
+pub(crate) fn lap_env_child() -> std::process::Command {
+    helper_child("a_child_prints_its_lap_settings")
+}
+
+#[test]
+#[ignore = "a helper child, run only as a re-executed process"]
+fn a_child_prints_its_lap_settings() {
+    use std::io::Write as _;
+    let said = lap_settings_said();
+    let mut out = batten::exec::stdout().lock();
+    out.write_all(PAYLOAD_BEGIN).expect("frame stdout");
+    out.write_all(said.as_bytes()).expect("the settings");
+    out.write_all(PAYLOAD_END).expect("frame stdout");
+    out.flush().expect("flush stdout");
+}
+
+// CONTRACT: lap_env
+/// The `lap_env` fake's contract case: a scoped [`batten::lap_env::LapEnv`]
+/// answers every lap setting in process as a real child answers it from its
+/// own process environment, with all nine set and with all nine unset.
+#[test]
+fn a_scoped_lap_env_answers_as_a_childs_own_environment_does() {
+    use batten::capture::Streamed as _;
+    let child_says = |set: bool| {
+        let mut child = lap_env_child();
+        for (index, name) in LAP_SETTINGS.iter().enumerate() {
+            let _ = if set {
+                child.env(name, format!("value-{index}"))
+            } else {
+                child.env_remove(name)
+            };
+        }
+        let ran = child.streamed_output().expect("the lap_env child runs");
+        String::from_utf8(framed(&ran.stdout).expect("framed").to_vec()).expect("utf-8")
+    };
+    let scoped_says = |set: bool| {
+        let value = |index: usize| set.then(|| format!("value-{index}"));
+        let scope = batten::lap_env::LapEnv {
+            verify: value(0),
+            workflow: value(1),
+            repo: value(2),
+            entry_gates: value(3),
+            body_gates: value(4),
+            body_source: value(5),
+            verify_receipt: value(6),
+            beat_note: value(7),
+            stop_note: value(8),
+            published: Vec::new(),
+        };
+        batten::lap_env::with_env(scope, lap_settings_said)
+    };
+    for set in [true, false] {
+        assert_eq!(scoped_says(set), child_says(set), "all set: {set}");
+    }
+}
+
 pub(crate) fn helper_child(name: &str) -> std::process::Command {
     let exe = std::env::current_exe().expect("this test binary");
     let mut child =

@@ -280,6 +280,7 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("with_env", "with_env", "env_child"),
     ("git_cli", "run_with", "scripted_fixture_read_only"),
     ("smart_http", "answer", "scripted_fixture_writable"),
+    ("lap_env", "with_env", "lap_env_child"),
 ];
 
 /// EVERY FAKE IS PROVEN AGAINST WHAT IT FAKES (AGENTS.md rule 2;
