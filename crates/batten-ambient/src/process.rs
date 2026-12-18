@@ -75,9 +75,16 @@ pub fn compio_declared(program: impl AsRef<std::ffi::OsStr>) -> compio::process:
 pub fn command(program: &Program) -> std::process::Command {
     let mut command = std::process::Command::new(program.program());
     // A SEALED SCOPE IS THE CHILD'S WHOLE ENVIRONMENT (AU14): nothing the host
-    // holds and the scope does not state reaches it.
+    // holds and the scope does not state reaches it. EACH NAME REMOVED, NEVER
+    // `env_clear` (CLOUD-2904): under a cleared builder `std`'s `env_remove`
+    // deletes the name from the builder's map instead of recording a removal,
+    // so a caller's scrub was invisible to `get_envs`, and a rebuild that
+    // states the scope again (`capture::on_runtime`) put a scrubbed
+    // `NEXTEST_PROFILE` back on the sweep's nextest in process.
     if crate::host::is_sealed() {
-        command.env_clear();
+        for (name, _) in std::env::vars_os() {
+            command.env_remove(name);
+        }
     }
     // THE STATED SCOPE REACHES THE CHILD (CLOUD-3135): a value set or unset
     // by `host::with_env` is this process's environment as the engine reads
