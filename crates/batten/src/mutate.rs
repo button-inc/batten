@@ -8033,27 +8033,40 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_scoped_profile_never_reaches_a_scrubbed_child() {
-        let scope = batten_ambient::host::HostEnv::default().set("NEXTEST_PROFILE", "mutants");
-        let ran = batten_ambient::host::with_env(scope, || {
-            spawn_scrubbed(
-                Path::new("."),
-                Program::Command("env"),
-                &[],
-                &[],
-                runner_bound(),
-                Said::Captured,
-                suite_scrubbed,
-            )
-        })
-        .expect("run env");
-        assert!(ran.passed(), "{}", ran.output);
-        assert!(
-            !ran.stdout
-                .lines()
-                .any(|line| line.starts_with("NEXTEST_PROFILE=")),
-            "the scoped profile reached the child: {}",
-            ran.stdout
-        );
+        // OPEN AND SEALED (AU14): the in-process door seals its scope, and
+        // under a cleared environment `std`'s `env_remove` drops the name
+        // from the builder's map instead of recording its removal.
+        for sealed in [false, true] {
+            let mut scope = batten_ambient::host::HostEnv::default()
+                .set("NEXTEST_PROFILE", "mutants")
+                .set(
+                    "PATH",
+                    batten_ambient::host::var("PATH").unwrap_or_default(),
+                );
+            if sealed {
+                scope = scope.sealed();
+            }
+            let ran = batten_ambient::host::with_env(scope, || {
+                spawn_scrubbed(
+                    Path::new("."),
+                    Program::Command("env"),
+                    &[],
+                    &[],
+                    runner_bound(),
+                    Said::Captured,
+                    suite_scrubbed,
+                )
+            })
+            .expect("run env");
+            assert!(ran.passed(), "{}", ran.output);
+            assert!(
+                !ran.stdout
+                    .lines()
+                    .any(|line| line.starts_with("NEXTEST_PROFILE=")),
+                "sealed={sealed}: the scoped profile reached the child: {}",
+                ran.stdout
+            );
+        }
     }
 
     /// A SEED'S OR SWEEP'S SUITE NEVER SEES ITS SUPERVISOR'S COUNTERS (#1276,
