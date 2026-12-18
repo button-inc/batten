@@ -4271,8 +4271,8 @@ pub fn guard(carries: &Carries, authority: Option<&Authority>) -> Guarded {
 /// caller reports and then runs anyway: a guard that could not stop a run must
 /// not also fail the job it is standing in.
 #[must_use]
-pub fn cancel_run(repo: &str, run: &str) -> crate::rest::Posted {
-    crate::rest::post(&format!("repos/{repo}/actions/runs/{run}/cancel"))
+pub fn cancel_run(fixture: &crate::rest::Fixture, repo: &str, run: &str) -> crate::rest::Posted {
+    crate::rest::post(fixture, &format!("repos/{repo}/actions/runs/{run}/cancel"))
 }
 
 // ---------------------------------------------------------------------------
@@ -4328,8 +4328,8 @@ pub enum Carries {
 /// [`crate::rest::Answer::is_reading`] is the one test, and this file's own
 /// siblings already take it.
 #[must_use]
-fn forge_read(path: &str) -> String {
-    crate::rest::get(path, None).map_or_else(String::new, |answer| {
+fn forge_read(fixture: &crate::rest::Fixture, path: &str) -> String {
+    crate::rest::get(fixture, path, None).map_or_else(String::new, |answer| {
         if answer.is_reading() {
             answer.body
         } else {
@@ -4438,6 +4438,7 @@ fn query_value(raw: &str) -> String {
 /// the caller fails open on both.
 #[must_use]
 pub fn newest_landing_commit(
+    fixture: &crate::rest::Fixture,
     repo: &str,
     trunk: &str,
     paths: &[String],
@@ -4456,12 +4457,15 @@ pub fn newest_landing_commit(
         // ENCODED, because a configured path is consumer data. A `&` or a `#` in
         // one silently truncated or re-keyed the query, so the request asked
         // about a different path than the row declared.
-        let raw = forge_read(&format!(
-            "repos/{}/commits?sha={}&path={}&per_page=1",
-            path_value(repo),
-            query_value(trunk),
-            query_value(path)
-        ));
+        let raw = forge_read(
+            fixture,
+            &format!(
+                "repos/{}/commits?sha={}&path={}&per_page=1",
+                path_value(repo),
+                query_value(trunk),
+                query_value(path)
+            ),
+        );
         // A PATH THAT WOULD NOT READ ABANDONS THE WHOLE READING, exactly as an
         // unorderable pair does below. `continue`ing left `newest` holding an
         // EARLIER path's commit and returned it as authoritative, so the guard
@@ -4489,7 +4493,7 @@ pub fn newest_landing_commit(
             continue;
         }
         // Does the candidate carry what we hold? Then it is the later commit.
-        match head_carries(repo, held, sha) {
+        match head_carries(fixture, repo, held, sha) {
             Some(true) => newest = Some((sha.to_owned(), path.clone())),
             Some(false) => {}
             None => return None,
@@ -4512,19 +4516,27 @@ pub fn newest_landing_commit(
 /// [`crate::gitwrite::carries`] is the LOCAL form of the same question, used
 /// where a clone exists.
 #[must_use]
-pub fn head_carries(repo: &str, wanted: &str, head: &str) -> Option<bool> {
+pub fn head_carries(
+    fixture: &crate::rest::Fixture,
+    repo: &str,
+    wanted: &str,
+    head: &str,
+) -> Option<bool> {
     // ENCODED, for the reason `newest_landing_commit` states two functions up
     // and this one did not carry (review of #848). `head` reaches here from a
     // CLI positional or a workflow expression, so a `?`, a `#` or a space in it
     // re-keys or truncates the path and the forge answers about a DIFFERENT
     // comparison — or 404s, which reads back as `Carries::Unknown` and switches
     // the staleness half of the guard off without saying so.
-    let raw = forge_read(&format!(
-        "repos/{}/compare/{}...{}",
-        path_value(repo),
-        path_value(wanted),
-        path_value(head)
-    ));
+    let raw = forge_read(
+        fixture,
+        &format!(
+            "repos/{}/compare/{}...{}",
+            path_value(repo),
+            path_value(wanted),
+            path_value(head)
+        ),
+    );
     let document = batten_facts::json::from_str::<batten_facts::json::Value>(&raw).ok()?;
     let status = document.get("status")?.as_str()?;
     match status {
@@ -4583,14 +4595,20 @@ pub fn decide(
 /// The two reads, then [`decide`]. Nothing branches here that is not in that
 /// function, which is what keeps the suite's verdict and production's the same.
 #[must_use]
-pub fn carries(repo: &str, trunk: &str, head: &str, paths: &[String]) -> Carries {
+pub fn carries(
+    fixture: &crate::rest::Fixture,
+    repo: &str,
+    trunk: &str,
+    head: &str,
+    paths: &[String],
+) -> Carries {
     if paths.is_empty() || head.trim().is_empty() {
         return decide(paths, head, None, None);
     }
-    let wanted = newest_landing_commit(repo, trunk, paths).map(|(sha, _)| sha);
+    let wanted = newest_landing_commit(fixture, repo, trunk, paths).map(|(sha, _)| sha);
     let ancestral = wanted
         .as_deref()
-        .and_then(|wanted| head_carries(repo, wanted, head));
+        .and_then(|wanted| head_carries(fixture, repo, wanted, head));
     decide(paths, head, wanted.as_deref(), ancestral)
 }
 

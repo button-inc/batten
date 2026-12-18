@@ -1020,7 +1020,11 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         batten_ambient::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
         || {
             batten::land::verify_raced(
-                (&batten::mutate::schema::RunSuite::default(), &repo),
+                (
+                    &batten::mutate::schema::RunSuite::default(),
+                    &batten::rest::Fixture::live(),
+                    &repo,
+                ),
                 &branch,
                 batten::land::Gate {
                     command: &[gate],

@@ -234,7 +234,7 @@ fn real_main(
     // and `run` both take the entry, so neither is reachable without it.
     let entry = match batten::enter(args, err)? {
         batten::Entered::Answered(code) => return Ok(code),
-        batten::Entered::Parse(entry) => entry,
+        batten::Entered::Parse(entry) => *entry,
     };
     let cli = match batten::cli::try_parse(entry.followed(), args) {
         Ok(cli) => cli,

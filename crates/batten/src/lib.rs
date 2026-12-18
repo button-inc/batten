@@ -352,6 +352,10 @@ pub struct Entry {
     /// The suite the run's reach drives ([`Entry::with_suite`]); cargo and
     /// nextest where none was handed (CLOUD-2904 AU15).
     suite: mutate::schema::RunSuite,
+    /// The forge the run reads ([`Entry::with_forge`]); the live forge, or
+    /// `BATTEN_FORGE_FIXTURE`'s directory, where none was handed (CLOUD-2904
+    /// AU19).
+    forge: crate::rest::Fixture,
 }
 
 impl Entry {
@@ -375,6 +379,7 @@ impl Entry {
             boot_time: None,
             disk: None,
             suite: mutate::schema::RunSuite::real(),
+            forge: crate::rest::Fixture::live(),
         }
     }
 
@@ -413,6 +418,15 @@ impl Entry {
         self
     }
 
+    /// This entry with `forge` as the forge its run reads (CLOUD-2904 AU19): a
+    /// value of this run, so two in-process runs in one process each answer
+    /// from their own fixture.
+    #[doc(hidden)]
+    pub fn with_forge(mut self, forge: crate::rest::Fixture) -> Self {
+        self.forge = forge;
+        self
+    }
+
     /// When this build refused the argv — an argument, a subcommand, `--help`
     /// or `--version` it answers itself — and a pinned engine is pending, run
     /// that engine over the same argv and take its code.
@@ -437,8 +451,9 @@ impl Entry {
 pub enum Entered {
     /// The pinned engine ran this invocation and answered; its code is ours.
     Answered(ExitCode),
-    /// Nothing was followed here: parse and run with this entry.
-    Parse(Entry),
+    /// Nothing was followed here: parse and run with this entry (boxed: the
+    /// run's values outweigh an exit code many times over).
+    Parse(Box<Entry>),
 }
 
 /// The facts the pin follow needs, read off the RAW argv, before any parse
@@ -611,7 +626,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // cannot quietly read as "nothing was handed".
     Ok(match followed {
         Followed::Answered(code) => Entered::Answered(code),
-        Followed::Pinned(target) => Entered::Parse(Entry {
+        Followed::Pinned(target) => Entered::Parse(Box::new(Entry {
             pinned: Some(target),
             opens,
             followed: cli::Followed::decided(),
@@ -619,8 +634,9 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             boot_time: None,
             disk: None,
             suite: mutate::schema::RunSuite::default(),
-        }),
-        Followed::Nothing => Entered::Parse(Entry {
+            forge: crate::rest::Fixture::live(),
+        })),
+        Followed::Nothing => Entered::Parse(Box::new(Entry {
             pinned: None,
             opens,
             followed: cli::Followed::decided(),
@@ -628,7 +644,8 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             boot_time: None,
             disk: None,
             suite: mutate::schema::RunSuite::default(),
-        }),
+            forge: crate::rest::Fixture::live(),
+        })),
     })
 }
 
@@ -744,11 +761,14 @@ pub fn run(
         boot_time,
         disk,
         suite,
+        forge,
     } = entry;
     let mut input = input::Input::new(stdin, boot_time, disk);
     // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED
     // (CLOUD-2904 AU15), never a process-wide slot.
     let run_suite = &suite;
+    // THE RUN'S FORGE, likewise a value (CLOUD-2904 AU19), never a thread's.
+    let fixture = &forge;
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
         // subcommand listing (a usage error, exit 1) before parse returns. Kept
@@ -783,9 +803,15 @@ pub fn run(
             unjudgeable,
         }) => Ok(exit::ExitCode::combine(findings, unjudgeable)),
         Some(Command::ShowAgent { json }) => run_show_agent(Path::new("."), json, &overrides, out),
-        Some(Command::Doctor { command }) => {
-            run_doctor(Path::new("."), &mut input, &command, &overrides, out, err)
-        }
+        Some(Command::Doctor { command }) => run_doctor(
+            fixture,
+            Path::new("."),
+            &mut input,
+            &command,
+            &overrides,
+            out,
+            err,
+        ),
         Some(Command::Codemod { command }) => run_codemod(Path::new("."), &command, out),
         // `init` reads no config — it is the verb that exists because there is
         // none — so the §8 chain is deliberately not threaded through it.
@@ -868,7 +894,9 @@ pub fn run(
         // range is the caller's: `verify` and CI already agree on which commits a
         // branch produced, and deriving it again here would be a second authority
         // for that fact.
-        Some(Command::Attribution { command }) => run_attribution(command, &overrides, out, err),
+        Some(Command::Attribution { command }) => {
+            run_attribution(fixture, command, &overrides, out, err)
+        }
         // Same object as `attribution`, different question: the subject's shape
         // rather than the metadata's provenance (CLOUD-701).
         Some(Command::Commit { command }) => match command {
@@ -904,7 +932,7 @@ pub fn run(
         // `policy/module-layering.rego` forbids both edges over the resolved use
         // graph rather than by review.
         Some(Command::Lease { command }) => {
-            run_lease(Path::new("."), command, &overrides, out, err)
+            run_lease(fixture, Path::new("."), command, &overrides, out, err)
         }
         // The landing lap (CLOUD-1335). It reaches the network through `lease`
         // and the worktree through `gitwrite`, so the same two edges are
@@ -913,7 +941,7 @@ pub fn run(
         Some(Command::Land { command }) => {
             // A LAND THAT RETURNS ENDS ITS LAP CGROUP (9 Dec): a stop at the
             // disk floor returned with the step's own group leaders running.
-            let ended = run_land(run_suite, Path::new("."), &command, out, err);
+            let ended = run_land(fixture, run_suite, Path::new("."), &command, out, err);
             exec::end_own_lap_cgroup();
             ended
         }
@@ -930,10 +958,10 @@ pub fn run(
         // a tree, so it takes no config chain and no root: the evidence is what
         // the caller supplies, and the verdict is the predicate's alone.
         Some(Command::Landed { command }) => {
-            run_landed(&mut input, command, mode, &overrides, out, err)
+            run_landed(fixture, &mut input, command, mode, &overrides, out, err)
         }
         Some(Command::Claim { command }) => run_claim(
-            Path::new("."),
+            (fixture, Path::new(".")),
             &mut input,
             command,
             mode,
@@ -951,9 +979,9 @@ pub fn run(
         Some(Command::Hk { command }) => run_hk(Path::new("."), command, mode, out, err),
         // The green verdict (CLOUD-1143). Reads a reading, never the network:
         // the fetch stays with the poller that already holds the body.
-        Some(Command::Checks { command }) => run_checks(&mut input, command, out, err),
+        Some(Command::Checks { command }) => run_checks(fixture, &mut input, command, out, err),
         Some(Command::Pr { command }) => run_pr(
-            Path::new("."),
+            (fixture, Path::new(".")),
             &mut input,
             command,
             &overrides,
@@ -1072,7 +1100,13 @@ pub fn run(
         // and `reclaim` in the crate's largest cycle (`modules-ratchet`, #1276).
         Some(Command::Record {
             command: cli::RecordCommand::Release { tag, manifest },
-        }) => release::run_record(std::path::Path::new("."), tag.as_deref(), &manifest, err),
+        }) => release::run_record(
+            fixture,
+            std::path::Path::new("."),
+            tag.as_deref(),
+            &manifest,
+            err,
+        ),
         Some(Command::Record {
             command:
                 cli::RecordCommand::Attestation {
@@ -1080,18 +1114,20 @@ pub fn run(
                     binary,
                     verifier,
                 },
-        }) => attestation::run(tag.as_deref(), &binary, verifier.as_deref(), err),
+        }) => attestation::run(fixture, tag.as_deref(), &binary, verifier.as_deref(), err),
         Some(Command::Record {
             command: cli::RecordCommand::Census { command },
         }) => reclaim::run(command, input.boot_time(), out, err),
-        Some(Command::Record { command }) => record::run(command, &overrides, &mut input, out, err),
+        Some(Command::Record { command }) => {
+            record::run(fixture, command, &overrides, &mut input, out, err)
+        }
         Some(Command::Ci { command }) => run_ci(&command, &overrides, out, err),
         // `install` is the engine's own contract check; the leaves CLOUD-843
         // retired onto (`sums`, `backfill`) are `release.rs`'s.
         Some(Command::Release { command }) => match command {
             cli::ReleaseCommand::Install => run_release(Path::new("."), &overrides, out, err),
             cli::ReleaseCommand::Verify { tag, draft } => {
-                run_release_verify(&tag, draft, mode, &overrides, out, err)
+                run_release_verify(fixture, &tag, draft, mode, &overrides, out, err)
             }
             cli::ReleaseCommand::Path {
                 sha,
@@ -1099,7 +1135,7 @@ pub fn run(
                 seal,
                 strict,
             } => run_release_path(
-                Path::new("."),
+                (fixture, Path::new(".")),
                 &sha,
                 (post, seal.as_deref(), strict),
                 mode,
@@ -1107,7 +1143,7 @@ pub fn run(
                 out,
                 err,
             ),
-            other => release::run(std::path::Path::new("."), other, out, err),
+            other => release::run(fixture, std::path::Path::new("."), other, out, err),
         },
         Some(Command::Bench { command }) => run_bench(Path::new("."), command, out, err),
         // CLOUD-843's foundation surface: the arguments are final, and each body
@@ -1146,7 +1182,7 @@ pub fn run(
                     && !in_a_lap(Path::new("."))
                     && has_land_remote(Path::new("."))
                 {
-                    return step_run_as_lap(run_suite, &step, out, err);
+                    return step_run_as_lap(fixture, run_suite, &step, out, err);
                 }
                 if let Some(filterset) = select {
                     let command = match crate::step::resolve_command(
@@ -7146,6 +7182,7 @@ fn evidence_file(path: &str, what: &str) -> Result<Vec<(String, Option<String>)>
 }
 
 fn run_landed(
+    fixture: &crate::rest::Fixture,
     input: &mut input::Input,
     command: LandedCommand,
     mode: Mode,
@@ -7180,6 +7217,7 @@ fn run_landed(
             max_idle_days,
             gather,
         } => run_landed_abandoned(
+            fixture,
             input,
             overrides,
             &AbandonAsk {
@@ -7263,6 +7301,7 @@ struct Gathered {
 /// thinner evidence set would read landed rows as live and live branches as
 /// dead, and both push a row toward ABANDONED.
 fn gather_evidence(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     ask: &AbandonAsk<'_>,
     overrides: &Overrides,
@@ -7291,7 +7330,7 @@ fn gather_evidence(
         );
     }
     if ask.merged_prs.is_none() {
-        match merged_pr_lines(root, MERGED_PR_LIMIT, overrides)? {
+        match merged_pr_lines(fixture, root, MERGED_PR_LIMIT, overrides)? {
             Ok(lines) => {
                 gathered.merged = Some(
                     lines
@@ -7305,7 +7344,7 @@ fn gather_evidence(
         }
     }
     if ask.refs.is_none() {
-        match remote_branches(root) {
+        match remote_branches(fixture, root) {
             Ok(names) => gathered.refs = Some(names),
             Err(why) => {
                 return Ok(Err(format!(
@@ -7334,12 +7373,16 @@ fn gather_evidence(
 /// every run. That is the safe direction, and the arm is not lost to them:
 /// `--refs <file>` still takes the names, and an arm the caller names a file for
 /// is never gathered.
-fn remote_branches(root: &Path) -> std::result::Result<std::collections::BTreeSet<String>, String> {
+fn remote_branches(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+) -> std::result::Result<std::collections::BTreeSet<String>, String> {
     let Some(slug) = repo_slug(root) else {
         return Err("no remote this can derive a repository from".to_owned());
     };
     let git_dir = crate::git::store_git_dir(root).map_err(|failure| failure.to_string())?;
     let rows = match forge::window(
+        fixture,
         &git_dir,
         &format!("repos/{slug}/branches"),
         &[("per_page", "100")],
@@ -7624,6 +7667,7 @@ fn abandon_evidence(
 /// or when a row whose verdict needs a key does not carry it. Every one is exit
 /// 2: a sweep that could not look must never render as a clean column.
 fn run_landed_abandoned(
+    fixture: &crate::rest::Fixture,
     input: &mut input::Input,
     overrides: &Overrides,
     ask: &AbandonAsk<'_>,
@@ -7687,7 +7731,7 @@ fn run_landed_abandoned(
     // thing is told so without a forge round trip first — the order the retired
     // `[tasks.in-progress-drain]` kept.
     let gathered = if ask.gather {
-        match gather_evidence(&board_root(Path::new(".")), ask, overrides)? {
+        match gather_evidence(fixture, &board_root(Path::new(".")), ask, overrides)? {
             Ok(gathered) => gathered,
             Err(why) => {
                 writeln!(err, "batten: landed abandoned: could not look: {why}")?;
@@ -7877,6 +7921,7 @@ fn parse_run(line: &str) -> Option<checks_green::Run> {
 /// forever rather than hearing that it could not look.
 //
 fn checks_green_fetch(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     sha: &str,
     repo: Option<String>,
@@ -7889,7 +7934,7 @@ fn checks_green_fetch(
         interval: pr_watch::DEFAULT_INTERVAL,
         progress: None,
     };
-    let Some(answer) = pr_watch::read(&config, None) else {
+    let Some(answer) = pr_watch::read(fixture, &config, None) else {
         writeln!(
             err,
             "::error:: checks green: could not look: the forge did not answer for {sha}'s check runs. A reading this gate cannot take is not a pass."
@@ -7908,6 +7953,7 @@ fn checks_green_fetch(
 }
 
 fn run_checks(
+    fixture: &crate::rest::Fixture,
     input: &mut input::Input,
     command: ChecksCommand,
     out: &mut dyn Write,
@@ -7924,7 +7970,7 @@ fn run_checks(
     } = command;
 
     let runs: Vec<checks_green::Run> = if let Some(sha) = sha {
-        match checks_green_fetch(Path::new("."), &sha, repo, err)? {
+        match checks_green_fetch(fixture, Path::new("."), &sha, repo, err)? {
             Some(runs) => runs,
             None => return Ok(ExitCode::Internal),
         }
@@ -8828,7 +8874,7 @@ fn run_pr_unsubscribed(
 }
 
 fn run_pr(
-    root: &Path,
+    (fixture, root): (&crate::rest::Fixture, &Path),
     input: &mut input::Input,
     command: PrCommand,
     overrides: &Overrides,
@@ -8838,11 +8884,13 @@ fn run_pr(
 ) -> Result<ExitCode> {
     let (sha, repo, interval, progress, progress_id, required, absent_ok, answered, fanin) =
         match command {
-            PrCommand::Derive { pr } => return run_pr_derive(&pr, overrides, out),
-            PrCommand::File { pr } => return run_pr_file(&pr, overrides, mode, out),
-            PrCommand::Link { pr, key } => return run_pr_link(&pr, &key, overrides, mode, err),
-            PrCommand::Ensure { pr } => return run_pr_ensure(&pr, overrides, mode, err),
-            PrCommand::Closes { pr } => return run_pr_closes(&pr, overrides, mode, err),
+            PrCommand::Derive { pr } => return run_pr_derive(fixture, &pr, overrides, out),
+            PrCommand::File { pr } => return run_pr_file(fixture, &pr, overrides, mode, out),
+            PrCommand::Link { pr, key } => {
+                return run_pr_link(fixture, &pr, &key, overrides, mode, err);
+            }
+            PrCommand::Ensure { pr } => return run_pr_ensure(fixture, &pr, overrides, mode, err),
+            PrCommand::Closes { pr } => return run_pr_closes(fixture, &pr, overrides, mode, err),
             PrCommand::Unsubscribed(request) => {
                 return run_pr_unsubscribed(root, input, &request, overrides, mode, out, err);
             }
@@ -8937,7 +8985,7 @@ fn run_pr(
         answered: roster_field(Some(&answered)),
         fanin: fanin_field(fanin),
     };
-    pr_watch::watch(&config, &roster, out, err)
+    pr_watch::watch(fixture, &config, &roster, out, err)
 }
 
 /// The bot lane this repository declares, or a refusal naming what is missing.
@@ -8963,11 +9011,12 @@ fn bot_lane(root: &Path, overrides: &Overrides) -> Result<crate::config_model::B
 /// gets no row. The alternative is a tracker row asserting a bump nobody
 /// proposed.
 fn derive_row(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     lane: &crate::config_model::BotLane,
     number: &str,
 ) -> Result<(bot::Pull, String, String)> {
-    let pull = bot::forge::pull(&lane.repo, number)?;
+    let pull = bot::forge::pull(fixture, &lane.repo, number)?;
     // Each refusal is `issue file refused` with what it names as subjects
     // (CLOUD-2078): the pull request, then why no row can be derived from it.
     let refused = |why: Vec<verdict::Subject>| -> anyhow::Error {
@@ -8986,7 +9035,7 @@ fn derive_row(
             pull.login
         ))]));
     }
-    let files = bot::forge::files(&lane.repo, number)?;
+    let files = bot::forge::files(fixture, &lane.repo, number)?;
     let owned = bot::owned(&files, &lane.owned_manifests)?;
     if owned.is_empty() {
         // Pointer-only: the paths, never their contents.
@@ -9039,13 +9088,18 @@ fn derive_row(
 /// refinement gate reads it unchanged, so the derived Ready block is checkable by
 /// the same gate that checks a human's — which is what keeps "derived" from
 /// meaning "exempt".
-fn run_pr_derive(number: &str, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_pr_derive(
+    fixture: &crate::rest::Fixture,
+    number: &str,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let lane = bot_lane(Path::new("."), overrides)?;
     // A lane refusal travels as a `Denial`, which the boundary renders and maps to
     // the verdict code — so the refusal path is not caught here. Catching it would
     // put a forge that could not be reached and a pull request the lane declines
     // to file on the same exit code, and those are different claims.
-    let (_, title, body) = derive_row(Path::new("."), &lane, number)?;
+    let (_, title, body) = derive_row(fixture, Path::new("."), &lane, number)?;
     let payload = batten_facts::json::json!({
         "id": "CLOUD-NEW",
         "status": "Todo",
@@ -9071,14 +9125,15 @@ fn run_pr_derive(number: &str, overrides: &Overrides, out: &mut dyn Write) -> Re
 /// request closes the tracker key instead, and the merge moves the row exactly as
 /// it does for an agent's.
 fn run_pr_file(
+    fixture: &crate::rest::Fixture,
     number: &str,
     overrides: &Overrides,
     mode: Mode,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let lane = bot_lane(Path::new("."), overrides)?;
-    let (_, title, body) = derive_row(Path::new("."), &lane, number)?;
-    let issue = file_mirror(&lane, number, &title, &body)?;
+    let (_, title, body) = derive_row(fixture, Path::new("."), &lane, number)?;
+    let issue = file_mirror(fixture, &lane, number, &title, &body)?;
     output::message(
         mode,
         Verbosity::Normal,
@@ -9093,13 +9148,14 @@ fn run_pr_file(
 /// The marker goes LAST, after the derived block, so it is the one line a reader
 /// never has to look at and the one line `ensure` always finds.
 fn file_mirror(
+    fixture: &crate::rest::Fixture,
     lane: &crate::config_model::BotLane,
     number: &str,
     title: &str,
     body: &str,
 ) -> Result<String> {
     let marked = format!("{body}\n\n<!-- {}{number} -->\n", lane.marker_prefix);
-    bot::forge::open_issue(&lane.repo, title, &marked)
+    bot::forge::open_issue(fixture, &lane.repo, title, &marked)
 }
 
 /// `batten pr link`: write the closing key into the pull request's body.
@@ -9107,6 +9163,7 @@ fn file_mirror(
 /// APPENDED rather than templated in, because the bot rewrites its own body on
 /// every rebase and an append survives being reconstructed around.
 fn run_pr_link(
+    fixture: &crate::rest::Fixture,
     number: &str,
     key: &str,
     overrides: &Overrides,
@@ -9114,18 +9171,19 @@ fn run_pr_link(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let lane = bot_lane(Path::new("."), overrides)?;
-    link(&lane, number, key, mode, err)
+    link(fixture, &lane, number, key, mode, err)
 }
 
 /// The body rewrite, shared by `pr link` and `pr ensure`.
 fn link(
+    fixture: &crate::rest::Fixture,
     lane: &crate::config_model::BotLane,
     number: &str,
     key: &str,
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let pull = bot::forge::pull(&lane.repo, number)?;
+    let pull = bot::forge::pull(fixture, &lane.repo, number)?;
     let closing = format!("Closes {key}");
     if pull.body.contains(&closing) {
         output::message(
@@ -9137,6 +9195,7 @@ fn link(
         return Ok(ExitCode::Success);
     }
     bot::forge::set_body(
+        fixture,
         &lane.repo,
         number,
         &format!("{}\n\n---\n\n{closing}\n", pull.body),
@@ -9161,13 +9220,14 @@ fn link(
 /// a guess about somebody else's latency dressed as a mechanism. A tick that
 /// cannot finish returns `0` having made progress, and the next one finishes.
 fn run_pr_ensure(
+    fixture: &crate::rest::Fixture,
     number: &str,
     overrides: &Overrides,
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let lane = bot_lane(Path::new("."), overrides)?;
-    let pull = bot::forge::pull(&lane.repo, number)?;
+    let pull = bot::forge::pull(fixture, &lane.repo, number)?;
     // A body that names any key is done, and nothing is filed. The key travels in
     // the body rather than in a local record because the body is what the merge
     // reads — a record this side could go missing and file a second row against a
@@ -9181,15 +9241,15 @@ fn run_pr_ensure(
         )?;
         return Ok(ExitCode::Success);
     }
-    let existing = bot::forge::mirror(&lane.repo, number, &lane.marker_prefix)?;
+    let existing = bot::forge::mirror(fixture, &lane.repo, number, &lane.marker_prefix)?;
     let issue = if let Some(issue) = existing {
         issue
     } else {
         // `derive_row` refuses a pull request that is not this lane's before
         // anything is written, which is what keeps a refusal from leaving a
         // half-filed row.
-        let (_, title, body) = derive_row(Path::new("."), &lane, number)?;
-        let filed = file_mirror(&lane, number, &title, &body)?;
+        let (_, title, body) = derive_row(fixture, Path::new("."), &lane, number)?;
+        let filed = file_mirror(fixture, &lane, number, &title, &body)?;
         output::message(
             mode,
             Verbosity::Normal,
@@ -9201,7 +9261,7 @@ fn run_pr_ensure(
         )?;
         filed
     };
-    let comment = bot::forge::linkback(&lane.repo, &issue, &lane.linkback_marker)?;
+    let comment = bot::forge::linkback(fixture, &lane.repo, &issue, &lane.linkback_marker)?;
     let Some(key) = bot::named_key(&comment, &lane.key_prefix) else {
         output::message(
             mode,
@@ -9211,7 +9271,7 @@ fn run_pr_ensure(
         )?;
         return Ok(ExitCode::Success);
     };
-    let code = link(&lane, number, &key, mode, err)?;
+    let code = link(fixture, &lane, number, &key, mode, err)?;
     output::message(
         mode,
         Verbosity::Normal,
@@ -9234,13 +9294,14 @@ fn run_pr_ensure(
 /// REFUSING IS AN ORDINARY OUTCOME. The next tick re-runs `ensure`, the key comes
 /// back, and it lands then. Nothing is lost but the interval.
 fn run_pr_closes(
+    fixture: &crate::rest::Fixture,
     number: &str,
     overrides: &Overrides,
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let lane = bot_lane(Path::new("."), overrides)?;
-    let pull = bot::forge::pull(&lane.repo, number)?;
+    let pull = bot::forge::pull(fixture, &lane.repo, number)?;
     let Some(key) = bot::closing_key(&pull.body, &lane.key_prefix) else {
         // Pointer-only: the number, never the body — a bot pull request carries a
         // release-notes dump, and echoing it would put that in every landing's log.
@@ -9466,6 +9527,7 @@ const MERGED_PR_LIMIT: usize = 5000;
 /// forge are byte-identical (§6) — never a title or a body, which is where the
 /// keyword lives and which rule 4 keeps out of a report.
 fn run_claim_merged(
+    fixture: &crate::rest::Fixture,
     repo: &Path,
     limit: Option<&str>,
     overrides: &resolve::Overrides,
@@ -9485,7 +9547,7 @@ fn run_claim_merged(
         },
         None => MERGED_PR_LIMIT,
     };
-    match merged_pr_lines(repo, limit, overrides)? {
+    match merged_pr_lines(fixture, repo, limit, overrides)? {
         Ok(lines) => {
             for line in lines {
                 writeln!(out, "{line}")?;
@@ -9512,6 +9574,7 @@ fn run_claim_merged(
 /// The outer `Result` is config resolution and the checkout; the inner one is
 /// the forge's answer.
 fn merged_pr_lines(
+    fixture: &crate::rest::Fixture,
     repo: &Path,
     limit: usize,
     overrides: &resolve::Overrides,
@@ -9533,6 +9596,7 @@ fn merged_pr_lines(
     let per_page = 100_usize;
     let pages = u32::try_from(limit.div_ceil(per_page)).unwrap_or(u32::MAX);
     let rows = match forge::window(
+        fixture,
         &git_dir,
         &format!("repos/{slug}/pulls"),
         &[("state", "closed"), ("per_page", "100")],
@@ -9593,6 +9657,7 @@ fn merged_pr_lines(
 }
 
 fn run_claim_bot(
+    fixture: &crate::rest::Fixture,
     repo: &Path,
     mode: Mode,
     overrides: &Overrides,
@@ -9616,7 +9681,7 @@ fn run_claim_bot(
             ),
         );
     }
-    let Some(number) = bot::forge::open_for(&lane.repo, &branch)? else {
+    let Some(number) = bot::forge::open_for(fixture, &lane.repo, &branch)? else {
         return refuse_claim_bot(
             err,
             &format!(
@@ -9625,7 +9690,7 @@ fn run_claim_bot(
             ),
         );
     };
-    let pull = bot::forge::pull(&lane.repo, &number)?;
+    let pull = bot::forge::pull(fixture, &lane.repo, &number)?;
     if !bot::is_lane_bot(&pull.login, &lane.bots) {
         return refuse_claim_bot(
             err,
@@ -9638,7 +9703,7 @@ fn run_claim_bot(
     // The same derivation `pr derive` performs, for its refusals rather than its
     // payload: the receipt asserts the diff touches only manifests the lane owns,
     // and that is the check that decides it.
-    derive_row(Path::new("."), &lane, &number)?;
+    derive_row(fixture, Path::new("."), &lane, &number)?;
     let Some(key) = bot::named_key(&pull.body, &lane.key_prefix) else {
         return refuse_claim_bot(
             err,
@@ -9726,11 +9791,16 @@ fn own_commits(repo: &Path) -> race::Ours {
 /// request with more commits than that has the rest unread, so a claim made
 /// only past the hundredth commit is not seen. That is the forge listing's
 /// bound, not this function's, and it is stated rather than papered over.
-fn pull_commits_many(repo: &Path, slug: &str, numbers: &[&str]) -> Vec<Option<Vec<race::Commit>>> {
+fn pull_commits_many(
+    fixture: &crate::rest::Fixture,
+    repo: &Path,
+    slug: &str,
+    numbers: &[&str],
+) -> Vec<Option<Vec<race::Commit>>> {
     // AT MOST `FETCH_WIDTH` IN FLIGHT: each batch's reads go out together.
     numbers
         .chunks(race::FETCH_WIDTH)
-        .flat_map(|batch| bot::forge::commits_many(slug, batch))
+        .flat_map(|batch| bot::forge::commits_many(fixture, slug, batch))
         .map(|listing| {
             listing
                 .ok()
@@ -9765,6 +9835,7 @@ fn commits_with_identities(repo: &Path, listing: Vec<(String, String)>) -> Vec<r
 /// be resolved.
 #[doc(hidden)]
 pub fn run_claim_race(
+    fixture: &crate::rest::Fixture,
     repo: &Path,
     published: Option<&str>,
     mode: Mode,
@@ -9784,7 +9855,7 @@ pub fn run_claim_race(
              which is not a verdict",
         );
     };
-    let Ok(pulls) = bot::forge::open_pulls(&slug) else {
+    let Ok(pulls) = bot::forge::open_pulls(fixture, &slug) else {
         return clean(
             out,
             "claim race: the forge did not answer — could not look, which is not a verdict",
@@ -9810,7 +9881,7 @@ pub fn run_claim_race(
     let mine_number = me.number.clone();
     // WHICH COMMITS SPEAK FOR THIS BRANCH is [`own_log`]'s, including the one
     // state it cannot judge for itself: `Err` carries the sentence to exit on.
-    let log = match own_log(repo, published, &slug, me, &mine_number, &grammar) {
+    let log = match own_log(fixture, repo, published, &slug, me, &mine_number, &grammar) {
         Ok(log) => log,
         Err(blind) => return clean(out, blind),
     };
@@ -9859,7 +9930,7 @@ pub fn run_claim_race(
     let ours = own_commits(repo);
     let race::Filled { pulls, unanswered } =
         race::with_logs_batched(pulls, &mine_number, &mine, &grammar, |numbers| {
-            pull_commits_many(repo, &slug, numbers)
+            pull_commits_many(fixture, repo, &slug, numbers)
         });
     // JUDGED FIRST, AND THE COULD-NOT-LOOK ARMS ONLY REPLACE THE CLEAN ONE,
     // because returning before `races` throws away refusing information the
@@ -10028,6 +10099,7 @@ pub fn run_claim_race(
 /// - Reading the variable with `!is_empty()` rather than `!trim().is_empty()`
 ///   is caught by `a_blank_speculative_base_is_no_base_and_the_forge_still_answers`.
 fn own_log(
+    fixture: &crate::rest::Fixture,
     repo: &Path,
     published: Option<&str>,
     slug: &str,
@@ -10053,7 +10125,7 @@ fn own_log(
     // `Option` RATHER THAN A PARALLEL FLAG, for the vocabulary `with_logs`
     // argues: a read that failed is not a log that is empty, and `Some("")` is
     // an answer. Two values could disagree where one cannot.
-    match bot::forge::commit_messages(slug, mine_number) {
+    match bot::forge::commit_messages(fixture, slug, mine_number) {
         Ok(log) => Ok(Some(log)),
         Err(_) if race::closes(&me.body, grammar).is_empty() => Err(
             "claim race: this branch's own commit log could not be read and its body closes no \
@@ -10289,7 +10361,7 @@ fn board_check_payloads(root: &Path, issues: &[String]) -> Result<String> {
 }
 
 fn run_claim(
-    root: &Path,
+    (fixture, root): (&crate::rest::Fixture, &Path),
     input: &mut input::Input,
     command: ClaimCommand,
     mode: Mode,
@@ -10313,7 +10385,7 @@ fn run_claim(
                 branch_keys: Vec::new(),
             };
             run_claim_check(
-                input,
+                (fixture, input),
                 &board_root(root),
                 (
                     &board_grammar(root, overrides)?,
@@ -10354,10 +10426,11 @@ fn run_claim(
             err,
         ),
         ClaimCommand::Merged { limit } => {
-            run_claim_merged(root, limit.as_deref(), overrides, out, err)
+            run_claim_merged(fixture, root, limit.as_deref(), overrides, out, err)
         }
-        ClaimCommand::Bot => run_claim_bot(root, mode, overrides, out, err),
+        ClaimCommand::Bot => run_claim_bot(fixture, root, mode, overrides, out, err),
         ClaimCommand::Race => run_claim_race(
+            fixture,
             root,
             host::var(speculation::PUBLISHED_AS).as_deref(),
             mode,
@@ -10745,7 +10818,7 @@ fn record_decided_mechanisms(
 }
 
 fn run_claim_check(
-    input: &mut input::Input,
+    (fixture, input): (&crate::rest::Fixture, &mut input::Input),
     repo: &Path,
     (grammar, columns): (&ready::Grammar, &board::Columns),
     ask: &ClaimAsk<'_>,
@@ -10766,6 +10839,7 @@ fn run_claim_check(
         repo,
         authority,
         overrides,
+        fixture,
     };
     claim_check_on(
         &site,
@@ -10854,6 +10928,8 @@ pub struct Checkout<'a> {
     pub repo: &'a Path,
     pub authority: &'a Path,
     pub overrides: &'a Overrides,
+    /// The run's forge: its pull request is read through it.
+    pub fixture: &'a crate::rest::Fixture,
 }
 
 impl ClaimSite for Checkout<'_> {
@@ -10870,7 +10946,11 @@ impl ClaimSite for Checkout<'_> {
             .is_some()
     }
     fn pull_request(&self, branch: &str) -> (fast_forward::Lookup, Option<String>) {
-        fast_forward::look_up_pull_request_with_body(&repo_or_placeholder(self.repo), branch)
+        fast_forward::look_up_pull_request_with_body(
+            self.fixture,
+            &repo_or_placeholder(self.repo),
+            branch,
+        )
     }
     fn receipts(&self) -> Option<PathBuf> {
         crate::git::store_git_dir(self.repo)
@@ -13896,6 +13976,7 @@ fn report_comparison(
 /// refusal here fails closed, because the thing it protects is `main` rather than
 /// a runner's budget.
 fn run_lease(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     command: cli::LeaseCommand,
     overrides: &resolve::Overrides,
@@ -13908,7 +13989,7 @@ fn run_lease(
     // reason: a clone that cannot name a remote can still answer both, and
     // resolving one first would refuse a question that never needed it.
     if let cli::LeaseCommand::Carries { head } = &command {
-        return run_lease_carries(root, overrides, head, out, err);
+        return run_lease_carries(fixture, root, overrides, head, out, err);
     }
     let terms = match lease::terms(root) {
         Ok(terms) => terms,
@@ -13949,7 +14030,7 @@ fn run_lease(
                     branch: &branch,
                     run: &run,
                 };
-                return run_lease_guard_unleased(root, overrides, &asking, out, err);
+                return run_lease_guard_unleased(fixture, root, overrides, &asking, out, err);
             }
             cli::LeaseCommand::Check => {
                 writeln!(
@@ -13967,7 +14048,7 @@ fn run_lease(
             // Spelled rather than wildcarded so the next arm added here cannot
             // be swallowed by a `_`, which is the property that forced this row.
             cli::LeaseCommand::Carries { head } => {
-                return run_lease_carries(root, overrides, &head, out, err);
+                return run_lease_carries(fixture, root, overrides, &head, out, err);
             }
             cli::LeaseCommand::Acquire { .. }
             | cli::LeaseCommand::Renew
@@ -14033,13 +14114,15 @@ fn run_lease(
                 branch: &branch,
                 run: &run,
             };
-            run_lease_guard(root, overrides, &terms, &asking, now, out, err)
+            run_lease_guard((fixture, root), overrides, &terms, &asking, now, out, err)
         }
         // UNREACHABLE, and stated rather than wildcarded: the arm returns above,
         // before the terms this match is built on resolve. A `_` here would
         // silently swallow the next arm somebody adds, which is what the
         // exhaustive match exists to prevent — it is what forced this very row.
-        cli::LeaseCommand::Carries { head } => run_lease_carries(root, overrides, &head, out, err),
+        cli::LeaseCommand::Carries { head } => {
+            run_lease_carries(fixture, root, overrides, &head, out, err)
+        }
     }
 }
 
@@ -14070,6 +14153,7 @@ fn clear_leftovers(root: &Path, err: &mut dyn Write) -> Result<()> {
 
 /// `land verify`: the gate run by hand, its receipts drained before it answers.
 fn run_land_verify_verb(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     branch: &str,
@@ -14095,7 +14179,7 @@ fn run_land_verify_verb(
         writeln!(err, "step counters record_listings=1")?;
     }
     let verdict = run_land_verify(
-        (run_suite, root),
+        (fixture, run_suite, root),
         &standing,
         branch,
         None,
@@ -14145,6 +14229,7 @@ fn run_land_verify_verb(
 /// there were, never a hunk and never a conflict marker — which is the whole of
 /// what a conflict consists of and exactly what a report must not carry.
 fn run_land(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     command: &cli::LandCommand,
@@ -14172,7 +14257,7 @@ fn run_land(
         writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
         return Ok(ExitCode::Internal);
     };
-    run_land_on(run_suite, command, root, &branch, out, err)
+    run_land_on(fixture, run_suite, command, root, &branch, out, err)
 }
 
 /// `batten land verify` in the repository at `root`, in this process, with
@@ -14184,6 +14269,7 @@ fn run_land(
 ///
 /// As the verb's: a configuration or I/O failure the lap cannot answer.
 pub fn land_verify_in(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     env: lap_env::LapEnv,
@@ -14196,6 +14282,7 @@ pub fn land_verify_in(
             return Ok(ExitCode::Internal);
         };
         run_land_on(
+            fixture,
             run_suite,
             &cli::LandCommand::Verify,
             root,
@@ -14277,6 +14364,7 @@ fn land_branch(root: &Path, err: &mut dyn Write) -> Option<String> {
 
 /// [`run_land`]'s arms that key by `branch`.
 fn run_land_on(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     command: &cli::LandCommand,
     root: &Path,
@@ -14302,8 +14390,10 @@ fn run_land_on(
     // or its gate ran on under init holding the land singleton.
     mutate::watch_parent_as("land");
     match command {
-        cli::LandCommand::Verify => run_land_verify_verb(run_suite, root, &branch, out, err),
-        cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),
+        cli::LandCommand::Verify => {
+            run_land_verify_verb(fixture, run_suite, root, &branch, out, err)
+        }
+        cli::LandCommand::FastForward => run_land_fast_forward(fixture, root, &branch, out, err),
         cli::LandCommand::HeadIs => run_land_head_is(
             &host::var("COMMENT_BODY").unwrap_or_default(),
             &host::var("HEAD_SHA").unwrap_or_default(),
@@ -14345,7 +14435,8 @@ fn run_land_on(
             let Some(reference) = land_reference(root, reference.as_deref(), err)? else {
                 return Ok(ExitCode::Internal);
             };
-            run_land_wait(root, &reference, &branch, false, out, err).map(|(code, _, _)| code)
+            run_land_wait(fixture, root, &reference, &branch, false, out, err)
+                .map(|(code, _, _)| code)
         }
         cli::LandCommand::Push => {
             if let Some(refused) = refuse_unread_red_head(root, &branch, err)? {
@@ -14364,7 +14455,7 @@ fn run_land_on(
                 return Ok(ExitCode::Internal);
             };
             run_land_lap(
-                (run_suite, root),
+                (fixture, run_suite, root),
                 &url,
                 &reference,
                 &branch,
@@ -14586,6 +14677,7 @@ fn run_land_linear(
 ///
 /// Only for a stream that will not accept output.
 fn base_moved(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     trunk_poll: &mut main_watch::Poll,
     reference: &str,
@@ -14597,7 +14689,7 @@ fn base_moved(
         return Ok(false);
     };
     let trunk = trunk_watch(reference, "", &slug, 1);
-    if let Some(moved) = land::stale(root, trunk_poll, &trunk, reference) {
+    if let Some(moved) = land::stale(fixture, root, trunk_poll, &trunk, reference) {
         writeln!(
             out,
             "land: lap {lap} — {reference} moved to {moved} before {step:?}; lapping before a matrix is spent"
@@ -15219,7 +15311,11 @@ fn release_pinned(text: Option<&str>) -> bool {
 }
 
 fn run_land_lap(
-    (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
+    (fixture, run_suite, root): (
+        &crate::rest::Fixture,
+        &crate::mutate::schema::RunSuite,
+        &Path,
+    ),
     url: &str,
     reference: &str,
     branch: &str,
@@ -15321,7 +15417,7 @@ fn run_land_lap(
     // journal and reach record — is here before the claim gate and before
     // verify, so neither re-asks what is already answered.
     carry_quietly(false, err);
-    if let Some(code) = run_land_entry_gates(root, branch, out, err)? {
+    if let Some(code) = run_land_entry_gates(fixture, root, branch, out, err)? {
         return Ok(code);
     }
 
@@ -15374,15 +15470,15 @@ fn run_land_lap(
         // WHAT A LAP THAT NEVER RETURNED LEFT SPENDING, reconciled once after the
         // lock and inside the window, so its forge writes read as in flight
         // (CLOUD-2371): `unwind_lap` is the fast path on a normal return.
-        if let Some(code) = record_a_landing_at_entry(root, url, reference, branch, out)? {
+        if let Some(code) = record_a_landing_at_entry(fixture, root, url, reference, branch, out)? {
             return Ok(code);
         }
-        reconcile_at_entry(root, branch, out)?;
+        reconcile_at_entry(fixture, root, branch, out)?;
         let early = run
             .provisioned
             .as_ref()
             .map(|(at, abandon)| (at.as_str(), abandon.tree().dir.as_path()));
-        match publish_at_landing_entry(root, url, branch, early, out, err)? {
+        match publish_at_landing_entry(fixture, root, url, branch, early, out, err)? {
             Err(code) => return Ok(code),
             Ok(pushed) => run.start = pushed,
         }
@@ -15397,7 +15493,8 @@ fn run_land_lap(
             }));
             watch
         });
-        let (ended, lines) = disk_watch::around(watch, || run_land_laps(run_suite, run, out, err));
+        let (ended, lines) =
+            disk_watch::around(watch, || run_land_laps((fixture, run_suite), run, out, err));
         for line in &lines {
             writeln!(err, "land: {line}")?;
         }
@@ -15489,7 +15586,13 @@ fn takes_early_tree(early: Option<&str>, from: &str) -> bool {
 /// Cancel `sha`'s runs, sparing the fan-in, and say how many in one line;
 /// `what` names the occasion. `unwind_lap`'s undo and the entry reconcile
 /// (CLOUD-2371) share it, so the fan-in guard has one home.
-fn abandon_runs(repo: &str, sha: &str, what: &str, out: &mut dyn Write) -> Result<()> {
+fn abandon_runs(
+    fixture: &crate::rest::Fixture,
+    repo: &str,
+    sha: &str,
+    what: &str,
+    out: &mut dyn Write,
+) -> Result<()> {
     // THE WORKFLOW, NEVER THE CHECK, and the two are distinct
     // consumer values: `CI_FANIN_CHECK` names a CHECK and
     // `CI_FANIN_WORKFLOW` names a workflow PATH. What either one
@@ -15522,7 +15625,7 @@ fn abandon_runs(repo: &str, sha: &str, what: &str, out: &mut dyn Write) -> Resul
     // pointer too — `abandon-matrix.bats` pins it — because three
     // counts with no subject cannot be told from another head's.
     let fanin = land::FanIn::from_workflow_path(host::var("CI_FANIN_WORKFLOW").unwrap_or_default());
-    let report = land::abandon(repo, sha, &fanin);
+    let report = land::abandon(fixture, repo, sha, &fanin);
     writeln!(
         out,
         "land: {what} on {} — {} run(s) cancelled, {} spared, {} refused",
@@ -15543,6 +15646,7 @@ fn abandon_runs(repo: &str, sha: &str, what: &str, out: &mut dyn Write) -> Resul
 /// would have: hands the lease back and retires the branch. A trunk the forge
 /// would not show is could-not-look, and the laps run as before.
 fn record_a_landing_at_entry(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     reference: &str,
@@ -15555,7 +15659,7 @@ fn record_a_landing_at_entry(
     let Ok(head) = git::head_commit(root) else {
         return Ok(None);
     };
-    let trunk = main_watch::read(&trunk_watch(reference, &head, &repo, 0), None)
+    let trunk = main_watch::read(fixture, &trunk_watch(reference, &head, &repo, 0), None)
         .filter(|answer| answer.status == 200)
         .and_then(|answer| main_watch::head_from_body(&answer.body));
     if !land::landed_at_entry(trunk.as_deref(), &head) {
@@ -15595,6 +15699,7 @@ fn record_a_landing_at_entry(
 /// conflicting replay or a race past the bound. A skip or a transport error is
 /// one line and the landing proceeds. No repository slug is no forge to ask.
 fn publish_at_landing_entry(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     branch: &str,
@@ -15611,7 +15716,7 @@ fn publish_at_landing_entry(
     let mut standing = speculation::Bet::default();
     let bet_live = speculation::recover(root, &mut standing).map_or(true, |_| standing.live());
     let local = git::head_commit(root).ok();
-    let read = push_read(&repo, branch);
+    let read = push_read(fixture, &repo, branch);
     let rival = || {
         let reading = lease_reading(root);
         lease_rival(
@@ -15672,14 +15777,19 @@ fn publish_at_landing_entry(
     Ok(Ok(None))
 }
 
-fn reconcile_at_entry(root: &Path, branch: &str, out: &mut dyn Write) -> Result<()> {
+fn reconcile_at_entry(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    branch: &str,
+    out: &mut dyn Write,
+) -> Result<()> {
     let Some(repo) = repo_slug(root) else {
         return Ok(());
     };
-    let Some(pr) = fast_forward::open_pull_request(&repo, branch) else {
+    let Some(pr) = fast_forward::open_pull_request(fixture, &repo, branch) else {
         return Ok(());
     };
-    let Some(read) = land::draft_state(&repo, &pr) else {
+    let Some(read) = land::draft_state(fixture, &repo, &pr) else {
         return Ok(());
     };
     let Ok(local) = git::head_commit(root) else {
@@ -15704,12 +15814,13 @@ fn reconcile_at_entry(root: &Path, branch: &str, out: &mut dyn Write) -> Result<
         return Ok(());
     }
     abandon_runs(
+        fixture,
         &repo,
         &stale,
         "entry: a lap that did not return left it ready",
         out,
     )?;
-    let redrafted = land::redraft(&repo, &pr, &read.node);
+    let redrafted = land::redraft(fixture, &repo, &pr, &read.node);
     writeln!(
         out,
         "land: entry — {}",
@@ -15769,7 +15880,7 @@ fn stop_held(
 }
 
 fn run_land_laps(
-    run_suite: &crate::mutate::schema::RunSuite,
+    (fixture, run_suite): (&crate::rest::Fixture, &crate::mutate::schema::RunSuite),
     run: Laps<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -15786,6 +15897,9 @@ fn run_land_laps(
         mut start,
         mut provisioned,
     } = run;
+    // The owner checkout's stops, with the run's forge: a stand-down notice is
+    // honoured at the top of a lap, before that lap's tree exists.
+    let here = (fixture, root);
     // THE CHECKOUT, which no lap writes (CLOUD-2971): each lap below runs in its
     // own worktree and shadows `root` with it.
     let owner = root;
@@ -15857,7 +15971,7 @@ fn run_land_laps(
     'laps: loop {
         lap = lap.saturating_add(1);
         if let Some(from) = stood_down.take() {
-            return honour_the_notice(&from, root, branch, &pipeline, &mut last, out, err);
+            return honour_the_notice(here, &from, branch, &pipeline, &mut last, out, err);
         }
         writeln!(out, "land: lap {lap}")?;
         hold.lap();
@@ -15870,7 +15984,9 @@ fn run_land_laps(
                 Err(code) => return Ok(code),
             };
         pipeline = lapped;
-        let root: &Path = &abandon.tree().dir;
+        // THE LAP'S STOPS RUN IN THE LAP'S TREE: `here` is re-bound with the
+        // shadowed `root`, never the outer one, which is the owner checkout.
+        let here @ (_, root) = (fixture, abandon.tree().dir.as_path());
         // WHAT THE WAIT SAW, or `None` where no lap took a reading. The tap
         // refuses to draft on `None` deliberately — see `land::closes_the_tap`.
         let mut seen: Option<land::TapVerdict> = None;
@@ -15879,7 +15995,7 @@ fn run_land_laps(
         // table, read here rather than re-derived per step — and what each step
         // leaves behind is its row's `compensate`.
         // The lap's identity, gathered once: every precheck reads a subset of it.
-        let this_lap = Asked::new(root, url, reference, branch, lap);
+        let this_lap = Asked::new(here, url, reference, branch, lap);
         for row in &pipeline.steps {
             let step = row.step;
             // THE ROW'S OWN QUESTION, where the driver used to carry a
@@ -15889,7 +16005,7 @@ fn run_land_laps(
             // somebody else's commits.
             let asked = asks_before_the_step(row, this_lap, &mut trunk_poll, &mut bet, out, err)?;
             if asked != Answered::Go {
-                run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
+                run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
                 if let Answered::Stop(code) = asked {
                     return Ok(code);
                 }
@@ -15902,7 +16018,7 @@ fn run_land_laps(
             guard.phase(step.as_str(), lap);
             let (code, verdict, asked, stalled) = hold.time(step, || {
                 run_the_step(
-                    (run_suite, step),
+                    (fixture, run_suite, step),
                     this_lap,
                     &bet,
                     &boundary,
@@ -15935,54 +16051,55 @@ fn run_land_laps(
             // lease, the push and the ready. Replay and verify compensate
             // nothing, so the unwind owes nothing; it runs as every exit's does.
             if let Some(held) = hold.after(step, code) {
-                run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
+                run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
                 return stop_held(root, branch, &hold, held, err);
             }
             match land::lap_progress(step, code, stalled, seen, basis) {
                 land::Progress::Proceed => {}
                 // `None` is not merged, or nobody could say. Either way this is
                 // a lap rather than a retirement — see `landed_for_real`.
-                land::Progress::Landed => match landed_for_real(root, url, reference, branch, out)?
-                {
-                    // A RETIREMENT SPENDS EVERY CARRY AND RUNS NONE OF IT
-                    // (CLOUD-2996 (c)): the merge happened, so this head is
-                    // trunk and `landed_for_real` handed the lease back.
-                    Landing::Retired(code) => {
-                        retire_the_lap(root, branch, &abandon, out)?;
-                        return Ok(code);
+                land::Progress::Landed => {
+                    match landed_for_real(here, url, reference, branch, out)? {
+                        // A RETIREMENT SPENDS EVERY CARRY AND RUNS NONE OF IT
+                        // (CLOUD-2996 (c)): the merge happened, so this head is
+                        // trunk and `landed_for_real` handed the lease back.
+                        Landing::Retired(code) => {
+                            retire_the_lap(root, branch, &abandon, out)?;
+                            return Ok(code);
+                        }
+                        // The forge says it did NOT merge, so this head is not trunk
+                        // and the lap's own effects are still this lap's to undo.
+                        Landing::NotMerged => {
+                            run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
+                            continue 'laps;
+                        }
+                        // **NOBODY COULD SAY, SO NOTHING IS CANCELLED** (review of
+                        // #848). Under fast-forward landing this branch's head IS
+                        // trunk's new tip the moment the merge happens, and
+                        // `Compensation::Abandon` reads `git::head_commit` and cancels
+                        // every run carrying that sha — so unwinding on an unread
+                        // answer cancels `main`'s own post-merge runs. The bot said
+                        // `Accepted`; the only thing missing is confirmation.
+                        //
+                        // Lapping without compensating is the cheap direction: the
+                        // next lap re-reads the merge state, and a lap that really
+                        // did not land still has its ready and its runs, which the
+                        // NEXT unwind owes. `entered` outlives the lap and only
+                        // `unwind_lap` drains it, so nothing is forgotten — only
+                        // deferred.
+                        Landing::Unconfirmed => {
+                            carry_the_stop(root, branch, &pipeline, &mut last, seen, out)?;
+                            continue 'laps;
+                        }
                     }
-                    // The forge says it did NOT merge, so this head is not trunk
-                    // and the lap's own effects are still this lap's to undo.
-                    Landing::NotMerged => {
-                        run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
-                        continue 'laps;
-                    }
-                    // **NOBODY COULD SAY, SO NOTHING IS CANCELLED** (review of
-                    // #848). Under fast-forward landing this branch's head IS
-                    // trunk's new tip the moment the merge happens, and
-                    // `Compensation::Abandon` reads `git::head_commit` and cancels
-                    // every run carrying that sha — so unwinding on an unread
-                    // answer cancels `main`'s own post-merge runs. The bot said
-                    // `Accepted`; the only thing missing is confirmation.
-                    //
-                    // Lapping without compensating is the cheap direction: the
-                    // next lap re-reads the merge state, and a lap that really
-                    // did not land still has its ready and its runs, which the
-                    // NEXT unwind owes. `entered` outlives the lap and only
-                    // `unwind_lap` drains it, so nothing is forgotten — only
-                    // deferred.
-                    Landing::Unconfirmed => {
-                        carry_the_stop(root, branch, &pipeline, &mut last, seen, out)?;
-                        continue 'laps;
-                    }
-                },
+                }
                 land::Progress::Lap => {
                     announce_the_lap(step, this_lap, out)?;
                     // A LAP COMPENSATES TOO, and missing this is what a
                     // `Progress::Compensate` variant would have done: a lap that
                     // readied, spent and then laps has a ready pull request and a
                     // live matrix for a SHA about to be replaced.
-                    run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
+                    run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
                     continue 'laps;
                 }
                 // CARRYING THE STEP'S OWN CODE rather than a code of the loop's.
@@ -15991,7 +16108,7 @@ fn run_land_laps(
                 // answer it would have got running that step by hand, which is
                 // what keeps the loop from becoming a second exit vocabulary.
                 land::Progress::Stop => {
-                    run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
+                    run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
                     return Ok(code);
                 }
             }
@@ -16221,6 +16338,7 @@ fn retire_the_lap(
 /// The carried stops this stop runs: none when the pull request merged (they
 /// are spent) or when its merge state would not read (they stay carried).
 fn carries_to_run(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     repo: &str,
@@ -16230,7 +16348,7 @@ fn carries_to_run(
     Ok(if open.is_empty() {
         Vec::new()
     } else {
-        match land::carry_fate(&merge_state(repo, branch)) {
+        match land::carry_fate(&merge_state(fixture, repo, branch)) {
             land::CarryFate::Retire => {
                 writeln!(
                     out,
@@ -16275,7 +16393,7 @@ fn carries_to_run(
 /// the later acts still run — one unreadable pull request must not strand a
 /// live matrix.
 fn run_on_stop(
-    root: &Path,
+    (fixture, root): (&crate::rest::Fixture, &Path),
     branch: &str,
     pipeline: &pipeline::Pipeline,
     last: &mut Option<pipeline::Step>,
@@ -16288,7 +16406,7 @@ fn run_on_stop(
     let own = pipeline.on_stop(last.take());
     let open = land::carries(root, branch);
     let repo = repo_or_placeholder(root);
-    let carried = carries_to_run(root, branch, &repo, open, out)?;
+    let carried = carries_to_run(fixture, root, branch, &repo, open, out)?;
     if own.is_empty() && carried.is_empty() {
         return Ok(());
     }
@@ -16311,7 +16429,7 @@ fn run_on_stop(
             .iter()
             .any(|carry| carry.steps.contains(&pipeline::Step::Redraft));
     let pr = if redrafts {
-        let pr = fast_forward::open_pull_request(&repo, branch);
+        let pr = fast_forward::open_pull_request(fixture, &repo, branch);
         if pr.is_none() {
             writeln!(
                 err,
@@ -16322,7 +16440,9 @@ fn run_on_stop(
     } else {
         None
     };
-    let read = pr.as_ref().and_then(|pr| land::draft_state(&repo, pr));
+    let read = pr
+        .as_ref()
+        .and_then(|pr| land::draft_state(fixture, &repo, pr));
     let facts = land::StopFacts {
         seen,
         live_head: git::head_commit(root).ok(),
@@ -16346,12 +16466,12 @@ fn run_on_stop(
                     "::error:: land: this clone's HEAD will not read, so the runs on it keep spending"
                 )?;
             }
-            land::StopAct::Cancel(sha) => abandon_runs(&repo, &sha, "stop", out)?,
+            land::StopAct::Cancel(sha) => abandon_runs(fixture, &repo, &sha, "stop", out)?,
             land::StopAct::Redraft => {
                 let (Some(pr), Some(land::Readiness { node, .. })) = (&pr, &read) else {
                     continue;
                 };
-                if land::redraft(&repo, pr, node) {
+                if land::redraft(fixture, &repo, pr, node) {
                     writeln!(
                         out,
                         "land: the pull request is a draft again; the next push buys no runner"
@@ -16419,11 +16539,11 @@ fn spend_the_carries(root: &Path, branch: &str, carries: &[land::Carry]) -> Resu
 }
 
 /// Whether the branch's pull request merged — the reads `landed_for_real` makes.
-fn merge_state(repo: &str, branch: &str) -> fast_forward::Merged {
+fn merge_state(fixture: &crate::rest::Fixture, repo: &str, branch: &str) -> fast_forward::Merged {
     // ANY STATE, because a merged pull request is CLOSED and the open-only
     // lookup can therefore never confirm one — see `pull_request_in_any_state`.
-    match fast_forward::pull_request_in_any_state(repo, branch) {
-        fast_forward::Lookup::Found(pr) => fast_forward::merged(repo, &pr),
+    match fast_forward::pull_request_in_any_state(fixture, repo, branch) {
+        fast_forward::Lookup::Found(pr) => fast_forward::merged(fixture, repo, &pr),
         // The pull request cannot be found now. That is a could-not-look about
         // the merge, never evidence of one.
         fast_forward::Lookup::None => fast_forward::Merged::Unreadable(0),
@@ -16602,7 +16722,11 @@ fn bet_liveness(root: &Path, branch: &str, base: &str) -> speculation::Live {
 /// an unanswered wait are both a lap, and a peer's stand-down notice, which is
 /// latched by the caller and honoured at a lap boundary.
 fn run_the_step(
-    (run_suite, step): (&crate::mutate::schema::RunSuite, pipeline::Step),
+    (fixture, run_suite, step): (
+        &crate::rest::Fixture,
+        &crate::mutate::schema::RunSuite,
+        pipeline::Step,
+    ),
     asked: Asked<'_>,
     bet: &speculation::Bet,
     boundary: &exec::Boundary,
@@ -16656,18 +16780,18 @@ fn run_the_step(
                 registered,
                 boundary,
             };
-            let (code, stalled) = run_land_verify_seen(run_suite, &gate, out, err)?;
+            let (code, stalled) = run_land_verify_seen(fixture, run_suite, &gate, out, err)?;
             return Ok((code, None, None, stalled));
         }
         pipeline::Step::Lease => run_land_lease(root, branch, out, err)?,
-        pipeline::Step::Ready => run_land_ready(root, branch, bet, ledger, out, err)?,
+        pipeline::Step::Ready => run_land_ready(fixture, root, branch, bet, ledger, out, err)?,
         pipeline::Step::Push => run_land_push_verified(root, url, branch, out)?,
         pipeline::Step::Wait => {
             let fresh_ready = ledger.take_fresh_ready();
-            return run_land_wait(root, reference, branch, fresh_ready, out, err)
+            return run_land_wait(fixture, root, reference, branch, fresh_ready, out, err)
                 .map(|(code, seen, asked)| (code, seen, asked, false));
         }
-        pipeline::Step::FastForward => run_land_fast_forward(root, branch, out, err)?,
+        pipeline::Step::FastForward => run_land_fast_forward(fixture, root, branch, out, err)?,
         // STOP-ONLY, never walked: `Pipeline::validate` refuses one in `steps`.
         // A composition that reached here anyway is the caller's usage error.
         pipeline::Step::CancelRuns | pipeline::Step::Redraft | pipeline::Step::HandBackLease => {
@@ -16701,8 +16825,8 @@ fn run_the_step(
 /// the body every few seconds and a later writer can overwrite the field: once
 /// asked, this holder has been asked.
 fn honour_the_notice(
+    here: (&crate::rest::Fixture, &Path),
     from: &str,
-    root: &Path,
     branch: &str,
     pipeline: &pipeline::Pipeline,
     last: &mut Option<pipeline::Step>,
@@ -16713,7 +16837,7 @@ fn honour_the_notice(
         out,
         "land: {from} asked this holder to stand down; releasing at the lap boundary rather than mid-matrix"
     )?;
-    run_on_stop(root, branch, pipeline, last, None, out, err)?;
+    run_on_stop(here, branch, pipeline, last, None, out, err)?;
     Ok(ExitCode::Internal)
 }
 
@@ -17303,14 +17427,14 @@ enum Landing {
 ///
 /// Only for a stream that will not accept output.
 fn landed_for_real(
-    root: &Path,
+    (fixture, root): (&crate::rest::Fixture, &Path),
     url: &str,
     reference: &str,
     branch: &str,
     out: &mut dyn Write,
 ) -> Result<Landing> {
     let repo = repo_or_placeholder(root);
-    match merge_state(&repo, branch) {
+    match merge_state(fixture, &repo, branch) {
         fast_forward::Merged::Yes => {
             writeln!(out, "land: landed")?;
             // **THE LEASE IS HANDED BACK ON THE WAY OUT, and the successful path
@@ -17496,6 +17620,7 @@ pub fn run_land_head_is(body: &str, head: &str, pr: &str, out: &mut dyn Write) -
 /// without it this step fell back to a placeholder that cannot resolve (review
 /// of #848).
 fn run_land_fast_forward(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     out: &mut dyn Write,
@@ -17522,7 +17647,7 @@ fn run_land_fast_forward(
     // inherits the caller's substitutions or it inherits nothing, and this is the
     // one site in the family that did not carry the read across.
     let repo = repo_or_placeholder(root);
-    let pr = match fast_forward::look_up_pull_request(&repo, branch) {
+    let pr = match fast_forward::look_up_pull_request(fixture, &repo, branch) {
         fast_forward::Lookup::Found(pr) => pr,
         fast_forward::Lookup::None => {
             writeln!(
@@ -17569,7 +17694,7 @@ fn run_land_fast_forward(
     // hand-rolled one gets wrong (leap years, the 2100 non-leap century).
     let since = crate::clock::rfc3339_utc(now_unix());
 
-    match fast_forward::ask(&ask)? {
+    match fast_forward::ask(fixture, &ask)? {
         fast_forward::Asked::Refused(status) => {
             // NEVER ENTER THE POLL. Waiting for the answer to a question nobody
             // received is a hang with a different cause, and the predecessor's
@@ -17615,7 +17740,7 @@ fn run_land_fast_forward(
             // permanently false and the slicing is the only thing borrowed.
             let answer_poll_stop = std::sync::atomic::AtomicBool::new(false);
             let verdict = bot_answer(
-                || fast_forward::answer(&ask, &since, &comment),
+                || fast_forward::answer(fixture, &ask, &since, &comment),
                 // `pr_watch`'s pause, never a second timer: there is ONE sleep
                 // in this crate and it carries the one `disallowed_methods`
                 // escape. It paces a poll whose exit is the bot's answer.
@@ -17656,7 +17781,7 @@ fn run_land_fast_forward(
                     // still said "no longer a direct descendant" and recommended a
                     // re-run. Every implied fact was false and two laps were spent
                     // on the advice.
-                    match fast_forward::refusal(&ask) {
+                    match fast_forward::refusal(fixture, &ask) {
                         Some(said) => writeln!(out, "land: #{} was refused — {said}", ask.pr)?,
                         None => writeln!(
                             out,
@@ -18137,6 +18262,7 @@ fn in_a_lap(root: &Path) -> bool {
 /// and the incremental receipts the next lap reuses. `--hold` stops it before
 /// any push.
 fn step_run_as_lap(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     out: &mut dyn Write,
@@ -18148,6 +18274,7 @@ fn step_run_as_lap(
     };
     lap_env::with_env(env, || {
         run_land(
+            fixture,
             run_suite,
             Path::new("."),
             &cli::LandCommand::Lap {
@@ -18320,7 +18447,11 @@ fn guard_compile(rustc_args: &[std::ffi::OsString]) {
 }
 
 fn run_land_verify(
-    (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
+    (fixture, run_suite, root): (
+        &crate::rest::Fixture,
+        &crate::mutate::schema::RunSuite,
+        &Path,
+    ),
     bet: &speculation::Bet,
     branch: &str,
     reference: Option<&str>,
@@ -18343,7 +18474,7 @@ fn run_land_verify(
         registered: None,
         boundary,
     };
-    run_land_verify_seen(run_suite, &gate, out, err).map(|(code, _)| code)
+    run_land_verify_seen(fixture, run_suite, &gate, out, err).map(|(code, _)| code)
 }
 
 /// `land placed` (CLOUD-2707): ADVICE, never a refusal. Verifying without
@@ -18498,6 +18629,7 @@ fn lap_markers(root: &Path) -> Vec<(String, String)> {
 /// (CLOUD-2982): the Usage, disk and receipt returns, an error, and every
 /// verdict. Where nothing ran, or the counts cannot be read, the line is zeros.
 fn run_land_verify_seen(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     gate: &VerifyGate<'_>,
     out: &mut dyn Write,
@@ -18511,6 +18643,7 @@ fn run_land_verify_seen(
     let mut counted: Option<(PathBuf, u32)> = None;
     let wall = std::time::Instant::now();
     let result = run_land_verify_gate(
+        fixture,
         run_suite,
         gate,
         (last.as_deref(), pulled, &receipt),
@@ -18688,6 +18821,7 @@ fn land_verify_receipt(root: &Path) -> String {
 }
 
 fn run_land_verify_gate(
+    fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     gate: &VerifyGate<'_>,
     (last, pulled, receipt): (Option<&str>, bool, &str),
@@ -18797,7 +18931,7 @@ fn run_land_verify_gate(
         environment: &environment,
     };
     let verified = land::verify_raced(
-        (run_suite, root),
+        (run_suite, fixture, root),
         branch,
         gate,
         trunk,
@@ -19018,8 +19152,12 @@ const CANCEL_TICK_SECONDS: f64 = 5.0;
 
 /// Whether the run a guard cancelled has been seen to end (CLOUD-2253 A2):
 /// the run's own reading, concluded. `None` is could-not-look.
-fn cancel_observed(repo: &str, run: &str) -> Option<bool> {
-    let answer = rest::get(&format!("repos/{repo}/actions/runs/{}", run.trim()), None)?;
+fn cancel_observed(fixture: &crate::rest::Fixture, repo: &str, run: &str) -> Option<bool> {
+    let answer = rest::get(
+        fixture,
+        &format!("repos/{repo}/actions/runs/{}", run.trim()),
+        None,
+    )?;
     if !answer.is_reading() {
         return None;
     }
@@ -19050,6 +19188,7 @@ fn cancel_observed(repo: &str, run: &str) -> Option<bool> {
 /// step of its own — so without the annotation a reader sees a red check, no
 /// annotation, and no clue that the remedy is one rebase.
 fn report_guard(
+    fixture: &crate::rest::Fixture,
     guarded: &lease::Guarded,
     repo: &str,
     run: &str,
@@ -19077,7 +19216,7 @@ fn report_guard(
         "::error::lease-precondition: this run is not authorised to spend a matrix; cancelling \
          run {run}"
     )?;
-    if matches!(lease::cancel_run(repo, run), rest::Posted::Refused) {
+    if matches!(lease::cancel_run(fixture, repo, run), rest::Posted::Refused) {
         writeln!(
             err,
             "lease-precondition: the cancellation was refused; running anyway"
@@ -19088,7 +19227,7 @@ fn report_guard(
     await_cancel(
         run,
         &mut || pr_watch::pause(CANCEL_TICK_SECONDS),
-        &mut || cancel_observed(repo, run),
+        &mut || cancel_observed(fixture, repo, run),
         err,
     )
 }
@@ -19161,7 +19300,7 @@ struct Standing<'a> {
 ///
 /// Only for a stream that will not accept output.
 fn run_lease_guard(
-    root: &Path,
+    (fixture, root): (&crate::rest::Fixture, &Path),
     overrides: &resolve::Overrides,
     terms: &lease::Terms,
     asking: &Standing<'_>,
@@ -19174,7 +19313,7 @@ fn run_lease_guard(
         return Ok(code);
     }
     let repo = repo_or_placeholder(root);
-    let carries = lease_staleness(root, overrides, &repo, head);
+    let carries = lease_staleness(fixture, root, overrides, &repo, head);
 
     // THE LEASE IS ASKED UNLESS STALENESS ALREADY STOPPED, which is the
     // predecessor's ordering: one fewer forge read on a head that is doomed
@@ -19190,7 +19329,7 @@ fn run_lease_guard(
         }
     };
     let guarded = lease::guard(&carries, authority.as_ref());
-    report_guard(&guarded, &repo, run, out, err)
+    report_guard(fixture, &guarded, &repo, run, out, err)
 }
 
 /// The guard on a clone with no lease remote.
@@ -19214,6 +19353,7 @@ fn run_lease_guard(
 /// the environment names no repository either, the answer is still `None` and
 /// the fail-open posture is exactly what it was.
 fn run_lease_guard_unleased(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
     asking: &Standing<'_>,
@@ -19225,7 +19365,7 @@ fn run_lease_guard_unleased(
         return Ok(code);
     }
     let repo = repo_or_placeholder(root);
-    let carries = lease_staleness(root, overrides, &repo, head);
+    let carries = lease_staleness(fixture, root, overrides, &repo, head);
     // STALENESS FIRST AND THE LEASE ONLY IF IT DID NOT STOP, which is the same
     // ordering the leased sibling takes and the predecessor's own.
     let authority = match &carries {
@@ -19239,7 +19379,7 @@ fn run_lease_guard_unleased(
         }
     };
     let guarded = lease::guard(&carries, authority.as_ref());
-    report_guard(&guarded, &repo, run, out, err)
+    report_guard(fixture, &guarded, &repo, run, out, err)
 }
 
 /// The carve-out, asked BEFORE either reading and before anything is spent.
@@ -19326,6 +19466,7 @@ fn lease_config(root: &Path, overrides: &resolve::Overrides) -> Option<crate::co
 /// One place both guard arms read it, so they cannot disagree about which paths
 /// or which trunk.
 fn lease_staleness(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
     repo: &str,
@@ -19333,7 +19474,7 @@ fn lease_staleness(
 ) -> lease::Carries {
     let paths = lease_config(root, overrides).map_or_default(|lease| lease.landing_paths);
     lease_trunk(root).map_or_else(no_lease_trunk, |trunk| {
-        lease::carries(repo, &trunk, head, &paths)
+        lease::carries(fixture, repo, &trunk, head, &paths)
     })
 }
 
@@ -19384,6 +19525,7 @@ fn no_lease_trunk() -> lease::Carries {
 /// Only for a stream that will not accept output. Every failure to reach the
 /// forge is a could-not-look reported as `3`.
 fn run_lease_carries(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
     head: &str,
@@ -19394,7 +19536,7 @@ fn run_lease_carries(
     let repo = repo_or_placeholder(root);
     let trunk = lease_trunk(root);
     let reading = trunk.as_deref().map_or_else(no_lease_trunk, |trunk| {
-        lease::carries(&repo, trunk, head, &paths)
+        lease::carries(fixture, &repo, trunk, head, &paths)
     });
     let trunk = trunk.unwrap_or_default();
 
@@ -19474,6 +19616,7 @@ fn trunk_watch(reference: &str, base: &str, repo: &str, interval: u64) -> main_w
 /// ledger's paid count. `land::Ledger`'s own header records why that cannot be
 /// inferred from the lap counter instead.
 fn run_land_ready(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     bet: &speculation::Bet,
@@ -19558,7 +19701,7 @@ fn run_land_ready(
         }
     }
 
-    spend_the_matrix(root, branch, ledger, out, err)
+    spend_the_matrix(fixture, root, branch, ledger, out, err)
 }
 
 /// Fire the ready, which is the event that starts CI.
@@ -19586,6 +19729,7 @@ fn gate_passed(verified: Option<&str>, head: &str) -> bool {
 }
 
 fn spend_the_matrix(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     ledger: &mut land::Ledger,
@@ -19593,7 +19737,7 @@ fn spend_the_matrix(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let repo = repo_or_placeholder(root);
-    let pr = match fast_forward::look_up_pull_request(&repo, branch) {
+    let pr = match fast_forward::look_up_pull_request(fixture, &repo, branch) {
         fast_forward::Lookup::Found(pr) => pr,
         // A BRANCH WITH NO PULL REQUEST IS A STATE, NOT A FAILED READ, so it
         // stops rather than lapping: no number of laps opens one.
@@ -19616,7 +19760,7 @@ fn spend_the_matrix(
         draft: is_draft,
         node,
         head,
-    }) = land::draft_state(&repo, &pr)
+    }) = land::draft_state(fixture, &repo, &pr)
     else {
         writeln!(
             err,
@@ -19643,7 +19787,7 @@ fn spend_the_matrix(
     // **THE FORGE'S HEAD, NEVER THIS CLONE'S**: `Readiness::head` says why. A
     // ready pull request's push that bought a run is asked its receipts by the
     // Push row's precheck (CLOUD-2436), since this may then buy `Nothing`.
-    let read = verdict_reading(&repo, &head, &land_roster());
+    let read = verdict_reading(fixture, &repo, &head, &land_roster());
     let reading = read.as_ref().map(|(verdict, _)| verdict.clone());
     let spend = land::buys_a_matrix(Some(is_draft), reading.as_ref());
     // KEPT FOR THE WAIT ONLY WHEN THIS READY BUYS NOTHING (CLOUD-2253 A7): a
@@ -19667,8 +19811,14 @@ fn spend_the_matrix(
             )?;
             Ok(ExitCode::Success)
         }
-        land::Spend::Ready => fired(land::mark_ready(&repo, &pr, &node), ledger, out, err),
+        land::Spend::Ready => fired(
+            land::mark_ready(fixture, &repo, &pr, &node),
+            ledger,
+            out,
+            err,
+        ),
         land::Spend::Refire => refire(
+            fixture,
             &Fired {
                 repo: &repo,
                 pr: &pr,
@@ -19698,13 +19848,14 @@ struct Fired<'a> {
 /// already-ready pull request is a no-op the forge reports as success, so
 /// proceeding would report a matrix it never bought.
 fn refire(
+    fixture: &crate::rest::Fixture,
     at: &Fired<'_>,
     ledger: &mut land::Ledger,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let branch = at.branch;
-    if !land::redraft(at.repo, at.pr, at.node) {
+    if !land::redraft(fixture, at.repo, at.pr, at.node) {
         writeln!(
             err,
             "::error:: land: {branch} is ready over a head that can never grade, and it \
@@ -19716,7 +19867,12 @@ fn refire(
         out,
         "land: {branch} carried no answer and no run in flight; re-firing its ready"
     )?;
-    fired(land::mark_ready(at.repo, at.pr, at.node), ledger, out, err)
+    fired(
+        land::mark_ready(fixture, at.repo, at.pr, at.node),
+        ledger,
+        out,
+        err,
+    )
 }
 
 /// One report for both places a ready is fired.
@@ -19779,6 +19935,7 @@ fn fired(
 /// cannot finish without a pull request anyway — `run_land_fast_forward` stops on
 /// the same absence — so this refuses at the cheap end instead of after a matrix.
 fn run_land_entry_gates(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     out: &mut dyn Write,
@@ -19793,7 +19950,7 @@ fn run_land_entry_gates(
         return Ok(None);
     }
     let repo = repo_or_placeholder(root);
-    let pr = match fast_forward::look_up_pull_request(&repo, branch) {
+    let pr = match fast_forward::look_up_pull_request(fixture, &repo, branch) {
         fast_forward::Lookup::Found(pr) => pr,
         fast_forward::Lookup::None => {
             writeln!(
@@ -19958,6 +20115,7 @@ fn take_ready_reading(repo: &str, sha: &str) -> Option<rest::Answer> {
 /// Beside the verdict, the reading it was decided over, which Ready keeps for
 /// the Wait over the same head (CLOUD-2253 A7).
 fn verdict_reading(
+    fixture: &crate::rest::Fixture,
     repo: &str,
     sha: &str,
     roster: &checks_green::Roster,
@@ -19969,7 +20127,7 @@ fn verdict_reading(
         progress: None,
     };
     let mut poll = pr_watch::Poll::default();
-    let raw = pr_watch::read(&config, None)?;
+    let raw = pr_watch::read(fixture, &config, None)?;
     // THE STATUS IS READ, AND A NON-`200` IS A COULD-NOT-LOOK RATHER THAN AN
     // EMPTY HEAD (PR #848's review). `rest::get` answers `Some(Answer)` for a
     // 401, a 403 or a 5xx as readily as for a reading — the transport worked, the
@@ -20042,6 +20200,7 @@ fn wait_primer(kept: Option<rest::Answer>, fresh_ready: bool) -> Option<rest::An
 /// read BOTH sides also produces, and `wait read both` would then have
 /// nothing to tell them apart.
 fn run_land_wait(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     reference: &str,
     branch: &str,
@@ -20115,6 +20274,7 @@ fn run_land_wait(
     let holding = Heartbeat::for_clone(root);
     let primed = wait_primer(take_ready_reading(&config.repo, &sha), fresh_ready);
     let (waited, red) = land::wait_reading(
+        fixture,
         (&config, &roster, &trunk),
         (fresh_ready, Some(branch)),
         primed,
@@ -20462,6 +20622,8 @@ enum Answered {
 /// are the lap's identity, and each precheck takes the subset it needs.
 #[derive(Debug, Clone, Copy)]
 struct Asked<'lap> {
+    /// The run's forge, which a precheck's reads go to (AU19).
+    fixture: &'lap crate::rest::Fixture,
     root: &'lap Path,
     url: &'lap str,
     reference: &'lap str,
@@ -20471,13 +20633,14 @@ struct Asked<'lap> {
 
 impl<'lap> Asked<'lap> {
     const fn new(
-        root: &'lap Path,
+        (fixture, root): (&'lap crate::rest::Fixture, &'lap Path),
         url: &'lap str,
         reference: &'lap str,
         branch: &'lap str,
         lap: u32,
     ) -> Self {
         Self {
+            fixture,
             root,
             url,
             reference,
@@ -20514,6 +20677,7 @@ fn asks_before_the_step(
     err: &mut dyn Write,
 ) -> Result<Answered> {
     let Asked {
+        fixture,
         root,
         url,
         reference,
@@ -20535,7 +20699,7 @@ fn asks_before_the_step(
             Ok(Answered::Go)
         }
         Some(pipeline::Precheck::BaseMoved)
-            if base_moved(root, trunk_poll, reference, lap, row.step, out)? =>
+            if base_moved(fixture, root, trunk_poll, reference, lap, row.step, out)? =>
         {
             Ok(Answered::Lap)
         }
@@ -20588,9 +20752,9 @@ fn asks_before_the_step(
         Some(pipeline::Precheck::BetLive) => {
             let local = git::head_commit(root).ok();
             let repo = repo_or_placeholder(root);
-            let read = push_read(&repo, branch);
+            let read = push_read(fixture, &repo, branch);
             let gate = land_push_gate(root, std::time::SystemTime::now(), local.as_deref(), read);
-            push_gate_answer(&repo, gate, out, err)
+            push_gate_answer(fixture, &repo, gate, out, err)
         }
         _ => Ok(Answered::Go),
     }
@@ -23960,6 +24124,7 @@ fn run_commit_check(
 /// that grows every time one verb gains an argument is the shape that ceiling
 /// exists to catch.
 fn run_attribution(
+    fixture: &crate::rest::Fixture,
     command: AttributionCommand,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -23983,7 +24148,9 @@ fn run_attribution(
         AttributionCommand::Tagger { tag, json } => {
             run_attribution_tagger(Path::new("."), &tag, json, overrides, out)
         }
-        AttributionCommand::Identity => run_attribution_identity(Path::new("."), overrides, err),
+        AttributionCommand::Identity => {
+            run_attribution_identity(fixture, Path::new("."), overrides, err)
+        }
         AttributionCommand::Signing => run_attribution_signing(Path::new("."), err),
     }
 }
@@ -24143,6 +24310,7 @@ fn run_attribution_check(
 }
 
 fn run_attribution_identity(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &Overrides,
     err: &mut dyn Write,
@@ -24151,7 +24319,7 @@ fn run_attribution_identity(
     // The process environment, read here so the resolver takes it as an input
     // and a case can fence it (CLOUD-2659).
     let env = |var: &str| host::var(var).filter(|value| !value.is_empty());
-    let outcome = attribution::set_identity(root, &policy, &env)?;
+    let outcome = attribution::set_identity(fixture, root, &policy, &env)?;
     // The report goes to stderr: this is a statement about what Batten did to the
     // clone, not a verdict about the repository, and §6 keeps those channels
     // apart.
@@ -37507,6 +37675,7 @@ impl<'a> CheckScope<'a> {
 /// `batten release verify <tag> [--draft]` (CLOUD-2033 G1): exit 0 only if the
 /// release is fully and correctly published. See [`release_verify`].
 fn run_release_verify(
+    fixture: &crate::rest::Fixture,
     tag: &str,
     draft: bool,
     mode: Mode,
@@ -37514,7 +37683,7 @@ fn run_release_verify(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    match release_verdict(Path::new("."), tag, draft, !draft, mode, overrides).1 {
+    match release_verdict(fixture, Path::new("."), tag, draft, !draft, mode, overrides).1 {
         release_verify::Verdict::Verified => {
             writeln!(
                 out,
@@ -37549,6 +37718,7 @@ fn uncut(slug: &str, tag: &str, get: release::Get<'_>) -> bool {
 /// refusal on the caller's surface (CLOUD-2518), decided by the caller because
 /// only it knows whether the release must already exist there.
 fn release_verdict(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
     draft: bool,
@@ -37572,7 +37742,7 @@ fn release_verdict(
         answered
             .borrow_mut()
             .entry(path.to_owned())
-            .or_insert_with(|| rest::get(path, None))
+            .or_insert_with(|| rest::get(fixture, path, None))
             .clone()
     };
     // A RELEASE NOT CUT YET IS A REFUSAL WHERE THE CALLER SAYS SO (CLOUD-2518).
@@ -37598,9 +37768,15 @@ fn release_verdict(
         }
         Err(why) => return (None, release_verify::Verdict::CouldNotLook(why)),
     };
-    let missing = release_assets_missing(tag, mode, overrides);
+    let missing = release_assets_missing(fixture, tag, mode, overrides);
     let mut fetch = |asset: &release::Asset| {
-        release_verify::fetch(&slug, tag, release.draft, asset, &rest::download)
+        release_verify::fetch(
+            &slug,
+            tag,
+            release.draft,
+            asset,
+            &rest::Fixture::downloading(fixture),
+        )
     };
     let verdict = release_verify::judge(&release, draft, missing, &mut fetch);
     // THE LOCK AT THE RELEASE'S OWN COMMIT (CLOUD-2287): the tag's once
@@ -37638,7 +37814,7 @@ fn release_verdict(
 /// With `--seal`, exit 2 when [`release_path::seals`] holds — the pre-B2 seal
 /// `final` runs. See [`release_path`].
 fn run_release_path(
-    root: &Path,
+    (fixture, root): (&crate::rest::Fixture, &Path),
     sha: &str,
     (post, seal, strict): (bool, Option<&str>, bool),
     mode: Mode,
@@ -37647,7 +37823,8 @@ fn run_release_path(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let here = root;
-    let (verdict, shaped) = release_path_verdict(here, sha, mode, overrides, seal.is_some());
+    let (verdict, shaped) =
+        release_path_verdict(fixture, here, sha, mode, overrides, seal.is_some());
     if let release_path::Verdict::CouldNotLook(why) = &verdict {
         writeln!(err, "batten: release path: could not look: {why}")?;
         return Ok(ExitCode::Internal);
@@ -37674,13 +37851,13 @@ fn run_release_path(
         )?;
         return Ok(ExitCode::Internal);
     };
-    if post && let Some(code) = post_release_path(&slug, sha, &verdict, out, err)? {
+    if post && let Some(code) = post_release_path(fixture, &slug, sha, &verdict, out, err)? {
         return Ok(code);
     }
     let Some(guard) = seal else {
         return Ok(verdict_code);
     };
-    let get = |path: &str| rest::get(path, None);
+    let get = |path: &str| rest::get(fixture, path, None);
     let settings = worktree::committed_trunk(here, overrides)
         .map_err(|why| why.to_string())
         .and_then(|trunk| trunk.ok_or_else(|| worktree::NO_TRUNK.to_owned()))
@@ -37704,6 +37881,7 @@ fn run_release_path(
 /// Post `verdict` as the `release-path` status on `sha`: `None` when posted,
 /// or the exit code of a post that failed.
 fn post_release_path(
+    fixture: &crate::rest::Fixture,
     slug: &str,
     sha: &str,
     verdict: &release_path::Verdict,
@@ -37721,7 +37899,7 @@ fn post_release_path(
         "context": release_path::CONTEXT,
         "description": description,
     });
-    match rest::post_json(&format!("repos/{slug}/statuses/{sha}"), &body) {
+    match rest::post_json(fixture, &format!("repos/{slug}/statuses/{sha}"), &body) {
         Some(answer) if (200..300).contains(&answer.status) => {
             writeln!(out, "release path: posted {state} to {sha}")?;
             Ok(None)
@@ -37750,6 +37928,7 @@ fn post_release_path(
 /// `sealing` is whether the caller is `--seal`, the one surface an uncut
 /// release is judged on (CLOUD-2518).
 fn release_path_verdict(
+    fixture: &crate::rest::Fixture,
     here: &Path,
     sha: &str,
     mode: Mode,
@@ -37793,19 +37972,26 @@ fn release_path_verdict(
     };
     let other_config_change =
         release_path::config_changed_beyond_engine(&base_config, &head_config);
-    let mut verify =
-        |tag: &str| match release_verdict(Path::new("."), tag, false, sealing, mode, overrides) {
-            (Some(release), release_verify::Verdict::Verified) => Ok(
-                release_path::Published::Verified(release.tag_commit.unwrap_or(release.target)),
-            ),
-            (_, release_verify::Verdict::Refused(refused)) => Ok(release_path::Published::Refused(
-                refused.iter().map(release_verify::Refusal::line).collect(),
-            )),
-            (_, release_verify::Verdict::CouldNotLook(why)) => Err(why),
-            (None, release_verify::Verdict::Verified) => {
-                Err(String::from("a verified release that was never read"))
-            }
-        };
+    let mut verify = |tag: &str| match release_verdict(
+        fixture,
+        Path::new("."),
+        tag,
+        false,
+        sealing,
+        mode,
+        overrides,
+    ) {
+        (Some(release), release_verify::Verdict::Verified) => Ok(
+            release_path::Published::Verified(release.tag_commit.unwrap_or(release.target)),
+        ),
+        (_, release_verify::Verdict::Refused(refused)) => Ok(release_path::Published::Refused(
+            refused.iter().map(release_verify::Refusal::line).collect(),
+        )),
+        (_, release_verify::Verdict::CouldNotLook(why)) => Err(why),
+        (None, release_verify::Verdict::Verified) => {
+            Err(String::from("a verified release that was never read"))
+        }
+    };
     let mut is_ancestor =
         |commit: &str| git::is_ancestor(here, commit, sha).map_err(|why| why.to_string());
     let verdict = release_path::judge(
@@ -37826,12 +38012,14 @@ fn release_path_verdict(
 /// release's record written, then that one rule run over it (CLOUD-2033). The
 /// set is the module's, never restated.
 fn release_assets_missing(
+    fixture: &crate::rest::Fixture,
     tag: &str,
     mode: Mode,
     overrides: &Overrides,
 ) -> Result<Vec<String>, String> {
     const RULE: &str = "release grade other";
     if release::run_record(
+        fixture,
         std::path::Path::new("."),
         Some(tag),
         release_verify::SUMS,
@@ -39548,6 +39736,9 @@ fn run_codemod(
         let why = match why {
             codemod_recipe::NotRun::NotARecipe => String::from("not a readable recipe"),
             codemod_recipe::NotRun::FixtureRefused(at) => format!("fixture {at} refused"),
+            codemod_recipe::NotRun::FixtureRewritesAgain(at) => {
+                format!("fixture {at} rewrites again on a re-run")
+            }
             codemod_recipe::NotRun::Unlisted => String::from("the tree could not be listed"),
         };
         format!("{name} refused: {why}")
@@ -39612,6 +39803,7 @@ fn run_codemod(
 }
 
 fn run_doctor(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     input: &mut crate::input::Input,
     command: &cli::DoctorCommand,
@@ -39620,7 +39812,7 @@ fn run_doctor(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match *command {
-        cli::DoctorCommand::Forge => run_doctor_forge(root, overrides, out),
+        cli::DoctorCommand::Forge => run_doctor_forge(fixture, root, overrides, out),
         cli::DoctorCommand::Gaps => doctor::run_gaps(root, out),
         cli::DoctorCommand::Diagnose { json } => run_diagnose(root, json, out, err),
         cli::DoctorCommand::Hooks { json } => run_doctor_hooks(root, json, out),
@@ -39644,14 +39836,24 @@ fn run_doctor(
 /// repository, and a local file that could drop a row could make a missing claim
 /// read as a clean diagnosis. The slug is [`repo_slug`]'s, the one answer to
 /// which repository a forge read is about.
-fn run_doctor_forge(root: &Path, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_doctor_forge(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let config = resolve::committed(root, overrides)?;
     let probes = config
         .forge()
         .as_ref()
         .map_or_default(|forge| forge.probe.as_slice());
     let slug = repo_slug(root);
-    preflight::run(probes, slug.as_deref(), &|path| rest::get(path, None), out)
+    preflight::run(
+        probes,
+        slug.as_deref(),
+        &|path| rest::get(fixture, path, None),
+        out,
+    )
 }
 
 /// Is every tool this manifest declares actually installed (CLOUD-1683)?
@@ -40531,6 +40733,7 @@ pub enum PushGate {
 /// redraft it asks for, or report what is owed. stdout carries the redraft's
 /// one line; stderr the stops.
 fn push_gate_answer(
+    fixture: &crate::rest::Fixture,
     repo: &str,
     gate: Result<PushGate>,
     out: &mut dyn Write,
@@ -40539,7 +40742,7 @@ fn push_gate_answer(
     match gate {
         Ok(PushGate::Go) => Ok(Answered::Go),
         Ok(PushGate::Redraft { pr, node }) => {
-            if land::redraft(repo, &pr, &node) {
+            if land::redraft(fixture, repo, &pr, &node) {
                 writeln!(
                     out,
                     "land: #{pr} was ready at another head; it is a draft again, so this push buys no run"
@@ -40586,9 +40789,9 @@ pub enum PushRead {
 /// This branch's pull request: the lookup, then one draft-state read. A found
 /// pull request whose draft state will not read is [`PushRead::Unreadable`].
 #[must_use]
-pub fn push_read(repo: &str, branch: &str) -> PushRead {
-    match fast_forward::look_up_pull_request(repo, branch) {
-        fast_forward::Lookup::Found(pr) => match land::draft_state(repo, &pr) {
+pub fn push_read(fixture: &crate::rest::Fixture, repo: &str, branch: &str) -> PushRead {
+    match fast_forward::look_up_pull_request(fixture, repo, branch) {
+        fast_forward::Lookup::Found(pr) => match land::draft_state(fixture, repo, &pr) {
             Some(readiness) => PushRead::Found { pr, readiness },
             None => PushRead::Unreadable,
         },
@@ -41029,11 +41232,10 @@ mod tests {
                 ),
             ],
         );
-        crate::rest::with_fixture(&dir, || {
-            assert_eq!(super::cancel_observed("o/r", "1"), Some(true));
-            assert_eq!(super::cancel_observed("o/r", " 2 "), Some(false));
-            assert_eq!(super::cancel_observed("o/r", "3"), None);
-        });
+        let fixture = crate::rest::Fixture::at(&dir);
+        assert_eq!(super::cancel_observed(&fixture, "o/r", "1"), Some(true));
+        assert_eq!(super::cancel_observed(&fixture, "o/r", " 2 "), Some(false));
+        assert_eq!(super::cancel_observed(&fixture, "o/r", "3"), None);
     }
 
     /// Fails by: Ready's verdict reading answering nothing over a forge that
@@ -41055,7 +41257,10 @@ mod tests {
                 r#"{"check_runs":[{"status":"completed","conclusion":"success","name":"ci","id":1}]}"#,
             )],
         );
-        let read = crate::rest::with_fixture(&dir, || super::verdict_reading("o/r", "s", &roster));
+        let read = {
+            let fixture = crate::rest::Fixture::at(&dir);
+            super::verdict_reading(&fixture, "o/r", "s", &roster)
+        };
         let (verdict, raw) = read.expect("an answered forge is a reading");
         assert_eq!(verdict, crate::checks_green::Verdict::Green);
         assert!(raw.is_reading());
@@ -41095,7 +41300,11 @@ mod tests {
             .into_iter()
             .find(|row| row.precheck == Some(crate::pipeline::Precheck::BetSettled))
             .expect("the shipped composition settles a bet");
+        // No forge is reachable: every read the settle makes finds no answer.
+        let forge = crate::rest::routed("bet-settled-row-forge", &[]);
+        let fixture = crate::rest::Fixture::at(&forge);
         let asked = super::Asked {
+            fixture: &fixture,
             root: &root,
             url: "",
             reference: "main",
@@ -41104,18 +41313,14 @@ mod tests {
         };
         let mut bet = crate::speculation::Bet::default();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        // No forge is reachable: every read the settle makes finds no answer.
-        let forge = crate::rest::routed("bet-settled-row-forge", &[]);
-        let _ = crate::rest::with_fixture(&forge, || {
-            super::asks_before_the_step(
-                &row,
-                asked,
-                &mut crate::main_watch::Poll::default(),
-                &mut bet,
-                &mut out,
-                &mut err,
-            )
-        });
+        let _ = super::asks_before_the_step(
+            &row,
+            asked,
+            &mut crate::main_watch::Poll::default(),
+            &mut bet,
+            &mut out,
+            &mut err,
+        );
         let said = String::from_utf8_lossy(&out);
         assert!(
             said.contains("adopting an unsettled speculation"),
@@ -43461,9 +43666,10 @@ mod tests {
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut ledger = land::Ledger::default();
-        let code = crate::rest::with_fixture(&forge, || {
-            spend_the_matrix(&root, "work", &mut ledger, &mut out, &mut err)
-        })
+        let code = {
+            let fixture = crate::rest::Fixture::at(&forge);
+            spend_the_matrix(&fixture, &root, "work", &mut ledger, &mut out, &mut err)
+        }
         .unwrap();
         let said = String::from_utf8(out).unwrap();
         assert_eq!(code, ExitCode::Internal, "{said}");
@@ -43496,9 +43702,11 @@ mod tests {
         let lap = |forge: &Path| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let mut ledger = land::Ledger::default();
-            let code =
-                crate::rest::with_fixture(forge, || refire(&at, &mut ledger, &mut out, &mut err))
-                    .unwrap();
+            let code = {
+                let fixture = crate::rest::Fixture::at(forge);
+                refire(&fixture, &at, &mut ledger, &mut out, &mut err)
+            }
+            .unwrap();
             let said = format!(
                 "{}{}",
                 String::from_utf8(out).unwrap(),

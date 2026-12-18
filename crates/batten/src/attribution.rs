@@ -428,6 +428,7 @@ pub fn read_message(dir: &Path, message: &Path) -> Result<CommitMeta> {
 ///
 /// Returns an error when the deny list does not compile or the write fails.
 pub fn set_identity(
+    fixture: &crate::rest::Fixture,
     dir: &Path,
     attribution: &Attribution,
     env: &dyn Fn(&str) -> Option<String>,
@@ -443,7 +444,7 @@ pub fn set_identity(
         None => Prior::Unset,
     };
     let owner = session_owner(env);
-    let forge = forge_user();
+    let forge = forge_user(fixture);
     let mut candidates = Vec::new();
     if let Some(email) = owner {
         // The forge user's name when it answered, else the address's own local
@@ -656,8 +657,8 @@ fn session_owner(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
 
 /// The forge user, through the in-process REST tier; `None` where it did not
 /// answer with a reading.
-fn forge_user() -> Option<Identity> {
-    let answer = crate::rest::get("user", None)?;
+fn forge_user(fixture: &crate::rest::Fixture) -> Option<Identity> {
+    let answer = crate::rest::get(fixture, "user", None)?;
     if !answer.is_reading() {
         return None;
     }
@@ -1301,7 +1302,7 @@ mod tests {
             |var: &str| (var == "CLAUDE_CODE_USER_EMAIL").then(|| "o@example.test".to_owned());
         let forge = crate::rest::routed("attribution-half-forge", &[("/user", 401, "{}")]);
         assert_eq!(
-            crate::rest::with_fixture(&forge, || set_identity(&dir, &policy(), &owner)).unwrap(),
+            set_identity(&crate::rest::Fixture::at(&forge), &dir, &policy(), &owner).unwrap(),
             Outcome::Written {
                 identity: Identity {
                     name: "o".to_owned(),

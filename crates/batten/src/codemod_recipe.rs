@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 9, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 11, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -283,6 +283,39 @@ pub enum Step {
         from: Vec<String>,
         /// How many leading arguments stay.
         keep: usize,
+    },
+    /// Each of `functions` loses its first parameter and each bare call of it
+    /// its first argument: `add-leading-argument` undone (schema 1.10). Only
+    /// a parameter pattern or argument text listed in `only` goes, so a re-run
+    /// cuts nothing.
+    DropLeadingArgument {
+        /// The functions, by name.
+        functions: Vec<String>,
+        /// The parameter patterns and argument texts that go (`fixture`,
+        /// `&fixture`), whitespace ignored.
+        only: Vec<String>,
+    },
+    /// Each bare call of `functions` whose first argument is one of `from`
+    /// (whitespace ignored) has it respelled `to`: a threaded value bound once
+    /// under a shorter name (schema 1.11).
+    RespellLeadingArgument {
+        /// The functions, by name.
+        functions: Vec<String>,
+        /// The argument texts respelled (`(fixture, root)`).
+        from: Vec<String>,
+        /// Their replacement (`at`), never one of `from`.
+        to: String,
+    },
+    /// Every call `from(ARG, || BODY)` becomes `{ let <bind> = <ctor>(ARG);
+    /// BODY }`: a scope a case installed becomes a value it holds (schema
+    /// 1.10).
+    InlineScopeCalls {
+        /// The scope-installing paths, as written.
+        from: Vec<String>,
+        /// The binding the scope's value takes.
+        bind: String,
+        /// The constructor the scope's argument is handed to.
+        ctor: String,
     },
     /// A path respelled in `use` items and path expressions (not macro tokens:
     /// that is `rewrite-token-paths`).
@@ -536,6 +569,30 @@ fn door_step(
             let from: Vec<&str> = from.iter().map(String::as_str).collect();
             crate::codemod::keep_leading_arguments(text, edition, &from, *keep)
         }
+        Step::InlineScopeCalls { from, bind, ctor } => {
+            let from: Vec<&str> = from.iter().map(String::as_str).collect();
+            crate::codemod::inline_scope_calls(text, edition, &from, (bind, ctor))
+        }
+        Step::DropLeadingArgument { functions, only } => {
+            let only: Vec<&str> = only.iter().map(String::as_str).collect();
+            functions
+                .iter()
+                .try_fold(text.to_owned(), |text, function| {
+                    crate::codemod::drop_leading_argument(&text, edition, function, &only)
+                })
+        }
+        Step::RespellLeadingArgument {
+            functions,
+            from,
+            to,
+        } => {
+            let from: Vec<&str> = from.iter().map(String::as_str).collect();
+            functions
+                .iter()
+                .try_fold(text.to_owned(), |text, function| {
+                    crate::codemod::respell_leading_argument(&text, edition, function, (&from, to))
+                })
+        }
         Step::RemoveConstItems { names } => {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             crate::codemod::remove_const_items(text, edition, &names)
@@ -700,6 +757,9 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::FoldRead { .. }
             | Step::PairArguments { .. }
             | Step::KeepLeadingArguments { .. }
+            | Step::InlineScopeCalls { .. }
+            | Step::DropLeadingArgument { .. }
+            | Step::RespellLeadingArgument { .. }
             | Step::RemoveConstItems { .. }) => door_step(door, &text, edition)?,
         };
     }
@@ -764,9 +824,11 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::DropExpects { lint }
             | Step::DropExpectsWithout { lint, .. }
             | Step::DropLintWaivers { lint } => vec![last(lint)],
-            Step::RedirectCalls { from, .. } | Step::KeepLeadingArguments { from, .. } => {
-                from.iter().map(|path| last(path)).collect()
-            }
+            Step::RedirectCalls { from, .. }
+            | Step::KeepLeadingArguments { from, .. }
+            | Step::InlineScopeCalls { from, .. } => from.iter().map(|path| last(path)).collect(),
+            Step::DropLeadingArgument { functions, .. }
+            | Step::RespellLeadingArgument { functions, .. } => functions.clone(),
             Step::RemoveConstItems { names } => names.clone(),
             Step::ImportForCalls { method, .. } | Step::ChainFlags { method, .. } => {
                 vec![method.clone()]
@@ -815,104 +877,112 @@ fn is_candidate(path: &Path, literals: &[String]) -> bool {
 
 /// `recipe` with every `{base}` in its steps spelled `base`.
 fn based(recipe: &Recipe, base: &str) -> Recipe {
-    let spell = |text: &String| text.replace("{base}", base);
-    let steps = recipe
-        .steps
-        .iter()
-        .map(|step| match step {
-            Step::RewriteTokenPaths { from, to } => Step::RewriteTokenPaths {
-                from: spell(from),
-                to: spell(to),
-            },
-            Step::RewriteIdentTokens { from, to } => Step::RewriteIdentTokens {
-                from: spell(from),
-                to: spell(to),
-            },
-            Step::RedirectSpawns {
-                program,
-                method,
-                to,
-            } => Step::RedirectSpawns {
-                program: program.clone(),
-                method: method.clone(),
-                to: spell(to),
-            },
-            Step::RespellConstructors { rules } => Step::RespellConstructors {
-                rules: rules
-                    .iter()
-                    .map(|rule| ConstructorRule {
-                        arg: rule.arg.clone(),
-                        to: spell(&rule.to),
-                    })
-                    .collect(),
-            },
-            kept @ (Step::RenameMethodCalls { .. } | Step::RemoveConstItems { .. }) => kept.clone(),
-            Step::RedirectCalls { from, to, within } => Step::RedirectCalls {
-                from: from.iter().map(spell).collect(),
-                to: spell(to),
-                within: within.clone(),
-            },
-            Step::KeepLeadingArguments { from, keep } => Step::KeepLeadingArguments {
-                from: from.iter().map(spell).collect(),
-                keep: *keep,
-            },
-            Step::RewritePaths { from, to } => Step::RewritePaths {
-                from: spell(from),
-                to: spell(to),
-            },
-            Step::ImportForCalls { item, method } => Step::ImportForCalls {
-                item: spell(item),
-                method: method.clone(),
-            },
-            Step::ChainFlags { method, flags, to } => Step::ChainFlags {
-                method: method.clone(),
-                flags: flags.clone(),
-                to: spell(to),
-            },
-            Step::CollapseChain {
-                root,
-                methods,
-                terminal,
-                to,
-            } => Step::CollapseChain {
-                root: root.clone(),
-                methods: methods.clone(),
-                terminal: terminal.clone(),
-                to: spell(to),
-            },
-            Step::RedirectChainRoot {
-                root,
-                methods,
-                terminals,
-                to,
-            } => Step::RedirectChainRoot {
-                root: root.clone(),
-                methods: methods.clone(),
-                terminals: terminals.clone(),
-                to: spell(to),
-            },
-            other @ (Step::DropExpects { .. }
-            | Step::DropExpectsWithout { .. }
-            | Step::SplitDispatch { .. }
-            | Step::AddLeadingArgument { .. }
-            | Step::DropLintWaivers { .. }
-            | Step::FoldStdinPipe { .. }
-            | Step::FoldHeldWait { .. }
-            | Step::RedirectSpawnedRoot { .. }
-            | Step::MarkCalls { .. }
-            | Step::HereToParam { .. }
-            | Step::StreamLines { .. }
-            | Step::FoldRead { .. }
-            | Step::PairArguments { .. }) => other.clone(),
-            Step::RespellMacro { from, to } => Step::RespellMacro {
-                from: from.clone(),
-                to: spell(to),
-            },
-        })
-        .collect();
     Recipe {
-        steps,
+        steps: recipe
+            .steps
+            .iter()
+            .map(|step| based_step(step, base))
+            .collect(),
         ..recipe.clone()
+    }
+}
+
+/// One step of [`based`]'s recipe, `{base}` spelled as `base`.
+fn based_step(step: &Step, base: &str) -> Step {
+    let spell = |text: &String| text.replace("{base}", base);
+    match step {
+        Step::RewriteTokenPaths { from, to } => Step::RewriteTokenPaths {
+            from: spell(from),
+            to: spell(to),
+        },
+        Step::RewriteIdentTokens { from, to } => Step::RewriteIdentTokens {
+            from: spell(from),
+            to: spell(to),
+        },
+        Step::RedirectSpawns {
+            program,
+            method,
+            to,
+        } => Step::RedirectSpawns {
+            program: program.clone(),
+            method: method.clone(),
+            to: spell(to),
+        },
+        Step::RespellConstructors { rules } => Step::RespellConstructors {
+            rules: rules
+                .iter()
+                .map(|rule| ConstructorRule {
+                    arg: rule.arg.clone(),
+                    to: spell(&rule.to),
+                })
+                .collect(),
+        },
+        Step::RedirectCalls { from, to, within } => Step::RedirectCalls {
+            from: from.iter().map(spell).collect(),
+            to: spell(to),
+            within: within.clone(),
+        },
+        Step::KeepLeadingArguments { from, keep } => Step::KeepLeadingArguments {
+            from: from.iter().map(spell).collect(),
+            keep: *keep,
+        },
+        Step::RewritePaths { from, to } => Step::RewritePaths {
+            from: spell(from),
+            to: spell(to),
+        },
+        Step::ImportForCalls { item, method } => Step::ImportForCalls {
+            item: spell(item),
+            method: method.clone(),
+        },
+        Step::ChainFlags { method, flags, to } => Step::ChainFlags {
+            method: method.clone(),
+            flags: flags.clone(),
+            to: spell(to),
+        },
+        Step::CollapseChain {
+            root,
+            methods,
+            terminal,
+            to,
+        } => Step::CollapseChain {
+            root: root.clone(),
+            methods: methods.clone(),
+            terminal: terminal.clone(),
+            to: spell(to),
+        },
+        Step::RedirectChainRoot {
+            root,
+            methods,
+            terminals,
+            to,
+        } => Step::RedirectChainRoot {
+            root: root.clone(),
+            methods: methods.clone(),
+            terminals: terminals.clone(),
+            to: spell(to),
+        },
+        other @ (Step::DropExpects { .. }
+        | Step::DropExpectsWithout { .. }
+        | Step::SplitDispatch { .. }
+        | Step::AddLeadingArgument { .. }
+        | Step::DropLintWaivers { .. }
+        | Step::FoldStdinPipe { .. }
+        | Step::FoldHeldWait { .. }
+        | Step::RedirectSpawnedRoot { .. }
+        | Step::MarkCalls { .. }
+        | Step::HereToParam { .. }
+        | Step::StreamLines { .. }
+        | Step::FoldRead { .. }
+        | Step::InlineScopeCalls { .. }
+        | Step::DropLeadingArgument { .. }
+        | Step::RespellLeadingArgument { .. }
+        | Step::RenameMethodCalls { .. }
+        | Step::RemoveConstItems { .. }
+        | Step::PairArguments { .. }) => other.clone(),
+        Step::RespellMacro { from, to } => Step::RespellMacro {
+            from: from.clone(),
+            to: spell(to),
+        },
     }
 }
 
@@ -950,6 +1020,11 @@ pub enum NotRun {
     /// The fixture at this index does not rewrite to its `after`, so the
     /// recipe would edit the tree wrongly.
     FixtureRefused(usize),
+    /// The fixture at this index rewrites again when its `after` is run: the
+    /// recipe is not idempotent, so a re-run (the proof every migration owes)
+    /// would edit what the first run already rewrote (AU19: a rewrite whose
+    /// `to` contains its `from` doubled six calls).
+    FixtureRewritesAgain(usize),
     /// The tree under the root could not be listed.
     Unlisted,
 }
@@ -974,6 +1049,9 @@ pub fn run(recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
     for (at, fixture) in recipe.fixtures.iter().enumerate() {
         if apply(&first, &fixture.before).ok().as_deref() != Some(fixture.after.as_str()) {
             return Err(NotRun::FixtureRefused(at));
+        }
+        if apply(&first, &fixture.after).ok().as_deref() != Some(fixture.after.as_str()) {
+            return Err(NotRun::FixtureRewritesAgain(at));
         }
     }
     let literals = literals(recipe);
@@ -1223,6 +1301,26 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
             Err(NotARecipe::Version(_))
         ));
         assert!(parse("r.toml", TOML).is_ok());
+    }
+
+    /// A recipe whose fixture's `after` rewrites again is refused before any
+    /// file is read (AU19): a rewrite whose `to` contains its `from` doubles
+    /// on every re-run, and the re-run is the proof a migration owes.
+    ///
+    /// Fails by: the recipe running, or refused as a plain fixture mismatch.
+    #[test]
+    fn a_recipe_that_rewrites_its_own_result_is_refused() {
+        const DOUBLING: &str = "requires = \"^1.0\"\n\
+            summary = \"s\"\n\
+            edition = \"2024\"\n\
+            roots = [\"src\"]\n\
+            steps = [{ primitive = \"rewrite-paths\", from = \"get\", to = \"get(&f)\" }]\n\
+            fixtures = [{ before = \"fn a() { h(&get) }\\n\", after = \"fn a() { h(&get(&f)) }\\n\" }]\n";
+        let recipe = parse("r.toml", DOUBLING).expect("parses");
+        assert_eq!(
+            run(&recipe, Path::new("/nonexistent"), false),
+            Err(NotRun::FixtureRewritesAgain(0))
+        );
     }
 
     /// A recipe's own fixtures hold. Fails by: a step applied to the wrong

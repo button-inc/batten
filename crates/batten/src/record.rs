@@ -519,6 +519,7 @@ pub fn forge_body(
 /// written. A forge that could not be read is could-not-look: nothing is
 /// recorded and the answer is [`ExitCode::Internal`].
 pub fn run_forge(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     input: &mut crate::input::Input,
     reference: &str,
@@ -527,7 +528,7 @@ pub fn run_forge(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     if let Some(fetch) = fetch {
-        return run_forge_fetch(root, reference, fetch, err);
+        return run_forge_fetch(fixture, root, reference, fetch, err);
     }
     let text = verdict_lines(input)?;
     // RESOLVED, never taken literally, because the reader keys on a sha and a
@@ -596,6 +597,7 @@ fn forge_fetch(
 /// `record forge --fetch`: read the commit's check-runs from the forge and
 /// record their answered conclusions, gated on the fan-in.
 fn run_forge_fetch(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     reference: &str,
     fetch: &Fetch,
@@ -619,7 +621,7 @@ fn run_forge_fetch(
         interval: crate::pr_watch::DEFAULT_INTERVAL,
         progress: None,
     };
-    let Some(answer) = crate::pr_watch::read(&config, None) else {
+    let Some(answer) = crate::pr_watch::read(fixture, &config, None) else {
         writeln!(
             err,
             "batten: record forge: could not look: the forge did not answer for the check-runs"
@@ -862,6 +864,7 @@ fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) ->
 /// resolves to nothing, an unreadable subject, or a malformed verdict line, and
 /// an internal error when the store cannot be written.
 pub fn run(
+    fixture: &crate::rest::Fixture,
     command: crate::cli::RecordCommand,
     overrides: &Overrides,
     input: &mut crate::input::Input,
@@ -885,6 +888,7 @@ pub fn run(
         } => {
             let fetch = forge_fetch(fetch, fanin, answered.as_deref())?;
             run_forge(
+                fixture,
                 Path::new("."),
                 input,
                 &reference,
@@ -914,7 +918,7 @@ pub fn run(
             run_journal_show(Path::new("."), &family, out)
         }
         crate::cli::RecordCommand::Query { id, inputs } => {
-            crate::forge_query::run(&id, &inputs, overrides, err)
+            crate::forge_query::run(fixture, &id, &inputs, overrides, err)
         }
         crate::cli::RecordCommand::Probe {
             family,
@@ -933,6 +937,7 @@ pub fn run(
             since,
             max_pages,
         } => crate::ci_signal::run_divergence(
+            fixture,
             ci_workflow.as_deref(),
             land_workflow.as_deref(),
             since.as_deref(),
@@ -946,6 +951,7 @@ pub fn run(
             exclude_jobs,
             verdict_steps,
         } => crate::ci_signal::run_nonverdict(
+            fixture,
             window.as_deref(),
             &required_checks,
             &exclude_jobs,

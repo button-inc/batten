@@ -139,6 +139,7 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
     std::env::set_current_dir(dir).expect("enter the fixture");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let answered = batten::record::run(
+        &batten::rest::Fixture::live(),
         command,
         &batten::Overrides::default(),
         &mut batten::input::Input::new(Some(String::new()), boot.map(str::to_owned), None),

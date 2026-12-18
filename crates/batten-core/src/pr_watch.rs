@@ -506,6 +506,7 @@ impl Poll {
 /// anything is reported as [`ExitCode::Usage`] before the first request, which
 /// is what keeps a config error out of the unbounded loop.
 pub fn watch(
+    fixture: &crate::rest::Fixture,
     config: &Config,
     roster: &Roster,
     out: &mut dyn Write,
@@ -515,7 +516,7 @@ pub fn watch(
         config,
         roster,
         &Pacing {
-            read: &read,
+            read: &|config, etag| read(fixture, config, etag),
             pause: &pause,
         },
         out,
@@ -750,8 +751,14 @@ fn render(findings: &[checks_green::Finding]) -> String {
 /// deterministic given the same runs, which is what keeps the signature a change
 /// detector rather than a source of spurious movement.
 #[must_use]
-pub fn read(config: &Config, etag: Option<&str>) -> Option<crate::rest::Answer> {
-    read_with(config, etag, &crate::rest::get)
+pub fn read(
+    fixture: &crate::rest::Fixture,
+    config: &Config,
+    etag: Option<&str>,
+) -> Option<crate::rest::Answer> {
+    read_with(config, etag, &|path, etag| {
+        crate::rest::get(fixture, path, etag)
+    })
 }
 
 /// [`read`] over `get`, which answers one API-relative path.
@@ -1502,7 +1509,14 @@ mod tests {
         };
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = watch(&config(), &empty, &mut out, &mut err).expect("write");
+        let code = watch(
+            &crate::rest::Fixture::live(),
+            &config(),
+            &empty,
+            &mut out,
+            &mut err,
+        )
+        .expect("write");
         assert_eq!(code, ExitCode::Usage);
         assert!(
             out.is_empty(),

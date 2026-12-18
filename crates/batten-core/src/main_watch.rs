@@ -92,8 +92,13 @@ pub fn head_from_body(body: &str) -> Option<String> {
 /// moved" from an unreachable forge would decide about the network rather than
 /// about the work, at a cost of one CI run each time.
 #[must_use]
-pub fn read(config: &Config, etag: Option<&str>) -> Option<crate::rest::Answer> {
+pub fn read(
+    fixture: &crate::rest::Fixture,
+    config: &Config,
+    etag: Option<&str>,
+) -> Option<crate::rest::Answer> {
     crate::rest::get(
+        fixture,
         &format!("repos/{}/git/ref/heads/{}", config.repo, config.branch),
         etag,
     )
@@ -262,7 +267,11 @@ mod tests {
             base: String::from(BASE),
             interval: 1,
         };
-        let answer = crate::rest::with_fixture(&dir, || read(&config, None)).expect("answered");
+        let answer = {
+            let fixture = crate::rest::Fixture::at(&dir);
+            read(&fixture, &config, None)
+        }
+        .expect("answered");
         assert_eq!(
             (answer.status, answer.body.as_str()),
             (200, r#"{"object":{"sha":"abc"}}"#)

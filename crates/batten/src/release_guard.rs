@@ -167,6 +167,7 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_settings(
+    fixture: &crate::rest::Fixture,
     last_run: Option<&str>,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
@@ -193,7 +194,7 @@ pub fn run_settings(
             return Ok(crate::ExitCode::Internal);
         }
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     if let Some(workflow) = last_run {
         return match crate::release_state::settings_green(&slug, &trunk, workflow, &get) {
             Ok(true) => {

@@ -716,6 +716,7 @@ fn conditional_get(git_dir: &Path, path: &str, fetch: Transport<'_>) -> Option<(
 /// that pattern-matches only `Whole` gets a compile error rather than a prefix.
 #[must_use]
 pub fn window(
+    fixture: &crate::rest::Fixture,
     git_dir: &Path,
     path: &str,
     params: &[(&str, &str)],
@@ -723,7 +724,7 @@ pub fn window(
     max_pages: u32,
 ) -> Window {
     window_over(git_dir, path, params, shape, max_pages, &|path, etag| {
-        crate::rest::get(path, etag)
+        crate::rest::get(fixture, path, etag)
     })
 }
 

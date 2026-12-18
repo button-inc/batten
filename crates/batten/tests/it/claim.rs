@@ -137,6 +137,7 @@ fn on_checkout<T>(dir: &std::path::Path, read: impl FnOnce(&dyn batten::ClaimSit
         repo: dir,
         authority: dir,
         overrides: &overrides,
+        fixture: &batten::rest::Fixture::live(),
     })
 }
 

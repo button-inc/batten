@@ -90,8 +90,12 @@ const MAX_PAGES: u32 = 20;
 /// implied — a consumer landing fork branches needs the head owner threaded
 /// through, and this function would answer `None` for every one of them.
 #[must_use]
-pub fn open_pull_request(repo: &str, branch: &str) -> Option<String> {
-    match look_up_pull_request(repo, branch) {
+pub fn open_pull_request(
+    fixture: &crate::rest::Fixture,
+    repo: &str,
+    branch: &str,
+) -> Option<String> {
+    match look_up_pull_request(fixture, repo, branch) {
         Lookup::Found(number) => Some(number),
         Lookup::None | Lookup::Unreadable(_) => None,
     }
@@ -115,8 +119,12 @@ pub fn open_pull_request(repo: &str, branch: &str) -> Option<String> {
 /// read as *not merged*, because the caller's action on that is to keep lapping,
 /// which is the safe direction — where reading it as merged deletes things.
 #[must_use]
-pub fn merged(repo: &str, pr: &str) -> Merged {
-    merged_of(crate::rest::get(&format!("repos/{repo}/pulls/{pr}"), None))
+pub fn merged(fixture: &crate::rest::Fixture, repo: &str, pr: &str) -> Merged {
+    merged_of(crate::rest::get(
+        fixture,
+        &format!("repos/{repo}/pulls/{pr}"),
+        None,
+    ))
 }
 
 /// [`merged`]'s reading of the forge's answer.
@@ -196,20 +204,28 @@ pub enum Lookup {
 /// than a widening of it: that lookup asks *is there work in flight for this
 /// branch*, and this asks *what became of the work there was*.
 #[must_use]
-pub fn pull_request_in_any_state(repo: &str, branch: &str) -> Lookup {
-    look_up(&format!(
-        "repos/{repo}/pulls?head={}:{branch}&state=all&per_page=1",
-        repo.split('/').next().unwrap_or(repo)
-    ))
+pub fn pull_request_in_any_state(
+    fixture: &crate::rest::Fixture,
+    repo: &str,
+    branch: &str,
+) -> Lookup {
+    look_up(
+        fixture,
+        &format!(
+            "repos/{repo}/pulls?head={}:{branch}&state=all&per_page=1",
+            repo.split('/').next().unwrap_or(repo)
+        ),
+    )
 }
 
 /// The three-valued lookup [`open_pull_request`] flattens.
 #[must_use]
-pub fn look_up_pull_request(repo: &str, branch: &str) -> Lookup {
+pub fn look_up_pull_request(fixture: &crate::rest::Fixture, repo: &str, branch: &str) -> Lookup {
     let owner = repo.split('/').next().unwrap_or(repo);
-    look_up(&format!(
-        "repos/{repo}/pulls?head={owner}:{branch}&state=open&per_page=1"
-    ))
+    look_up(
+        fixture,
+        &format!("repos/{repo}/pulls?head={owner}:{branch}&state=open&per_page=1"),
+    )
 }
 
 /// The reading both lookups share. One parser, two questions.
@@ -217,8 +233,8 @@ pub fn look_up_pull_request(repo: &str, branch: &str) -> Lookup {
 /// The path is the whole of the question: both callers bake the repository and
 /// the branch into it, so carrying them again as arguments was two more ways for
 /// a caller to name a different pull request than the one it asks for.
-fn look_up(path: &str) -> Lookup {
-    look_up_of(crate::rest::get(path, None))
+fn look_up(fixture: &crate::rest::Fixture, path: &str) -> Lookup {
+    look_up_of(crate::rest::get(fixture, path, None))
 }
 
 /// [`look_up`]'s reading of the forge's answer.
@@ -262,9 +278,14 @@ fn look_up_of(answer: Option<crate::rest::Answer>) -> Lookup {
 /// session on this branch moved from a rival's. The body is `None` wherever
 /// the number is not `Found`.
 #[must_use]
-pub fn look_up_pull_request_with_body(repo: &str, branch: &str) -> (Lookup, Option<String>) {
+pub fn look_up_pull_request_with_body(
+    fixture: &crate::rest::Fixture,
+    repo: &str,
+    branch: &str,
+) -> (Lookup, Option<String>) {
     let owner = repo.split('/').next().unwrap_or(repo);
     let answer = crate::rest::get(
+        fixture,
         &format!("repos/{repo}/pulls?head={owner}:{branch}&state=open&per_page=1"),
         None,
     );
@@ -353,7 +374,7 @@ pub enum Asked {
 ///
 /// Only for an [`Ask`] naming no pull request. Every failure to REACH the forge
 /// is an [`Asked::Refused`], because a lap must survive one.
-pub fn ask(ask: &Ask) -> Result<Asked> {
+pub fn ask(fixture: &crate::rest::Fixture, ask: &Ask) -> Result<Asked> {
     if ask.pr.is_empty() {
         return Err(UsageError::raise(String::from(
             "land: no pull request to ask for a fast-forward",
@@ -377,7 +398,7 @@ pub fn ask(ask: &Ask) -> Result<Asked> {
     // parse and no second request to ask for one.
     let endpoint = format!("repos/{}/issues/{}/comments", ask.repo, ask.pr);
     let body = batten_facts::json::json!({ "body": directive(&ask.sha) });
-    let Some(answer) = crate::rest::post_json(&endpoint, &body) else {
+    let Some(answer) = crate::rest::post_json(fixture, &endpoint, &body) else {
         return Ok(Asked::Refused(0));
     };
     let Some(id) = comment_id(&answer.body) else {
@@ -467,8 +488,8 @@ pub fn answer_request(ask: &Ask, since: &str, page: u32) -> String {
 pub const ANSWER_POLL_SECONDS: f64 = 2.0;
 
 #[must_use]
-pub fn answer(ask: &Ask, since: &str, comment: &str) -> Answer {
-    answer_with(ask, since, comment, run)
+pub fn answer(fixture: &crate::rest::Fixture, ask: &Ask, since: &str, comment: &str) -> Answer {
+    answer_with(ask, since, comment, |path| run(fixture, path))
 }
 
 /// [`answer`] over `read`, which answers one API-relative path.
@@ -586,9 +607,9 @@ fn grade(conclusion: &Conclusion) -> Answer {
 /// here. Both are could-not-look, and neither may become a claim about the
 /// branch.
 #[must_use]
-pub fn refusal(ask: &Ask) -> Option<String> {
+pub fn refusal(fixture: &crate::rest::Fixture, ask: &Ask) -> Option<String> {
     let path = format!("repos/{}/issues/{}/comments?per_page=100", ask.repo, ask.pr);
-    let raw = run(&path)?;
+    let raw = run(fixture, &path)?;
     let value = batten_facts::json::from_str::<batten_facts::json::Value>(&raw).ok()?;
     let comments = value.as_array()?;
     // THE LAST ONE, because a pull request that has lapped carries the refusals
@@ -640,8 +661,8 @@ const REFUSAL_OPENER: &str = "Refusing to fast-forward";
 /// `None` rather than an error, for [`crate::main_watch::read`]'s reason: every
 /// failure to reach the forge is a could-not-look the caller's own loop must
 /// survive.
-fn run(path: &str) -> Option<String> {
-    crate::rest::get(path, None).map(|answer| answer.body)
+fn run(fixture: &crate::rest::Fixture, path: &str) -> Option<String> {
+    crate::rest::get(fixture, path, None).map(|answer| answer.body)
 }
 
 #[cfg(test)]
@@ -838,9 +859,13 @@ mod tests {
                 ),
             ],
         );
-        crate::rest::with_fixture(&dir, || {
-            assert_eq!(open_pull_request("o/r", "b").as_deref(), Some("12"));
-            assert_eq!(open_pull_request("o/r", "none"), None);
+        {
+            let fixture = crate::rest::Fixture::at(&dir);
+            assert_eq!(
+                open_pull_request(&fixture, "o/r", "b").as_deref(),
+                Some("12")
+            );
+            assert_eq!(open_pull_request(&fixture, "o/r", "none"), None);
             let ask = |pr: &str| Ask {
                 repo: String::from("o/r"),
                 pr: pr.to_owned(),
@@ -848,12 +873,12 @@ mod tests {
                 sha: String::from("0123456789abcdef0123456789abcdef01234567"),
             };
             assert_eq!(
-                refusal(&ask("12")).as_deref(),
+                refusal(&fixture, &ask("12")).as_deref(),
                 Some("Refusing to fast-forward #12: second.")
             );
-            assert_eq!(refusal(&ask("13")), None);
-            assert_eq!(refusal(&ask("14")), None);
-        });
+            assert_eq!(refusal(&fixture, &ask("13")), None);
+            assert_eq!(refusal(&fixture, &ask("14")), None);
+        };
     }
 
     /// CLOUD-2697: the open PR's body names every row the branch closes before

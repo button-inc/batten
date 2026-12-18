@@ -777,12 +777,13 @@ fn trunk(here: &std::path::Path) -> Result<(String, String), String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_discard(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_discard_in(root, tag, out, err)
+    run_discard_in(fixture, root, tag, out, err)
 }
 
 /// [`run_discard`] in the clone at `here`, whose forge remote names the
@@ -791,6 +792,7 @@ pub fn run_discard(
 /// The deletions are [`perform_discard`]'s, the one loop `cut` shares, rather
 /// than a second copy of it (CLOUD-2509).
 fn run_discard_in(
+    fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     tag: &str,
     out: &mut dyn std::io::Write,
@@ -799,8 +801,8 @@ fn run_discard_in(
     let Some(slug) = slug_or_say(here, "discard", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
-    match perform_discard(&slug, tag, &get) {
+    let get = |path: &str| crate::rest::get(fixture, path, None);
+    match perform_discard(fixture, &slug, tag, &get) {
         Discarded::Nothing => {
             writeln!(
                 out,
@@ -842,6 +844,7 @@ fn run_discard_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_in_flight(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     workflows: &[String],
     out: &mut dyn std::io::Write,
@@ -851,7 +854,7 @@ pub fn run_in_flight(
     let Some(slug) = slug_or_say(here, "in-flight", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     let now = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
     let flight = trunk(here)
         .and_then(|(_, short)| read_flight(&slug, (&short, workflows), now, LAND_HOLD_SECS, &get));
@@ -873,6 +876,7 @@ pub fn run_in_flight(
 
 /// `land`'s step (a) facts, read from the forge and the local clone.
 fn land_facts(
+    fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     slug: &str,
     (tag, sha): (&str, &str),
@@ -902,7 +906,7 @@ fn land_facts(
     let (head, draft_sums) = match &read {
         Read::Draft { target } if target != sha => (
             Some(read_head(here, sha)?),
-            release_sums(slug, tag, get)?.ok(),
+            release_sums(fixture, slug, tag, get)?.ok(),
         ),
         _ => (None, None),
     };
@@ -929,6 +933,7 @@ fn land_facts(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_land_state(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
     sha: &str,
@@ -939,8 +944,8 @@ pub fn run_land_state(
     let Some(slug) = slug_or_say(here, "land-state", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
-    match land_facts(here, &slug, (tag, sha), &get) {
+    let get = |path: &str| crate::rest::get(fixture, path, None);
+    match land_facts(fixture, here, &slug, (tag, sha), &get) {
         Ok(facts) => {
             writeln!(out, "{}", land_state(&facts).line())?;
             Ok(crate::ExitCode::Success)
@@ -972,6 +977,7 @@ fn read_release(slug: &str, tag: &str, get: Get<'_>) -> Result<Read, String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_guard(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
     sha: &str,
@@ -981,7 +987,7 @@ pub fn run_guard(
     let Some(slug) = slug_or_say(root, "guard", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     match read_release(&slug, tag, &get).map(|read| guard(&read, sha)) {
         Ok(Ok(())) => {
             writeln!(out, "release guard: {tag} is a draft of {sha}")?;
@@ -1059,6 +1065,7 @@ fn judge_unusable(
 /// move the branch to it, fast-forward only. No checkout of the branch is made
 /// and nothing on it runs: the four texts were read with `git show`.
 fn commit_onto(
+    fixture: &crate::rest::Fixture,
     slug: &str,
     (branch, head): (&str, &str),
     files: &[(&str, &str, &str)],
@@ -1078,7 +1085,7 @@ fn commit_onto(
     for (path, text, mode) in files {
         let body = batten_facts::json::json!({ "content": text, "encoding": "utf-8" });
         let blob = sha_in(
-            crate::rest::post_json(&format!("repos/{slug}/git/blobs"), &body),
+            crate::rest::post_json(fixture, &format!("repos/{slug}/git/blobs"), &body),
             &format!("the blob for {path}"),
             "/sha",
         )?;
@@ -1088,6 +1095,7 @@ fn commit_onto(
     }
     let tree = sha_in(
         crate::rest::post_json(
+            fixture,
             &format!("repos/{slug}/git/trees"),
             &batten_facts::json::json!({ "base_tree": base_tree, "tree": entries }),
         ),
@@ -1096,6 +1104,7 @@ fn commit_onto(
     )?;
     let commit = sha_in(
         crate::rest::post_json(
+            fixture,
             &format!("repos/{slug}/git/commits"),
             &batten_facts::json::json!({ "message": message, "tree": tree, "parents": [head] }),
         ),
@@ -1103,6 +1112,7 @@ fn commit_onto(
         "/sha",
     )?;
     let moved = crate::rest::patch_json(
+        fixture,
         &format!("repos/{slug}/git/refs/heads/{branch}"),
         &batten_facts::json::json!({ "sha": commit, "force": false }),
     )
@@ -1125,6 +1135,7 @@ fn commit_onto(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bump_unusable(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
     (branch, changelog): (&str, &str),
@@ -1135,7 +1146,7 @@ pub fn run_bump_unusable(
     let Some(slug) = slug_or_say(here, "bump-unusable", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     let why = match judge_unusable(here, &slug, tag, &get) {
         Ok(Some(why)) => why,
         Ok(None) => {
@@ -1201,7 +1212,7 @@ pub fn run_bump_unusable(
         (paths[2], bumped.config.as_str(), "100644"),
         (paths[3], bumped.changelog.as_str(), "100644"),
     ];
-    match commit_onto(&slug, (branch, &head), &written, &message, &get) {
+    match commit_onto(fixture, &slug, (branch, &head), &written, &message, &get) {
         Ok(commit) => {
             writeln!(out, "bumped {tag} v{to} at {commit} ({tag} is {reason})")?;
             Ok(crate::ExitCode::Success)
@@ -1236,7 +1247,12 @@ pub fn section(changelog: &str, version: &str) -> Option<String> {
 
 /// Delete whatever `discard` says to for `tag`, stopping at the first deletion
 /// the forge refuses.
-fn perform_discard(slug: &str, tag: &str, get: Get<'_>) -> Discarded {
+fn perform_discard(
+    fixture: &crate::rest::Fixture,
+    slug: &str,
+    tag: &str,
+    get: Get<'_>,
+) -> Discarded {
     let steps = match read_found(slug, tag, get).map(|found| discard(&found)) {
         Ok(Ok(steps)) if steps.is_empty() => return Discarded::Nothing,
         Ok(Ok(steps)) => steps,
@@ -1248,7 +1264,7 @@ fn perform_discard(slug: &str, tag: &str, get: Get<'_>) -> Discarded {
             Step::DeleteRelease(id) => (format!("repos/{slug}/releases/{id}"), false),
             Step::DeleteTag => (format!("repos/{slug}/git/refs/tags/{tag}"), true),
         };
-        match crate::rest::delete(&path) {
+        match crate::rest::delete(fixture, &path) {
             Some(answer) if (200..300).contains(&answer.status) => {}
             Some(answer) if gone_is_fine && matches!(answer.status, 404 | 422) => {}
             Some(answer) => return Discarded::Undeleted(path, Some(answer.status)),
@@ -1287,6 +1303,7 @@ enum Discarded {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_cut(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
     sha: &str,
@@ -1294,11 +1311,12 @@ pub fn run_cut(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_cut_in(root, (tag, sha), files, out, err)
+    run_cut_in(fixture, root, (tag, sha), files, out, err)
 }
 
 /// [`run_cut`] in the clone at `here`.
 fn run_cut_in(
+    fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     (tag, sha): (&str, &str),
     (changelog, workflow, land_workflow): (&str, &str, Option<&str>),
@@ -1308,12 +1326,12 @@ fn run_cut_in(
     let Some(slug) = slug_or_say(here, "cut", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     let dispatch = |file: &str, trunk: &str| -> Result<(), String> {
         let body =
             batten_facts::json::json!({ "ref": trunk, "inputs": { "tag": tag, "sha": sha } });
         let path = format!("repos/{slug}/actions/workflows/{file}/dispatches");
-        match crate::rest::post_json(&path, &body) {
+        match crate::rest::post_json(fixture, &path, &body) {
             Some(answer) if (200..300).contains(&answer.status) => Ok(()),
             Some(answer) => Err(format!("{path} answered {}", answer.status)),
             None => Err(format!("{path} did not answer")),
@@ -1327,7 +1345,7 @@ fn run_cut_in(
         if let Some(land) = land_workflow
             && let Read::Draft { target } = read_release(&slug, tag, &get)?
             && target != sha
-            && let Ok(sums) = release_sums(&slug, tag, &get)?
+            && let Ok(sums) = release_sums(fixture, &slug, tag, &get)?
         {
             let head = read_head(here, sha)?;
             if cut_or_land(Some(&target), &head, tag, &sums) == CutOrLand::Land {
@@ -1335,7 +1353,7 @@ fn run_cut_in(
                 return Ok(Ok(Some(land.to_owned())));
             }
         }
-        match perform_discard(&slug, tag, &get) {
+        match perform_discard(fixture, &slug, tag, &get) {
             Discarded::Nothing | Discarded::Deleted => {}
             Discarded::Refused(why) => return Ok(Err(why)),
             Discarded::Unread(why) => return Err(why),
@@ -1360,7 +1378,7 @@ fn run_cut_in(
             "draft": true,
         });
         sha_in(
-            crate::rest::post_json(&format!("repos/{slug}/releases"), &body),
+            crate::rest::post_json(fixture, &format!("repos/{slug}/releases"), &body),
             &format!("the draft {tag}"),
             "/tag_name",
         )?;
@@ -1397,11 +1415,12 @@ fn run_cut_in(
 /// for a draft or its public URL once published, cut to the bootstrap's targets.
 /// `Ok(Err)` is the release's fault, `Err` could-not-look.
 fn read_lock(
+    fixture: &crate::rest::Fixture,
     slug: &str,
     tag: &str,
     get: Get<'_>,
 ) -> Result<Result<crate::install::Lock, String>, String> {
-    let sums = match release_sums(slug, tag, get)? {
+    let sums = match release_sums(fixture, slug, tag, get)? {
         Ok(sums) => sums,
         Err(why) => return Ok(Err(why)),
     };
@@ -1413,7 +1432,12 @@ fn read_lock(
 
 /// Release `tag`'s `SHA256SUMS` text: through the assets API for a draft, its
 /// public URL once published. `Ok(Err)` for a release carrying none.
-fn release_sums(slug: &str, tag: &str, get: Get<'_>) -> Result<Result<String, String>, String> {
+fn release_sums(
+    fixture: &crate::rest::Fixture,
+    slug: &str,
+    tag: &str,
+    get: Get<'_>,
+) -> Result<Result<String, String>, String> {
     let release = crate::release_verify::read(slug, tag, get)?;
     let Some(manifest) = release
         .published
@@ -1426,8 +1450,13 @@ fn release_sums(slug: &str, tag: &str, get: Get<'_>) -> Result<Result<String, St
             crate::release_verify::SUMS
         )));
     };
-    let sums =
-        crate::release_verify::fetch(slug, tag, release.draft, manifest, &crate::rest::download)?;
+    let sums = crate::release_verify::fetch(
+        slug,
+        tag,
+        release.draft,
+        manifest,
+        &crate::rest::Fixture::downloading(fixture),
+    )?;
     Ok(Ok(String::from_utf8_lossy(&sums).into_owned()))
 }
 
@@ -1494,6 +1523,7 @@ pub const BOOTSTRAP_FILE: &str = "install.sh";
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bake(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
     onto: (Option<&str>, Option<&str>),
@@ -1501,11 +1531,12 @@ pub fn run_bake(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_bake_in(root, tag, onto, write_only, out, err)
+    run_bake_in(fixture, root, tag, onto, write_only, out, err)
 }
 
 /// [`run_bake`] in the clone at `here`.
 fn run_bake_in(
+    fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     tag: &str,
     (sha, branch): (Option<&str>, Option<&str>),
@@ -1526,8 +1557,8 @@ fn run_bake_in(
     let Some(slug) = slug_or_say(here, "bake", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
-    let lock = match read_lock(&slug, tag, &get) {
+    let get = |path: &str| crate::rest::get(fixture, path, None);
+    let lock = match read_lock(fixture, &slug, tag, &get) {
         Ok(Ok(lock)) => lock,
         Ok(Err(why)) => {
             writeln!(err, "release bake: {tag}: {why}")?;
@@ -1568,7 +1599,7 @@ fn run_bake_in(
             }
         },
     };
-    match commit_onto(&slug, (&branch, sha), &files, &message, &get) {
+    match commit_onto(fixture, &slug, (&branch, sha), &files, &message, &get) {
         Ok(commit) => {
             writeln!(out, "{commit}")?;
             Ok(crate::ExitCode::Success)
@@ -1712,8 +1743,11 @@ mod tests {
         (dir, shas)
     }
 
-    fn rest_get(path: &str) -> Option<crate::rest::Answer> {
-        crate::rest::get(path, None)
+    /// The forge read a case's `fixture` answers, as the seam the code takes.
+    fn rest_get(
+        fixture: &crate::rest::Fixture,
+    ) -> impl Fn(&str) -> Option<crate::rest::Answer> + '_ {
+        move |path| crate::rest::get(fixture, path, None)
     }
 
     #[test]
@@ -1765,9 +1799,8 @@ mod tests {
     #[test]
     fn a_discard_deletes_the_draft_and_tolerates_only_a_tag_already_gone() {
         let over = |case: &str, release: u16, tag: u16| {
-            crate::rest::with_fixture(&discarding(case, release, tag), || {
-                perform_discard("o/r", "v1", &rest_get)
-            })
+            let fixture = crate::rest::Fixture::at(discarding(case, release, tag));
+            perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
         };
         assert_eq!(over("discard-gone-tag", 204, 422), Discarded::Deleted);
         assert_eq!(over("discard-404-tag", 200, 404), Discarded::Deleted);
@@ -1795,13 +1828,19 @@ mod tests {
             ],
         );
         assert_eq!(
-            crate::rest::with_fixture(&absent, || perform_discard("o/r", "v1", &rest_get)),
+            {
+                let fixture = crate::rest::Fixture::at(&absent);
+                perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
+            },
             Discarded::Nothing
         );
         let published =
             crate::rest::routed("discard-published", &[("releases/tags/v1", 200, "{}")]);
         assert!(matches!(
-            crate::rest::with_fixture(&published, || perform_discard("o/r", "v1", &rest_get)),
+            {
+                let fixture = crate::rest::Fixture::at(&published);
+                perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
+            },
             Discarded::Refused(_)
         ));
     }
@@ -1811,9 +1850,10 @@ mod tests {
         let (dir, _) = clone_of("release-discard-clone", &[&[("a", "1")]], 0);
         let run = |fixture: &std::path::Path| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = crate::rest::with_fixture(fixture, || {
-                run_discard_in(&dir, "v1", &mut out, &mut err).unwrap()
-            });
+            let code = {
+                let fixture = crate::rest::Fixture::at(fixture);
+                run_discard_in(&fixture, &dir, "v1", &mut out, &mut err).unwrap()
+            };
             (
                 code,
                 String::from_utf8(out).unwrap(),
@@ -1869,9 +1909,11 @@ mod tests {
                 ),
             ],
         );
-        let facts =
-            crate::rest::with_fixture(&published, || land_facts(&dir, "o/r", ("v1", b), &rest_get))
-                .unwrap();
+        let facts = {
+            let fixture = crate::rest::Fixture::at(&published);
+            land_facts(&fixture, &dir, "o/r", ("v1", b), &rest_get(&fixture))
+        }
+        .unwrap();
         assert_eq!(facts.relation, Relation::MainAhead);
         assert_eq!(facts.head, None);
         let listing = format!(
@@ -1886,15 +1928,19 @@ mod tests {
                 ("releases/assets/7", 200, "sums"),
             ],
         );
-        let moved =
-            crate::rest::with_fixture(&draft, || land_facts(&dir, "o/r", ("v1", b), &rest_get))
-                .unwrap();
+        let moved = {
+            let fixture = crate::rest::Fixture::at(&draft);
+            land_facts(&fixture, &dir, "o/r", ("v1", b), &rest_get(&fixture))
+        }
+        .unwrap();
         assert_eq!(moved.relation, Relation::MainAhead);
         assert_eq!(moved.head.map(|head| head.parent), Some(Some(a.to_owned())));
         assert_eq!(moved.draft_sums.as_deref(), Some("sums"));
-        let at_target =
-            crate::rest::with_fixture(&draft, || land_facts(&dir, "o/r", ("v1", a), &rest_get))
-                .unwrap();
+        let at_target = {
+            let fixture = crate::rest::Fixture::at(&draft);
+            land_facts(&fixture, &dir, "o/r", ("v1", a), &rest_get(&fixture))
+        }
+        .unwrap();
         assert_eq!((at_target.head, at_target.draft_sums), (None, None));
     }
 
@@ -1914,7 +1960,10 @@ mod tests {
                     ("git/ref/tags/v1", 200, &tagged),
                 ],
             );
-            crate::rest::with_fixture(&fixture, || judge_unusable(&dir, "o/r", "v1", &rest_get))
+            {
+                let fixture = crate::rest::Fixture::at(&fixture);
+                judge_unusable(&dir, "o/r", "v1", &rest_get(&fixture))
+            }
         };
         assert_eq!(judged("judge-reached", &shas[0]), Ok(None));
         assert_eq!(judged("judge-burned", &shas[2]), Ok(Some(Unusable::Burned)));
@@ -1942,9 +1991,15 @@ mod tests {
     fn a_commit_onto_a_branch_answers_the_commit_the_forge_made() {
         let files = [("x", "text", "100644")];
         let made = |case: &str, moved: u16| {
-            crate::rest::with_fixture(&writing(case, "h", moved), || {
-                commit_onto("o/r", ("rel", "h"), &files, "m", &rest_get)
-            })
+            let fixture = crate::rest::Fixture::at(writing(case, "h", moved));
+            commit_onto(
+                &fixture,
+                "o/r",
+                ("rel", "h"),
+                &files,
+                "m",
+                &rest_get(&fixture),
+            )
         };
         assert_eq!(made("commit-onto", 200), Ok(String::from("c")));
         assert!(made("commit-onto-refused", 422).is_err());
@@ -1972,8 +2027,10 @@ mod tests {
                 ],
             );
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = crate::rest::with_fixture(&fixture, || {
+            let code = {
+                let fixture = crate::rest::Fixture::at(&fixture);
                 run_cut_in(
+                    &fixture,
                     &dir,
                     ("v1.0.0", &shas[0]),
                     ("CHANGELOG.md", "ra.yml", None),
@@ -1981,7 +2038,7 @@ mod tests {
                     &mut err,
                 )
                 .unwrap()
-            });
+            };
             (code, String::from_utf8(out).unwrap(), fixture)
         };
         let (code, out, fixture) = cut("cut-dispatched", 204);
@@ -2043,8 +2100,10 @@ mod tests {
             ],
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::rest::with_fixture(&fixture, || {
+        let code = {
+            let fixture = crate::rest::Fixture::at(&fixture);
             run_cut_in(
+                &fixture,
                 &dir,
                 ("v1.0.0", &shas[1]),
                 ("CHANGELOG.md", "ra.yml", Some("rl.yml")),
@@ -2052,7 +2111,7 @@ mod tests {
                 &mut err,
             )
             .unwrap()
-        });
+        };
         let out = String::from_utf8(out).unwrap();
         assert_eq!(code, crate::ExitCode::Success, "{out}");
         assert!(out.contains("rl.yml dispatched"), "{out}");
@@ -2078,9 +2137,19 @@ mod tests {
         let (dir, shas) = clone_of("release-bake", &[&[("a", "1")]], 0);
         let fixture = published_with_sums("bake-write", &[]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::rest::with_fixture(&fixture, || {
-            run_bake_in(&dir, "v1.0.0", (None, None), true, &mut out, &mut err).unwrap()
-        });
+        let code = {
+            let fixture = crate::rest::Fixture::at(&fixture);
+            run_bake_in(
+                &fixture,
+                &dir,
+                "v1.0.0",
+                (None, None),
+                true,
+                &mut out,
+                &mut err,
+            )
+            .unwrap()
+        };
         assert_eq!(code, crate::ExitCode::Success);
         assert_eq!(
             String::from_utf8(out).unwrap(),
@@ -2105,8 +2174,10 @@ mod tests {
             ],
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::rest::with_fixture(&fixture, || {
+        let code = {
+            let fixture = crate::rest::Fixture::at(&fixture);
             run_bake_in(
+                &fixture,
                 &dir,
                 "v1.0.0",
                 (Some(head), Some("rel")),
@@ -2115,7 +2186,7 @@ mod tests {
                 &mut err,
             )
             .unwrap()
-        });
+        };
         assert_eq!(
             (code, String::from_utf8(out).unwrap().as_str()),
             (crate::ExitCode::Success, "c\n")

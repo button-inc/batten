@@ -786,6 +786,7 @@ fn locate() -> Result<(Option<String>, std::path::PathBuf)> {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run_divergence(
+    fixture: &crate::rest::Fixture,
     ci_workflow: Option<&str>,
     land_workflow: Option<&str>,
     since: Option<&str>,
@@ -835,7 +836,7 @@ pub fn run_divergence(
     let (slug, git_dir) = locate()?;
     let produced = match slug {
         Some(slug) => divergence(&spec, &slug, &git_dir, &|path, etag| {
-            crate::rest::get(path, etag)
+            crate::rest::get(fixture, path, etag)
         }),
         None => Produced::CouldNotLook(String::from(
             "no forge remote names the repository the window is about",
@@ -855,6 +856,7 @@ pub fn run_divergence(
 /// written. Could-not-look is [`ExitCode::Internal`], as for
 /// [`run_divergence`].
 pub fn run_nonverdict(
+    fixture: &crate::rest::Fixture,
     window: Option<&str>,
     required: &[String],
     excluded: &[String],
@@ -891,7 +893,7 @@ pub fn run_nonverdict(
     let (slug, git_dir) = locate()?;
     let produced = match slug {
         Some(slug) => nonverdict(&spec, &slug, &git_dir, &|path, etag| {
-            crate::rest::get(path, etag)
+            crate::rest::get(fixture, path, etag)
         }),
         None => Produced::CouldNotLook(String::from(
             "no forge remote names the repository the window is about",

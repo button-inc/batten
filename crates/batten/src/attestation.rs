@@ -101,6 +101,7 @@ fn could(why: &str) -> Produced {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run(
+    fixture: &crate::rest::Fixture,
     tag: Option<&str>,
     binary: &str,
     verifier: Option<&str>,
@@ -109,7 +110,7 @@ pub fn run(
     let binary = crate::config_check::record::safe_component("binary", binary)?;
     let verifier = verifier_of(verifier);
     let root = Path::new(".");
-    match produce(root, tag, &binary, verifier) {
+    match produce(fixture, root, tag, &binary, verifier) {
         Produced::Recorded(body) => {
             crate::record::store_named(VERB, FAMILY, &body)?;
             Ok(ExitCode::Success)
@@ -132,7 +133,13 @@ fn verifier_of(verifier: Option<&str>) -> &str {
 }
 
 /// The reading, from the probe to the last archive's verdict.
-fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Produced {
+fn produce(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    tag: Option<&str>,
+    binary: &str,
+    verifier: &str,
+) -> Produced {
     // THE CREDENTIAL FIRST, before anything is asked. Unauthenticated, a private
     // repository answers 404 on the probe — which is the platform-gap answer — so
     // a run with no credential would record a gap that is really a denial and
@@ -146,7 +153,7 @@ fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Prod
         return could("no forge remote names a repository to ask about");
     };
     let probe = format!("repos/{slug}/attestations/sha256:{ZERO_DIGEST}");
-    let Some(answer) = crate::rest::get(&probe, None) else {
+    let Some(answer) = crate::rest::get(fixture, &probe, None) else {
         return could("the attestations endpoint could not be reached");
     };
     match answer.status {
@@ -161,7 +168,7 @@ fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Prod
     }
     let tag = match tag.map(str::trim).filter(|tag| !tag.is_empty()) {
         Some(tag) => tag.to_owned(),
-        None => match latest_tag(&slug) {
+        None => match latest_tag(fixture, &slug) {
             Some(tag) => tag,
             None => return could("no tag was given and no latest release could be read"),
         },
@@ -180,8 +187,8 @@ fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Prod
 }
 
 /// The latest release's tag, or `None` where it could not be read.
-fn latest_tag(slug: &str) -> Option<String> {
-    let answer = crate::rest::get(&format!("repos/{slug}/releases/latest"), None)?;
+fn latest_tag(fixture: &crate::rest::Fixture, slug: &str) -> Option<String> {
+    let answer = crate::rest::get(fixture, &format!("repos/{slug}/releases/latest"), None)?;
     if !answer.is_reading() {
         return None;
     }

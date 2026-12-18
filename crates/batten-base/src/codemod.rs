@@ -664,6 +664,374 @@ pub fn keep_leading_arguments(
     Ok(out)
 }
 
+/// Every call `from(ARG, || BODY)` of a scope-installing function rewritten
+/// to `{ let <bind> = <ctor>(ARG); BODY }` (schema 1.10, CLOUD-2904 AU19): a
+/// scope a case once installed becomes a value the case holds and passes.
+/// Calls inside a macro's arguments (`assert_eq!(from(..), x)`) are rewritten
+/// too. A call whose second argument is not a closure taking nothing is kept;
+/// a call inside another matched call waits for a re-run.
+///
+/// # Errors
+///
+/// When `source` does not parse.
+pub fn inline_scope_calls(
+    source: &str,
+    edition: Edition,
+    from: &[&str],
+    (bind, ctor): (&str, &str),
+) -> Result<String, CouldNotLook> {
+    use ra_ap_syntax::SyntaxKind;
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let mut found: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        let Some(path) = callee.path() else {
+            continue;
+        };
+        let written: String = path
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        let Some(list) = call.arg_list() else {
+            continue;
+        };
+        if from.contains(&written.as_str())
+            && let Some(text) =
+                scoped_body(&list.syntax().text().to_string(), edition, (bind, ctor))
+        {
+            let range = call.syntax().text_range();
+            found.push((usize::from(range.start())..usize::from(range.end()), text));
+        }
+    }
+    let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+    for tree in root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::TOKEN_TREE)
+    {
+        let items: Vec<_> = tree
+            .children_with_tokens()
+            .filter(|item| !trivia(item.kind()))
+            .collect();
+        for at in 0..items.len() {
+            // The longest spelling wins: `rest::f` also ends `crate::rest::f`,
+            // and taking it would leave `crate::` behind the rewrite.
+            let Some(start) = from
+                .iter()
+                .filter_map(|name| path_start(&items, at, name))
+                .min()
+            else {
+                continue;
+            };
+            let Some(args) = items.get(at + 1).and_then(|next| next.as_node()) else {
+                continue;
+            };
+            if args
+                .first_token()
+                .is_none_or(|open| open.kind() != SyntaxKind::L_PAREN)
+            {
+                continue;
+            }
+            let Some(text) = scoped_body(&args.text().to_string(), edition, (bind, ctor)) else {
+                continue;
+            };
+            let begin = usize::from(items[start].text_range().start());
+            let end = usize::from(args.text_range().end());
+            found.push((begin..end, text));
+        }
+    }
+    // The outermost call of a nest is rewritten; one inside it waits for a
+    // re-run, which sees it in the rewritten text.
+    let outer: Vec<(std::ops::Range<usize>, String)> = found
+        .iter()
+        .filter(|(range, _)| {
+            !found.iter().any(|(other, _)| {
+                other != range && other.start <= range.start && range.end <= other.end
+            })
+        })
+        .cloned()
+        .collect();
+    let mut cuts = outer;
+    cuts.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    cuts.dedup_by_key(|(range, _)| range.start);
+    let mut out = source.to_owned();
+    for (range, text) in cuts {
+        out.replace_range(range, &text);
+    }
+    Ok(out)
+}
+
+/// [`add_leading_argument`] undone for `function` (schema 1.10): its
+/// definition loses its first parameter, and each bare call of it (a macro's
+/// arguments included) its first argument. A method of the same name and a
+/// qualified call of another path are left.
+///
+/// ONLY WHAT `only` NAMES GOES: a first parameter whose pattern, or a first
+/// argument whose text (whitespace ignored), is one of `only`. Anything else
+/// stays, so a re-run that finds the threaded value gone cuts nothing; an
+/// unconditional cut took the real first argument on the second pass.
+///
+/// # Errors
+///
+/// When `source` does not parse.
+pub fn drop_leading_argument(
+    source: &str,
+    edition: Edition,
+    function: &str,
+    only: &[&str],
+) -> Result<String, CouldNotLook> {
+    let named = |text: String| {
+        let text: String = text.split_whitespace().collect();
+        only.iter()
+            .any(|kept| kept.split_whitespace().collect::<String>() == text)
+    };
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let mut cuts: Vec<std::ops::Range<usize>> = Vec::new();
+    // From the first item's start to the next item's start: the item, its
+    // comma and the whitespace after it; a lone item takes itself alone.
+    let leading = |first: &ra_ap_syntax::SyntaxNode, next: Option<&ra_ap_syntax::SyntaxNode>| {
+        let start = usize::from(first.text_range().start());
+        let end = next.map_or_else(
+            || usize::from(first.text_range().end()),
+            |next| usize::from(next.text_range().start()),
+        );
+        start..end
+    };
+    for item in root.descendants().filter_map(ast::Fn::cast) {
+        if item.name().is_none_or(|name| name.text() != function) {
+            continue;
+        }
+        let Some(list) = item.param_list() else {
+            continue;
+        };
+        let params: Vec<ast::Param> = list.params().collect();
+        if let Some(first) = params.first()
+            && first
+                .pat()
+                .is_some_and(|pat| named(pat.syntax().text().to_string()))
+        {
+            cuts.push(leading(
+                first.syntax(),
+                params.get(1).map(ra_ap_syntax::AstNode::syntax),
+            ));
+        }
+    }
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        let written: String = callee
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        if written != function {
+            continue;
+        }
+        let Some(list) = call.arg_list() else {
+            continue;
+        };
+        let args: Vec<ast::Expr> = list.args().collect();
+        if let Some(first) = args.first()
+            && named(first.syntax().text().to_string())
+        {
+            cuts.push(leading(
+                first.syntax(),
+                args.get(1).map(ra_ap_syntax::AstNode::syntax),
+            ));
+        }
+    }
+    cuts.extend(
+        leading_in_macros(&root, function)
+            .into_iter()
+            .filter(|cut| {
+                source
+                    .get(cut.clone())
+                    .is_some_and(|text| named(text.trim_end().trim_end_matches(',').to_owned()))
+            }),
+    );
+    cuts.sort_by_key(|cut| std::cmp::Reverse(cut.start));
+    cuts.dedup_by_key(|cut| cut.start);
+    let mut out = source.to_owned();
+    for cut in cuts {
+        out.replace_range(cut, "");
+    }
+    Ok(out)
+}
+
+/// Each bare call of `function` whose first argument's text (whitespace
+/// ignored) is one of `from` has that argument respelled `to` (schema 1.11).
+/// The definition, a method of the same name, a qualified call of another
+/// path and a call inside a macro's tokens are left. `to` outside `from` makes
+/// a re-run rewrite nothing.
+///
+/// # Errors
+///
+/// When `source` does not parse.
+pub fn respell_leading_argument(
+    source: &str,
+    edition: Edition,
+    function: &str,
+    (from, to): (&[&str], &str),
+) -> Result<String, CouldNotLook> {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+    {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        if squeezed(&callee.syntax().text().to_string()) != function {
+            continue;
+        }
+        let Some(first) = call.arg_list().and_then(|list| list.args().next()) else {
+            continue;
+        };
+        let written = squeezed(&first.syntax().text().to_string());
+        if from.iter().any(|named| squeezed(named) == written) {
+            let range = first.syntax().text_range();
+            spans.push(usize::from(range.start())..usize::from(range.end()));
+        }
+    }
+    spans.sort_by_key(|span| std::cmp::Reverse(span.start));
+    let mut out = source.to_owned();
+    for span in spans {
+        out.replace_range(span, to);
+    }
+    Ok(out)
+}
+
+/// The first-argument spans of `function`'s bare calls inside macro token
+/// trees, for [`drop_leading_argument`].
+fn leading_in_macros(
+    root: &ra_ap_syntax::SyntaxNode,
+    function: &str,
+) -> Vec<std::ops::Range<usize>> {
+    use ra_ap_syntax::SyntaxKind;
+    let mut cuts = Vec::new();
+    let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+    for tree in root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::TOKEN_TREE)
+    {
+        let items: Vec<_> = tree
+            .children_with_tokens()
+            .filter(|item| !trivia(item.kind()))
+            .collect();
+        for at in 0..items.len() {
+            let Some(start) = path_start(&items, at, function) else {
+                continue;
+            };
+            let bare = start
+                .checked_sub(1)
+                .and_then(|before| items.get(before))
+                .is_none_or(|before| {
+                    !matches!(
+                        before.kind(),
+                        SyntaxKind::DOT
+                            | SyntaxKind::COLON2
+                            | SyntaxKind::COLON
+                            | SyntaxKind::FN_KW
+                    )
+                });
+            let Some(args) = items.get(at + 1).and_then(|next| next.as_node()) else {
+                continue;
+            };
+            if !bare
+                || args
+                    .first_token()
+                    .is_none_or(|open| open.kind() != SyntaxKind::L_PAREN)
+            {
+                continue;
+            }
+            // The tokens after `(` up to the first comma at this depth: a
+            // nested tree is one item, so a comma inside it is not counted.
+            let inner: Vec<_> = args
+                .children_with_tokens()
+                .filter(|item| !trivia(item.kind()))
+                .collect();
+            let Some(comma) = inner
+                .iter()
+                .position(|item| item.kind() == SyntaxKind::COMMA)
+            else {
+                continue;
+            };
+            let (Some(first), Some(next)) = (inner.get(1), inner.get(comma + 1)) else {
+                continue;
+            };
+            cuts.push(
+                usize::from(first.text_range().start())..usize::from(next.text_range().start()),
+            );
+        }
+    }
+    cuts
+}
+
+/// `{ let <bind> = <ctor>(ARG); BODY }` for an argument list `(ARG, || BODY)`,
+/// or `None` where the list is not one argument and a closure taking nothing.
+fn scoped_body(list: &str, edition: Edition, (bind, ctor): (&str, &str)) -> Option<String> {
+    let wrapped = format!("fn _scope() {{ _scope{list}; }}");
+    let parse = batten_facts::source::rust_parse(&wrapped, edition.parser());
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    let call = parse
+        .syntax_node()
+        .descendants()
+        .find_map(ast::CallExpr::cast)?;
+    let args: Vec<ast::Expr> = call.arg_list()?.args().collect();
+    let [arg, ast::Expr::ClosureExpr(closure)] = args.as_slice() else {
+        return None;
+    };
+    if closure.param_list()?.params().next().is_some() {
+        return None;
+    }
+    let body = closure.body()?;
+    let inner = match &body {
+        ast::Expr::BlockExpr(block) => {
+            let text = block.syntax().text().to_string();
+            text.trim()
+                .strip_prefix('{')?
+                .strip_suffix('}')?
+                .trim()
+                .to_owned()
+        }
+        other => other.syntax().text().to_string(),
+    };
+    Some(format!(
+        "{{ let {bind} = {ctor}({}); {inner} }}",
+        arg.syntax().text()
+    ))
+}
+
 /// What a whole-file read's text is used for, read off its first consumer
 /// (S1, CLOUD-2904): the streamed form each eager read moves to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -3196,7 +3564,13 @@ fn path_start(items: &[ra_ap_syntax::SyntaxElement], at: usize, function: &str) 
     let segments: Vec<&str> = function.split("::").collect();
     for (nth, segment) in segments.iter().rev().enumerate() {
         let token = items.get(index)?.as_token()?;
-        if token.kind() != SyntaxKind::IDENT || token.text() != *segment {
+        // `crate`, `super` and `self` lex as keywords, never identifiers: a
+        // path led by one (`crate::rest::f`) is still this path (AU19).
+        let named = matches!(
+            token.kind(),
+            SyntaxKind::IDENT | SyntaxKind::CRATE_KW | SyntaxKind::SUPER_KW | SyntaxKind::SELF_KW
+        );
+        if !named || token.text() != *segment {
             return None;
         }
         if nth + 1 == segments.len() {

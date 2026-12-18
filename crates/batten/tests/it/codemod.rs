@@ -575,6 +575,98 @@ fn a_local_of_the_same_name_is_not_threaded() {
     );
 }
 
+/// A scope a case installed becomes a value it holds (CLOUD-2904 AU19): a
+/// block body is spliced, an expression body kept, a call inside a macro's
+/// arguments rewritten, and a qualified call of another function, a call whose
+/// second argument takes a parameter, and a method of the same name are left.
+/// A second run rewrites nothing.
+///
+/// Fails by: a block body nested in a second block, a macro argument skipped,
+/// or a closure that takes an argument inlined without one.
+#[test]
+fn a_scope_call_becomes_a_held_value() {
+    const SCOPE: (&str, &str) = ("fixture", "rest::Fixture::at");
+    const SOURCE: &str = "fn a() { rest::with_fixture(&dir, || { let x = get(1); x }); }\n\
+                          fn b() { let y = rest::with_fixture(&d, || read(2)); }\n\
+                          fn c() { assert_eq!(rest::with_fixture(&d, || read(3)), None); }\n\
+                          fn d() { other::with_fixture(&d, || read(4)); rest::with_fixture(&d, |n| read(n)); s.with_fixture(&d, || 5); }\n\
+                          fn e() { assert!(crate::rest::with_fixture(&d, || read(5)).is_ok()); }\n";
+    const FROM: &[&str] = &["rest::with_fixture", "crate::rest::with_fixture"];
+    let once = codemod::inline_scope_calls(SOURCE, Edition::E2024, FROM, SCOPE).expect("parses");
+    assert_eq!(
+        once,
+        "fn a() { { let fixture = rest::Fixture::at(&dir); let x = get(1); x }; }\n\
+         fn b() { let y = { let fixture = rest::Fixture::at(&d); read(2) }; }\n\
+         fn c() { assert_eq!({ let fixture = rest::Fixture::at(&d); read(3) }, None); }\n\
+         fn d() { other::with_fixture(&d, || read(4)); rest::with_fixture(&d, |n| read(n)); s.with_fixture(&d, || 5); }\n\
+         fn e() { assert!({ let fixture = rest::Fixture::at(&d); read(5) }.is_ok()); }\n"
+    );
+    assert_eq!(
+        codemod::inline_scope_calls(&once, Edition::E2024, FROM, SCOPE).expect("parses"),
+        once
+    );
+}
+
+/// A leading argument threaded in error is taken back out (CLOUD-2904 AU19):
+/// the definition's first parameter, a bare call's first argument and one
+/// inside a macro go; a method of the same name, a qualified call of another
+/// module's function and a comma inside a nested argument are left.
+///
+/// Only the parameter and arguments the step names go, so a second run, which
+/// finds them gone, cuts nothing: an unconditional cut took the real first
+/// argument on the re-run.
+///
+/// Fails by: a method or another module's call cut, a cut ending at a comma
+/// inside the first argument's own parentheses, or a re-run that cuts again.
+#[test]
+fn a_leading_argument_is_dropped_again() {
+    const ONLY: &[&str] = &["f", "&g(1, 2)"];
+    const SOURCE: &str = "fn short(f: &F, sha: &str) -> S { x(sha) }\n\
+                          fn a() { let s = short(f, &sha); assert_eq!(short(&g(1, 2), \"abc\"), \"abc\"); }\n\
+                          fn b(x: &X) { x.short(f, 1); other::short(f, 2); short(&sha, 3); }\n";
+    let once =
+        codemod::drop_leading_argument(SOURCE, Edition::E2024, "short", ONLY).expect("parses");
+    assert_eq!(
+        once,
+        "fn short(sha: &str) -> S { x(sha) }\n\
+         fn a() { let s = short(&sha); assert_eq!(short(\"abc\"), \"abc\"); }\n\
+         fn b(x: &X) { x.short(f, 1); other::short(f, 2); short(&sha, 3); }\n"
+    );
+    assert_eq!(
+        codemod::drop_leading_argument(&once, Edition::E2024, "short", ONLY).expect("parses"),
+        once
+    );
+}
+
+/// A threaded first argument bound once under a short name: each bare call
+/// passing one of the named texts passes the name instead. The definition, a
+/// method, another module's call and a call passing something else are left,
+/// and a second run rewrites nothing.
+///
+/// Fails by: the definition's parameter respelled, a method or a qualified
+/// call of another path rewritten, or whitespace inside the argument making it
+/// a different text.
+#[test]
+fn a_leading_argument_is_respelled_by_its_binding() {
+    const FROM: &[&str] = &["(f, root)"];
+    const SOURCE: &str = "fn stop((f, root): (&F, &P), b: &str) {}\n\
+                          fn a() { stop((f, root), b); stop(( f,root ), c); stop(at, d); }\n\
+                          fn b(x: &X) { x.stop((f, root), 1); other::stop((f, root), 2); stop((f, home), 3); }\n";
+    let once = codemod::respell_leading_argument(SOURCE, Edition::E2024, "stop", (FROM, "at"))
+        .expect("parses");
+    assert_eq!(
+        once,
+        "fn stop((f, root): (&F, &P), b: &str) {}\n\
+         fn a() { stop(at, b); stop(at, c); stop(at, d); }\n\
+         fn b(x: &X) { x.stop((f, root), 1); other::stop((f, root), 2); stop((f, home), 3); }\n"
+    );
+    assert_eq!(
+        codemod::respell_leading_argument(&once, Edition::E2024, "stop", (FROM, "at"))
+            .expect("parses"),
+        once
+    );
+}
+
 /// The lap's root, passed as a value (task 58): in a function taking `root`,
 /// `Path::new(".")` becomes `root`; a function without it, a string spelling
 /// it, another path literal and a nested function are left; a second run

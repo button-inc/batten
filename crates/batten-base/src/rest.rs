@@ -756,8 +756,8 @@ impl Answer {
 /// — which is the spelling the forge's own client takes, so a call site moving
 /// here keeps its endpoint string byte for byte.
 #[must_use]
-pub fn get(path: &str, etag: Option<&str>) -> Option<Answer> {
-    exchange(path, etag, None, Method::ByBody)
+pub fn get(fixture: &Fixture, path: &str, etag: Option<&str>) -> Option<Answer> {
+    exchange(fixture, path, etag, None, Method::ByBody)
 }
 
 /// One DELETE against the REST tier, or `None` where it could not be reached
@@ -765,8 +765,8 @@ pub fn get(path: &str, etag: Option<&str>) -> Option<Answer> {
 /// travels in the answer, because a 404 on a tag that is already gone is
 /// success to the one caller.
 #[must_use]
-pub fn delete(path: &str) -> Option<Answer> {
-    exchange(path, None, None, Method::Delete)
+pub fn delete(fixture: &Fixture, path: &str) -> Option<Answer> {
+    exchange(fixture, path, None, None, Method::Delete)
 }
 
 /// What one bodiless POST came to: the forge's 2xx, or anything else.
@@ -785,8 +785,8 @@ pub enum Posted {
 
 /// One POST against the REST tier, with no body.
 #[must_use]
-pub fn post(path: &str) -> Posted {
-    posted(exchange(path, None, Some(&[]), Method::ByBody).map(|answer| answer.status))
+pub fn post(fixture: &Fixture, path: &str) -> Posted {
+    posted(exchange(fixture, path, None, Some(&[]), Method::ByBody).map(|answer| answer.status))
 }
 
 /// A POST's status read as its outcome: a 2xx is accepted, and anything else,
@@ -808,9 +808,13 @@ fn posted(status: Option<u16>) -> Posted {
 /// than the client's comment porcelain precisely because the porcelain does not
 /// return the object.
 #[must_use]
-pub fn post_json(path: &str, body: &batten_facts::json::Value) -> Option<Answer> {
+pub fn post_json(
+    fixture: &Fixture,
+    path: &str,
+    body: &batten_facts::json::Value,
+) -> Option<Answer> {
     let encoded = batten_facts::json::to_vec(body).ok()?;
-    exchange(path, None, Some(&encoded), Method::ByBody)
+    exchange(fixture, path, None, Some(&encoded), Method::ByBody)
 }
 
 /// One asset's BYTES, from an API-relative asset path, or `None` where the
@@ -832,7 +836,7 @@ pub fn post_json(path: &str, body: &batten_facts::json::Value) -> Option<Answer>
 /// Under [`FIXTURE`] the canned response's body is served as the bytes, so a
 /// suite's assets are text files it wrote — which is all a hash needs.
 #[must_use]
-pub fn download(path: &str) -> Option<(u16, Vec<u8>)> {
+pub fn download(fixture: &Fixture, path: &str) -> Option<(u16, Vec<u8>)> {
     // AN ABSOLUTE URL IS TAKEN AS GIVEN (CLOUD-2033): a published release's
     // public download is what an installer fetches, and G1 hashes those bytes.
     let url = if path.starts_with("https://") {
@@ -840,9 +844,7 @@ pub fn download(path: &str) -> Option<(u16, Vec<u8>)> {
     } else {
         format!("{API}/{path}")
     };
-    if let Some(dir) = scoped_fixture()
-        .or_else(|| batten_ambient::host::var(FIXTURE).map(std::path::PathBuf::from))
-    {
+    if let Some(dir) = fixture.dir() {
         let answer = from_fixture(
             &dir,
             &Request {
@@ -868,9 +870,13 @@ pub fn download(path: &str) -> Option<(u16, Vec<u8>)> {
 /// One PATCH carrying a JSON body — [`post_json`]'s twin for an update the forge
 /// takes only as a `PATCH`, such as rewriting a pull request's body (CLOUD-1924).
 #[must_use]
-pub fn patch_json(path: &str, body: &batten_facts::json::Value) -> Option<Answer> {
+pub fn patch_json(
+    fixture: &Fixture,
+    path: &str,
+    body: &batten_facts::json::Value,
+) -> Option<Answer> {
     let encoded = batten_facts::json::to_vec(body).ok()?;
-    exchange(path, None, Some(&encoded), Method::Patch)
+    exchange(fixture, path, None, Some(&encoded), Method::Patch)
 }
 
 /// Where a SUITE may put canned responses instead of the forge.
@@ -895,73 +901,45 @@ pub fn patch_json(path: &str, body: &batten_facts::json::Value) -> Option<Answer
 /// themselves.
 const FIXTURE: &str = "BATTEN_REST_FIXTURE";
 
-thread_local! {
-    /// The fixture directory [`with_fixture`] scoped to this thread, if any.
-    static SCOPED: std::cell::RefCell<Option<std::path::PathBuf>> =
-        const { std::cell::RefCell::new(None) };
-}
+/// THE FORGE ONE RUN ANSWERS FROM, A VALUE PASSED DOWN FROM THE RUN
+/// (CLOUD-2904 AU19): the live forge, or a fixture directory a case wrote. It
+/// replaces a per-thread slot, which a compio task resumed on another thread,
+/// or a worker the run handed a read to, never saw, so a lap run in process
+/// under a fixture sent its reads to the network unless each hand-off carried
+/// the slot across by hand.
+///
+/// A live value still honours [`FIXTURE`] from the environment, so a spawned
+/// binary's suites answer as they always did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fixture(Option<std::path::PathBuf>);
 
-/// Run `body` with every exchange on this thread answered from the fixture
-/// directory `dir`, as `BATTEN_REST_FIXTURE` naming `dir` would answer it.
-///
-/// **THE SAME SEAM, REACHABLE IN PROCESS** (CLOUD-2509). A library caller
-/// cannot set the environment (this crate forbids the `unsafe` `set_var`
-/// needs), so a verb's forge half was testable only from a spawned binary and
-/// its unit tier reached none of it. Thread-scoped rather than process-wide,
-/// so cases running side by side never answer from each other's directory; a
-/// thread the body spawns sees no fixture, which is why the threaded readers
-/// take their reads as an input instead (`land::Waiting`). It opens nothing
-/// the environment variable does not: the answers are files the caller wrote.
-///
-/// The previous scope is restored on the way out, unwinding included, so a
-/// case that panics leaves no fixture behind for the next one on the thread.
-#[cfg(any(test, debug_assertions))]
-pub fn with_fixture<T>(dir: &std::path::Path, body: impl FnOnce() -> T) -> T {
-    /// Puts the scope it replaced back when dropped.
-    struct Restore(Option<std::path::PathBuf>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SCOPED.with(|scoped| scoped.replace(self.0.take()));
-        }
+impl Fixture {
+    /// The live forge: every production run.
+    #[must_use]
+    pub const fn live() -> Self {
+        Self(None)
     }
-    let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(dir.to_path_buf()))));
-    body()
-}
 
-/// The fixture directory [`with_fixture`] scoped to this thread, if any.
-///
-/// Only the scope: each exchange falls back to `BATTEN_REST_FIXTURE` itself, so
-/// the spawned-binary suites that answer through the environment never depend
-/// on this read.
-fn scoped_fixture() -> Option<std::path::PathBuf> {
-    SCOPED.with(|scoped| scoped.borrow().clone())
-}
-
-/// This thread's fixture scope, for a caller about to hand work to threads it
-/// spawns (CLOUD-3129). `None` wherever no [`with_fixture`] is in force, which
-/// is every production call.
-#[must_use]
-pub fn scope() -> Option<std::path::PathBuf> {
-    scoped_fixture()
-}
-
-/// Run `body` on this thread under `scope`, as [`scope`] read it on the thread
-/// that spawned this one: a worker answers from the fixture its caller was
-/// answering from, as `BATTEN_REST_FIXTURE` reached every thread of a spawned
-/// binary. A `None` scope runs `body` unchanged.
-pub fn in_scope<T>(scope: Option<std::path::PathBuf>, body: impl FnOnce() -> T) -> T {
-    /// Puts the scope it replaced back when dropped.
-    struct Restore(Option<std::path::PathBuf>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SCOPED.with(|scoped| scoped.replace(self.0.take()));
-        }
+    /// Every exchange answered from the fixture directory `dir`, as
+    /// [`FIXTURE`] naming `dir` would answer it.
+    #[must_use]
+    pub fn at(dir: impl Into<std::path::PathBuf>) -> Self {
+        Self(Some(dir.into()))
     }
-    let Some(dir) = scope else {
-        return body();
-    };
-    let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(dir))));
-    body()
+
+    /// This run's [`download`], as the function value a caller that takes its
+    /// transport as an argument is handed (`release_verify::fetch`).
+    pub fn downloading(&self) -> impl Fn(&str) -> Option<(u16, Vec<u8>)> + '_ {
+        move |path| download(self, path)
+    }
+
+    /// The directory this run answers from, if any: its own, else the one
+    /// [`FIXTURE`] names.
+    fn dir(&self) -> Option<std::path::PathBuf> {
+        self.0
+            .clone()
+            .or_else(|| batten_ambient::host::var(FIXTURE).map(std::path::PathBuf::from))
+    }
 }
 
 /// One GET of `path` answered from the fixture directory `dir`, as [`get`]
@@ -982,7 +960,7 @@ pub fn fixture_get(dir: &std::path::Path, path: &str) -> Option<Answer> {
     )
 }
 
-/// A fixture directory for [`with_fixture`] answering by endpoint: each
+/// A fixture directory for [`Fixture::at`] answering by endpoint: each
 /// `(needle, status, body)` answers the first request whose `<METHOD> <url>`
 /// contains `needle`, and a request no needle matches finds no answer.
 ///
@@ -1171,12 +1149,16 @@ fn wire(etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Wire {
     }
 }
 
-fn exchange(path: &str, etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Option<Answer> {
+fn exchange(
+    fixture: &Fixture,
+    path: &str,
+    etag: Option<&str>,
+    body: Option<&[u8]>,
+    chosen: Method,
+) -> Option<Answer> {
     let now = crate::clock::now_unix();
     let url = format!("{API}/{path}");
-    if let Some(dir) = scoped_fixture()
-        .or_else(|| batten_ambient::host::var(FIXTURE).map(std::path::PathBuf::from))
-    {
+    if let Some(dir) = fixture.dir() {
         return from_fixture(
             &dir,
             &Request {
@@ -1239,10 +1221,10 @@ fn answer_of(response: &fetch::Response, now: u64) -> Answer {
 /// polled together, each answered or unanswered on its own, in order
 /// (CLOUD-2692). A fan-out of reads is this, never a thread per read.
 #[must_use]
-pub fn get_many(paths: &[String]) -> Vec<Option<Answer>> {
+pub fn get_many(fixture: &Fixture, paths: &[String]) -> Vec<Option<Answer>> {
     let now = crate::clock::now_unix();
-    if scoped_fixture().is_some() || batten_ambient::host::var(FIXTURE).is_some() {
-        return paths.iter().map(|path| get(path, None)).collect();
+    if fixture.dir().is_some() {
+        return paths.iter().map(|path| get(fixture, path, None)).collect();
     }
     let urls: Vec<String> = paths.iter().map(|path| format!("{API}/{path}")).collect();
     let wires: Vec<Wire> = paths
@@ -1723,27 +1705,65 @@ mod tests {
         assert_eq!(method_of(None, Method::Patch), "GET");
     }
 
-    /// A scoped fixture answers this thread's exchanges, and nothing once its
-    /// scope has ended, by return or by panic (CLOUD-2509).
+    /// A run's fixture answers every exchange made with it, on whatever thread
+    /// the value is handed to (CLOUD-2904 AU19): the per-thread slot it
+    /// replaced answered only the thread that installed it, so a worker the run
+    /// handed a read to reached the network.
+    ///
+    /// Fails by: the value read on the installing thread only, or a fixture
+    /// that does not answer `download`.
     #[test]
-    fn a_scoped_fixture_answers_inside_its_scope_and_nowhere_after() {
-        let dir = routed("rest-scoped", &[("repos/o/r", 200, "scoped")]);
-        let scoped = || SCOPED.with(|scoped| scoped.borrow().clone());
-        assert_eq!(scoped(), None);
-        // Asked before any exchange, so a scope that answers nothing fails here
-        // rather than reaching the network and waiting it out.
-        assert_eq!(with_fixture(&dir, scoped_fixture), Some(dir.clone()));
-        let inside = with_fixture(&dir, || get("repos/o/r", None).map(|answer| answer.body));
-        assert_eq!(inside.as_deref(), Some("scoped"));
-        assert_eq!(scoped(), None);
-        let unwound =
-            std::panic::catch_unwind(|| with_fixture(&dir, || -> u8 { panic!("mid-case") }));
-        assert!(unwound.is_err());
-        assert_eq!(scoped(), None);
-        assert_eq!(
-            with_fixture(&dir, || download("repos/o/r")),
-            Some((200, b"scoped".to_vec()))
+    fn a_runs_fixture_answers_on_every_thread_it_is_handed_to() {
+        let dir = routed("rest-fixture-value", &[("repos/o/r", 200, "held")]);
+        let fixture = Fixture::at(&dir);
+        // Asked of the value before any exchange, so one that answers nothing
+        // fails here rather than reaching the network and waiting it out.
+        assert_eq!(fixture.dir(), Some(dir.clone()));
+        // `both` runs its first side on a thread it spawns, its second here.
+        let (there, here) = batten_ambient::thread::both(
+            || get(&fixture, "repos/o/r", None).map(|answer| answer.body),
+            || get(&fixture, "repos/o/r", None).map(|answer| answer.body),
         );
+        assert_eq!(there.as_deref(), Some("held"));
+        assert_eq!(here.as_deref(), Some("held"));
+        assert_eq!(
+            download(&fixture, "repos/o/r"),
+            Some((200, b"held".to_vec()))
+        );
+    }
+
+    /// The fixture answers what the wire answers (CLOUD-2904 AU19): one
+    /// response, canned in a fixture directory and served through the
+    /// transport [`exchange`] reads off the network, decodes to the same
+    /// [`Answer`] — status, validator, poll floor, headers and body.
+    ///
+    /// Fails by: a fixture decoding a header the wire path drops, or the reverse.
+    // CONTRACT: rest_fixture
+    #[test]
+    fn the_rest_fixture_answers_what_the_wire_answers() {
+        let dir = crate::scratch::scratch("rest-fixture-contract");
+        std::fs::write(
+            dir.join("resp.1"),
+            "HTTP/1.1 200 OK\nETag: \"v1\"\nX-Poll-Interval: 60\n\n{\"a\":1}",
+        )
+        .expect("canned");
+        let fake = get(&Fixture::at(&dir), "repos/o/r", None);
+        crate::fetch::stand_in(Box::new(|calls: &[crate::fetch::Call<'_>]| {
+            Ok(calls
+                .iter()
+                .map(|_| crate::fetch::Response {
+                    status: 200,
+                    body: b"{\"a\":1}".to_vec(),
+                    headers: vec![
+                        ("etag".to_owned(), "\"v1\"".to_owned()),
+                        ("x-poll-interval".to_owned(), "60".to_owned()),
+                    ],
+                })
+                .collect())
+        }));
+        let wire = get(&Fixture::live(), "repos/o/r", None);
+        assert!(fake.is_some(), "the fixture answered");
+        assert_eq!(fake, wire);
     }
 
     #[test]

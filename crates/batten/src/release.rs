@@ -58,6 +58,7 @@ use anyhow::Result;
 
 use crate::error::UsageError;
 use crate::exit::ExitCode;
+use crate::release_state::run_bump_unusable;
 use crate::rest::Answer;
 
 // THE MECHANISM'S OWN DISCRIMINATION, over the compiled binary against the
@@ -476,6 +477,7 @@ fn manifest_name(verb: &str, name: &str) -> Result<()> {
 /// be written. Could-not-look is not an error: it removes any stale record, names
 /// what could not be asked on `err`, and answers [`ExitCode::Internal`].
 pub fn run_record(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     tag: Option<&str>,
     manifest: &str,
@@ -487,8 +489,8 @@ pub fn run_record(
         slug.as_deref(),
         tag,
         manifest,
-        &|path: &str| crate::rest::get(path, None),
-        &crate::rest::download,
+        &|path: &str| crate::rest::get(fixture, path, None),
+        &crate::rest::Fixture::downloading(fixture),
     );
     match produced {
         Ok(body) => {
@@ -575,7 +577,7 @@ pub fn produce_sums(
 /// is [`ExitCode::Internal`] with a pointer on `err`, and one with nothing to
 /// hash is the same code with nothing written.
 pub fn run_sums(
-    root: &Path,
+    (fixture, root): (&crate::rest::Fixture, &Path),
     tag: Option<&str>,
     manifest: &str,
     out_dir: Option<&str>,
@@ -594,8 +596,8 @@ pub fn run_sums(
         slug.as_deref(),
         tag,
         manifest,
-        &|path: &str| crate::rest::get(path, None),
-        &crate::rest::download,
+        &|path: &str| crate::rest::get(fixture, path, None),
+        &crate::rest::Fixture::downloading(fixture),
     );
     let sums = match produced {
         Ok(sums) => sums,
@@ -896,6 +898,7 @@ pub fn sweep(
 /// that never appeared, never finished or did not succeed — is
 /// [`ExitCode::Internal`] with a pointer on `err`.
 pub fn run_backfill(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     request: &Backfill,
     out: &mut dyn Write,
@@ -923,9 +926,9 @@ pub fn run_backfill(
         return Ok(ExitCode::Internal);
     };
     let forge = Forge {
-        get: &|path: &str| crate::rest::get(path, None),
+        get: &|path: &str| crate::rest::get(fixture, path, None),
         post: &|path: &str, body: &batten_facts::json::Value| {
-            crate::rest::post_json(path, body).map(|answer| answer.status)
+            crate::rest::post_json(fixture, path, body).map(|answer| answer.status)
         },
         pause: &crate::pr_watch::pause,
     };
@@ -938,6 +941,7 @@ pub fn run_backfill(
 ///
 /// Whatever the chosen sub-verb returns.
 pub fn run(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     command: crate::cli::ReleaseCommand,
     out: &mut dyn Write,
@@ -950,7 +954,7 @@ pub fn run(
             out_dir,
             names,
         } => run_sums(
-            root,
+            (fixture, root),
             tag.as_deref(),
             &manifest,
             out_dir.as_deref(),
@@ -976,22 +980,22 @@ pub fn run(
                 poll_interval: whole_number("poll-interval", poll_interval.as_deref(), 5)?,
                 max_polls: whole_number("max-polls", max_polls.as_deref(), 240)?,
             };
-            run_backfill(root, &request, out, err)
+            run_backfill(fixture, root, &request, out, err)
         }
         crate::cli::ReleaseCommand::Discard { tag } => {
-            crate::release_state::run_discard(root, &tag, out, err)
+            crate::release_state::run_discard(fixture, root, &tag, out, err)
         }
         crate::cli::ReleaseCommand::InFlight { workflows } => {
-            crate::release_state::run_in_flight(root, &workflows, out, err)
+            crate::release_state::run_in_flight(fixture, root, &workflows, out, err)
         }
         crate::cli::ReleaseCommand::LandState { tag, sha } => {
-            crate::release_state::run_land_state(root, &tag, &sha, out, err)
+            crate::release_state::run_land_state(fixture, root, &tag, &sha, out, err)
         }
         crate::cli::ReleaseCommand::BumpUnusable {
             tag,
             branch,
             changelog,
-        } => crate::release_state::run_bump_unusable(root, &tag, (&branch, &changelog), out, err),
+        } => run_bump_unusable(fixture, root, &tag, (&branch, &changelog), out, err),
         crate::cli::ReleaseCommand::Cut {
             tag,
             sha,
@@ -999,6 +1003,7 @@ pub fn run(
             workflow,
             land_workflow,
         } => crate::release_state::run_cut(
+            fixture,
             root,
             &tag,
             &sha,
@@ -1010,10 +1015,10 @@ pub fn run(
             crate::release_state::run_pin(root, at.as_deref(), out, err)
         }
         crate::cli::ReleaseCommand::Settings { last_run } => {
-            crate::release_guard::run_settings(last_run.as_deref(), out, err)
+            crate::release_guard::run_settings(fixture, last_run.as_deref(), out, err)
         }
         crate::cli::ReleaseCommand::Guard { tag, sha } => {
-            crate::release_state::run_guard(root, &tag, &sha, out, err)
+            crate::release_state::run_guard(fixture, root, &tag, &sha, out, err)
         }
         crate::cli::ReleaseCommand::Bake {
             tag,
@@ -1021,6 +1026,7 @@ pub fn run(
             branch,
             write_only,
         } => crate::release_state::run_bake(
+            fixture,
             root,
             &tag,
             (sha.as_deref(), branch.as_deref()),

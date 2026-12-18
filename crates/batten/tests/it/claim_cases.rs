@@ -1073,10 +1073,12 @@ mod claim {
         let forge = dir.join(".git").join("forge-fixture");
         std::fs::create_dir_all(&forge).unwrap();
         let overrides = batten::Overrides::default();
+        let fixture = batten::rest::Fixture::at(&forge);
         let site = batten::Checkout {
             repo: dir,
             authority: dir,
             overrides: &overrides,
+            fixture: &fixture,
         };
         let adopt = flags.contains(&"--adopt");
         let text = payload.to_string();
@@ -1085,7 +1087,7 @@ mod claim {
             ..batten::claim::Request::default()
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let answered = batten::rest::with_fixture(&forge, || {
+        let answered = {
             claim_check_on(
                 &site,
                 &MINIMAL,
@@ -1101,7 +1103,7 @@ mod claim {
                 &mut out,
                 &mut err,
             )
-        });
+        };
         let code = match answered {
             Ok(code) => code.code(),
             Err(failure) => {

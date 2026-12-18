@@ -1125,8 +1125,10 @@ fn raced(repo: &std::path::Path, forge: &std::path::Path) -> Ran {
 fn race_in(repo: &std::path::Path, forge: &std::path::Path, published: Option<&str>) -> Ran {
     std::env::set_current_dir(repo).expect("enter the fixture");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let answered = batten::rest::with_fixture(forge, || {
+    let answered = {
+        let fixture = batten::rest::Fixture::at(forge);
         batten::run_claim_race(
+            &fixture,
             repo,
             published,
             batten::Mode::default(),
@@ -1134,7 +1136,7 @@ fn race_in(repo: &std::path::Path, forge: &std::path::Path, published: Option<&s
             &mut out,
             &mut err,
         )
-    });
+    };
     Ran::of(answered, &out, &err)
 }
 

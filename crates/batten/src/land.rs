@@ -47,6 +47,7 @@ use anyhow::{Context as _, Result};
 use crate::config_model::BRANCH_KEYED_RECEIPTS;
 use crate::config_model::LAP_RECORD;
 use crate::gitwrite::{self, Rebase};
+use crate::mutate::schema::RunSuite;
 use crate::pipeline::Step;
 use crate::preset_catalog::RED_HEAD;
 
@@ -1161,6 +1162,7 @@ pub fn registered_since(
 /// again, until the forge has answered none of
 /// [`crate::pr_watch::UNANSWERED_BEFORE_REFUSING`] asks.
 pub fn wait_reading(
+    fixture: &crate::rest::Fixture,
     (config, roster, trunk): (
         &crate::pr_watch::Config,
         &crate::checks_green::Roster,
@@ -1181,21 +1183,21 @@ pub fn wait_reading(
     let pull = |etag: Option<&str>| {
         pulls
             .as_deref()
-            .and_then(|path| crate::rest::get(path, etag))
+            .and_then(|path| crate::rest::get(fixture, path, etag))
     };
     let suites_path = format!(
         "repos/{}/commits/{}/check-suites?per_page=100",
         config.repo, config.sha
     );
-    let suites = |etag: Option<&str>| crate::rest::get(&suites_path, etag);
+    let suites = |etag: Option<&str>| crate::rest::get(fixture, &suites_path, etag);
     raced(
         (config, roster, trunk),
         fresh_ready,
         heartbeat,
         out,
         &Waiting {
-            checks: &|etag| crate::pr_watch::read(config, etag),
-            trunk: &|etag| crate::main_watch::read(trunk, etag),
+            checks: &|etag| crate::pr_watch::read(fixture, config, etag),
+            trunk: &|etag| crate::main_watch::read(fixture, trunk, etag),
             pause: &crate::pr_watch::pause_until,
             primed,
             pull: pulls.is_some().then_some(&pull as Reader<'_>),
@@ -3290,7 +3292,7 @@ fn trunk_watched<'a>(
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
 pub fn verify_raced(
-    (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
+    (run_suite, fixture, root): (&RunSuite, &crate::rest::Fixture, &Path),
     branch: &str,
     gate: Gate<'_>,
     trunk: Option<(&crate::main_watch::Config, &str)>,
@@ -3331,11 +3333,6 @@ pub fn verify_raced(
     // THE STALL ARM'S FIRST READING, taken before the gate starts, so a step
     // that announces before the arm's first beat still reads as a move.
     let seed = stall.and_then(|stall| still(None, (stall.progress)(&stall.git_dir, stall.pid)));
-    // THE CALLER'S FORGE SCOPE GOES WITH EVERY ARM (CLOUD-3126): each arm is a
-    // thread of its own and sees no scope it was not handed, so a lap run in
-    // process under a fixture sent its trunk reads to the network. `None` in
-    // production, where `in_scope` runs the arm unchanged.
-    let forge = crate::rest::scope();
     let lap = crate::lap_env::current();
     // THE CALLER'S HOST SCOPE GOES WITH THE GATE (CLOUD-2904): the grouping
     // decision reads the host's `MISE_TASK_PGID_MANAGED`, and a thread sees no
@@ -3351,7 +3348,7 @@ pub fn verify_raced(
             run_suite,
             (root, branch, gate),
             (boundary, ceiling),
-            (lap, host, forge.clone()),
+            (lap, host),
             (
                 std::sync::Arc::clone(&stop),
                 std::sync::Arc::clone(&bell),
@@ -3381,7 +3378,10 @@ pub fn verify_raced(
         let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| -> Pending<'_, _> {
             Box::pin(read_until_rung(
                 (trunk.clone(), etag.map(str::to_owned)),
-                (&bell, forge.clone()),
+                // THE RUN'S FORGE GOES WITH EACH READ AS A VALUE (CLOUD-3126,
+                // AU19): reads run on the runtime's pool, which a per-thread
+                // scope never reached; an owned value does, wherever they run.
+                (&bell, fixture.clone()),
                 &crate::main_watch::read,
             ))
         };
@@ -3434,6 +3434,7 @@ pub fn verify_raced(
     batten_ambient::stop::reraise();
 
     settle_race(
+        fixture,
         &Settle {
             root,
             branch,
@@ -3446,16 +3447,16 @@ pub fn verify_raced(
 }
 
 /// The race's gate as the runtime pool's one blocking job (CLOUD-3135): its
-/// arguments owned, the caller's forge and host scopes re-entered on the pool,
-/// and its answer sent only if it claims the race first.
+/// arguments owned, the caller's host scope re-entered on the pool, and its
+/// answer sent only if it claims the race first. It reads no forge: the run's
+/// forge value goes to the trunk watcher alone (AU19).
 fn gate_on_pool(
     run_suite: &crate::mutate::schema::RunSuite,
     (root, branch, gate): (&Path, &str, Gate<'_>),
     (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
-    (lap, host, gate_forge): (
+    (lap, host): (
         Option<crate::lap_env::LapEnv>,
         Option<batten_ambient::host::HostEnv>,
-        Option<std::path::PathBuf>,
     ),
     (stop, bell, to_race): (
         std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -3473,7 +3474,7 @@ fn gate_on_pool(
     // THE RUN'S SUITE IS OWNED ON THE POOL (AU15), as every argument beside it.
     let run_suite = run_suite.clone();
     compio::runtime::spawn_blocking(move || {
-        crate::rest::in_scope(gate_forge, || {
+        {
             let gate = Gate {
                 command: &command,
                 published: &published,
@@ -3505,7 +3506,7 @@ fn gate_on_pool(
             if !already {
                 drop(to_race.send(Raced::Gate(answer)));
             }
-        });
+        }
     })
 }
 
@@ -3528,10 +3529,14 @@ struct Settle<'a> {
 /// No escalation arm any more (CLOUD-2197): the collector never drops a cache a
 /// running gate reads — a held tree is skipped and the working set is kept — so
 /// a red gate is the tree's, whatever the watcher did meanwhile.
-fn settle_race(settle: &Settle<'_>, raced: Option<Raced>) -> Result<Verified> {
+fn settle_race(
+    fixture: &crate::rest::Fixture,
+    settle: &Settle<'_>,
+    raced: Option<Raced>,
+) -> Result<Verified> {
     match raced {
         Some(Raced::Gate(answer)) => {
-            answer.map(|verified| confirmed(verified, settle.confirm_against))
+            answer.map(|verified| confirmed(fixture, verified, settle.confirm_against))
         }
         // RECORDED LIKE ANY OTHER REFUSAL, through the one arm that already maps
         // to a LAP rather than a stop (CLOUD-318). The lap does not need to learn
@@ -3649,6 +3654,7 @@ fn settle_race(settle: &Settle<'_>, raced: Option<Raced>) -> Result<Verified> {
 /// where it could have lapped costs one re-run; a lap that lapped a refused tree
 /// costs the whole budget, which is the defect this exists to keep closed.
 fn confirmed(
+    fixture: &crate::rest::Fixture,
     verified: Verified,
     watched: Option<&(&crate::main_watch::Config, String)>,
 ) -> Verified {
@@ -3659,7 +3665,7 @@ fn confirmed(
         } => {
             let moved = watched.is_some_and(|(trunk, replayed_onto)| {
                 let mut poll = crate::main_watch::Poll::default();
-                let answer = crate::main_watch::read(trunk, poll.etag());
+                let answer = crate::main_watch::read(fixture, trunk, poll.etag());
                 let _pace = poll.absorb(answer.as_ref(), trunk.interval);
                 poll.moved(replayed_onto).is_some()
             });
@@ -4026,20 +4032,26 @@ async fn watch_arm(
 #[cfg(test)]
 const READ_STOP_SECS: f64 = 1.0 / 128.0;
 
+/// One read of trunk's ref from the run's forge: `main_watch::read`, or a
+/// case's stand-in for it.
+type ForgeTrunkRead = dyn Fn(
+        &crate::rest::Fixture,
+        &crate::main_watch::Config,
+        Option<&str>,
+    ) -> Option<crate::rest::Answer>
+    + Sync;
+
 /// `read` over `trunk` on the runtime's blocking pool, abandoned once `bell`
 /// rings (9 Dec, crash-only; CLOUD-3135): the arm's own read, a task racing the
-/// ring, so a decided race never waits on the forge. The caller's forge scope
-/// goes with the read to the pool (CLOUD-3126).
+/// ring, so a decided race never waits on the forge. The run's forge value
+/// goes with the read to the pool (CLOUD-3126, AU19).
 async fn read_until_rung(
     (trunk, etag): (crate::main_watch::Config, Option<String>),
-    (bell, scope): (&Bell, Option<std::path::PathBuf>),
-    read: &'static (
-                 dyn Fn(&crate::main_watch::Config, Option<&str>) -> Option<crate::rest::Answer>
-                     + Sync
-             ),
+    (bell, fixture): (&Bell, crate::rest::Fixture),
+    read: &'static ForgeTrunkRead,
 ) -> Option<crate::rest::Answer> {
     let mut reading = std::pin::pin!(compio::runtime::spawn_blocking(move || {
-        crate::rest::in_scope(scope, || read(&trunk, etag.as_deref()))
+        read(&fixture, &trunk, etag.as_deref())
     }));
     let mut rung = std::pin::pin!(bell.rung());
     std::future::poll_fn(|cx| {
@@ -4064,20 +4076,15 @@ async fn read_until_rung(
 /// first or no runtime could be built.
 #[cfg(test)]
 fn read_until_stopped(
-    trunk: &crate::main_watch::Config,
+    (fixture, trunk): (&crate::rest::Fixture, &crate::main_watch::Config),
     etag: Option<&str>,
     stop: &std::sync::atomic::AtomicBool,
-    read: &'static (
-                 dyn Fn(&crate::main_watch::Config, Option<&str>) -> Option<crate::rest::Answer>
-                     + Sync
-             ),
+    read: &'static ForgeTrunkRead,
 ) -> Option<crate::rest::Answer> {
     let (trunk, etag) = (trunk.clone(), etag.map(str::to_owned));
-    // THE CALLER'S FORGE SCOPE GOES WITH THE READ (CLOUD-3126): the read runs
-    // on the runtime's pool, which sees no scope it was not handed, so a lap
-    // run in process under a fixture sent its trunk read to the network.
-    // `None` in production, as `in_scope` says.
-    let scope = crate::rest::scope();
+    // THE RUN'S FORGE GOES WITH THE READ AS A VALUE (CLOUD-3126, AU19): the
+    // read runs on the runtime's pool, which no per-thread scope reached.
+    let fixture = fixture.clone();
     let runtime = batten_ambient::runtime::shared().ok()?;
     // THE READ IS THE RUNTIME POOL'S, ITS WAIT A TASK (CLOUD-3135), never a
     // thread of its own: the answer ends the wait the moment it lands, and the
@@ -4085,7 +4092,7 @@ fn read_until_stopped(
     // bound on the pool, its answer unread.
     runtime.block_on(async move {
         let mut reading = std::pin::pin!(compio::runtime::spawn_blocking(move || {
-            crate::rest::in_scope(scope, || read(&trunk, etag.as_deref()))
+            read(&fixture, &trunk, etag.as_deref())
         }));
         loop {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -4259,6 +4266,7 @@ fn ticks_per_beat(beat: std::time::Duration, tick: std::time::Duration) -> u32 {
 /// at no rate-limit cost, which is the entire reason the interval is affordable.
 #[must_use]
 pub fn stale(
+    fixture: &crate::rest::Fixture,
     root: &Path,
     poll: &mut crate::main_watch::Poll,
     trunk: &crate::main_watch::Config,
@@ -4269,7 +4277,7 @@ pub fn stale(
     // rather than passed down through five signatures. Local, so it costs nothing
     // and cannot itself fail to reach anybody.
     let replayed_onto = crate::git::resolve_ref(root, &tracking).ok()??;
-    let answer = crate::main_watch::read(trunk, poll.etag());
+    let answer = crate::main_watch::read(fixture, trunk, poll.etag());
     let _pace = poll.absorb(answer.as_ref(), trunk.interval);
     poll.moved(&replayed_onto).map(ToOwned::to_owned)
 }
@@ -5326,8 +5334,9 @@ pub fn worthless(spending: &[Spending], fanin: &FanIn) -> (Vec<Spending>, u32) {
 /// the caller is on its way to reporting the real failure, and a cleanup step
 /// that could not reach the forge must not replace that message with its own.
 #[must_use]
-pub fn spending(repo: &str, sha: &str) -> Option<Vec<Spending>> {
+pub fn spending(fixture: &crate::rest::Fixture, repo: &str, sha: &str) -> Option<Vec<Spending>> {
     let answer = crate::rest::get(
+        fixture,
         &format!("repos/{repo}/actions/runs?head_sha={sha}&per_page=100"),
         None,
     )?;
@@ -5351,9 +5360,9 @@ pub fn spending(repo: &str, sha: &str) -> Option<Vec<Spending>> {
 
 /// The forge as [`abandon_with`] reaches it: the runs still spending on a head,
 /// and one run's cancellation — both `(repo, sha-or-run)`.
-pub type Forge = (
-    fn(&str, &str) -> Option<Vec<Spending>>,
-    fn(&str, &str) -> crate::rest::Posted,
+pub type Forge<'a> = (
+    &'a dyn Fn(&str, &str) -> Option<Vec<Spending>>,
+    &'a dyn Fn(&str, &str) -> crate::rest::Posted,
 );
 
 /// Cancel every run a red verdict made worthless, sparing the fan-in's.
@@ -5366,8 +5375,15 @@ pub type Forge = (
 /// has, so the blast radius is one push's worth of runs by construction rather
 /// than by filtering — the same argument the lease guard's own cancel carries.
 #[must_use]
-pub fn abandon(repo: &str, sha: &str, fanin: &FanIn) -> Abandoned {
-    abandon_with(repo, sha, fanin, (spending, crate::lease::cancel_run))
+pub fn abandon(fixture: &crate::rest::Fixture, repo: &str, sha: &str, fanin: &FanIn) -> Abandoned {
+    abandon_with(
+        repo,
+        sha,
+        fanin,
+        (&|repo, sha| spending(fixture, repo, sha), &|repo, run| {
+            crate::lease::cancel_run(fixture, repo, run)
+        }),
+    )
 }
 
 /// [`abandon`] over a forge handed in, so the suite tests which runs are
@@ -5572,8 +5588,8 @@ impl TapVerdict {
 /// which state they described, and the node id is only ever wanted in order to
 /// change the state this same read reported.
 #[must_use]
-pub fn draft_state(repo: &str, pr: &str) -> Option<Readiness> {
-    let answer = crate::rest::get(&format!("repos/{repo}/pulls/{pr}"), None)?;
+pub fn draft_state(fixture: &crate::rest::Fixture, repo: &str, pr: &str) -> Option<Readiness> {
+    let answer = crate::rest::get(fixture, &format!("repos/{repo}/pulls/{pr}"), None)?;
     let document = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body).ok()?;
     let draft = document.get("draft")?.as_bool()?;
     let node = document.get("node_id")?.as_str()?.to_owned();
@@ -5620,8 +5636,9 @@ pub struct Readiness {
 /// on an exit path, and a tap that could not close must not replace the real
 /// diagnosis with its own.
 #[must_use]
-pub fn redraft(repo: &str, pr: &str, node: &str) -> bool {
+pub fn redraft(fixture: &crate::rest::Fixture, repo: &str, pr: &str, node: &str) -> bool {
     mutate(
+        fixture,
         repo,
         pr,
         node,
@@ -5631,8 +5648,9 @@ pub fn redraft(repo: &str, pr: &str, node: &str) -> bool {
 }
 
 #[must_use]
-pub fn mark_ready(repo: &str, pr: &str, node: &str) -> bool {
+pub fn mark_ready(fixture: &crate::rest::Fixture, repo: &str, pr: &str, node: &str) -> bool {
     mutate(
+        fixture,
         repo,
         pr,
         node,
@@ -5649,12 +5667,20 @@ pub fn mark_ready(repo: &str, pr: &str, node: &str) -> bool {
 /// `pulls/{n}/ccr/{route}` instead, so a lap there could never ready or
 /// re-draft. Off that proxy the route does not exist and answers non-2xx, so
 /// the fallback costs one refused call and changes no verdict.
-fn mutate(repo: &str, pr: &str, node: &str, query: &str, route: &str) -> bool {
+fn mutate(
+    fixture: &crate::rest::Fixture,
+    repo: &str,
+    pr: &str,
+    node: &str,
+    query: &str,
+    route: &str,
+) -> bool {
     let body = batten_facts::json::json!({ "query": query, "variables": { "id": node } });
-    if graphql_took(crate::rest::post_json("graphql", &body).as_ref()) {
+    if graphql_took(crate::rest::post_json(fixture, "graphql", &body).as_ref()) {
         return true;
     }
     crate::rest::post_json(
+        fixture,
         &format!("repos/{repo}/pulls/{pr}/ccr/{route}"),
         &batten_facts::json::json!({}),
     )
@@ -5804,10 +5830,11 @@ mod forge_tests {
     fn a_draft_state_mutation_takes_by_graphql_or_else_by_the_proxy_route() {
         let took =
             crate::rest::routed("land-mutate-graphql", &[("graphql", 200, r#"{"data":{}}"#)]);
-        crate::rest::with_fixture(&took, || {
-            assert!(redraft("o/r", "7", "N"));
-            assert!(mark_ready("o/r", "7", "N"));
-        });
+        {
+            let fixture = crate::rest::Fixture::at(&took);
+            assert!(redraft(&fixture, "o/r", "7", "N"));
+            assert!(mark_ready(&fixture, "o/r", "7", "N"));
+        };
         assert!(crate::rest::asked(&took).contains("graphql"));
         let routed = crate::rest::routed(
             "land-mutate-route",
@@ -5817,14 +5844,16 @@ mod forge_tests {
                 ("pulls/7/ccr/ready_for_review", 500, "{}"),
             ],
         );
-        crate::rest::with_fixture(&routed, || {
-            assert!(redraft("o/r", "7", "N"));
-            assert!(!mark_ready("o/r", "7", "N"));
-        });
+        {
+            let fixture = crate::rest::Fixture::at(&routed);
+            assert!(redraft(&fixture, "o/r", "7", "N"));
+            assert!(!mark_ready(&fixture, "o/r", "7", "N"));
+        };
         let refused = crate::rest::routed("land-mutate-refused", &[("graphql", 403, "{}")]);
-        crate::rest::with_fixture(&refused, || {
-            assert!(!redraft("o/r", "7", "N"));
-        });
+        {
+            let fixture = crate::rest::Fixture::at(&refused);
+            assert!(!redraft(&fixture, "o/r", "7", "N"));
+        };
     }
 
     #[test]
@@ -5840,17 +5869,18 @@ mod forge_tests {
                 ("pulls/8", 200, r#"{"draft":true}"#),
             ],
         );
-        crate::rest::with_fixture(&dir, || {
+        {
+            let fixture = crate::rest::Fixture::at(&dir);
             assert_eq!(
-                draft_state("o/r", "7"),
+                draft_state(&fixture, "o/r", "7"),
                 Some(Readiness {
                     draft: true,
                     node: String::from("N"),
                     head: String::from("h"),
                 })
             );
-            assert_eq!(draft_state("o/r", "8"), None);
-        });
+            assert_eq!(draft_state(&fixture, "o/r", "8"), None);
+        };
     }
 
     #[test]
@@ -5872,8 +5902,9 @@ mod forge_tests {
                 ("runs/12/cancel", 409, ""),
             ],
         );
-        crate::rest::with_fixture(&dir, || {
-            let running = spending("o/r", "s").expect("a listing");
+        {
+            let fixture = crate::rest::Fixture::at(&dir);
+            let running = spending(&fixture, "o/r", "s").expect("a listing");
             assert_eq!(
                 running
                     .iter()
@@ -5882,7 +5913,12 @@ mod forge_tests {
                 vec![("11", "ci.yml"), ("12", "lint.yml"), ("13", "final.yml")]
             );
             assert_eq!(
-                abandon("o/r", "s", &FanIn::from_workflow_path("final.yml")),
+                abandon(
+                    &fixture,
+                    "o/r",
+                    "s",
+                    &FanIn::from_workflow_path("final.yml")
+                ),
                 Abandoned {
                     cancelled: 1,
                     spared: 1,
@@ -5890,10 +5926,10 @@ mod forge_tests {
                 }
             );
             assert_eq!(
-                abandon("o/r", "s", &FanIn::from_workflow_path("")),
+                abandon(&fixture, "o/r", "s", &FanIn::from_workflow_path("")),
                 Abandoned::NONE
             );
-        });
+        };
         assert!(!crate::rest::asked(&dir).contains("runs/13/cancel"));
     }
 
@@ -5905,6 +5941,7 @@ mod forge_tests {
 
     /// A forge read that never answers: parks its thread for good.
     fn never_answers(
+        _: &crate::rest::Fixture,
         _: &crate::main_watch::Config,
         _: Option<&str>,
     ) -> Option<crate::rest::Answer> {
@@ -5919,7 +5956,11 @@ mod forge_tests {
     #[test]
     fn a_decided_race_abandons_a_trunk_read_in_flight() {
         let stop = std::sync::atomic::AtomicBool::new(true);
-        assert!(super::read_until_stopped(&trunk_at(1), None, &stop, &never_answers).is_none());
+        let fixture = crate::rest::Fixture::live();
+        assert!(
+            super::read_until_stopped((&fixture, &trunk_at(1)), None, &stop, &never_answers)
+                .is_none()
+        );
     }
 
     /// The trunk `main` of `o/r`, replayed onto [`BASE`], polled every
@@ -6607,7 +6648,10 @@ mod forge_tests {
             interval: 1,
         };
         let mut poll = crate::main_watch::Poll::default();
-        let found = crate::rest::with_fixture(&fixture, || stale(&dir, &mut poll, &trunk, "main"));
+        let found = {
+            let fixture = crate::rest::Fixture::at(&fixture);
+            stale(&fixture, &dir, &mut poll, &trunk, "main")
+        };
         assert_eq!(found.as_deref(), Some(moved));
         let unmoved = crate::rest::routed(
             "land-stale-unmoved",
@@ -6619,7 +6663,13 @@ mod forge_tests {
         );
         let mut poll = crate::main_watch::Poll::default();
         assert_eq!(
-            crate::rest::with_fixture(&unmoved, || stale(&dir, &mut poll, &trunk, "main")),
+            stale(
+                &crate::rest::Fixture::at(&unmoved),
+                &dir,
+                &mut poll,
+                &trunk,
+                "main"
+            ),
             None
         );
     }
@@ -6862,7 +6912,7 @@ mod lap_tests {
             cause: super::Refusal::Moved,
         };
         assert_eq!(
-            super::confirmed(claimed, None),
+            super::confirmed(&crate::rest::Fixture::live(), claimed, None),
             super::Verified::Refused {
                 sha: String::from("abc"),
                 cause: super::Refusal::Tree,
@@ -6889,7 +6939,10 @@ mod lap_tests {
             },
         ];
         for verified in untouched {
-            assert_eq!(super::confirmed(verified.clone(), None), verified);
+            assert_eq!(
+                super::confirmed(&crate::rest::Fixture::live(), verified.clone(), None),
+                verified
+            );
         }
     }
 
@@ -6981,6 +7034,7 @@ mod lap_tests {
 
         assert_eq!(
             super::stale(
+                &crate::rest::Fixture::live(),
                 &dir,
                 &mut crate::main_watch::Poll::default(),
                 &trunk,
@@ -8432,7 +8486,7 @@ mod tests {
             |_, _| unreachable!("an undeclared fan-in cancels nothing");
         let declared = FanIn::from_workflow_path("the-fan-in.yml");
         assert_eq!(
-            abandon_with("o/r", "abc", &declared, (three, first_only)),
+            abandon_with("o/r", "abc", &declared, (&three, &first_only)),
             Abandoned {
                 cancelled: 1,
                 spared: 1,
@@ -8444,7 +8498,7 @@ mod tests {
                 "o/r",
                 "abc",
                 &FanIn::from_workflow_path(""),
-                (unread, uncancelled)
+                (&unread, &uncancelled)
             ),
             Abandoned::NONE,
             "an undeclared fan-in cancels nothing"

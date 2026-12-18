@@ -696,6 +696,7 @@ fn members_of(
 /// an error: it removes any stale record, names what could not be asked on
 /// `err`, and answers [`ExitCode::Internal`].
 pub fn run(
+    fixture: &crate::rest::Fixture,
     id: &str,
     inputs: &[String],
     overrides: &crate::resolve::Overrides,
@@ -715,7 +716,7 @@ pub fn run(
     let root = Path::new(".");
     let git_dir = crate::git::store_git_dir(root)?;
     let slug = crate::race::repo_slug(root);
-    let transport = |path: &str, etag: Option<&str>| crate::rest::get(path, etag);
+    let transport = |path: &str, etag: Option<&str>| crate::rest::get(fixture, path, etag);
     let produced = match &query.each {
         None => produce(
             query,
