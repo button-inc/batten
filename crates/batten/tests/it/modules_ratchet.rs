@@ -10,7 +10,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-const MEASURED: &str = "src cycle=3 propagation=5600 impls=0 shims=0";
+const MEASURED: &str = "src cycle=3 propagation=5600 impls=0 shims=0 reach=14";
 
 fn fixture(name: &str) -> PathBuf {
     let dir = common::scratch(&format!("modules-ratchet-{name}"));
