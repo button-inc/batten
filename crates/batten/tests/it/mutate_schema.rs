@@ -1915,12 +1915,7 @@ fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
 struct Named(&'static str);
 
 impl batten::mutate::schema::Suite for Named {
-    fn mutants(
-        &self,
-        _: &Path,
-        _: &Path,
-        _: Option<&Path>,
-    ) -> anyhow::Result<Vec<batten::mutate::schema::Listed>> {
+    fn list(&self, _: &Path, _: &Path, _: Option<&Path>) -> anyhow::Result<String> {
         Err(anyhow::anyhow!(self.0))
     }
 

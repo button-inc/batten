@@ -18,7 +18,11 @@ use std::process::Output;
 /// a lap keys on, not every byte. Every case on `PromiseSuite` leans on this.
 ///
 /// Fails by: the fake recording a case the real seed does not, or the reverse,
-/// or a case's fixture read missing from either side.
+/// or a case's fixture read missing from either side; or the two seeds'
+/// formats naming different probed files. An empty fake listing left the
+/// fixture's package unprobed, which folds every file of it into every
+/// case's key, so one changed unit re-keyed all of them (18 Dec), while the
+/// sealed cases still agreed.
 // PROCESS-BOUNDARY: the real suite tool is the reference the fake is held to.
 // CONTRACT: PromiseSuite
 #[cfg(target_os = "linux")]
@@ -50,16 +54,28 @@ fn the_suite_fake_records_what_the_real_suite_does() {
         assert!(seeded.status.success(), "{name}: {seeded:?}");
         sealed_under(&dir, &state)
     };
-    let real = seed("suite-contract-real", false);
-    let fake = seed("suite-contract-fake", true);
+    let (real, real_probed) = seed("suite-contract-real", false);
+    let (fake, fake_probed) = seed("suite-contract-fake", true);
     assert!(!real.is_empty(), "the real seed sealed its cases");
     assert_eq!(fake, real, "both seeds seal the same cases");
+    assert!(
+        !real_probed.is_empty(),
+        "the real seed probed the fixture's library"
+    );
+    assert_eq!(fake_probed, real_probed, "both seeds probe the same files");
 }
 
 /// The cases the reach seed sealed for the checkout at `dir` under the state
 /// home `state` ([`batten::mutate::schema::sealed_cases`]), read through the
-/// library: sealed records may live in the unit store, not as directories.
-fn sealed_under(dir: &Path, state: &Path) -> std::collections::BTreeSet<(String, String)> {
+/// library: sealed records may live in the unit store, not as directories;
+/// and the files their formats probed ([`batten::mutate::schema::Format`]).
+fn sealed_under(
+    dir: &Path,
+    state: &Path,
+) -> (
+    std::collections::BTreeSet<(String, String)>,
+    std::collections::BTreeSet<String>,
+) {
     let mut scope = batten_ambient::host::HostEnv::default();
     for (name, value) in batten::testing::state_pins(state) {
         scope = scope.set(name, value.display().to_string());
@@ -70,10 +86,16 @@ fn sealed_under(dir: &Path, state: &Path) -> std::collections::BTreeSet<(String,
             .join("mutate")
             .join("schema")
             .join("reach");
-        batten::mutate::schema::sealed_cases(&base)
-            .into_iter()
-            .map(|sealed| sealed.case)
-            .collect()
+        let sealed = batten::mutate::schema::sealed_cases(&base);
+        let probed = sealed
+            .iter()
+            .filter_map(|record| batten::mutate::schema::Format::load(&base, &record.format))
+            .flat_map(|format| format.probed)
+            .collect();
+        (
+            sealed.into_iter().map(|record| record.case).collect(),
+            probed,
+        )
     })
 }
 
@@ -275,14 +297,97 @@ impl PromiseSuite {
     }
 }
 
-impl batten::mutate::schema::Suite for PromiseSuite {
-    fn mutants(
+/// What real cargo-mutants printed listing the units fixture, recorded by
+/// [`record_the_units_listing`] and replayed by [`PromiseSuite`], relative to
+/// this package.
+const UNITS_LISTING: &str = "tests/fixtures/suite/units-list.json";
+
+/// Re-records [`UNITS_LISTING`]: the units fixture seeded by the real suite
+/// tool, its reach wrapped by [`Recording`] so what cargo-mutants printed is
+/// kept as printed. Run on purpose when cargo-mutants or the fixture moves:
+/// `cargo nextest run -p batten --test it --run-ignored only -E 'test(record_the_units_listing)'`.
+#[cfg(target_os = "linux")]
+#[ignore = "records real cargo-mutants into the committed listing"]
+#[test]
+fn record_the_units_listing() {
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let name = "suite-listing-record";
+    let host = crate::common::state_host::memory_host(
+        name,
+        vec![
+            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
+            (STATE_PATH, state_repo(name)),
+        ],
+    );
+    let dir = wired_clone(name, &host);
+    let ledger = dir.with_file_name(format!("ledger-{name}"));
+    crate::receipt_conformance::journaled_into(
+        &dir,
+        &ledger,
+        crate::receipt_conformance::PROMISE_UNITS,
+    );
+    let state = crate::common::scratch(&format!("{name}-state")).join("state");
+    let into = Path::new(env!("CARGO_MANIFEST_DIR")).join(UNITS_LISTING);
+    let suite = batten::mutate::schema::RunSuite::reach_by(Recording(into.clone()));
+    let seeded = seed_reach(suite, &dir, name, (&host, &state));
+    assert!(seeded.status.success(), "{seeded:?}");
+    assert!(into.exists(), "the real seed listed the fixture");
+}
+
+/// The production suite, keeping what cargo-mutants printed at its path: the
+/// recorder's reach, never a fake.
+struct Recording(std::path::PathBuf);
+
+impl batten::mutate::schema::Suite for Recording {
+    fn list(&self, runner: &Path, root: &Path, diff: Option<&Path>) -> anyhow::Result<String> {
+        let printed = batten::mutate::schema::Cargo.list(runner, root, diff)?;
+        std::fs::create_dir_all(self.0.parent().expect("a fixture directory"))?;
+        std::fs::write(&self.0, &printed)?;
+        Ok(printed)
+    }
+
+    fn compile(
         &self,
-        _: &Path,
-        _: &Path,
-        _: Option<&Path>,
-    ) -> anyhow::Result<Vec<batten::mutate::schema::Listed>> {
-        Ok(Vec::new())
+        work: &Path,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        batten::mutate::schema::Cargo.compile(work, args, env)
+    }
+
+    fn binaries(
+        &self,
+        dirs: (&Path, &Path, &Path),
+        packages: &std::collections::BTreeSet<&str>,
+    ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
+        batten::mutate::schema::Cargo.binaries(dirs, packages)
+    }
+
+    fn cases(
+        &self,
+        work: &Path,
+        state: &Path,
+        listed: (&Path, &Path),
+    ) -> Option<std::collections::BTreeSet<batten::mutate::schema::Case>> {
+        batten::mutate::schema::Cargo.cases(work, state, listed)
+    }
+
+    fn run(
+        &self,
+        work_and_base: (&Path, &Path),
+        args: &[String],
+        env: &[(String, String)],
+        watching: Option<batten::capture::Watching<'_>>,
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        batten::mutate::schema::Cargo.run(work_and_base, args, env, watching)
+    }
+}
+
+impl batten::mutate::schema::Suite for PromiseSuite {
+    fn list(&self, _: &Path, _: &Path, _: Option<&Path>) -> anyhow::Result<String> {
+        Ok(batten_fsio::stream::whole_text(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(UNITS_LISTING),
+        )?)
     }
 
     fn compile(

@@ -8591,18 +8591,22 @@ fn suite_watched(
 /// the production path was seven scattered spawns and the interface described
 /// only the fake. Now every run holds one `Suite` and calls it.
 pub trait Suite: Send + Sync {
-    /// Every mutant the mutant generator `runner` makes of `diff`, or of the
-    /// whole workspace with none ([`super::list_mutants`]).
+    /// What the mutant generator `runner` printed listing `diff`, or the whole
+    /// workspace with none: `cargo mutants --list --json`'s own output, which
+    /// [`super::list_mutants`] reads with [`listing`]. The text, not the
+    /// parsed mutants, so a fake answers with a recording of the real tool
+    /// and the production reader runs over it (CLOUD-2904: a fake returning
+    /// no mutants left a package unprobed and re-keyed every case).
     ///
     /// # Errors
     ///
     /// The generator could not list the change.
-    fn mutants(
+    fn list(
         &self,
         runner: &std::path::Path,
         root: &std::path::Path,
         diff: Option<&std::path::Path>,
-    ) -> anyhow::Result<Vec<Listed>>;
+    ) -> anyhow::Result<String>;
 
     /// Compile the rendered tree at `work` with cargo's `args` ([`build`]'s
     /// rounds): passed when it compiled clean, its stdout the compiler's
@@ -8706,12 +8710,12 @@ pub trait LapSuite: Send + Sync {
 pub struct Cargo;
 
 impl Suite for Cargo {
-    fn mutants(
+    fn list(
         &self,
         runner: &std::path::Path,
         root: &std::path::Path,
         diff: Option<&std::path::Path>,
-    ) -> anyhow::Result<Vec<Listed>> {
+    ) -> anyhow::Result<String> {
         let args = super::cargo_mutants_argv((diff, None), ["--list", "--json"].map(String::from));
         let runner = runner.to_string_lossy();
         let ran = super::spawn(
@@ -8726,7 +8730,7 @@ impl Suite for Cargo {
             "mutate cargo: cargo-mutants could not list the change: {}",
             ran.output
         );
-        listing(&ran.stdout)
+        Ok(ran.stdout)
     }
 
     fn compile(
@@ -8807,6 +8811,17 @@ impl RunSuite {
         Self {
             reach: Some(suite.clone()),
             lap: Some(suite),
+        }
+    }
+
+    /// A run whose reach drives `suite` and whose lap drives cargo and
+    /// nextest: a recorder wrapping [`Cargo`] to keep what the real tool
+    /// printed, never a fake (a fake answers both sides, or neither).
+    #[must_use]
+    pub fn reach_by(suite: impl Suite + 'static) -> Self {
+        Self {
+            reach: Some(std::sync::Arc::new(suite)),
+            lap: None,
         }
     }
 

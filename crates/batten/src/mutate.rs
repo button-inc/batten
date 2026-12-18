@@ -6760,10 +6760,8 @@ pub fn list_mutants(
     runner: &Path,
     diff: Option<&Path>,
 ) -> Result<Vec<schema::Listed>> {
-    run_suite
-        .reach()
-        .mutants(runner, root, diff)
-        .map(within_selection)
+    let printed = run_suite.reach().list(runner, root, diff)?;
+    schema::listing(&printed).map(within_selection)
 }
 
 /// cargo-mutants' genre for a deleted struct-literal field.
