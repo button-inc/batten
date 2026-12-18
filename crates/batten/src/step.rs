@@ -4099,27 +4099,35 @@ async fn archive_suite(
         let _ = writeln!(err, "step run: the suite cannot be archived; not recording");
         return Err(Ok(ExitCode::Internal));
     };
-    // THE SUITE TOOL AT ITS BOUNDARY (CLOUD-3135): an installed fake builds
-    // the archive and names its binaries, as nextest's do, so a case's lap
-    // keys its cases on the digests its seed recorded.
-    if let Some(suite) = run_suite.lap_fake() {
-        let tree = crate::git::worktree_root(Path::new(".")).unwrap_or(root);
-        return match suite.archive(&tree, command, &archive) {
-            Ok(artifacts) => Ok(Some((archive, artifacts))),
+    // THE WORKTREE'S OWN ROOT, NEVER THE REPOSITORY'S (task #31, 8 Dec): in a
+    // linked worktree `repo_root` is the common dir's parent, the operator's
+    // checkout, so the lap's `cargo nextest list` built and read that tree's
+    // uncommitted edit and two nextest rows went red over it.
+    let tree = crate::git::worktree_root(Path::new(".")).unwrap_or(root);
+    // THE SUITE TOOL AT ITS TWO PROCESS BOUNDARIES, NEVER THE WHOLE STEP
+    // (CLOUD-2904 AU24): an installed fake builds the archive and names its
+    // binaries where nextest would; the plan above, the rename and every
+    // refusal below run for it as they do for nextest.
+    let lap_fake = run_suite.lap_fake();
+    let built = match lap_fake {
+        Some(suite) => match suite.build_archive(&tree, command, &writing) {
+            Ok(()) => Ok(ExitCode::Success),
             Err(why) => {
                 let _ = writeln!(err, "step run: the suite cannot be archived ({why})");
-                Err(Ok(ExitCode::Internal))
+                Ok(ExitCode::Internal)
             }
-        };
-    }
-    let built = run_published(
-        Path::new("."),
-        (&archiving, None),
-        settings,
-        published,
-        report,
-    )
-    .await;
+        },
+        None => {
+            run_published(
+                Path::new("."),
+                (&archiving, None),
+                settings,
+                published,
+                report,
+            )
+            .await
+        }
+    };
     if !matches!(built, Ok(ExitCode::Success)) {
         drop(std::fs::remove_file(&writing));
         return Err(built);
@@ -4128,12 +4136,11 @@ async fn archive_suite(
         let _ = writeln!(err, "step run: the archive cannot be put in place ({why})");
         return Err(Ok(ExitCode::Internal));
     }
-    // THE WORKTREE'S OWN ROOT, NEVER THE REPOSITORY'S (task #31, 8 Dec): in a
-    // linked worktree `repo_root` is the common dir's parent, the operator's
-    // checkout, so the lap's `cargo nextest list` built and read that tree's
-    // uncommitted edit and two nextest rows went red over it.
-    let tree = crate::git::worktree_root(Path::new(".")).unwrap_or(root);
-    let artifacts = match archived_binaries(&tree, command, published) {
+    let listed = match lap_fake {
+        Some(suite) => suite.binaries(&tree, command),
+        None => archived_binaries(&tree, command, published),
+    };
+    let artifacts = match listed {
         Ok(artifacts) => artifacts,
         Err(why) => {
             let _ = writeln!(

@@ -8648,18 +8648,33 @@ pub trait Suite: Send + Sync {
 /// which do not yet sit behind this interface; only a case's fake implements
 /// it, and `step` asks the run for one before taking its own path.
 pub trait LapSuite: Send + Sync {
-    /// Build a lap's suite archive for `command` at `root` into `archive`:
-    /// each test binary's file name with its digest, as nextest's
-    /// `binaries-only` list and [`crate::artifact::artifact_digest`] give it.
+    /// Build the suite archive `command` asks for at `root`, written at
+    /// `writing`: the one process the lap's archive step crosses to build, as
+    /// `cargo nextest archive --archive-file <writing>` does. Where the archive
+    /// is planned, and its rename into place, stay the engine's own and run
+    /// for every suite alike.
     ///
     /// # Errors
     ///
-    /// The archive could not be built or its binaries read.
-    fn archive(
+    /// The archive could not be built.
+    fn build_archive(
         &self,
         root: &std::path::Path,
         command: &[String],
-        archive: &std::path::Path,
+        writing: &std::path::Path,
+    ) -> Result<(), String>;
+
+    /// The test binaries `command` builds at `root`: each one's file name with
+    /// its digest, as nextest's `binaries-only` list and
+    /// [`crate::artifact::artifact_digest`] give it.
+    ///
+    /// # Errors
+    ///
+    /// The binaries could not be listed or read.
+    fn binaries(
+        &self,
+        root: &std::path::Path,
+        command: &[String],
     ) -> Result<std::collections::BTreeMap<String, String>, String>;
 
     /// Run a lap's journaled command at `root` as `run` configured it: held

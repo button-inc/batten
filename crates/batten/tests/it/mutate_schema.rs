@@ -1951,11 +1951,14 @@ impl batten::mutate::schema::Suite for Named {
 }
 
 impl batten::mutate::schema::LapSuite for Named {
-    fn archive(
+    fn build_archive(&self, _: &Path, _: &[String], _: &Path) -> Result<(), String> {
+        Err(self.0.to_owned())
+    }
+
+    fn binaries(
         &self,
         _: &Path,
         _: &[String],
-        _: &Path,
     ) -> Result<std::collections::BTreeMap<String, String>, String> {
         Err(self.0.to_owned())
     }

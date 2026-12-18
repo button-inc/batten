@@ -345,19 +345,22 @@ impl batten::mutate::schema::Suite for PromiseSuite {
 }
 
 impl batten::mutate::schema::LapSuite for PromiseSuite {
-    fn archive(
-        &self,
-        root: &Path,
-        _: &[String],
-        archive: &Path,
-    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+    fn build_archive(&self, root: &Path, _: &[String], writing: &Path) -> Result<(), String> {
         let binary = Self::binary(root);
-        for (at, text) in [(binary.as_path(), "units::u"), (archive, "")] {
+        for (at, text) in [(binary.as_path(), "units::u"), (writing, "")] {
             if let Some(dir) = at.parent() {
                 std::fs::create_dir_all(dir).map_err(|why| why.to_string())?;
             }
             std::fs::write(at, text).map_err(|why| why.to_string())?;
         }
+        Ok(())
+    }
+
+    fn binaries(
+        &self,
+        _: &Path,
+        _: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
         Ok([(PROMISE_BINARY.to_owned(), PROMISE_DIGEST.to_owned())].into())
     }
 
