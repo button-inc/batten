@@ -34659,7 +34659,7 @@ fn hook_authority_root() -> &'static Path {
     // working directory, kept for the process.
     type Anchors = Vec<(PathBuf, &'static Path)>;
     static ANCHORS: std::sync::Mutex<Anchors> = std::sync::Mutex::new(Vec::new());
-    if let Some(pinned) = HOOK_AUTHORITY_ROOT.get() {
+    if let Some(pinned) = seeded().root {
         return pinned;
     }
     let here = std::env::current_dir().unwrap_or_default();
@@ -34674,27 +34674,61 @@ fn hook_authority_root() -> &'static Path {
     held
 }
 
-static HOOK_AUTHORITY_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// What [`seed_hook_authority`] placed for the CURRENT call: its judging root,
+/// its session's home and its reach.
+///
+/// RESEEDED BY EVERY CALL, never set once (CLOUD-2904): a set-once cell kept the
+/// first call's roots for the life of the process, so with verbs run in process
+/// a second repository's hook was judged by the first one's authority and home.
+/// Production runs one call per process, so this changes nothing there. Still
+/// process state: the per-call value passed down from the call is owed to task
+/// 58 with the fact DAG.
+#[derive(Clone, Copy, Default)]
+struct Seeded {
+    root: Option<&'static Path>,
+    home: Option<&'static Path>,
+    reach: Option<&'static hook::Reach>,
+}
+
+static SEEDED: std::sync::Mutex<Seeded> = std::sync::Mutex::new(Seeded {
+    root: None,
+    home: None,
+    reach: None,
+});
+
+fn seeded() -> Seeded {
+    SEEDED
+        .lock()
+        .map_or_else(|_| Seeded::default(), |held| *held)
+}
+
+/// One `'static` copy per distinct path, so a reseed never leaks per call.
+fn interned(path: PathBuf) -> &'static Path {
+    static HELD: std::sync::Mutex<Vec<&'static Path>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut held) = HELD.lock() else {
+        return Box::leak(path.into_boxed_path());
+    };
+    if let Some(found) = held.iter().find(|found| **found == path) {
+        return found;
+    }
+    let leaked: &'static Path = Box::leak(path.into_boxed_path());
+    held.push(leaked);
+    leaked
+}
 
 // CLOUD-2672's ledger split, at the legend read in `render`.
 /// The session's home (CLOUD-2672): the root its ledger lives under, which a
 /// visit to another repository never moves. Falls back to the judging root where
 /// the call resolved no home, so a reader is never left without a store.
 fn hook_session_home() -> &'static Path {
-    HOOK_SESSION_HOME
-        .get()
-        .map_or_else(hook_authority_root, PathBuf::as_path)
+    seeded().home.unwrap_or_else(hook_authority_root)
 }
-
-static HOOK_SESSION_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Where this call stands and what it reaches, as [`seed_hook_authority`]
 /// placed it (CLOUD-2672).
 fn hook_reach() -> &'static hook::Reach {
-    HOOK_REACH.get().unwrap_or(&hook::NO_REACH)
+    seeded().reach.unwrap_or(&hook::NO_REACH)
 }
-
-static HOOK_REACH: std::sync::OnceLock<hook::Reach> = std::sync::OnceLock::new();
 
 /// Pin the call's two roots before any reader asks (CLOUD-2204, CLOUD-2672).
 ///
@@ -34722,22 +34756,30 @@ fn seed_hook_authority(envelope: &hook::Envelope) -> &'static Path {
     let home = session_home(envelope.session.as_deref(), start_root.as_deref());
     let placed = hook::call_targets(envelope, &start).and_then(|targets| placed_roots(&targets));
     let judging = target_root(placed.as_deref());
-    if let Some(root) = judging.or_else(|| home.clone()) {
+    let root = judging.or_else(|| home.clone()).map(|root| {
         // The anchor's own spelling where it names the same directory, so a
         // session standing at its root keeps the relative `.` every pointer is
         // rendered against.
         let here = anchor(Path::new("."));
-        let pinned = if git::canonical(&here) == root {
+        interned(if git::canonical(&here) == root {
             here
         } else {
             root
-        };
-        let _ = HOOK_AUTHORITY_ROOT.set(pinned);
+        })
+    });
+    let reach: &'static hook::Reach = Box::leak(Box::new(reach_of(
+        &start,
+        placed.as_deref(),
+        home.as_deref(),
+    )));
+    let seed = Seeded {
+        root,
+        home: home.map(interned),
+        reach: Some(reach),
+    };
+    if let Ok(mut held) = SEEDED.lock() {
+        *held = seed;
     }
-    if let Some(home) = &home {
-        let _ = HOOK_SESSION_HOME.set(home.clone());
-    }
-    let _ = HOOK_REACH.set(reach_of(&start, placed.as_deref(), home.as_deref()));
     hook_authority_root()
 }
 
