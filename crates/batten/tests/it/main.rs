@@ -341,6 +341,7 @@ mod override_owner;
 mod owner_quote;
 mod owner_ruling;
 mod ratchet_at_call;
+mod rest_contract;
 mod scheme_follows_judging;
 mod tools_outdated;
 mod turn_report;

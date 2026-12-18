@@ -842,7 +842,7 @@ pub fn download(fixture: &Fixture, path: &str) -> Option<(u16, Vec<u8>)> {
     let url = if path.starts_with("https://") {
         path.to_owned()
     } else {
-        format!("{API}/{path}")
+        fixture.url(path)
     };
     if let Some(dir) = fixture.dir() {
         let answer = from_fixture(
@@ -910,21 +910,53 @@ const FIXTURE: &str = "BATTEN_REST_FIXTURE";
 ///
 /// A live value still honours [`FIXTURE`] from the environment, so a spawned
 /// binary's suites answer as they always did.
+///
+/// WHERE THE LIVE CLIENT CONNECTS IS PART OF THE VALUE (CLOUD-2904 AU23): every
+/// production run reaches [`API`], and [`Fixture::serving`] points the same,
+/// unchanged client at another base, so the fixture's contract case holds it
+/// to a real TLS exchange rather than to another in-memory fake.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Fixture(Option<std::path::PathBuf>);
+pub struct Fixture {
+    /// The fixture directory every exchange is answered from, if any.
+    dir: Option<std::path::PathBuf>,
+    /// The base the live client connects to, where it is not [`API`].
+    base: Option<String>,
+}
 
 impl Fixture {
     /// The live forge: every production run.
     #[must_use]
     pub const fn live() -> Self {
-        Self(None)
+        Self {
+            dir: None,
+            base: None,
+        }
     }
 
     /// Every exchange answered from the fixture directory `dir`, as
     /// [`FIXTURE`] naming `dir` would answer it.
     #[must_use]
     pub fn at(dir: impl Into<std::path::PathBuf>) -> Self {
-        Self(Some(dir.into()))
+        Self {
+            dir: Some(dir.into()),
+            base: None,
+        }
+    }
+
+    /// The live client, connecting to `base` (`https://127.0.0.1:<port>`)
+    /// where production connects to [`API`]: the real transport, TLS and
+    /// decoding, against a server the caller runs.
+    #[must_use]
+    pub fn serving(base: impl Into<String>) -> Self {
+        Self {
+            dir: None,
+            base: Some(base.into()),
+        }
+    }
+
+    /// The URL of the API-relative `path` on this run's forge.
+    fn url(&self, path: &str) -> String {
+        format!("{}/{path}", self.base.as_deref().unwrap_or(API))
     }
 
     /// This run's [`download`], as the function value a caller that takes its
@@ -936,7 +968,7 @@ impl Fixture {
     /// The directory this run answers from, if any: its own, else the one
     /// [`FIXTURE`] names.
     fn dir(&self) -> Option<std::path::PathBuf> {
-        self.0
+        self.dir
             .clone()
             .or_else(|| batten_ambient::host::var(FIXTURE).map(std::path::PathBuf::from))
     }
@@ -1157,7 +1189,7 @@ fn exchange(
     chosen: Method,
 ) -> Option<Answer> {
     let now = crate::clock::now_unix();
-    let url = format!("{API}/{path}");
+    let url = fixture.url(path);
     if let Some(dir) = fixture.dir() {
         return from_fixture(
             &dir,
@@ -1226,7 +1258,7 @@ pub fn get_many(fixture: &Fixture, paths: &[String]) -> Vec<Option<Answer>> {
     if fixture.dir().is_some() {
         return paths.iter().map(|path| get(fixture, path, None)).collect();
     }
-    let urls: Vec<String> = paths.iter().map(|path| format!("{API}/{path}")).collect();
+    let urls: Vec<String> = paths.iter().map(|path| fixture.url(path)).collect();
     let wires: Vec<Wire> = paths
         .iter()
         .map(|_| wire(None, None, Method::ByBody))
@@ -1730,40 +1762,6 @@ mod tests {
             download(&fixture, "repos/o/r"),
             Some((200, b"held".to_vec()))
         );
-    }
-
-    /// The fixture answers what the wire answers (CLOUD-2904 AU19): one
-    /// response, canned in a fixture directory and served through the
-    /// transport [`exchange`] reads off the network, decodes to the same
-    /// [`Answer`] — status, validator, poll floor, headers and body.
-    ///
-    /// Fails by: a fixture decoding a header the wire path drops, or the reverse.
-    // CONTRACT: rest_fixture
-    #[test]
-    fn the_rest_fixture_answers_what_the_wire_answers() {
-        let dir = crate::scratch::scratch("rest-fixture-contract");
-        std::fs::write(
-            dir.join("resp.1"),
-            "HTTP/1.1 200 OK\nETag: \"v1\"\nX-Poll-Interval: 60\n\n{\"a\":1}",
-        )
-        .expect("canned");
-        let fake = get(&Fixture::at(&dir), "repos/o/r", None);
-        crate::fetch::stand_in(Box::new(|calls: &[crate::fetch::Call<'_>]| {
-            Ok(calls
-                .iter()
-                .map(|_| crate::fetch::Response {
-                    status: 200,
-                    body: b"{\"a\":1}".to_vec(),
-                    headers: vec![
-                        ("etag".to_owned(), "\"v1\"".to_owned()),
-                        ("x-poll-interval".to_owned(), "60".to_owned()),
-                    ],
-                })
-                .collect())
-        }));
-        let wire = get(&Fixture::live(), "repos/o/r", None);
-        assert!(fake.is_some(), "the fixture answered");
-        assert_eq!(fake, wire);
     }
 
     #[test]

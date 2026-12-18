@@ -282,8 +282,45 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("smart_http", "answer", "scripted_fixture_writable"),
     ("lap_env", "with_env", "lap_env_child"),
     ("clock_fake", "Fake", "on_host_clock"),
-    ("rest_fixture", "at", "live"),
+    ("rest_fixture", "at", "serving"),
 ];
+
+/// The calls that swap the network transport for a closure: a contract case
+/// naming one compares a fake against a fake.
+const STAND_INS: &[&str] = &["stand_in", "stand_in_everywhere"];
+
+/// What a `// CONTRACT:` function lacks to prove its fake, or `None` when it
+/// runs the fake and the real boundary and compares them.
+fn contract_shortfall(
+    function: &ra_ap_syntax::ast::Fn,
+    (runs_fake, runs_real): (&str, &str),
+) -> Option<String> {
+    use ra_ap_syntax::{AstNode as _, ast};
+    let names: std::collections::BTreeSet<String> = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+        .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+        .map(|token| token.text().to_owned())
+        .collect();
+    // A FAKE TRANSPORT IS NEVER THE REAL SIDE (CLOUD-2904 AU23): the first
+    // `rest_fixture` case named the live client, compared, and passed — over
+    // `fetch::stand_in`, so it proved two fakes agree. A contract case that
+    // installs a stand-in itself is refused whatever else it names.
+    if let Some(stand_in) = STAND_INS.iter().find(|ident| names.contains(**ident)) {
+        return Some(format!("installs `{stand_in}`, so its real side is a fake"));
+    }
+    let compares = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| {
+            call.path()
+                .is_some_and(|path| path.syntax().text() == "assert_eq")
+        });
+    (!(names.contains(runs_fake) && names.contains(runs_real) && compares))
+        .then(|| format!("does not run both {runs_fake} and {runs_real} and compare them"))
+}
 
 /// EVERY FAKE IS PROVEN AGAINST WHAT IT FAKES (AGENTS.md rule 2;
 /// rules/rust.md): the trophy's thin e2e tier. Each `// CONTRACT: <fake>`
@@ -360,30 +397,15 @@ fn every_fake_is_proven_against_what_it_fakes() {
                             path.display()
                         )
                     });
-                let names: std::collections::BTreeSet<String> = function
-                    .syntax()
-                    .descendants_with_tokens()
-                    .filter_map(ra_ap_syntax::NodeOrToken::into_token)
-                    .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-                    .map(|token| token.text().to_owned())
-                    .collect();
-                let compares = function
-                    .syntax()
-                    .descendants()
-                    .filter_map(ast::MacroCall::cast)
-                    .any(|call| {
-                        call.path()
-                            .is_some_and(|path| path.syntax().text() == "assert_eq")
-                    });
-                let name = function.name().map(|name| name.text().to_string());
-                if names.contains(*runs_fake) && names.contains(*runs_real) && compares {
-                    proven.insert(fake.to_owned());
-                } else {
-                    unproven.push(format!(
-                        "{}: {name:?} is marked `// CONTRACT: {fake}` but does not run both \
-                         {runs_fake} and {runs_real} and compare them",
-                        path.display()
-                    ));
+                match contract_shortfall(&function, (runs_fake, runs_real)) {
+                    None => {
+                        proven.insert(fake.to_owned());
+                    }
+                    Some(shortfall) => unproven.push(format!(
+                        "{}: {:?} is marked `// CONTRACT: {fake}` but {shortfall}",
+                        path.display(),
+                        function.name().map(|name| name.text().to_string())
+                    )),
                 }
             }
         }

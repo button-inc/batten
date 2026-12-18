@@ -4799,6 +4799,41 @@ pub(crate) fn tls_server_config(tls: &Path) -> std::sync::Arc<rustls::ServerConf
 /// Mint a CA into `tls` and serve `root` over HTTPS with it, from the reactor:
 /// a task per connection, never a thread or an `openssl` child (CLOUD-3135).
 pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
+    let root = root.to_path_buf();
+    tls_serve(tls, move |request| {
+        let target = request.split_whitespace().nth(1).unwrap_or("/");
+        let path = target
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('/');
+        match batten::fsio::stream::source_bytes(root.join(path)) {
+            Ok(body) => {
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                if !request.starts_with("HEAD") {
+                    response.extend_from_slice(&body);
+                }
+                response
+            }
+            Err(_) => {
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            }
+        }
+    })
+}
+
+/// Mint a CA into `tls` and answer every HTTPS request on loopback with the
+/// bytes `respond` makes of its head, from the reactor. The one real TLS
+/// server the suite's HTTP cases share: [`tls_www`] is its file-serving use,
+/// and a fake's contract case writes the wire answer it compares against.
+pub(crate) fn tls_serve(
+    tls: &Path,
+    respond: impl Fn(&str) -> Vec<u8> + Clone + Send + 'static,
+) -> TlsWww {
     mint_ca_and_server_certificate(tls);
     let config = tls_server_config(tls);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -4808,7 +4843,6 @@ pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
         .expect("a non-blocking listener for the reactor");
     let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop = std::sync::Arc::clone(&stopped);
-    let root = root.to_path_buf();
     let serving = batten_ambient::reactor::spawn(move || async move {
         let Ok(listener) = compio::net::TcpListener::from_std(listener) else {
             return;
@@ -4818,7 +4852,7 @@ pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
-            let (acceptor, root) = (acceptor.clone(), root.clone());
+            let (acceptor, respond) = (acceptor.clone(), respond.clone());
             compio::runtime::spawn(async move {
                 use compio::io::{AsyncRead as _, AsyncWrite as _, AsyncWriteExt as _};
                 let Ok(mut stream) = acceptor.accept(stream).await else {
@@ -4833,30 +4867,7 @@ pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
                         Ok(_) => head.extend_from_slice(&chunk),
                     }
                 }
-                let request = String::from_utf8_lossy(&head);
-                let target = request.split_whitespace().nth(1).unwrap_or("/");
-                let path = target
-                    .split('?')
-                    .next()
-                    .unwrap_or("")
-                    .trim_start_matches('/');
-                let response = match batten::fsio::stream::source_bytes(root.join(path)) {
-                    Ok(body) => {
-                        let mut response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        )
-                        .into_bytes();
-                        if !request.starts_with("HEAD") {
-                            response.extend_from_slice(&body);
-                        }
-                        response
-                    }
-                    Err(_) => {
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            .to_vec()
-                    }
-                };
+                let response = respond(&String::from_utf8_lossy(&head));
                 let _ = stream.write_all(response).await;
                 let _ = stream.shutdown().await;
             })
