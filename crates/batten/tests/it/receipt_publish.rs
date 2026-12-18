@@ -722,8 +722,15 @@ fn the_door_prints_what_main_prints_after_its_verb() {
             (ORIGIN_PATH, state_repo(&format!("{case}-origin"))),
             (STATE_PATH, state_repo(case)),
         ];
-        // PROCESS-BOUNDARY: a real host on both sides, so only the door differs.
-        let host = crate::common::state_host::https_host(case, repos);
+        // The spawned side needs a socket, since a child cannot see an
+        // in-process stand-in. The in-process side takes `memory_host`, which
+        // `the_in_memory_store_holds_what_the_real_one_does` holds to that socket.
+        // PROCESS-BOUNDARY: the contract's real side, the spawned door's host.
+        let host = if real {
+            crate::common::state_host::https_host(case, repos)
+        } else {
+            crate::common::state_host::memory_host(case, repos)
+        };
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
         let env = [
