@@ -3606,6 +3606,12 @@ pub struct ParseCache {
     /// shared directory) per call, as the binary always did; `Some` is a
     /// directory one case owns.
     dir: Option<std::path::PathBuf>,
+    /// Whether `dir` is a directory SHARED by many case processes, where a
+    /// parse is filed and keyed by its text alone when no schema sits beside
+    /// it ([`parse_cache_name`]). A property of this value (AU26), never of
+    /// the process: decided per process it let one case switch every other
+    /// case's keys mid-run.
+    shares: bool,
     /// Every full config load through this value (CLOUD-2095): a counter,
     /// never a clock, read as a delta around one call.
     parses: std::sync::atomic::AtomicUsize,
@@ -3632,6 +3638,7 @@ impl ParseCache {
         Self {
             on: std::sync::atomic::AtomicBool::new(false),
             dir: None,
+            shares: false,
             parses: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             forge_slices: std::sync::atomic::AtomicUsize::new(0),
@@ -3644,10 +3651,28 @@ impl ParseCache {
     }
 
     /// The binary's default: one per process, switched on by [`persist_parses`].
+    ///
+    /// Filed under a test harness's shared directory when one was set before
+    /// this value is first touched (the harness sets it, then calls
+    /// [`persist_parses`]); a value touched earlier files under the state root,
+    /// which costs a decode, never a wrong answer.
     #[must_use]
     pub fn process() -> &'static Self {
-        static PROCESS: ParseCache = ParseCache::off();
+        static PROCESS: std::sync::LazyLock<ParseCache> = std::sync::LazyLock::new(|| {
+            crate::testing::shared_policy_cache().map_or_else(ParseCache::off, ParseCache::shared)
+        });
         &PROCESS
+    }
+
+    /// A parse cache, off until switched on, filing under `dir` as a directory
+    /// many case processes share ([`ParseCache::shares`]).
+    #[must_use]
+    pub fn shared(dir: &Path) -> Self {
+        Self {
+            dir: Some(dir.to_path_buf()),
+            shares: true,
+            ..Self::off()
+        }
     }
 
     /// A parse cache that is ON and files every entry under `dir`, which the
@@ -3732,7 +3757,7 @@ fn parse_cache_name(cache: &ParseCache, source: &str) -> String {
     let sibling = Path::new(source)
         .parent()
         .is_some_and(|root| root.join(crate::config_model::SCHEMA_PATH).exists());
-    if cache.dir.is_none() && crate::testing::shared_policy_cache().is_some() && !sibling {
+    if cache.shares && !sibling {
         return String::from("no-schema");
     }
     canonical_source(source)
@@ -3748,16 +3773,10 @@ fn entry_for(cache: &ParseCache, named: &str, extension: &str) -> Option<std::pa
             blake3::hash(named.as_bytes()).to_hex()
         )));
     }
-    // A TEST'S SHARED DIRECTORY NEXT (CLOUD-2904), as the compiled-policy
-    // cache files there: an entry is a function of its key alone, and each case
+    // A TEST'S SHARED DIRECTORY is that `dir` too ([`ParseCache::shared`],
+    // CLOUD-2904): an entry is a function of its key alone, and each case
     // process has its own state root, so keyed per root every case re-parsed the
     // whole authority — 212M of a whole-policy case's 227M Ir.
-    if let Some(shared) = crate::testing::shared_policy_cache() {
-        return Some(shared.join("config").join(format!(
-            "{}.{extension}",
-            blake3::hash(named.as_bytes()).to_hex()
-        )));
-    }
     let root = crate::cache::root_under(&crate::state::state_root().ok()?)?;
     Some(root.join("config").join(format!(
         "{}.{extension}",
@@ -4003,7 +4022,7 @@ fn canonical_source(source: &str) -> String {
 /// [`read_text`] took where `text` is provably that read ([`held_digest`]),
 /// else one taken here (CLOUD-2608).
 fn parse_cache_key(cache: &ParseCache, text: &str, source: &str) -> String {
-    if cache.dir.is_none() && crate::testing::shared_policy_cache().is_some() {
+    if cache.shares {
         return parse_cache_key_as(
             &parse_cache_name(cache, source),
             blake3::hash(text.as_bytes()).as_bytes(),
@@ -6957,26 +6976,27 @@ mod tests {
     /// so every case's fixture is a miss.
     #[test]
     fn fixtures_of_one_text_share_a_parse_entry() {
-        let shared = crate::scratch::scratch("config-parse-shared-fixtures");
-        crate::testing::share_policy_cache(&shared);
+        let cache = ParseCache::shared(&crate::scratch::scratch("config-parse-shared-fixtures"));
         let one = crate::scratch::scratch("config-parse-fixture-one");
         let two = crate::scratch::scratch("config-parse-fixture-two");
         let a = one.join("batten.toml").to_string_lossy().into_owned();
         let b = two.join("batten.toml").to_string_lossy().into_owned();
+        assert_eq!(parse_cache_path(&cache, &a), parse_cache_path(&cache, &b));
         assert_eq!(
-            parse_cache_path(&ParseCache::off(), &a),
-            parse_cache_path(&ParseCache::off(), &b)
+            parse_cache_key(&cache, "version = 1\n", &a),
+            parse_cache_key(&cache, "version = 1\n", &b)
         );
-        assert_eq!(
+        assert_ne!(
             parse_cache_key(&ParseCache::off(), "version = 1\n", &a),
-            parse_cache_key(&ParseCache::off(), "version = 1\n", &b)
+            parse_cache_key(&ParseCache::off(), "version = 1\n", &b),
+            "a cache that shares no directory keys each fixture by its path"
         );
         let schema = two.join(crate::config_model::SCHEMA_PATH);
         fs::create_dir_all(schema.parent().unwrap()).unwrap();
         fs::write(&schema, "{}").unwrap();
         assert_ne!(
-            parse_cache_path(&ParseCache::off(), &a),
-            parse_cache_path(&ParseCache::off(), &b),
+            parse_cache_path(&cache, &a),
+            parse_cache_path(&cache, &b),
             "a source with a schema beside it keeps its own entry"
         );
     }
@@ -6984,8 +7004,8 @@ mod tests {
     #[test]
     fn a_shared_cache_directory_holds_the_parse_entry() {
         let shared = crate::scratch::scratch("config-parse-cache-shared");
-        crate::testing::share_policy_cache(&shared);
-        let entry = parse_cache_path(&ParseCache::off(), "batten.toml").expect("an entry path");
+        let entry =
+            parse_cache_path(&ParseCache::shared(&shared), "batten.toml").expect("an entry path");
         assert!(
             entry.starts_with(shared.join("config")),
             "the entry is filed under the shared directory: {}",

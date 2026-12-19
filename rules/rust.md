@@ -610,6 +610,43 @@ more posters said, and where it lands here:
   "Boundaries" (functional core, imperative shell);
   Pool's RustConf 2024 cargo-mutants talk; Gjengset's property-testing video.
 
+r/rust, through the Pullpush archive (19 Dec 2026; scores are the posts'
+own): "cargo-nextest: a new test runner" (2022, 335/44), "pytest features in
+Rust" (2022, 39/10), "Testing in rust: are there any useful crates"
+(2022, 46/11), "cargo-mutants 0.2.9" (2022, 60/34) and "The Typestate Pattern in
+Rust" (2019, 275/73), read. What they add:
+
+- The built-in runner puts a crate's tests in ONE process on many threads,
+  so tests touching process-global state step on each other; the top
+  comment (23) asks for a process per test so tests may touch globals and
+  restore them; nextest's author (88) confirms it runs each test in its own
+  process, "so the shared resource issue is moot". CONFLICT, settled HERE
+  against relying on it: a process per test hides shared state rather than
+  removing it, and batten runs verbs in process, two runs at once (AU26's
+  six cases passed under nextest and failed under `cargo test`). Isolation
+  holds under both runners; nextest is the runner, not the isolation.
+- Against a real external service, each test leases one resource from a
+  pool and a cleanup returns it (nextest's author). HERE: only in a
+  recorder or contract case; the middle uses the double.
+- Fixtures clean up through RAII — a value whose `Drop` tears down, as
+  `tempfile`'s directories do (masklinn, kvece); `rstest` fixtures return
+  such values, and its `#[once]` fixtures are never dropped. Parameterised
+  cases: `rstest` `#[case]` and `test-case` named most. HERE: corroborates
+  the fresh-fixture-per-case row; `rstest` stays a CANDIDATE until its slice.
+- cargo-mutants (2022): mutation testing's cost is surviving mutants nobody
+  will test, its value that a survivor points at untested behaviour
+  (insanitybit); an integration-only suite was flaky and slow because every
+  case ran every real component, so a failure named no module (Noctune).
+  HERE: consistent with the middle on verified doubles, never on real
+  components; cargo-mutants stays the adequacy measure.
+- Typestate (2019, 275/73): received well (encode the protocol in types, not
+  in a doc warning); one top reply (38) notes the consuming-transition form
+  is, strictly, session types. HERE: the corroborated typestate row stands;
+  the name is kept as the community uses it.
+- Retry rows: the searches for mocking, mockall, test doubles, integration
+  tests, snapshot testing, insta and proptest were rate-limited after six
+  attempts each — not absences.
+
 ### Worked examples (ours)
 
 Written here for this repository, in its own idiom, so no practice above
@@ -830,11 +867,11 @@ remaining `compio-*` crates.
      **Not yet read, so not yet doctrine (each read before it is relied on):**
      the guidelines' interoperability, macros, documentation, flexibility,
      naming and necessities sections (C-GOOD-ERR, C-COMMON-TRAITS, C-CONV and
-     the rest); "Parse, don't validate" (Alexis King); the typestate pattern
-     (Cliffle); exhaustive matching via `clippy::wildcard_enum_match_arm`;
+     the rest); exhaustive matching via `clippy::wildcard_enum_match_arm`;
      `trybuild` compile-fail cases as the proof a static gate holds; `const`
      assertions. Each is a hypothesis until its source is read and recorded
-     here; AU32 reads them first.
+     here; AU32 reads them first. ("Parse, don't validate" and typestate were
+     read since and are corroborated rows in the practice table above.)
 
   2. **Unit — `#[cfg(test)] mod tests` beside the code.** Private decision
      functions tested directly, without the I/O around them (`markers::scannable`
