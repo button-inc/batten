@@ -1,0 +1,19 @@
+requires = "^1.3"
+summary = "Callers of the step module outside it pass the run's parse cache (AU26, AU31): only their qualified calls are threaded, never a same-named function of their own"
+edition = "2024"
+roots = [
+  "crates/batten/src/land.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate/resume.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "step::answer_before_running",
+    "step::journal_for",
+    "step::resolve_command",
+    "step::run_costs",
+    "step::run_cover",
+    "step::run_graph",
+    "step::run_graph_staged",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

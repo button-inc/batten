@@ -2795,8 +2795,8 @@ pub fn verified_by_receipt(root: &Path, branch: &str, receipt: &str) -> Result<O
 /// start the program. A gate that RAN and refused is [`Verified::Refused`], not
 /// an error: that is an answer about the tree.
 pub fn verify(
+    (cache, branch): (&crate::config::ParseCache, &str),
     (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
-    branch: &str,
     command: &[String],
     published: &[(String, String)],
     environment: &[crate::config_model::OutputPattern],
@@ -2903,18 +2903,20 @@ pub fn verify(
     }
     let classified = match in_process {
         Some(groups) => {
-            graph_in_process(run_suite, &started, &groups, &published).map(|(code, bytes)| {
-                let found =
-                    crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
-                // STORED AND POINTED AT, as the spawned gate's output is
-                // (CLOUD-2223): an in-process graph named no log (#1276).
-                if let Ok(capture) =
-                    crate::capture::store(&started, crate::capture::Stream::Stderr, &bytes)
-                {
-                    log = vec![capture.handle()];
-                }
-                (code, found)
-            })
+            graph_in_process(cache, run_suite, &started, &groups, &published).map(
+                |(code, bytes)| {
+                    let found =
+                        crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
+                    // STORED AND POINTED AT, as the spawned gate's output is
+                    // (CLOUD-2223): an in-process graph named no log (#1276).
+                    if let Ok(capture) =
+                        crate::capture::store(&started, crate::capture::Stream::Stderr, &bytes)
+                    {
+                        log = vec![capture.handle()];
+                    }
+                    (code, found)
+                },
+            )
         }
         None => crate::exec::classify_bounded(
             &started,
@@ -2968,6 +2970,7 @@ pub fn verify(
 /// (CLOUD-2904): the gate thread sees no scope it was not handed, so the race
 /// reads its caller's scope before it starts the thread, as it does the forge's.
 fn verify_in_scope(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     lap: Option<crate::lap_env::LapEnv>,
     (root, branch): (&Path, &str),
@@ -2977,8 +2980,8 @@ fn verify_in_scope(
 ) -> Result<Verified> {
     let run = || {
         verify(
+            (cache, branch),
             (run_suite, root),
-            branch,
             gate.command,
             gate.published,
             gate.environment,
@@ -3013,6 +3016,7 @@ fn graph_groups(command: &[String]) -> Option<Vec<String>> {
 /// lines go to this process's stderr, as a spawned gate's echo did, and are
 /// returned for the output patterns. The working directory is put back.
 fn graph_in_process(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     groups: &[String],
@@ -3039,7 +3043,7 @@ fn graph_in_process(
     // the collection, as a spawned graph's wrote into the stderr its caller
     // stored, and the graph's own lines follow them.
     let (ran, children) = crate::exec::collect_child_output(|| {
-        crate::step::run_graph(run_suite, groups, None, &mut lines)
+        crate::step::run_graph(cache, run_suite, groups, None, &mut lines)
     });
     let lines = [children.merged, lines].concat();
     drop(restore);
@@ -3504,8 +3508,12 @@ fn gate_on_pool(
                 published: &published,
                 environment: &environment,
             };
+            // THE POOL'S THREAD OWNS ITS ARGUMENTS, and a borrowed cache does
+            // not cross `spawn_blocking`: the process default stands here until
+            // the run carries its cache owned (task 58), as the watched step's.
             let run = || {
                 verify_in_scope(
+                    crate::config::ParseCache::process(),
                     &run_suite,
                     lap,
                     (&root, &branch),
@@ -7408,13 +7416,13 @@ mod tests {
     #[test]
     fn an_unconfigured_verify_command_refuses_rather_than_guessing() {
         let Err(problem) = verify(
+            (&crate::config::ParseCache::off(), "work"),
             (
                 &crate::mutate::schema::RunSuite::default(),
                 &crate::fixture_root::fixture_root(
                     "an_unconfigured_verify_command_refuses_rather_than_guessing",
                 ),
             ),
-            "work",
             &[],
             &[],
             &[],

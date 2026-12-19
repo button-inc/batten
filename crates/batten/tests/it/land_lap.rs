@@ -1831,8 +1831,8 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
             String::from("exit 1"),
         ];
         let verified = land::verify(
+            (&batten::loader::config::ParseCache::off(), "work"),
             (&batten::mutate::schema::RunSuite::default(), at),
-            "work",
             &red,
             &[],
             &[],
@@ -1881,8 +1881,8 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
         ),
     ];
     let verified = land::verify(
+        (&batten::loader::config::ParseCache::off(), "work"),
         (&batten::mutate::schema::RunSuite::default(), &at),
-        "work",
         &gate,
         &[],
         &[],
@@ -1935,8 +1935,8 @@ fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
         ),
     ];
     let verified = land::verify(
+        (&batten::loader::config::ParseCache::off(), "work"),
         (&batten::mutate::schema::RunSuite::default(), &at),
-        "work",
         &gate,
         &[],
         &[],
@@ -1977,8 +1977,8 @@ fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
     let at = abandon.tree().dir.clone();
     let green = vec![String::from("true")];
     land::verify(
+        (&batten::loader::config::ParseCache::off(), "work"),
         (&batten::mutate::schema::RunSuite::default(), &at),
-        "work",
         &green,
         &[],
         &[],

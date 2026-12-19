@@ -1,0 +1,13 @@
+requires = "^1.3"
+summary = "The step module's fourth ring takes the run's parse cache (AU26, AU31): the step runners and the lap's verify take it, and their callers pass the cache they hold"
+edition = "2024"
+roots = ["crates/batten/src/land.rs", "crates/batten/src/step.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "after_failure",
+    "lint_traces",
+    "run_step",
+    "run_step_on",
+    "verify",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

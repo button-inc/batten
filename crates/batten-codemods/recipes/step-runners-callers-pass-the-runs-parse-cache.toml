@@ -1,0 +1,17 @@
+requires = "^1.3"
+summary = "Callers of the step runners and the lap's verify pass the run's parse cache (AU26, AU31): only their qualified calls are threaded"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/step_receipt.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "land::verify",
+    "step::run_check",
+    "step::run_record",
+    "step::run_selected",
+    "step::run_step",
+    "step::run_step_on",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

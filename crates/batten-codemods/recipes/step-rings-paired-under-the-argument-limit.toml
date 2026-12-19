@@ -1,0 +1,13 @@
+requires = "^1.3"
+summary = "The step rings' functions stay under clippy's argument limit (AU26, AU31): the run's parse cache travels paired with the value it is read beside"
+edition = "2024"
+roots = ["crates/batten/src/land.rs", "crates/batten/src/step.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "graph_phase",
+    "run_node",
+    "run_step_once",
+  ], pair = ["cache", "run_suite"] },
+  { primitive = "pair-arguments", functions = ["record_as"], pair = ["cache", "args"] },
+  { primitive = "pair-arguments", functions = ["verify"], pair = ["cache", "branch"] },
+]

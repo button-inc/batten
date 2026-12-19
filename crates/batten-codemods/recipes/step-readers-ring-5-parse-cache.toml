@@ -1,0 +1,10 @@
+requires = "^1.3"
+summary = "The fifth ring takes the run's parse cache (AU26, AU31): the lap's scoped verify and the in-process node's watched step take it from their callers"
+edition = "2024"
+roots = ["crates/batten/src/land.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_step_watched_on",
+    "verify_in_scope",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

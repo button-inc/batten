@@ -1293,9 +1293,11 @@ pub fn run(
         // directory may answer, because a narrower set is a receipt that answers
         // for bytes nobody checked.
         Some(Command::Step { command }) => match command {
-            cli::StepCommand::Check { step, args } => crate::step::run_check(&step, &args, out),
+            cli::StepCommand::Check { step, args } => {
+                crate::step::run_check(cache, &step, &args, out)
+            }
             cli::StepCommand::Record { step, args } => {
-                crate::step::run_record(&step, &args, out, err)
+                crate::step::run_record(cache, &step, &args, out, err)
             }
             cli::StepCommand::Run {
                 step,
@@ -1324,6 +1326,7 @@ pub fn run(
                 }
                 if let Some(filterset) = select {
                     let command = match crate::step::resolve_command(
+                        cache,
                         std::path::Path::new("."),
                         &step,
                         &command,
@@ -1334,7 +1337,9 @@ pub fn run(
                         }
                     };
                     let ran = leased(|| {
-                        crate::step::run_selected(run_suite, &step, &filterset, &command, err)
+                        crate::step::run_selected(
+                            cache, run_suite, &step, &filterset, &command, err,
+                        )
                     });
                     land::receipts::join_if_written();
                     return ran;
@@ -1347,17 +1352,21 @@ pub fn run(
                         return Ok(ExitCode::Usage);
                     }
                 };
-                let command =
-                    match crate::step::resolve_command(std::path::Path::new("."), &step, &command)?
-                    {
-                        crate::step::Resolved::Run(command) => command,
-                        crate::step::Resolved::NoFiles => {
-                            return Ok(crate::step::answer_no_files(&step, err));
-                        }
-                    };
+                let command = match crate::step::resolve_command(
+                    cache,
+                    std::path::Path::new("."),
+                    &step,
+                    &command,
+                )? {
+                    crate::step::Resolved::Run(command) => command,
+                    crate::step::Resolved::NoFiles => {
+                        return Ok(crate::step::answer_no_files(&step, err));
+                    }
+                };
                 // A HIT IS ANSWERED BEFORE THE WATCHER AND THE CARRY (CLOUD-2974):
                 // it minted nothing, so there is nothing to watch or publish.
                 if let Some(answered) = crate::step::answer_before_running(
+                    cache,
                     std::path::Path::new("."),
                     &step,
                     &args,
@@ -1397,13 +1406,17 @@ pub fn run(
                     groups.truncate(1);
                 }
                 if staged {
-                    crate::step::run_graph_staged(run_suite, &groups, jobs.as_deref(), err)
+                    crate::step::run_graph_staged(cache, run_suite, &groups, jobs.as_deref(), err)
                 } else {
-                    crate::step::run_graph(run_suite, &groups, jobs.as_deref(), err)
+                    crate::step::run_graph(cache, run_suite, &groups, jobs.as_deref(), err)
                 }
             }
-            cli::StepCommand::Cover => crate::step::run_cover(std::path::Path::new("."), out, err),
-            cli::StepCommand::Costs => crate::step::run_costs(std::path::Path::new("."), out, err),
+            cli::StepCommand::Cover => {
+                crate::step::run_cover(cache, std::path::Path::new("."), out, err)
+            }
+            cli::StepCommand::Costs => {
+                crate::step::run_costs(cache, std::path::Path::new("."), out, err)
+            }
             cli::StepCommand::Base { log, paths } => crate::step::run_base(&paths, log, out, err),
             cli::StepCommand::LapBase => {
                 crate::step::run_lap_base(std::path::Path::new("."), out, err)
@@ -14755,22 +14768,24 @@ pub fn land_verify_in(
 /// `step run <step>` with no arguments, in this process: the node an
 /// in-process graph runs (CLOUD-2904), as the `step run` verb runs it.
 fn run_node_in_process<'run>(
+    cache: &'run config::ParseCache,
     run_suite: &'run crate::mutate::schema::RunSuite,
     root: &'run Path,
     step: &'run str,
     err: &'run mut Vec<u8>,
 ) -> crate::step::NodeRun<'run> {
     Box::pin(async move {
-        let command = match crate::step::resolve_command(root, step, &[])? {
+        let command = match crate::step::resolve_command(cache, root, step, &[])? {
             crate::step::Resolved::Run(command) => command,
             crate::step::Resolved::NoFiles => return Ok(crate::step::answer_no_files(step, err)),
         };
         if let Some(answered) =
-            crate::step::answer_before_running(root, step, &[], &command, None, err)
+            crate::step::answer_before_running(cache, root, step, &[], &command, None, err)
         {
             return answered;
         }
-        let ran = run_step_watched_on(run_suite, root, step, (&[], None), &command, err).await;
+        let ran =
+            run_step_watched_on(cache, run_suite, root, step, (&[], None), &command, err).await;
         land::receipts::join_if_written();
         ran
     })
@@ -18547,7 +18562,7 @@ fn run_step_watched(
     // already drained, not none of them. The reader is the run's own
     // (`step_output_hook`), handed to its spawn.
     let (ran, lines) = disk_watch::around(watch, || {
-        crate::step::run_step(run_suite, step, args, command, watched, &mut *err)
+        crate::step::run_step(cache, run_suite, step, args, command, watched, &mut *err)
     });
     for line in &lines {
         let _ = writeln!(err, "step run {step}: {line}");
@@ -18561,6 +18576,7 @@ fn run_step_watched(
 /// watched body on a blocking thread with its own runtime, never a `block_on`
 /// nested inside the graph's.
 async fn run_step_watched_on(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     step: &str,
@@ -18573,7 +18589,8 @@ async fn run_step_watched_on(
         .filter(|root| crate::step::watched_by_an_outer_step(root));
     if let Some(root) = covered {
         crate::exec::end_with_starter();
-        return crate::step::run_step_on(run_suite, step, args, command, Some(&root), err).await;
+        return crate::step::run_step_on(cache, run_suite, step, args, command, Some(&root), err)
+            .await;
     }
     let (step, shards) = (step.to_owned(), args.1);
     let (owned_args, command) = (args.0.to_vec(), command.to_vec());

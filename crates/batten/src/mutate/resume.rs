@@ -6132,6 +6132,7 @@ mod tests {
         let command = [String::from("cargo")];
         assert!(
             crate::step::journal_for(
+                &crate::config::ParseCache::off(),
                 std::path::Path::new("."),
                 "suite",
                 &command,

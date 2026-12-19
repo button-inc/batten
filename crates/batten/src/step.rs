@@ -125,8 +125,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 
+use crate::config::ParseCache;
 use crate::config_model::CONFIG_FILE;
 use crate::exit::ExitCode;
+use crate::mutate::schema::RunSuite;
 use crate::resolve::Overrides;
 use crate::step_table::Step;
 
@@ -485,15 +487,15 @@ pub(crate) const PASSED_UNKEYED: [&str; 28] = [
     "RUSTUP_*",
 ];
 
-fn declared(root: &Path, step: &str) -> Option<Step> {
-    let config = crate::resolve::committed_here(crate::config::ParseCache::process(), root).ok()?;
+fn declared(cache: &crate::config::ParseCache, root: &Path, step: &str) -> Option<Step> {
+    let config = crate::resolve::committed_here(cache, root).ok()?;
     config.steps().iter().find(|row| row.id == step).cloned()
 }
 
 /// `[receipt] runner_config`: the runner files a traced read of is not
 /// undeclared. Empty where the config does not resolve, which lifts nothing.
-fn runner_config(root: &Path) -> Vec<String> {
-    crate::resolve::committed_here(crate::config::ParseCache::process(), root)
+fn runner_config(cache: &crate::config::ParseCache, root: &Path) -> Vec<String> {
+    crate::resolve::committed_here(cache, root)
         .ok()
         .and_then(|config| config.receipt().clone())
         .map_or_default(|receipt| receipt.runner_config)
@@ -537,7 +539,14 @@ fn material(
     args: &[String],
     command: Option<&[String]>,
 ) -> Option<String> {
-    material_with(root, row, args, command, None)
+    material_with(
+        &crate::config::ParseCache::off(),
+        root,
+        row,
+        args,
+        command,
+        None,
+    )
 }
 
 /// The target triple this engine was built for (`build.rs` exports cargo's
@@ -611,6 +620,7 @@ pub const SCHEME_RAISE_ENV: &str = "BATTEN_SCHEME_RAISE";
 
 /// [`material`], with a line for each test binary in `artifacts`.
 fn material_with(
+    cache: &crate::config::ParseCache,
     root: &Path,
     row: &Step,
     args: &[String],
@@ -659,7 +669,7 @@ fn material_with(
         // (CLOUD-2784), when a set is kept; every part otherwise.
         let observed = command
             .filter(|_| after(tool, &CONFIG).is_some_and(<[String]>::is_empty))
-            .and_then(|command| observed_config_said(root, &row.id, command));
+            .and_then(|command| observed_config_said(cache, root, &row.id, command));
         let (code, said) = match observed {
             Some(said) => (0, said),
             None => tool_said(root, tool)?,
@@ -754,14 +764,19 @@ struct AtCommit {
 
 /// The [`AtCommit`] for `root`, or `None` where any change is staged, unstaged
 /// or untracked, or `HEAD` will not resolve.
-fn at_commit(root: &Path, shards: Option<u32>, step: Option<&str>) -> Option<AtCommit> {
+fn at_commit(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    shards: Option<u32>,
+    step: Option<&str>,
+) -> Option<AtCommit> {
     // CLEAN WHERE THE STEP READS (2026-12-05): before a run, the row's declared
     // inputs agree with the index and the index with `HEAD`, never a walk of the
     // whole working tree (2,149 statx and 826 getdents on one hit, measured).
     // After a run (`step` is `None`) the whole tree is read: a step that wrote
     // anywhere is not a function of its commit.
     let clean = match step
-        .and_then(|step| declared(root, step))
+        .and_then(|step| declared(cache, root, step))
         .and_then(|row| row.inputs)
     {
         Some(inputs) => {
@@ -893,8 +908,14 @@ fn nonfile_of(material: &str) -> String {
 }
 
 /// The current non-file digest for `row`'s run: the row's tools asked once.
-fn current_nonfile(root: &Path, row: &Step, args: &[String], command: &[String]) -> Option<String> {
-    material_with(root, row, args, Some(command), None).map(|material| nonfile_of(&material))
+fn current_nonfile(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    row: &Step,
+    args: &[String],
+    command: &[String],
+) -> Option<String> {
+    material_with(cache, root, row, args, Some(command), None).map(|material| nonfile_of(&material))
 }
 
 /// Write `record` for `step`'s run at `at`. Best-effort: a failed write only
@@ -1061,12 +1082,13 @@ fn record_at(root: &Path, step: &str, run: &str, at: &AtCommit) -> Option<StepRe
 /// closed at this commit is left as it is. Only off CI, for a qualifying row,
 /// over a clean tree.
 fn record_at_start(
+    cache: &crate::config::ParseCache,
     root: &Path,
     (step, args): (&str, &[String]),
     command: &[String],
     at: &AtCommit,
 ) {
-    if bypassed() || !declared(root, step).as_ref().is_some_and(qualifies) {
+    if bypassed() || !declared(cache, root, step).as_ref().is_some_and(qualifies) {
         return;
     }
     let run = run_digest(args, command, at.shards);
@@ -1141,9 +1163,14 @@ fn cheaper_than_keyed(steps: &[Step], receipts: impl Fn(&str) -> Vec<String>) ->
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
-pub fn run_costs(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_costs(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let (Ok(config), Some(units)) = (
-        crate::resolve::committed_here(crate::config::ParseCache::process(), root),
+        crate::resolve::committed_here(cache, root),
         crate::record::open_units(root),
     ) else {
         writeln!(
@@ -1203,6 +1230,7 @@ fn before_close(answer: &Answer, err: &mut dyn Write) {
 /// receipted at `key` writes the record with nothing owed. Only over a tree
 /// still clean at the commit the run began at.
 fn record_close(
+    cache: &crate::config::ParseCache,
     root: &Path,
     (step, args): (&str, &[String]),
     command: &[String],
@@ -1212,10 +1240,10 @@ fn record_close(
     if bypassed() {
         return;
     }
-    let Some(row) = declared(root, step).filter(qualifies) else {
+    let Some(row) = declared(cache, root, step).filter(qualifies) else {
         return;
     };
-    if at_commit(root, start.shards, None).is_none_or(|end| end.head != start.head) {
+    if at_commit(cache, root, start.shards, None).is_none_or(|end| end.head != start.head) {
         return;
     }
     // A RECORD THIS HEAD ALREADY HOLDS IS NOT WRITTEN AGAIN (CLOUD-3044), and
@@ -1241,10 +1269,10 @@ fn record_close(
     let Ok(tree) = crate::git::tree_of(root, &start.head) else {
         return;
     };
-    let Some(nonfile) = current_nonfile(root, &row, args, command) else {
+    let Some(nonfile) = current_nonfile(cache, root, &row, args, command) else {
         return;
     };
-    let inproc = inproc_of(root, &row, command).unwrap_or_else(|| String::from("-"));
+    let inproc = inproc_of(cache, root, &row, command).unwrap_or_else(|| String::from("-"));
     let record = StepRecord {
         tree,
         nonfile,
@@ -1259,9 +1287,9 @@ fn record_close(
 }
 
 /// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
-fn answer_for(step: &str, key: &str) -> Option<Answer> {
+fn answer_for(cache: &crate::config::ParseCache, step: &str, key: &str) -> Option<Answer> {
     let body = receipt_read(Path::new("."), step, key)?;
-    if stored_key(&body).as_deref() == Some(key) && replay_ready(step, Some(&body)) {
+    if stored_key(&body).as_deref() == Some(key) && replay_ready(cache, step, Some(&body)) {
         return Some(Answer::Hit(key.to_owned()));
     }
     match failure_of(&body, key) {
@@ -1425,6 +1453,7 @@ fn diff_counters(kind: DiffBase, keyed: bool) -> String {
 
 /// [`base_answer`] where the closed record is at this very commit.
 fn answer_at_head(
+    cache: &crate::config::ParseCache,
     root: &Path,
     row: &Step,
     (step, args): (&str, &[String]),
@@ -1437,14 +1466,14 @@ fn answer_at_head(
     // an unchanged commit, and what the row's tools say now. A record
     // that predates either digest (`-`) answers as before.
     let moved = (here.inproc != "-"
-        && inproc_of(root, row, command).is_none_or(|now| now != here.inproc))
+        && inproc_of(cache, root, row, command).is_none_or(|now| now != here.inproc))
         // AND THE ROW'S TOOLS ARE ASKED AGAIN (CLOUD-3044, conformance
         // C12b): a tool reads outside the tree, so its answer can move,
         // or fail, at an unchanged commit. A record that answered without
         // asking skipped a step whose remote could not be reached; one
         // whose tools say what they said when it was written still answers.
         || (here.nonfile != "-"
-            && current_nonfile(root, row, args, command).is_none_or(|now| now != here.nonfile));
+            && current_nonfile(cache, root, row, args, command).is_none_or(|now| now != here.nonfile));
     base_keyed(step, moved);
     base_counters(
         err,
@@ -1457,7 +1486,7 @@ fn answer_at_head(
     let answer = if moved {
         None
     } else {
-        answer_for(step, here.key.as_deref()?)
+        answer_for(cache, step, here.key.as_deref()?)
     };
     let commit = crate::lap_counts::Base::Commit;
     bases_to_supervisor(step, &[commit], answer.is_some().then_some(commit));
@@ -1472,19 +1501,20 @@ fn answer_at_head(
 /// its receipt and nothing runs. Anything else is `None`: the key decides.
 /// Any failure widens to `None`, never to a skip.
 fn base_answer(
+    cache: &crate::config::ParseCache,
     root: &Path,
     (step, args): (&str, &[String]),
     command: &[String],
     at: &AtCommit,
     err: &mut dyn Write,
 ) -> Option<Answer> {
-    let row = declared(root, step).filter(qualifies)?;
+    let row = declared(cache, root, step).filter(qualifies)?;
     let run = run_digest(args, command, at.shards);
     let records = closed_records(root, step, &run)?;
     if let Some(here) = records.get(&at.head) {
-        return answer_at_head(root, &row, (step, args), command, here, err);
+        return answer_at_head(cache, root, &row, (step, args), command, here, err);
     }
-    let config = crate::resolve::committed_here(crate::config::ParseCache::process(), root).ok()?;
+    let config = crate::resolve::committed_here(cache, root).ok()?;
     let target = crate::worktree::land_target(root, config.must_land_on().as_deref())
         .ok()
         .flatten();
@@ -1518,14 +1548,14 @@ fn base_answer(
         crate::git::paths_changed_in(root, &record.tree, &tree, &read_by(root, record, &inputs))
             .ok()
     })?;
-    let nonfile = current_nonfile(root, &row, args, command)?;
+    let nonfile = current_nonfile(cache, root, &row, args, command)?;
     let keyed = keyed_against(&diffs, &nonfile, record);
     base_keyed(step, keyed);
     base_counters(err, step, &diff_counters(kind, keyed));
     let answer = if keyed {
         None
     } else {
-        answer_for(step, record.key.as_deref()?)
+        answer_for(cache, step, record.key.as_deref()?)
     };
     // THE BASE THAT ANSWERED: the one whose record the comparison used.
     bases_to_supervisor(
@@ -2018,12 +2048,17 @@ fn inputs_digest(tool: &[String]) -> bool {
 
 /// The digest of `row`'s in-process tool answers (`enforce_half`), read
 /// with no spawn: `None` where one will not answer.
-fn inproc_of(root: &Path, row: &Step, command: &[String]) -> Option<String> {
+fn inproc_of(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    row: &Step,
+    command: &[String],
+) -> Option<String> {
     let mut lines = Vec::new();
     for tool in row.tools.iter().flatten().filter(|tool| in_process(tool)) {
         let observed = after(tool, &CONFIG)
             .is_some_and(<[String]>::is_empty)
-            .then(|| observed_config_said(root, &row.id, command))
+            .then(|| observed_config_said(cache, root, &row.id, command))
             .flatten();
         let (code, said) = match observed {
             Some(said) => (0, said),
@@ -2613,6 +2648,7 @@ fn slot_write(git_dir: &Path, family: &str, step: &str, value: &str) {
 /// that will not load included — is [`Answer::NoKey`], so no caller can be made
 /// to report an error where the step's own verdict belongs.
 fn check(
+    cache: &crate::config::ParseCache,
     root: &Path,
     step: &str,
     args: &[String],
@@ -2623,7 +2659,7 @@ fn check(
     if bypassed() {
         return Answer::Off;
     }
-    let row = declared(root, step);
+    let row = declared(cache, root, step);
     // A STEP DECLARED UNRECEIPTED (CLOUD-3044, A9) costs less to run than to
     // key: no key is formed, no receipt read or minted; it runs, every lap.
     if let Some(why) = row.as_ref().and_then(|row| row.unreceipted.clone()) {
@@ -2636,7 +2672,8 @@ fn check(
     // computed or tool spawned, for a qualifying row over a clean tree.
     if let (Some(at), Some(command)) = (at, command)
         && row.as_ref().is_some_and(qualifies)
-        && let Some(answer) = base_answer(root, (step, args), command, at, &mut std::io::sink())
+        && let Some(answer) =
+            base_answer(cache, root, (step, args), command, at, &mut std::io::sink())
     {
         return answer;
     }
@@ -2644,7 +2681,7 @@ fn check(
     let keying = std::time::Instant::now();
     let material = row
         .as_ref()
-        .and_then(|row| material_with(root, row, args, command, artifacts));
+        .and_then(|row| material_with(cache, root, row, args, command, artifacts));
     // WHAT THE KEY COST IS MEASURED (CLOUD-3044, A9b), so the receipt this run
     // writes can say it beside what the run cost.
     KEY_MILLIS.store(
@@ -2664,7 +2701,7 @@ fn check(
     // per key it passed under, so the lookup is by the fresh key itself, and its
     // last field still has to equal that key for a hit.
     let body = receipt_read(root, step, &key);
-    let ready = replay_ready(step, body.as_deref());
+    let ready = replay_ready(cache, step, body.as_deref());
     let observed = || {
         // THE WORKTREE'S FILES, NEVER THE CHECKOUT'S (task #31): in a lap
         // `repo_root` is the operator's checkout, so a hit was judged on files
@@ -2813,6 +2850,7 @@ fn engine_row(command: &[String]) -> bool {
 ///
 /// `said` takes the one line of success; a refusal goes to `err`.
 fn record(
+    cache: &crate::config::ParseCache,
     step: &str,
     args: &[String],
     (command, artifacts): (Option<&[String]>, Option<&Artifacts>),
@@ -2821,8 +2859,8 @@ fn record(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     record_as(
+        (cache, args),
         (Path::new("."), step),
-        args,
         (command, artifacts),
         elapsed,
         None,
@@ -2834,8 +2872,8 @@ fn record(
 /// [`record`], of a failure when `failed` names one (CLOUD-2253): the same key,
 /// the same refusals, the same slot, so a pass and a failure replace each other.
 fn record_as(
+    (cache, args): (&crate::config::ParseCache, &[String]),
     (root, step): (&Path, &str),
-    args: &[String],
     (command, artifacts): (Option<&[String]>, Option<&Artifacts>),
     elapsed: Option<std::time::Duration>,
     failed: Option<(&Failure, bool)>,
@@ -2855,10 +2893,10 @@ fn record_as(
     };
     // An authority that will not load is no key, and no key never matches: the
     // record refuses below rather than erroring in a passed step's place.
-    let row = declared(root, step);
+    let row = declared(cache, root, step);
     let material = row
         .as_ref()
-        .and_then(|row| material_with(root, row, args, command, artifacts));
+        .and_then(|row| material_with(cache, root, row, args, command, artifacts));
     let key = material.as_deref().map(key_of);
     // THE READS THIS VERDICT RESTS ON, WRITTEN WITH IT (CLOUD-3044, B15): the
     // traced set's digest where a traced pass kept one for this declaration,
@@ -2953,8 +2991,8 @@ const REPLAY: &str = "replay ";
 /// `SCHEME` alone). A pass written before the line kind existed, or a read-set
 /// hit with no receipt at its key, is then a miss that re-runs, never a hit
 /// that restores nothing.
-fn replay_ready(step: &str, body: Option<&str>) -> bool {
-    let Some(row) = declared(Path::new("."), step) else {
+fn replay_ready(cache: &crate::config::ParseCache, step: &str, body: Option<&str>) -> bool {
+    let Some(row) = declared(cache, Path::new("."), step) else {
         return true;
     };
     row.replays.is_none() || body.and_then(replayed).is_some()
@@ -3008,12 +3046,24 @@ pub(crate) fn failure_body(pass: &str, failure: &Failure, flaky: bool) -> String
 /// # Errors
 ///
 /// An I/O error when the answer cannot be written.
-pub fn run_check(step: &str, args: &[String], out: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_check(
+    cache: &crate::config::ParseCache,
+    step: &str,
+    args: &[String],
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     // A CHECK ANSWERS AND NEVER PUBLISHES (CLOUD-2904): draining belongs to the
     // publish path.
     let _answering = crate::land::receipts::answer_only();
-    let command = declared_command(step);
-    let answer = check(Path::new("."), step, args, command.as_deref(), (None, None));
+    let command = declared_command(cache, step);
+    let answer = check(
+        cache,
+        Path::new("."),
+        step,
+        args,
+        command.as_deref(),
+        (None, None),
+    );
     writeln!(out, "{}", answer.line(step))?;
     Ok(ExitCode::Success)
 }
@@ -3030,13 +3080,22 @@ pub fn run_check(step: &str, args: &[String], out: &mut dyn Write) -> Result<Exi
 ///
 /// An I/O error when a line cannot be written.
 pub fn run_record(
+    cache: &crate::config::ParseCache,
     step: &str,
     args: &[String],
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let command = declared_command(step);
-    record(step, args, (command.as_deref(), None), None, out, err)
+    let command = declared_command(cache, step);
+    record(
+        cache,
+        step,
+        args,
+        (command.as_deref(), None),
+        None,
+        out,
+        err,
+    )
 }
 
 /// The command a row's `run` declares, as `step run <step>` resolves it with
@@ -3046,8 +3105,8 @@ pub fn run_record(
 /// a `step check` or `step record` that left it out formed a key no run ever
 /// minted, and missed every receipt — measured, `step run lint:clippy` hit
 /// `eb9a3c16f962` while `step check lint:clippy` asked for `1e4baa91ad1a`.
-fn declared_command(step: &str) -> Option<Vec<String>> {
-    match resolve_command(Path::new("."), step, &[]) {
+fn declared_command(cache: &crate::config::ParseCache, step: &str) -> Option<Vec<String>> {
+    match resolve_command(cache, Path::new("."), step, &[]) {
         Ok(Resolved::Run(command)) => Some(command),
         Ok(Resolved::NoFiles) | Err(_) => None,
     }
@@ -3079,6 +3138,7 @@ fn declared_command(step: &str) -> Option<Vec<String>> {
 /// key material: a sharded pass covers the cases an unsharded one does. Any
 /// other command runs as declared.
 pub fn run_step(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     (args, shards): (&[String], Option<u32>),
@@ -3097,7 +3157,7 @@ pub fn run_step(
         .context("step run: build the runtime")
         .and_then(|runtime| {
             runtime.block_on(run_step_once(
-                run_suite,
+                (cache, run_suite),
                 Path::new("."),
                 step,
                 (args, shards),
@@ -3190,7 +3250,7 @@ fn pin_refusal(text: &str, source: &str) -> Option<String> {
 
 /// [`run_step`]'s body: one check, run and record.
 async fn run_step_once(
-    run_suite: &crate::mutate::schema::RunSuite,
+    (cache, run_suite): (&crate::config::ParseCache, &crate::mutate::schema::RunSuite),
     root: &Path,
     step: &str,
     (args, shards): (&[String], Option<u32>),
@@ -3216,9 +3276,9 @@ async fn run_step_once(
         ..crate::config_model::ExecConfig::DEFAULT
     };
     let mut report = Vec::new();
-    let published = published_to(step, shards, watched);
-    let start = at_commit(root, shards, Some(step));
-    if let Some(done) = before_the_build(root, (step, args), command, start.as_ref(), err) {
+    let published = published_to(cache, step, shards, watched);
+    let start = at_commit(cache, root, shards, Some(step));
+    if let Some(done) = before_the_build(cache, root, (step, args), command, start.as_ref(), err) {
         return done;
     }
     // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
@@ -3233,20 +3293,11 @@ async fn run_step_once(
         Err(code) => return code,
     };
     let artifacts = archived.as_ref().map(|(_, artifacts)| artifacts);
-    let answer = check(root, step, args, Some(command), (artifacts, start.as_ref()));
-    let _ = writeln!(err, "{}", answer.line(step));
-    if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
-        return done;
-    }
-    // A STEP REFUSED BEFORE IT RAN MINTS NOTHING (#1276): the pin is not in the
-    // key, so a verdict the engine-pin relation caused is no fact about the
-    // key. Measured: a lap tree whose pin moved under its running engine had
-    // `policy-budget`, `lint:rego:fmt` and `mutant-census` refused by the pin,
-    // and each refusal was stored as a FAILURE that then answered red from the
-    // shared store everywhere. The authority is re-read as it stands now.
-    if let Some(done) = pin_moved_under(root, step, err) {
-        return done;
-    }
+    let at = (artifacts, start.as_ref());
+    let answer = match checked(cache, (root, step, args), command, at, err) {
+        Ok(answer) => answer,
+        Err(done) => return done,
+    };
     let started = std::time::Instant::now();
     // A MISS KEEPS WHAT IT FINISHES, CASE BY CASE, when the command is a
     // nextest run (CLOUD-2772): a stopped run resumes rather than re-running
@@ -3258,7 +3309,7 @@ async fn run_step_once(
     // BY THE ROW, NEVER BY THE ARGV (CLOUD-2785): `journal = "nextest"`. NOT
     // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
     // journal would answer a case from an earlier run.
-    let journaled = journal_for(root, step, command, (artifacts, under_ci()), err);
+    let journaled = journal_for(cache, root, step, command, (artifacts, under_ci()), err);
     let declared_argv = journaled
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
@@ -3268,7 +3319,7 @@ async fn run_step_once(
     // declared inputs is seen before a receipt is minted over it. Where no
     // tracer answers the step runs untraced and records as before, and so does
     // a row that declares itself [`UNTRACED`] (CLOUD-2789).
-    let traced = traced_for(step, &answer);
+    let traced = traced_for(cache, step, &answer);
     let (ran, trace_files) = run_miss(
         run_suite,
         (step, &running),
@@ -3299,12 +3350,13 @@ async fn run_step_once(
             elapsed,
             report: &report,
             artifacts,
+            keyed: answer.recording().is_some(),
         };
-        after_failure(step, args, command, answer.recording().is_some(), &run, err);
+        after_failure(cache, step, args, command, &run, err);
     }
     // A HAZARD OR AN UNREAD TRACE ENDS THE STEP UNRECORDED: a failure is the
     // hazard's own code, an unread trace leaves the step's verdict standing.
-    let (gravest, observed) = lint_traces(step, &trace_files, passed, err).await;
+    let (gravest, observed) = lint_traces(cache, step, &trace_files, passed, err).await;
     match gravest {
         LintStop::Fail => return Ok(ExitCode::Violation),
         LintStop::Unrecorded => return ran,
@@ -3318,6 +3370,7 @@ async fn run_step_once(
         let mut recorded = Vec::new();
         let mut refused = Vec::new();
         let _ = record(
+            cache,
             step,
             args,
             (Some(command), artifacts),
@@ -3335,7 +3388,7 @@ async fn run_step_once(
         // retires build outputs, which no verdict reads, and every step run
         // is watched, so excluding it kept no set at all.
         if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none())
-            && let Some(at) = observed_at(root, step, (args, command), artifacts)
+            && let Some(at) = observed_at(cache, root, step, (args, command), artifacts)
         {
             keep_observed(&at, observed);
         }
@@ -3348,7 +3401,7 @@ async fn run_step_once(
     // passing one, so the same commit answers red without running.
     before_close(&answer, err);
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
-        record_close(root, (step, args), command, start, value);
+        record_close(cache, root, (step, args), command, start, value);
         counters(err, &records_line(step));
     }
     ran
@@ -3362,6 +3415,7 @@ async fn run_step_once(
 /// MISS OWES ITS UNIT FROM HERE ON: the record is written now, so a kill after
 /// this leaves a record saying so.
 fn before_the_build(
+    cache: &crate::config::ParseCache,
     root: &Path,
     (step, args): (&str, &[String]),
     command: &[String],
@@ -3370,17 +3424,17 @@ fn before_the_build(
 ) -> Option<Result<ExitCode>> {
     if !bypassed()
         && let Some(at) = start
-        && declared(root, step).as_ref().is_some_and(qualifies)
-        && let Some(answer) = base_answer(root, (step, args), command, at, err)
+        && declared(cache, root, step).as_ref().is_some_and(qualifies)
+        && let Some(answer) = base_answer(cache, root, (step, args), command, at, err)
     {
         announce(step);
         let _ = writeln!(err, "{}", answer.line(step));
-        if let Some(done) = answered((step, args), command, start, &answer, err) {
+        if let Some(done) = answered(cache, (step, args), command, start, &answer, err) {
             return Some(done);
         }
     }
     if let Some(at) = start {
-        record_at_start(root, (step, args), command, at);
+        record_at_start(cache, root, (step, args), command, at);
         // K6 (conformance X6b): a run stopped here owes its unit, its start
         // record written, so the next run runs the unit and closes it once.
         batten_ambient::stop::at("K6");
@@ -3407,6 +3461,7 @@ fn before_the_build(
 ///
 /// What [`answered`] returns for a red.
 pub fn answer_before_running(
+    cache: &crate::config::ParseCache,
     root: &Path,
     step: &str,
     args: &[String],
@@ -3417,16 +3472,16 @@ pub fn answer_before_running(
     if archive_argv(command, Path::new("")).is_some() {
         return None;
     }
-    let start = at_commit(root, shards, Some(step));
+    let start = at_commit(cache, root, shards, Some(step));
     // THE AT-COMMIT BASE ANSWERS HERE, ON THE CALLER'S STREAM (CLOUD-3043):
     // through `check` its counters line went to a sink, so a step the base
     // answered reported no `diff_base` and the lap measured nothing. `check`
     // is then asked without `at`, so a miss is compared once.
     let based = start.as_ref().filter(|_| !bypassed()).and_then(|at| {
-        declared(root, step)
+        declared(cache, root, step)
             .as_ref()
             .is_some_and(qualifies)
-            .then(|| base_answer(root, (step, args), command, at, err))
+            .then(|| base_answer(cache, root, (step, args), command, at, err))
             .flatten()
     });
     let answer = match based {
@@ -3434,7 +3489,7 @@ pub fn answer_before_running(
             announce(step);
             answer
         }
-        None => check(root, step, args, Some(command), (None, None)),
+        None => check(cache, root, step, args, Some(command), (None, None)),
     };
     // A MISS ASKS THE SHARED STORE ONCE MORE BEFORE IT RUNS (conformance P9):
     // a shard pool beside this lap may have receipted the unit since the lap
@@ -3452,7 +3507,7 @@ pub fn answer_before_running(
         }
     };
     let answer = if matches!(answer, Answer::Miss(_)) && refreshed() > 0 {
-        check(root, step, args, Some(command), (None, None))
+        check(cache, root, step, args, Some(command), (None, None))
     } else {
         answer
     };
@@ -3468,10 +3523,38 @@ pub fn answer_before_running(
         return None;
     }
     let _ = writeln!(err, "{}", answer.line(step));
-    answered((step, args), command, start.as_ref(), &answer, err)
+    answered(cache, (step, args), command, start.as_ref(), &answer, err)
+}
+
+/// [`check`], its line said, then what answers without running: a hit or a
+/// stored red ([`answered`]), or a pin that moved under the run. `Err` is that
+/// exit; `Ok` is the answer a miss runs under.
+fn checked(
+    cache: &crate::config::ParseCache,
+    (root, step, args): (&Path, &str, &[String]),
+    command: &[String],
+    (artifacts, start): (Option<&Artifacts>, Option<&AtCommit>),
+    err: &mut dyn Write,
+) -> std::result::Result<Answer, Result<ExitCode>> {
+    let answer = check(cache, root, step, args, Some(command), (artifacts, start));
+    let _ = writeln!(err, "{}", answer.line(step));
+    if let Some(done) = answered(cache, (step, args), command, start, &answer, err) {
+        return Err(done);
+    }
+    // A STEP REFUSED BEFORE IT RAN MINTS NOTHING (#1276): the pin is not in the
+    // key, so a verdict the engine-pin relation caused is no fact about the
+    // key. Measured: a lap tree whose pin moved under its running engine had
+    // `policy-budget`, `lint:rego:fmt` and `mutant-census` refused by the pin,
+    // and each refusal was stored as a FAILURE that then answered red from the
+    // shared store everywhere. The authority is re-read as it stands now.
+    if let Some(done) = pin_moved_under(root, step, err) {
+        return Err(done);
+    }
+    Ok(answer)
 }
 
 fn answered(
+    cache: &crate::config::ParseCache,
     (step, args): (&str, &[String]),
     command: &[String],
     start: Option<&AtCommit>,
@@ -3482,12 +3565,12 @@ fn answered(
         return None;
     };
     if let Some(start) = start {
-        record_close(Path::new("."), (step, args), command, start, key);
+        record_close(cache, Path::new("."), (step, args), command, start, key);
         counters(err, &records_line(step));
     }
     match answer {
         Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),
-        _ => Some(Ok(answer_hit(Path::new("."), step, key, err))),
+        _ => Some(Ok(answer_hit(cache, Path::new("."), step, key, err))),
     }
 }
 
@@ -3502,7 +3585,12 @@ fn answered(
 /// collection and its own watcher, and every disk case under `test:cargo`
 /// went red or hung. THE STEP NAMES ITSELF TO ITS COMMAND (CLOUD-2982), so a
 /// child that counts cases or mutants writes under its own step and shard.
-fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<(String, String)> {
+fn published_to(
+    cache: &crate::config::ParseCache,
+    step: &str,
+    shards: Option<u32>,
+    watched: Option<&Path>,
+) -> Vec<(String, String)> {
     let mut published: Vec<(String, String)> = watched
         .map(|root| (DISK_WATCHED.to_owned(), root.to_string_lossy().into_owned()))
         .into_iter()
@@ -3514,7 +3602,7 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
     // a process-wide set-once list gave every later step of an in-process
     // lap the first step's declared variables (CLOUD-3135).
     published.push(crate::exec::keep_env_entry(&env_kept(
-        declared(Path::new("."), step).as_ref(),
+        declared(cache, Path::new("."), step).as_ref(),
     )));
     // THE CONFIG PARTS THE COMMAND READS (CLOUD-2784), recorded by every
     // batten process it runs. Emptied first, so the file names this run only.
@@ -3585,7 +3673,12 @@ const WHOLE_DOCUMENT_PARTS: [&str; 1] = ["unresolvable"];
 /// narrowed to the parts its last passing run read, plus whether the whole
 /// config loads (a part no run reads still fails every verb when invalid).
 /// `None` where no set is kept: the caller keys on every part.
-fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<String> {
+fn observed_config_said(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    step: &str,
+    command: &[String],
+) -> Option<String> {
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let body = crate::record::keyed_read(
         &git_dir,
@@ -3610,7 +3703,7 @@ fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<S
         return None;
     }
     let said = config_said(root, &ConfigAsk::Parts(&parts))?;
-    let loads = crate::resolve::committed_here(crate::config::ParseCache::process(), root).is_ok();
+    let loads = crate::resolve::committed_here(cache, root).is_ok();
     Some(format!("{said}\nconfig loads {loads}"))
 }
 
@@ -3619,12 +3712,18 @@ fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<S
 /// A HIT REPORTS THE RUN IT STANDS FOR (CLOUD-2776), never its own few
 /// milliseconds: a resumed lap must not look faster than the work was. The
 /// matched record is the one for this key (CLOUD-2784).
-fn answer_hit(root: &Path, step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
+fn answer_hit(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    step: &str,
+    key: &str,
+    err: &mut dyn Write,
+) -> ExitCode {
     let body = receipt_read(root, step, key);
     let recorded = body.as_deref().and_then(recorded_millis);
     // THE RECORD THE PASS CARRIED IS STORED AGAIN (CLOUD-2789): a hit ran
     // nothing, so a row whose command writes a record leaves it only this way.
-    if let Some(family) = declared(root, step).and_then(|row| row.replays)
+    if let Some(family) = declared(cache, root, step).and_then(|row| row.replays)
         && let Some(text) = body.as_deref().and_then(replayed)
         && crate::record::restore_derived(&family, &text).is_err()
     {
@@ -3793,6 +3892,7 @@ pub(crate) fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<Str
 ///
 /// The run itself could not be started.
 pub fn run_selected(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     filterset: &str,
@@ -3800,9 +3900,14 @@ pub fn run_selected(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let held = step_lock(Path::new("."), step);
-    let Some((mut argv, root)) =
-        journal_for(Path::new("."), step, command, (None, under_ci()), err)
-    else {
+    let Some((mut argv, root)) = journal_for(
+        cache,
+        Path::new("."),
+        step,
+        command,
+        (None, under_ci()),
+        err,
+    ) else {
         writeln!(
             err,
             "step run: --select needs a journaled nextest row; `{step}` is not one"
@@ -3815,7 +3920,7 @@ pub fn run_selected(
         ..crate::config_model::ExecConfig::DEFAULT
     };
     let mut report = Vec::new();
-    let published = published_to(step, None, None);
+    let published = published_to(cache, step, None, None);
     let journaled = (argv.clone(), root.clone());
     let (ran, _) = run_miss_now(
         run_suite,
@@ -3844,6 +3949,7 @@ fn select_argv(argv: &mut Vec<String>, filterset: &str) {
 /// `err` saying why: no row, `ci` (CLOUD-2850: CI confirms independently),
 /// or a journal that cannot be set up.
 pub(crate) fn journal_for(
+    cache: &crate::config::ParseCache,
     root: &Path,
     step: &str,
     command: &[String],
@@ -3857,7 +3963,7 @@ pub(crate) fn journal_for(
         let _ = writeln!(err, "batten note journal unavailable for {step}: CI is set");
         return None;
     }
-    let Some(row) = declared(root, step) else {
+    let Some(row) = declared(cache, root, step) else {
         let _ = writeln!(
             err,
             "batten note journal unavailable for {step}: its row does not resolve here"
@@ -4872,15 +4978,18 @@ pub enum Resolved {
 /// A [`crate::error::UsageError`] for a command after `--` on a row whose
 /// `run` takes no files, an unset variable, an unreadable index, or no command
 /// at all.
-pub fn resolve_command(root: &Path, step: &str, command: &[String]) -> Result<Resolved> {
-    let row = declared(root, step);
+pub fn resolve_command(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    step: &str,
+    command: &[String],
+) -> Result<Resolved> {
+    let row = declared(cache, root, step);
     let Some((row, run)) = row.as_ref().and_then(|row| Some((row, row.run.as_ref()?))) else {
         if command.is_empty() {
             // A config that failed to load reads as "no row", so name the load
             // error rather than blaming the row (CLOUD-2974).
-            if let Err(error) =
-                crate::resolve::committed_here(crate::config::ParseCache::process(), root)
-            {
+            if let Err(error) = crate::resolve::committed_here(cache, root) {
                 return Err(crate::error::UsageError::raise(format!(
                     "step run {step}: the committed config did not load: {error:#}"
                 )));
@@ -4991,12 +5100,13 @@ enum LintStop {
 /// kept per step filled the disk. The listing beside it is what a reader
 /// needs, and it stays.
 async fn lint_traces(
+    cache: &crate::config::ParseCache,
     step: &str,
     trace_files: &[std::path::PathBuf],
     passed: bool,
     err: &mut dyn Write,
 ) -> (LintStop, Option<Accessed>) {
-    let (stops, observed) = lint_all(step, trace_files, passed, err).await;
+    let (stops, observed) = lint_all(cache, step, trace_files, passed, err).await;
     for file in trace_files {
         let _ = std::fs::remove_file(file);
     }
@@ -5060,16 +5170,18 @@ struct Ran<'a> {
     /// The archived binaries its key carries ([`Artifacts`]), where it ran
     /// over an archive.
     artifacts: Option<&'a Artifacts>,
+    /// Whether the answer it ran under had a key, so a failure can be filed.
+    keyed: bool,
 }
 
 /// After a failed run: the flaky-suspect label and the failing cases with
 /// the command that confirms a fix (a journaled run's), then the failure
 /// receipt where the answer had a key and the code is a verdict (CLOUD-2253).
 fn after_failure(
+    cache: &crate::config::ParseCache,
     step: &str,
     args: &[String],
     command: &[String],
-    keyed: bool,
     run: &Ran<'_>,
     err: &mut dyn Write,
 ) {
@@ -5088,7 +5200,7 @@ fn after_failure(
         .map(|carried| carried.0)
         .filter(|code| recordable_failure(*code))
         .filter(|code| !engine_row(command) || *code == 2);
-    if let (Some(code), true) = (code, keyed) {
+    if let (Some(code), true) = (code, run.keyed) {
         let failure = Failure {
             code,
             log: logged(run.report),
@@ -5097,6 +5209,7 @@ fn after_failure(
         let all_suspect =
             matches!(flaky, Some((suspects, failed)) if failed > 0 && suspects == failed);
         record_failure(
+            cache,
             step,
             args,
             (command, run.artifacts),
@@ -5111,6 +5224,7 @@ fn after_failure(
 /// every refusal and store failure is swallowed the same way: the step's
 /// verdict is its command's, and the receipt is an economy.
 fn record_failure(
+    cache: &crate::config::ParseCache,
     step: &str,
     args: &[String],
     (command, artifacts): (&[String], Option<&Artifacts>),
@@ -5121,8 +5235,8 @@ fn record_failure(
     let mut recorded = Vec::new();
     let mut refused = Vec::new();
     let _ = record_as(
+        (cache, args),
         (Path::new("."), step),
-        args,
         (Some(command), artifacts),
         Some(elapsed),
         Some(failed),
@@ -5310,7 +5424,12 @@ fn cover_gaps<'a>(
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
-pub fn run_cover(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_cover(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let var = |name: &str| batten_ambient::host::var(name).unwrap_or_default();
     let (roster, proof, exempt) = (var(ROSTER_VAR), var(PROOF_VAR), var(EXEMPT_VAR));
     let roster = listed(&roster);
@@ -5348,8 +5467,8 @@ pub fn run_cover(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resul
     // A TARGET THAT NAMES A GROUP COVERS ITS CHECK ONLY WHEN EVERY ROW OF THE
     // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
     // loads it. A target that names no group is one row, as before.
-    let steps = crate::resolve::committed_here(crate::config::ParseCache::process(), root)
-        .map_or_default(|config| config.steps().clone());
+    let steps =
+        crate::resolve::committed_here(cache, root).map_or_default(|config| config.steps().clone());
     let passed = |target: &str| {
         let members: Vec<&Step> = steps
             .iter()
@@ -5450,14 +5569,18 @@ fn trace_file(root: &Path, step: &str) -> Option<std::path::PathBuf> {
 /// The tracer and trace file a miss of `step` runs under (CLOUD-2784), or
 /// `None` where nothing is recorded, no tracer answers, or the row declares
 /// itself [`UNTRACED`].
-fn traced_for(step: &str, answer: &Answer) -> Option<(String, std::path::PathBuf)> {
+fn traced_for(
+    cache: &crate::config::ParseCache,
+    step: &str,
+    answer: &Answer,
+) -> Option<(String, std::path::PathBuf)> {
     answer
         .recording()
         .is_some()
         .then(|| crate::mutate::trace::Host::here().tracer())
         .flatten()
         .filter(|_| {
-            declared(Path::new("."), step)
+            declared(cache, Path::new("."), step)
                 .is_none_or(|row| traces(untraced(&row), row.journal.is_some(), row.inputs()))
         })
         .and_then(|strace| Some((strace, run_trace_file(step)?)))
@@ -5760,6 +5883,7 @@ pub const OBSERVED_PATHS: &str = "step-observed-paths";
 /// Each trace of a run linted, the gravest stop standing, and the paths every
 /// trace saw where every one was read whole and passed its lint.
 async fn lint_all(
+    cache: &crate::config::ParseCache,
     step: &str,
     files: &[std::path::PathBuf],
     passed: bool,
@@ -5768,7 +5892,7 @@ async fn lint_all(
     let mut stops = Vec::new();
     let mut observed = (passed && !files.is_empty()).then(Vec::new);
     for file in files.iter().filter(|_| passed) {
-        let (linted, accessed) = lint_trace(Path::new("."), step, file).await;
+        let (linted, accessed) = lint_trace(cache, Path::new("."), step, file).await;
         let linted_stop = lint_stop(step, linted, err);
         match (&mut observed, accessed, &linted_stop) {
             (Some(all), Some(accessed), LintStop::Go) => all.extend(accessed),
@@ -5900,19 +6024,20 @@ struct ObservedAt {
 
 /// [`ObservedAt`] for `step` run as `command` with `args` over `artifacts`.
 fn observed_at(
+    cache: &crate::config::ParseCache,
     root: &Path,
     step: &str,
     (args, command): (&[String], &[String]),
     artifacts: Option<&Artifacts>,
 ) -> Option<ObservedAt> {
-    let row = declared(root, step)?;
+    let row = declared(cache, root, step)?;
     // THE WORKTREE, AS `observed_holds` SAYS (task #31): its reads are
     // compared against files at `root`, and in a lap `repo_root` is the
     // operator's checkout. `store_git_dir` maps a lap tree to its owner's
     // store.
     let root = crate::git::WorktreeRoot::at(root).ok()?;
     let git_dir = crate::git::store_git_dir(root.path()).ok()?;
-    let material = material_with(root.path(), &row, args, Some(command), artifacts)?;
+    let material = material_with(cache, root.path(), &row, args, Some(command), artifacts)?;
     Some(ObservedAt {
         root,
         git_dir,
@@ -5987,11 +6112,19 @@ fn observed_paths(root: &Path, key: &str) -> Option<Vec<String>> {
 
 /// Read `file`'s trace against `step`'s declared inputs, writing the
 /// undeclared paths, one per line, beside it.
-async fn lint_trace(root: &Path, step: &str, file: &Path) -> (Linted, Option<Accessed>) {
+async fn lint_trace(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    step: &str,
+    file: &Path,
+) -> (Linted, Option<Accessed>) {
     // THE TREE THE STEP RAN IN (task #31): a read is undeclared or not
     // against the worktree's own paths, and in a lap `repo_root` is the
     // operator's checkout, so every lap read looked like one outside the tree.
-    let (Some(row), Ok(tree)) = (declared(root, step), crate::git::WorktreeRoot::at(root)) else {
+    let (Some(row), Ok(tree)) = (
+        declared(cache, root, step),
+        crate::git::WorktreeRoot::at(root),
+    ) else {
         return (Linted::RowUnread, None);
     };
     let root = tree.path().to_path_buf();
@@ -6006,10 +6139,10 @@ async fn lint_trace(root: &Path, step: &str, file: &Path) -> (Linted, Option<Acc
     else {
         return (Linted::Unread, None);
     };
-    let mut cache = BTreeMap::new();
+    let mut answered = BTreeMap::new();
     let mut rules = crate::git::Ignores::at(&root).ok();
     let mut ignored = |path: &str| {
-        *cache.entry(path.to_owned()).or_insert_with(|| {
+        *answered.entry(path.to_owned()).or_insert_with(|| {
             rules
                 .as_mut()
                 .is_some_and(|rules| rules.ignored(path).unwrap_or(false))
@@ -6020,7 +6153,7 @@ async fn lint_trace(root: &Path, step: &str, file: &Path) -> (Linted, Option<Acc
         inputs: row.inputs(),
         exists: &exists_specs(&row),
         config: reads_config(&row),
-        runner: &runner_config(Path::new(".")),
+        runner: &runner_config(cache, Path::new(".")),
     };
     let linted = lint_accessed(&declaration, &accessed, file, &mut ignored);
     (linted, Some(accessed))
@@ -6310,6 +6443,7 @@ fn ancestor_of(dir: &str, spec: &str) -> bool {
 ///
 /// An index that will not read, or a staged worktree that will not link.
 pub fn run_graph_staged(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     groups: &[String],
     jobs: Option<&str>,
@@ -6321,12 +6455,28 @@ pub fn run_graph_staged(
     let index = crate::gitwrite::index_commit(&here)?;
     let range = (crate::git::head_commit(&here)?, index.clone());
     if crate::git::unstaged(&here)? == 0 {
-        return run_graph_over(run_suite, Path::new("."), groups, jobs, Some(&range), err);
+        return run_graph_over(
+            cache,
+            run_suite,
+            Path::new("."),
+            groups,
+            jobs,
+            Some(&range),
+            err,
+        );
     }
     let tree = crate::lap_tree::staged(&here, &index)?;
     std::env::set_current_dir(&tree.dir)
         .with_context(|| format!("step graph: {} will not enter", tree.dir.display()))?;
-    let ran = run_graph_over(run_suite, Path::new("."), groups, jobs, Some(&range), err);
+    let ran = run_graph_over(
+        cache,
+        run_suite,
+        Path::new("."),
+        groups,
+        jobs,
+        Some(&range),
+        err,
+    );
     std::env::set_current_dir(&here)
         .with_context(|| format!("step graph: {} will not re-enter", here.display()))?;
     ran
@@ -6351,12 +6501,13 @@ pub fn run_graph_staged(
 ///
 /// An I/O error when a line cannot be written.
 pub fn run_graph(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     groups: &[String],
     jobs: Option<&str>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    run_graph_over(run_suite, Path::new("."), groups, jobs, None, err)
+    run_graph_over(cache, run_suite, Path::new("."), groups, jobs, None, err)
 }
 
 /// The rows of `rows` this lap's share takes (CLOUD-1544): a row is this
@@ -6423,6 +6574,7 @@ fn rows_by_id<'steps>(
 /// [`run_graph`], with `${FILES}` rows narrowed to the paths `range`'s two
 /// commits differ in (CLOUD-2974).
 fn run_graph_over(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     groups: &[String],
@@ -6439,7 +6591,7 @@ fn run_graph_over(
             return Ok(ExitCode::Usage);
         }
     };
-    let steps = match crate::resolve::committed_here(crate::config::ParseCache::process(), root) {
+    let steps = match crate::resolve::committed_here(cache, root) {
         Ok(config) => config.steps().clone(),
         Err(error) => {
             writeln!(err, "step graph: the step table did not load: {error}")?;
@@ -6497,7 +6649,7 @@ fn run_graph_over(
     let mut worst = 0_i32;
     for (group, rows, bound) in &phases {
         let outcome = graph_phase(
-            run_suite,
+            (cache, run_suite),
             root,
             group,
             rows,
@@ -6581,15 +6733,26 @@ const SKIPPED: i32 = -1;
 /// `answer_before_running` first and exits on a hit, so spawning it bought a
 /// second engine start, config load and tree read per row (6 execve on an
 /// all-hit pre-push, 269.6 ms measured). Only a miss spawns.
-fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, Option<String>)> {
+fn answered_in_process(
+    cache: &crate::config::ParseCache,
+    row: &Step,
+    narrowed: Option<&[String]>,
+) -> Option<(i32, Option<String>)> {
     let Ok(Resolved::Run(command)) =
-        resolve_command(Path::new("."), &row.id, narrowed.unwrap_or_default())
+        resolve_command(cache, Path::new("."), &row.id, narrowed.unwrap_or_default())
     else {
         return None;
     };
     let mut said = Vec::new();
-    let Some(done) = answer_before_running(Path::new("."), &row.id, &[], &command, None, &mut said)
-    else {
+    let Some(done) = answer_before_running(
+        cache,
+        Path::new("."),
+        &row.id,
+        &[],
+        &command,
+        None,
+        &mut said,
+    ) else {
         // A MISS LEAVES THE BASE LINE TO THE RUN (17 Dec, B2, E2): the ask
         // marked the step's base reported and its lines go unsaid, so the
         // run that follows found it reported and the lap counted no key.
@@ -6621,8 +6784,19 @@ fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, 
 
 /// One group of [`run_graph`]: its rows, run as child processes, against the
 /// codes every earlier group left in `done`.
+/// The graph's `wait step <id>` line, flushed before the node starts, and the
+/// same wait in the recorder's ledger.
+fn say_waiting(root: &Path, id: &str) {
+    {
+        let mut out = crate::exec::stderr().lock();
+        let _ = writeln!(out, "step graph: wait step {id}");
+        let _ = out.flush();
+    }
+    crate::recorder::record_wait_entry(root, &format!("step {id}"));
+}
+
 fn graph_phase<'a>(
-    run_suite: &'a crate::mutate::schema::RunSuite,
+    (cache, run_suite): (&'a ParseCache, &'a RunSuite),
     root: &'a Path,
     group: &str,
     rows: &[&'a Step],
@@ -6659,7 +6833,7 @@ fn graph_phase<'a>(
                 return (0, Some(String::from(NO_FILES)));
             }
             if row.is_keyed()
-                && let Some(answered) = answered_in_process(row, narrowed.as_deref())
+                && let Some(answered) = answered_in_process(cache, row, narrowed.as_deref())
             {
                 return answered;
             }
@@ -6720,17 +6894,21 @@ fn graph_phase<'a>(
             // EVERY WAIT IS NAMED BEFORE IT STARTS (conformance T1): a node whose
             // command never returns leaves this as the record's last line, so a
             // reader knows which unit holds the lap without a timer ending it.
-            {
-                let mut out = crate::exec::stderr().lock();
-                let _ = writeln!(out, "step graph: wait step {}", row.id);
-                let _ = out.flush();
-            }
-            crate::recorder::record_wait_entry(root, &format!("step {}", row.id));
+            say_waiting(root, &row.id);
             // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
             // which may sit outside the §7 table; anything else is a spawn that
             // never decided, which is internal.
             let whole = narrowed.is_none();
-            let ran = run_node(run_suite, root, row, whole, &argv, &settings, &mut report).await;
+            let ran = run_node(
+                (cache, run_suite),
+                root,
+                row,
+                whole,
+                &argv,
+                &settings,
+                &mut report,
+            )
+            .await;
             let code = node_code(&row.id, ran, &mut report);
             // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
             // nodes included: they take no receipt, and `step cover` reads this.
@@ -6790,7 +6968,7 @@ fn node_code(step: &str, ran: Result<ExitCode>, report: &mut Vec<u8>) -> i32 {
 /// keyed and handed no paths, its lines echoed to stderr; else spawned, as
 /// every node of a spawned graph is.
 async fn run_node(
-    run_suite: &crate::mutate::schema::RunSuite,
+    (cache, run_suite): (&crate::config::ParseCache, &crate::mutate::schema::RunSuite),
     root: &Path,
     row: &Step,
     unnarrowed: bool,
@@ -6815,7 +6993,7 @@ async fn run_node(
     // its awaits, never on a blocking thread around a nested `block_on`. AN
     // UNWIND STAYS THE NODE'S: an armed stop's is recorded, as a worker's was.
     let mut lines = Vec::new();
-    let ran = Unwinding(runner(run_suite, root, &row.id, &mut lines))
+    let ran = Unwinding(runner(cache, run_suite, root, &row.id, &mut lines))
         .await
         .map_err(|panic| {
             stopped_on_worker(panic.as_ref());
@@ -6914,6 +7092,7 @@ fn reraise_stop() {
 /// process (CLOUD-2904): installed by the library, so this module never names
 /// the verb's caller. A FUTURE, awaited on the graph's runtime (CLOUD-3135).
 pub type NodeRunner = for<'run> fn(
+    &'run crate::config::ParseCache,
     &'run crate::mutate::schema::RunSuite,
     &'run Path,
     &'run str,
@@ -6931,6 +7110,7 @@ pub type NodeRun<'run> =
 ///
 /// As [`run_step`].
 pub async fn run_step_on(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     (args, shards): (&[String], Option<u32>),
@@ -6940,7 +7120,7 @@ pub async fn run_step_on(
 ) -> Result<ExitCode> {
     let wall = std::time::Instant::now();
     let code = run_step_once(
-        run_suite,
+        (cache, run_suite),
         Path::new("."),
         step,
         (args, shards),
@@ -8453,9 +8633,16 @@ mod tests {
                 .iter()
                 .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
                 .collect();
-            super::material_with(&root, &row, &[], Some(&command), Some(&artifacts))
-                .map(|material| super::key_of(&material))
-                .expect("the row keys")
+            super::material_with(
+                &crate::config::ParseCache::off(),
+                &root,
+                &row,
+                &[],
+                Some(&command),
+                Some(&artifacts),
+            )
+            .map(|material| super::key_of(&material))
+            .expect("the row keys")
         };
         let held = key(&[("a-1", "aa"), ("b-2", "bb")]);
         assert_eq!(

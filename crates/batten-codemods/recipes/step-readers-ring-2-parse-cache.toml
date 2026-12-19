@@ -1,0 +1,28 @@
+requires = "^1.3"
+summary = "The step module's second ring takes the run's parse cache (AU26, AU31): every step function calling a step reader that now takes the cache takes it too"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "answer_before_running",
+    "answer_hit",
+    "answered_in_process",
+    "at_commit",
+    "before_the_build",
+    "check",
+    "declared_command",
+    "inproc_of",
+    "journal_for",
+    "lint_trace",
+    "material_with",
+    "observed_at",
+    "published_to",
+    "record_as",
+    "record_at_start",
+    "record_close",
+    "replay_ready",
+    "run_graph",
+    "run_graph_staged",
+    "traced_for",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

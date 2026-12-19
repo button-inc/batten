@@ -943,8 +943,8 @@ fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
         batten_ambient::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
         || {
             batten::land::verify(
+                (&batten::loader::config::ParseCache::off(), &branch),
                 (&batten::mutate::schema::RunSuite::default(), &repo),
-                &branch,
                 &gate,
                 &[],
                 &[],

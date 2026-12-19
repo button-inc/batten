@@ -1,0 +1,9 @@
+requires = "^1.3"
+summary = "The in-process lap gate takes the run's parse cache (AU26, AU31): the graph it runs resolves the committed authority through the run's cache"
+edition = "2024"
+roots = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "graph_in_process",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
