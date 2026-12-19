@@ -446,6 +446,9 @@ pub enum Fact {
     Traversals,
     /// A declared file's lines, unparsed.
     Lines,
+    /// Whether each declared lines file is past the spill threshold — see
+    /// [`SPILLS`].
+    Spills,
     /// A **declared** file that lives OUTSIDE the repository root, parsed
     /// (CLOUD-1167).
     ///
@@ -965,6 +968,17 @@ pub const TRAVERSALS: Class = Class::new(Cost::Read, Surface::Check);
 /// of prose; under a lines fact they are line predicates like the rest. A
 /// markdown AST would be a parser per prose convention.
 pub const LINES: Class = Class::new(Cost::Read, Surface::Check);
+
+/// [`Fact::Spills`] — whether each declared lines file is past the spill
+/// threshold: the `o200k` count past which a tool read of it is replaced by a
+/// capture pointer, by the spill's own counter against the configured bound
+/// (`[capture] result_max_tokens`).
+///
+/// [`LINES`]' class, because it is read off the same acquisition: a file the
+/// row declares as lines is the file this judges, and nothing else is read.
+/// A boolean per path and never the count, so a module asks "does it arrive
+/// whole" and holds no second literal for the threshold.
+pub const SPILLS: Class = Class::new(Cost::Read, Surface::Check);
 
 /// [`Fact::External`] — a declared file outside the repository root, parsed
 /// (CLOUD-1167).
@@ -1726,6 +1740,7 @@ impl Fact {
         Fact::Tracked,
         Fact::Traversals,
         Fact::Lines,
+        Fact::Spills,
         Fact::External,
         Fact::AgentSourced,
         Fact::Prospective,
@@ -1792,6 +1807,7 @@ impl Fact {
             Fact::Tracked => "tracked",
             Fact::Traversals => "traversals",
             Fact::Lines => "lines",
+            Fact::Spills => "spills",
             Fact::External => "external",
             Fact::AgentSourced => "agent-sourced",
             Fact::Prospective => "prospective",
@@ -1866,6 +1882,7 @@ impl Fact {
             Fact::Tracked => TRACKED,
             Fact::Traversals => TRAVERSALS,
             Fact::Lines => LINES,
+            Fact::Spills => SPILLS,
             Fact::External => EXTERNAL,
             Fact::AgentSourced => AGENT_SOURCED,
             Fact::Prospective => PROSPECTIVE,
@@ -1973,6 +1990,7 @@ impl Fact {
             | Fact::Tracked
             | Fact::Traversals
             | Fact::Lines
+            | Fact::Spills
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
@@ -2054,6 +2072,7 @@ impl Fact {
             Fact::Tracked => Some("tracked"),
             Fact::Traversals => Some("traversals"),
             Fact::Lines => Some("lines"),
+            Fact::Spills => Some("spills"),
             // CLOUD-1167. Tree-only, like the three above and for their
             // reason: opening and parsing a file is a `check`-surface cost.
             // The key is the DECLARED ID rather than a path, which is what
@@ -2238,6 +2257,7 @@ impl Fact {
         match self {
             Fact::Document
             | Fact::Lines
+            | Fact::Spills
             | Fact::Traversals
             | Fact::Invocations
             | Fact::Units
@@ -2350,6 +2370,11 @@ impl Fact {
                 "type": "array",
                 "description": "Fact::Tracked. Repository-relative paths the working-tree walk yields -- paths, never content.",
                 "items": {"type": "string"},
+            }),
+            Fact::Spills => batten_facts::json::json!({
+                "type": "object",
+                "description": "Fact::Spills. Path -> whether a tool read of the declared lines file would spill: its o200k count past the configured `[capture] result_max_tokens`.",
+                "additionalProperties": {"type": "boolean"},
             }),
             Fact::Lines => batten_facts::json::json!({
                 "type": "object",
@@ -2942,6 +2967,7 @@ impl Fact {
             | Fact::Tracked
             | Fact::Traversals
             | Fact::Lines
+            | Fact::Spills
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
@@ -3054,6 +3080,7 @@ impl Fact {
             | Fact::Tracked
             | Fact::Traversals
             | Fact::Lines
+            | Fact::Spills
             | Fact::External
             | Fact::Invocations
             | Fact::Units
@@ -3288,6 +3315,7 @@ impl Fact {
             | Fact::Tracked
             | Fact::Traversals
             | Fact::Lines
+            | Fact::Spills
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
@@ -3568,6 +3596,7 @@ impl Fact {
             | Fact::Tracked
             | Fact::Traversals
             | Fact::Lines
+            | Fact::Spills
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
@@ -3642,6 +3671,7 @@ impl Fact {
             | Fact::Tracked
             | Fact::Traversals
             | Fact::Lines
+            | Fact::Spills
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective

@@ -25,11 +25,11 @@ package batten.doctrine.arrives_whole
 
 import rego.v1
 
-rules contains "document spill exceeded"
+rules contains "prose write partial"
 
 violation contains {
-	"rule": "document spill exceeded",
-	"verdict": "document spill exceeded",
+	"rule": "prose write partial",
+	"verdict": "prose write partial",
 	"subjects": [{"artifact": entry.path}],
 } if {
 	input.facts.prospective.spills == true

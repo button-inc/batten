@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "2d604da05d0efa3b039742e631396469ea7a172772c709fde13b253147f087e7" }
+engine = { source = "b8ba5af06ed268cf8bf932e85403404fc05317bdc304a3549ac51b15aba61610" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -5622,6 +5622,35 @@ key = "initial_prompt"
 [budget.memories]
 files = [".serena/memories/*.md", ".serena/memories/**/*.md"]
 max_tokens = 110000
+
+# A governing document arrives whole: the `doctrine` preset, both halves. The
+# mediated row refuses a write that would grow a rule document or memory past
+# the spill threshold; the tree row finds one already past it. Which files
+# govern is this repository's fact, so it lives here: the `doctrine-documents`
+# pattern for the write half, the row's `line_sources` for the standing half.
+# WARN while the documents already over the threshold are split (CLOUD-2904);
+# deny once the tree row reads clean.
+[[pattern]]
+id = "doctrine-documents"
+regex = '^(AGENTS\.md|rules/.+\.md|\.serena/memories/.+\.md|skills/.+/SKILL\.md)$'
+
+[[rule]]
+id = "prose write partial"
+no_fix_reason = "class 3 (prose): the repair is splitting a document along what it governs, a judgement no command makes"
+kind = "policy"
+scope = "mediated_call"
+preset = "doctrine"
+severity = "warn"
+
+[[rule]]
+id = "prose reach partial"
+no_fix_reason = "class 3 (prose): the repair is splitting a document along what it governs, a judgement no command makes"
+kind = "policy"
+scope = "tree"
+preset = "doctrine"
+line_sources = ["AGENTS.md", "rules/**/*.md", ".serena/memories/**/*.md", "skills/*/SKILL.md"]
+severity = "warn"
+
 
 # What ONE emitted mediated refusal line may cost (CLOUD-1286, re-declared by
 # CLOUD-2075).
@@ -22789,6 +22818,22 @@ no_fix_reason = "class 3 (a design change): move the spawn in process (the libra
 [[codemod]]
 name = "facts-spill-bound"
 file = "crates/batten-codemods/recipes/facts-spill-bound.toml"
+
+[[codemod]]
+name = "fact-spills-arms"
+file = "crates/batten-codemods/recipes/fact-spills-arms.toml"
+
+[[codemod]]
+name = "run-spill-bound"
+file = "crates/batten-codemods/recipes/run-spill-bound.toml"
+
+[[codemod]]
+name = "run-spill-bound-configured"
+file = "crates/batten-codemods/recipes/run-spill-bound-configured.toml"
+
+[[codemod]]
+name = "run-spill-bound-tests"
+file = "crates/batten-codemods/recipes/run-spill-bound-tests.toml"
 
 [[codemod]]
 name = "skill-budget-tokens"

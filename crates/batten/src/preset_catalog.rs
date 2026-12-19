@@ -1130,7 +1130,7 @@ than its producer, which writes whole or removes, and reads the same way.",
         // container is disposable. A disposable host under another harness, or
         // a developer's own Claude Code, loads none of its rows.
         activation: Some(CLAUDE_CODE_CLOUD),
-        version: semver::Version::new(1, 4, 0),
+        version: semver::Version::new(1, 4, 1),
         composition: None,
         suggested: true,
         install: None,
@@ -2801,26 +2801,51 @@ workspace packages it may reach, `^$` for none",
         composition: None,
         suggested: true,
         install: None,
-        modules: &[PresetModule {
-            scope: RuleScope::MediatedCall,
-            provider: None,
-            pointer: "<preset:doctrine>/document-arrives-whole.rego",
-            embedded_source: include_str!("policy/presets/doctrine/document-arrives-whole.rego"),
-        }],
-        verdicts: &[VendoredVerdict {
-            id: "document spill exceeded",
-            gloss: "a write would grow a governing document past the spill threshold",
-            class: "A tool result past `[capture] result_max_tokens` reaches the reader as \
+        modules: &[
+            PresetModule {
+                scope: RuleScope::MediatedCall,
+                provider: None,
+                pointer: "<preset:doctrine>/document-arrives-whole.rego",
+                embedded_source: include_str!(
+                    "policy/presets/doctrine/document-arrives-whole.rego"
+                ),
+            },
+            PresetModule {
+                scope: RuleScope::Tree,
+                provider: None,
+                pointer: "<preset:doctrine>/documents-stand-whole.rego",
+                embedded_source: include_str!("policy/presets/doctrine/documents-stand-whole.rego"),
+            },
+        ],
+        verdicts: &[
+            VendoredVerdict {
+                id: "prose write partial",
+                gloss: "a write would grow a governing document past the spill threshold",
+                class: "A tool result past `[capture] result_max_tokens` reaches the reader as \
 a pointer to a saved copy, so a governing document that large is never read as itself, \
 and a rule read through a pointer does not bind. The write would land a document a read \
 of which spills.",
-            routes: &[run(
-                "document split first",
-                "split the document along what it governs (a language, its tests, one \
+                routes: &[run(
+                    "prose edit first",
+                    "split the document along what it governs (a language, its tests, one \
 crate), each part with its own `batten.governs` frontmatter and its binding rules first",
-            )],
-            applicability: Applicability::Advice,
-        }],
+                )],
+                applicability: Applicability::Advice,
+            },
+            VendoredVerdict {
+                id: "prose reach partial",
+                gloss: "a governing document in the tree is past the spill threshold",
+                class: "A tool result past `[capture] result_max_tokens` reaches the reader as \
+a pointer to a saved copy, so a governing document that large is never read as itself, \
+and a rule read through a pointer does not bind. The document is already that large.",
+                routes: &[run(
+                    "prose edit first",
+                    "split the document along what it governs (a language, its tests, one \
+crate), each part with its own `batten.governs` frontmatter and its binding rules first",
+                )],
+                applicability: Applicability::Advice,
+            },
+        ],
         patterns: &[],
         codemods: &[],
     },

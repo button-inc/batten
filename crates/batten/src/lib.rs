@@ -4945,6 +4945,7 @@ fn run_baseline(
         rules::RunOptions {
             half: None,
             keyed_bases: &[],
+            spill_bound: crate::capture::result_max_tokens(config.capture.as_ref()),
             checks: policy::ModuleChecks::Run,
             scope: &rules::Scope::Tree,
             // A TREE walk, so the read surface — the same answer the sibling
@@ -13219,6 +13220,7 @@ fn admission_anchor(
         rules::RunOptions {
             half: None,
             keyed_bases: &[],
+            spill_bound: crate::capture::result_max_tokens(config.capture.as_ref()),
             checks: policy::ModuleChecks::RunOverSelection,
             scope: &rules::Scope::Tree,
             // A TREE verb, so the read surface: this re-runs one declared rule
@@ -33260,6 +33262,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         rules::RunOptions {
             half: None,
             keyed_bases: &[],
+            spill_bound: crate::capture::result_max_tokens(config.capture.as_ref()),
             // OVER THE SELECTION, for the mint's reason (CLOUD-1571): one row
             // run alone leaves every other row's class unraised, and `Run`'s
             // registry equality refused the scan over that, so this rung was
@@ -38991,6 +38994,7 @@ fn run_rules(
     let opts = rules::RunOptions {
         half,
         keyed_bases,
+        spill_bound: crate::capture::result_max_tokens(config.capture.as_ref()),
         checks,
         scope: &scope,
         // `check` and `enforce` are the TREE verbs, which is the surface both

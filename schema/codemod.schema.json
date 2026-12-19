@@ -480,6 +480,30 @@
           ]
         },
         {
+          "description": "Every or-pattern holding `after` gains `add` right after it.",
+          "type": "object",
+          "properties": {
+            "add": {
+              "description": "The new alternative, as source.",
+              "type": "string"
+            },
+            "after": {
+              "description": "The alternative the new one follows, as spelled.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "add-pattern-alternative"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "after",
+            "add"
+          ]
+        },
+        {
           "description": "Every call of a function any `from` path names keeps only its first\n`keep` arguments.",
           "type": "object",
           "properties": {

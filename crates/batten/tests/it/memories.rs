@@ -494,3 +494,79 @@ fn the_finding_carries_no_prose_from_the_referrer() {
         "the finding is a pointer, never the line it pointed at\n{said}"
     );
 }
+
+// --- a memory arrives whole (the `doctrine` preset's standing half) ----------
+//
+// A memory is read whole or not at all: past the spill threshold, a tool read
+// hands back a pointer to a saved copy and the session acts on rules it never
+// saw. So the per-file limit is the spill threshold itself, `[capture]
+// result_max_tokens`, judged by the spill's own `o200k` counter. These cases
+// own the boundary: exactly at the threshold passes, one token over refuses
+// and names the file — and they read the count off the same counter, so the
+// fixture states its size exactly.
+
+/// A repository enabling the `doctrine` preset's tree half over its memories,
+/// with one memory of `text` and a small sibling well inside any threshold,
+/// whose spill threshold is `bound` tokens.
+fn spill_fixture(name: &str, text: &str, bound: usize) -> std::path::PathBuf {
+    let dir = scratch(name);
+    write(
+        &dir,
+        "batten.toml",
+        &format!(
+            r#"version = 1
+
+[capture]
+result_max_tokens = {bound}
+
+[[rule]]
+id = "prose reach partial"
+no_fix_reason = "class 1: the repair is splitting a document, a judgement no command makes"
+kind = "policy"
+scope = "tree"
+preset = "doctrine"
+line_sources = [".serena/memories/**/*.md"]
+severity = "deny"
+"#
+        ),
+    );
+    write(&dir, ".serena/memories/sized.md", text);
+    write(&dir, ".serena/memories/small/note.md", "short\n");
+    common::init_repo(&dir);
+    git_in(&dir, &["add", "-A"]);
+    dir
+}
+
+/// A memory of many tokens, and its count by the spill's own counter.
+fn sized_memory() -> (String, usize) {
+    let text = "a rule an agent must read whole\n".repeat(40);
+    let tokens = batten::budget::tokens(text.trim_end_matches('\n'));
+    (text, tokens)
+}
+
+#[test]
+fn a_memory_exactly_at_the_spill_threshold_passes() {
+    // THE BOUNDARY IS `<=`: a read of exactly the threshold arrives whole.
+    let (text, tokens) = sized_memory();
+    let dir = spill_fixture("memories-spill-at", &text, tokens);
+    let out = run_in(&dir, &["check"]);
+    let said = out.out.clone();
+    assert_eq!(
+        out.code, 0,
+        "a memory exactly at the threshold arrives whole\n{said}"
+    );
+}
+
+#[test]
+fn a_memory_one_token_past_the_spill_threshold_is_refused_by_path() {
+    // One token over refuses, and the finding points at the FILE — the thing
+    // to split — never at the small sibling that arrives whole.
+    let (text, tokens) = sized_memory();
+    let dir = spill_fixture("memories-spill-over", &text, tokens - 1);
+    let out = run_in(&dir, &["check"]);
+    let said = out.out.clone();
+    assert_eq!(out.code, 2, "{said}");
+    assert!(said.contains("prose reach partial"), "{said}");
+    assert!(said.contains(".serena/memories/sized.md"), "{said}");
+    assert!(!said.contains("small/note.md"), "{said}");
+}

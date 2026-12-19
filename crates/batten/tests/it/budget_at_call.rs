@@ -120,7 +120,7 @@ fn an_edit_that_shrinks_an_over_budget_set_is_admitted() {
 /// The `doctrine` preset enabled, its documents being `docs/*.md`.
 const DOCTRINE: &str = "version = 1\n\n\
     [[pattern]]\nid = \"doctrine-documents\"\nregex = '^docs/[^/]+\\.md$'\n\n\
-    [[rule]]\nid = \"document spill exceeded\"\n\
+    [[rule]]\nid = \"prose write partial\"\n\
     no_fix_reason = \"class 3 (a call rewrite)\"\n\
     kind = \"policy\"\nscope = \"mediated_call\"\npreset = \"doctrine\"\nseverity = \"deny\"\n";
 
@@ -140,7 +140,7 @@ fn a_document_written_past_the_spill_threshold_is_refused() {
         )
     };
     let reason = denied(&write("docs/rules.md", 5_000)).expect("past the threshold");
-    assert!(reason.contains("document spill exceeded"), "{reason}");
+    assert!(reason.contains("prose write partial"), "{reason}");
     assert!(!reason.contains("word word"), "pointer-only: {reason}");
     assert!(denied(&write("docs/rules.md", 100)).is_none(), "under it");
     assert!(

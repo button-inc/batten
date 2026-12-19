@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 14, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 15, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -312,6 +312,13 @@ pub enum Step {
         ty: String,
         /// The field to remove.
         field: String,
+    },
+    /// Every or-pattern holding `after` gains `add` right after it.
+    AddPatternAlternative {
+        /// The alternative the new one follows, as spelled.
+        after: String,
+        /// The new alternative, as source.
+        add: String,
     },
     /// Every call of a function any `from` path names keeps only its first
     /// `keep` arguments.
@@ -785,6 +792,9 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             Step::RemoveStructField { ty, field } => {
                 crate::codemod::remove_struct_field(&text, edition, ty, field)?
             }
+            Step::AddPatternAlternative { after, add } => {
+                crate::codemod::add_pattern_alternative(&text, edition, after, add)?
+            }
             Step::CollapseChain {
                 root,
                 methods,
@@ -925,6 +935,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
                 vec![method.clone()]
             }
             Step::SplitDispatch { chunk_prefix, .. } => vec![chunk_prefix.clone()],
+            Step::AddPatternAlternative { after, .. } => vec![last(after)],
             Step::CollapseChain { terminal, .. } => vec![terminal.clone()],
             Step::StreamLines { read, .. } | Step::FoldRead { read, .. } => {
                 vec![read.rsplit("::").next().unwrap_or(read).to_owned()]
@@ -1073,6 +1084,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::BindAtEntry { .. }
         | Step::AddStructField { .. }
         | Step::RemoveStructField { .. }
+        | Step::AddPatternAlternative { .. }
         | Step::PairArguments { .. }) => other.clone(),
         Step::RespellMacro { from, to } => Step::RespellMacro {
             from: from.clone(),

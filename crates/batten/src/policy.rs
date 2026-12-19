@@ -8859,6 +8859,7 @@ pub(crate) fn suite_input_of(
         // so every member here is empty for one reason: this call builds the
         // SHAPE, and the case chooses the values.
         &crate::rules::Resolved {
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             traversals: &batten_facts::json::Value::Null,
             review: &crate::facts::Look::IsNot,
             produced: &std::collections::BTreeMap::new(),

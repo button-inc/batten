@@ -226,6 +226,7 @@ fn clean_one_release_ahead(slot: usize) {
         rules::RunOptions {
             half: None,
             keyed_bases: &[],
+            spill_bound: batten::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks: batten::policy::ModuleChecks::RunOverSelection,
             scope: &rules::Scope::Tree,
             surface: batten::facts::Surface::Check,

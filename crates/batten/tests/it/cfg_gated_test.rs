@@ -305,6 +305,7 @@ fn verdicts_scoped(root: &Path, changed: &[&str]) -> Vec<String> {
             now: None,
             half: None,
             keyed_bases: &[],
+            spill_bound: batten::capture::DEFAULT_RESULT_MAX_TOKENS,
         },
     )
     .expect("the read surface runs a policy row over a change-set")

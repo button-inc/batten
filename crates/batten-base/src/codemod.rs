@@ -879,6 +879,48 @@ pub fn remove_struct_field(
     Ok(out)
 }
 
+/// Every or-pattern holding an alternative spelled exactly `after` gains
+/// ` | {add}` right after it, unless it already holds `add`: a new variant
+/// joining the arms its neighbour decides, so a second run rewrites nothing.
+/// A lone pattern (`after =>`) is not an or-pattern and is left for a reader,
+/// as are a comment and a string.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the source does not parse.
+pub fn add_pattern_alternative(
+    source: &str,
+    edition: Edition,
+    after: &str,
+    add: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut inserts: Vec<usize> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::OrPat::cast)
+        .filter(|or| !or.pats().any(|pat| pat.syntax().text() == add))
+        .flat_map(|or| {
+            or.pats()
+                .filter(|pat| pat.syntax().text() == after)
+                .map(|pat| usize::from(pat.syntax().text_range().end()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    inserts.sort_unstable_by(|a, b| b.cmp(a));
+    let mut out = source.to_owned();
+    for at in inserts {
+        out.insert_str(at, &format!(" | {add}"));
+    }
+    Ok(out)
+}
+
 /// Whether `literal` builds the type named `ty`: its path's last segment, or
 /// `Self` inside an `impl` of that type.
 fn literal_of(literal: &ast::RecordExpr, ty: &str) -> bool {
@@ -4770,6 +4812,30 @@ mod add_struct_field_tests {
         let wanted = "impl Clone for Manifest {\n    fn clone(&self) -> Self {\n        Self {\n            name: self.name,\n            when: None,\n        }\n    }\n}\n\
                       impl Clone for Other {\n    fn clone(&self) -> Self {\n        Self {\n            name: self.name,\n        }\n    }\n}\n";
         assert_eq!(after, wanted);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod add_pattern_alternative_tests {
+    use super::{Edition, add_pattern_alternative};
+
+    /// Fails by: an or-pattern holding `after` not gaining `add`, a decoy
+    /// touched (a lone arm, a longer path, a comment, a string, an or-pattern
+    /// already holding `add`), or a second run rewriting again.
+    #[test]
+    fn each_or_pattern_holding_the_neighbour_gains_the_variant() -> Result<(), super::CouldNotLook>
+    {
+        let before = "// F::A | F::B\n\
+                      const S: &str = \"F::A | F::B\";\n\
+                      fn f(x: F) -> u8 {\n    match x {\n        F::A => 1,\n        F::Z | F::A => 2,\n        F::AA | F::C => 3,\n        F::D | F::A | F::B => 4,\n    }\n}\n";
+        let after = add_pattern_alternative(before, Edition::E2024, "F::A", "F::B")?;
+        let wanted = "// F::A | F::B\n\
+                      const S: &str = \"F::A | F::B\";\n\
+                      fn f(x: F) -> u8 {\n    match x {\n        F::A => 1,\n        F::Z | F::A | F::B => 2,\n        F::AA | F::C => 3,\n        F::D | F::A | F::B => 4,\n    }\n}\n";
+        assert_eq!(after, wanted);
+        let again = add_pattern_alternative(&after, Edition::E2024, "F::A", "F::B")?;
+        assert_eq!(again, after);
         Ok(())
     }
 }

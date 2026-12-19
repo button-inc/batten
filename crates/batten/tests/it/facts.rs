@@ -41,7 +41,7 @@ use batten::facts::{
     GIT_REMOTE, GIT_STATUS, GIT_TAGS, GIT_WORKTREES, INSTALL_PENDING, INSTANT, INVOCATIONS, KEYS,
     LAND_LIVE, LANDING, LINES, Look, MINTED, OWNER_QUOTE, PATHSPEC_STATUS, PINNED, PLAN, PRODUCED,
     PROSPECTIVE, RECEIPTS, RECORDS, RECORDS_BLOCKED, RED_HEAD, REVIEW, ROW_RULINGS, SESSION_PARENT,
-    SHELL, SHELL_INTRODUCED, STAGED, STATE, STATE_REPO, STOP, SYMBOLS, Surface, TASKS,
+    SHELL, SHELL_INTRODUCED, SPILLS, STAGED, STATE, STATE_REPO, STOP, SYMBOLS, Surface, TASKS,
     TOOL_VERDICT, TRACKED, TRAVERSALS, UNITS, USES, WRITTEN,
 };
 
@@ -122,6 +122,7 @@ fn every_fact_returns_its_stated_const() {
             Fact::Tracked => TRACKED,
             Fact::Traversals => TRAVERSALS,
             Fact::Lines => LINES,
+            Fact::Spills => SPILLS,
             Fact::External => EXTERNAL,
             Fact::AgentSourced => AGENT_SOURCED,
             Fact::Prospective => PROSPECTIVE,
@@ -194,10 +195,10 @@ fn every_fact_returns_its_stated_const() {
     // nothing, and the count is pinned so a DROPPED variant fails here too
     // rather than quietly shrinking the census.
     // 58 with dispatch-revision (CLOUD-2949); 59 with dispatch-archive (CLOUD-3140);
-    // 60 with written (task #49).
+    // 60 with written (task #49); 61 with spills.
     assert_eq!(
         Fact::ALL.len(),
-        60,
+        61,
         "the census covers every fact; update this count deliberately when the \
          model gains or loses one"
     );

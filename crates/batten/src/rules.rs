@@ -1797,6 +1797,7 @@ pub fn run_static(
         RunOptions {
             half: None,
             keyed_bases: &[],
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks: crate::policy::ModuleChecks::Run,
             scope: &Scope::Tree,
             // The tree verbs, so the surface their `Cost::Effect` facts are
@@ -1905,6 +1906,11 @@ pub struct RunOptions<'a> {
     /// The refs a tree-half receipt keys the merge base of (`--keyed-base`), which
     /// is what admits a `ratchet` row to [`Half::Tree`].
     pub keyed_bases: &'a [String],
+    /// The spill threshold, in `o200k` tokens: the count past which a tool
+    /// read of a file is replaced by a capture pointer (`[capture]
+    /// result_max_tokens`). [`crate::facts::Fact::Spills`] judges each declared
+    /// lines file against it, so a module never holds a second literal.
+    pub spill_bound: u64,
 }
 
 /// The one `input.tree` key no fact carries: the could-not-look causes of the
@@ -2120,6 +2126,7 @@ pub fn run_recorded(
         RunOptions {
             half: None,
             keyed_bases: &[],
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks,
             scope: &Scope::Tree,
             // The caller's surface: `Surface::Check` for the `state record`
@@ -2169,6 +2176,7 @@ pub fn run_all(
         RunOptions {
             half: None,
             keyed_bases: &[],
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks: crate::policy::ModuleChecks::Run,
             scope: &Scope::Tree,
             // The tree verbs, so the surface their `Cost::Effect` facts are
@@ -2372,6 +2380,7 @@ fn run(
         now,
         half,
         keyed_bases: _,
+        spill_bound,
     } = opts;
     // The tree half's backstop (step 13a): the families no tree row declares are
     // not acquired at all, and `null_live_keys` nulls what remains.
@@ -2534,7 +2543,7 @@ fn run(
     // SHARED, never copied, and merged on first read (CLOUD-2904): the run only
     // reads it to render a remedy, and a run that finds nothing never does.
     let registry = Registry::merging(vocabulary.verdicts);
-    let tables = RunTables::new(vocabulary, root, &files)?;
+    let tables = RunTables::new(vocabulary, root, &files, spill_bound)?;
 
     let inputs = RunInputs {
         provisions,
@@ -3104,6 +3113,9 @@ pub(crate) struct RunTables<'a> {
     patterns: crate::pattern::CompiledPatterns,
     /// Each declared traversal's answer, keyed id -> seed.
     traversals: batten_facts::json::Value,
+    /// The spill threshold [`RunOptions::spill_bound`] carries, for the
+    /// `spills` fact.
+    spill_bound: u64,
     /// The working tree the shell fact reads past a row's `line_sources`
     /// (CLOUD-2628), shared by every row so the tree is probed once. `None`
     /// where no tree is under judgement.
@@ -3116,6 +3128,7 @@ impl<'a> RunTables<'a> {
         vocabulary: crate::policy::Vocabulary<'a>,
         root: &'a Path,
         files: &'a [String],
+        spill_bound: u64,
     ) -> anyhow::Result<Self> {
         let patterns = crate::pattern::compiled(vocabulary.patterns);
         let traversals = walk_traversals(vocabulary, root, files, &patterns)?;
@@ -3123,6 +3136,7 @@ impl<'a> RunTables<'a> {
             registers: vocabulary.registers,
             patterns,
             traversals,
+            spill_bound,
             shell: Some(crate::census::TreeReader::new(root, files)),
         })
     }
@@ -4611,6 +4625,9 @@ pub(crate) struct Resolved<'a> {
     /// (CLOUD-2628). `None` reads the declared lines alone, which is what a
     /// module's own suite and a fabricated tree want.
     pub shell: Option<crate::census::Reach<'a, 'a>>,
+    /// The spill threshold, in `o200k` tokens, the `spills` fact judges each
+    /// declared lines file against.
+    pub spill_bound: u64,
 }
 
 /// Project the `use` family, resolving every edge against ONE re-export table.
@@ -4774,6 +4791,10 @@ pub(crate) struct Projected {
     pub parsed: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Lines`] — path -> the file's lines.
     pub read_lines: batten_facts::json::Map<String, batten_facts::json::Value>,
+    /// [`crate::facts::Fact::Spills`] — path -> whether a tool read of it
+    /// would spill. Filled from [`Self::read_lines`] only when a module reads
+    /// it, before that map is moved out.
+    pub spills: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Invocations`] — path -> its call sites.
     pub call_sites: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Units`] — path -> its D4 unit nodes (CLOUD-1008).
@@ -4879,6 +4900,7 @@ fn project_paths(
     let mut out = Projected {
         parsed: batten_facts::json::Map::new(),
         read_lines: batten_facts::json::Map::new(),
+        spills: batten_facts::json::Map::new(),
         call_sites: batten_facts::json::Map::new(),
         units: batten_facts::json::Map::new(),
         base_units: batten_facts::json::Map::new(),
@@ -5492,6 +5514,7 @@ fn fact_value(
         crate::facts::Fact::Tracked => batten_facts::json::json!(tracked),
         crate::facts::Fact::Traversals => resolved.traversals.clone(),
         crate::facts::Fact::Lines => batten_facts::json::Value::Object(std::mem::take(&mut projected.read_lines)),
+        crate::facts::Fact::Spills => batten_facts::json::Value::Object(std::mem::take(&mut projected.spills)),
         // A path the parser refused is in `missing` rather than here,
         // carrying `unparsed` as its cause — so a module reads could-not-look
         // exactly as it does for a document, and a path present with an
@@ -5706,6 +5729,12 @@ pub(crate) fn tree_value(
     // module that never reads it (measured 15 Dec, this branch's build). A
     // fact is computed on read (`rules/rust.md`, lazy evaluation everywhere).
     let facts = tree_facts(reads);
+    // `input.tree.spills`: judged off the lines already acquired, by the
+    // spill's own counter, and only for a module that reads it — before the
+    // `Lines` arm moves the map out.
+    if facts.contains(&crate::facts::Fact::Spills) {
+        projected.spills = spills_of(&projected.read_lines, resolved.spill_bound);
+    }
     let mut shell = if facts.contains(&crate::facts::Fact::Shell) {
         crate::census::tree_fact(
             &projected.parsed,
@@ -5782,6 +5811,34 @@ pub(crate) fn tree_value(
     );
     let document = batten_facts::json::json!({ "tree": batten_facts::json::Value::Object(tree) });
     (document, projected.causes)
+}
+
+/// Each declared lines file's spill answer: whether its text, joined as a
+/// tool read returns it, counts past `bound` in `o200k` tokens. The count
+/// stops at `bound + 1`, so a long file costs no more than the threshold.
+fn spills_of(
+    lines: &batten_facts::json::Map<String, batten_facts::json::Value>,
+    bound: u64,
+) -> batten_facts::json::Map<String, batten_facts::json::Value> {
+    lines
+        .iter()
+        .map(|(path, value)| {
+            let text = value.as_array().map_or_else(String::new, |lines| {
+                lines
+                    .iter()
+                    .filter_map(batten_facts::json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            (
+                path.clone(),
+                batten_facts::json::Value::Bool(crate::capture::exceeds_o200k(
+                    &[text.as_str()],
+                    bound,
+                )),
+            )
+        })
+        .collect()
 }
 
 /// The facts a tree document projects for a module reading `reads`, in the
@@ -5877,6 +5934,7 @@ fn resolved_of<'a>(inputs: &RunInputs<'a>) -> Resolved<'a> {
                 reader,
                 always: false,
             }),
+        spill_bound: inputs.tables.spill_bound,
     }
 }
 
@@ -10886,6 +10944,7 @@ mod tests {
             },
             &[],
             &super::Resolved {
+                spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
                 traversals: &batten_facts::json::Value::Null,
                 review: &crate::facts::Look::IsNot,
                 produced: &BTreeMap::new(),
@@ -11558,6 +11617,7 @@ mod tests {
             },
             &files,
             &super::Resolved {
+                spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
                 traversals: &batten_facts::json::Value::Null,
                 review: &crate::facts::Look::IsNot,
                 produced: &BTreeMap::new(),
@@ -11758,6 +11818,7 @@ mod tests {
         registers: &[],
         patterns: crate::pattern::CompiledPatterns::empty(),
         traversals: batten_facts::json::Value::Null,
+        spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
         shell: None,
     };
 
@@ -16019,6 +16080,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         RunOptions {
             half: None,
             keyed_bases: &[],
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks: crate::policy::ModuleChecks::Run,
             scope,
             surface: crate::facts::Surface::Check,
@@ -17330,6 +17392,7 @@ violation contains {
             RunOptions {
                 half: None,
                 keyed_bases: &[],
+                spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
                 checks: crate::policy::ModuleChecks::SkipOnHotPath,
                 ..tree_options(&tree)
             },
@@ -18239,6 +18302,7 @@ violation contains {
             registers: &registers,
             patterns: crate::pattern::CompiledPatterns::default(),
             traversals: batten_facts::json::Value::Null,
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             shell: None,
         };
         let facts = BareFacts::new();
@@ -18303,6 +18367,7 @@ violation contains {
             registers: &registers,
             patterns: crate::pattern::CompiledPatterns::default(),
             traversals: batten_facts::json::Value::Null,
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             shell: None,
         };
         let facts = BareFacts::new();

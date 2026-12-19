@@ -738,6 +738,10 @@ pub struct Resolved {
     /// both are the weakening `trust.rs` compares committed bytes for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<crate::config_model::McpConfig>,
+    /// The `[capture]` table, for the spill threshold a tree run's `spills`
+    /// fact judges against (`result_max_tokens`). As the authority states it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<crate::config_model::CaptureConfig>,
     /// The defect ledger's declaration (CLOUD-52), as the authority states it.
     /// Not layered: where the ledger lives and what may be in it is a property
     /// of the repository, and a local file that could redirect it would be able
@@ -1860,6 +1864,7 @@ fn assemble(
         prune: repo.prune_raw().clone(),
         task: repo.task_raw().clone(),
         mcp: repo.mcp_raw().clone(),
+        capture: repo.capture_raw().clone(),
         defects: repo.defects_raw().clone(),
         provisions: repo.provisions_raw().clone(),
         drain: repo.drain_raw().clone(),

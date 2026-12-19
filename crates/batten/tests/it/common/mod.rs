@@ -3303,6 +3303,7 @@ pub(crate) fn on_the_cached_program() -> batten::rules::RunOptions<'static> {
     batten::rules::RunOptions {
         half: None,
         keyed_bases: &[],
+        spill_bound: batten::capture::DEFAULT_RESULT_MAX_TOKENS,
         checks: batten::policy::ModuleChecks::SkipOnHotPath,
         scope: &batten::rules::Scope::Tree,
         surface: batten::facts::Surface::Check,

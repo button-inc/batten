@@ -10228,6 +10228,10 @@ fn call_document_wanting(
             // file of unbounded size is unbounded in the input exactly as
             // parsing one is, and the 100ms budget is per call (CLOUD-846).
             crate::facts::Fact::Lines => None,
+            // Counted over the same declared bodies as `Lines`, so unbounded
+            // in the input for the same reason; the write side's answer is
+            // `prospective.spills`.
+            crate::facts::Fact::Spills => None,
             // Derived from `Lines` and `Document` by parsing every declared
             // body (CLOUD-2625), so unbounded in the input for both their
             // reasons at once.

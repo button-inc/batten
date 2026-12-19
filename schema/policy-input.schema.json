@@ -850,6 +850,13 @@
           },
           "type": "object"
         },
+        "spills": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Fact::Spills. Path -> whether a tool read of the declared lines file would spill: its o200k count past the configured `[capture] result_max_tokens`.",
+          "type": "object"
+        },
         "staged": {
           "additionalProperties": true,
           "description": "Fact::Staged (CLOUD-1203). Declared path -> its STAGED content, parsed by the path's format -- `git show :<path>`, which `tracked` explicitly is NOT: that fact walks the WORKING TREE. A path with no staged entry, one whose bytes are not UTF-8, and one whose format this build cannot parse are each ABSENT from this map rather than present with an empty node, and `missing` names the path with the cause. NULL when no row declared a staged read, so a module can tell `nobody asked` from `nothing is staged`.",
