@@ -883,7 +883,9 @@ pub fn remove_struct_field(
 /// ` | {add}` right after it, unless it already holds `add`: a new variant
 /// joining the arms its neighbour decides, so a second run rewrites nothing.
 /// A lone pattern (`after =>`) is not an or-pattern and is left for a reader,
-/// as are a comment and a string.
+/// as are a comment and a string. A `match` where `add` already has an arm of
+/// its own is left too: joining it to an earlier arm would move it there and
+/// leave its own arm unreachable.
 ///
 /// # Errors
 ///
@@ -901,11 +903,26 @@ pub fn add_pattern_alternative(
             errors: errors.len(),
         });
     }
+    let names_add = |pat: &ast::Pat| {
+        pat.syntax().text() == add
+            || ast::OrPat::cast(pat.syntax().clone())
+                .is_some_and(|or| or.pats().any(|alt| alt.syntax().text() == add))
+    };
     let mut inserts: Vec<usize> = parse
         .syntax_node()
         .descendants()
         .filter_map(ast::OrPat::cast)
         .filter(|or| !or.pats().any(|pat| pat.syntax().text() == add))
+        .filter(|or| {
+            !or.syntax()
+                .ancestors()
+                .find_map(ast::MatchArmList::cast)
+                .is_some_and(|arms| {
+                    arms.arms()
+                        .filter_map(|arm| arm.pat())
+                        .any(|pat| names_add(&pat))
+                })
+        })
         .flat_map(|or| {
             or.pats()
                 .filter(|pat| pat.syntax().text() == after)

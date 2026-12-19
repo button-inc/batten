@@ -1773,6 +1773,23 @@ fn share_among_siblings(
         raised.contains(&rule.id)
             || (first && raised.iter().all(|id| !siblings.contains(&id.as_str())))
     });
+    // Sharing is by module, so a module raising two siblings' verdicts would
+    // load under both rows and report every finding twice, once at each row's
+    // severity. The sole-raiser claim above is refused rather than assumed.
+    if let Some((pointer, other)) = sources.iter().find_map(|(pointer, text)| {
+        finding_ids(text)
+            .into_iter()
+            .find(|id| *id != rule.id && siblings.contains(&id.as_str()))
+            .map(|other| (pointer, other))
+    }) {
+        return Err(UsageError::raise(format!(
+            "rule `{}` enables the preset `{name}` at scope `{}` beside `{other}`, but \
+             `{pointer}` raises both verdicts, so it would load under both rows and report \
+             each finding twice: the preset must raise each verdict from a module of its own",
+            rule.id,
+            rule.scope.as_str(),
+        )));
+    }
     if sources.is_empty() {
         return Err(UsageError::raise(format!(
             "rule `{}` enables the preset `{name}` at scope `{}` beside `{}`, but no module \
@@ -9886,6 +9903,38 @@ rules contains not_quoted\n";
         )
         .unwrap();
         assert_eq!(alone.len(), every.len(), "a lone row keeps every module");
+    }
+
+    /// One module raising two siblings' verdicts loads under both rows, so each
+    /// finding is reported twice at two severities: refused for either row.
+    ///
+    /// Fails by: the check removed (both rows keep the module), or applied to a
+    /// lone row (which carries every module by design).
+    #[test]
+    fn a_module_raising_two_siblings_verdicts_is_refused() {
+        let both = "package batten\nrules contains \"module score dropped\"\n\
+                    rules contains \"module cycle grown\"\n";
+        let siblings = ["module score dropped", "module cycle grown"];
+        for id in siblings {
+            let rule = policy_row(id, "tree", "preset = \"rust-quality\"", "");
+            let mut sources = vec![(String::from("<preset:x>/both.rego"), both.to_owned())];
+            let refused = share_among_siblings(&rule, "x", &siblings, &mut sources)
+                .expect_err("a shared module raising a sibling's verdict");
+            assert!(refused.to_string().contains("both.rego"), "{refused}");
+        }
+        let lone = policy_row(siblings[0], "tree", "preset = \"rust-quality\"", "");
+        let mut sources = vec![(String::from("<preset:x>/both.rego"), both.to_owned())];
+        share_among_siblings(&lone, "x", &siblings[..1], &mut sources).expect("a lone row");
+        assert_eq!(sources.len(), 1);
+        // The shipped preset raises each verdict from a module of its own.
+        let manifest = crate::preset_catalog::find("rust-quality").expect("ships");
+        for id in siblings {
+            let rule = policy_row(id, "tree", "preset = \"rust-quality\"", "");
+            let mut sources = preset_sources(&rule, manifest, "rust-quality").unwrap();
+            share_among_siblings(&rule, "rust-quality", &siblings, &mut sources)
+                .expect("one module per verdict");
+            assert_eq!(sources.len(), 1, "{id} carries its own module only");
+        }
     }
 
     #[test]

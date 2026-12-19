@@ -2703,17 +2703,27 @@ push --force-with-lease=<branch>:<the head you rebased onto>",
     Manifest {
         name: "rust-quality",
         activation: None,
-        version: semver::Version::new(0, 0, 1),
+        version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
         suggest_for: &["rust"],
         install: None,
-        modules: &[PresetModule {
-            scope: RuleScope::Tree,
-            provider: None,
-            pointer: "<preset:rust-quality>/decoupling-level.rego",
-            embedded_source: include_str!("policy/presets/rust-quality/decoupling-level.rego"),
-        }],
+        // One module per verdict, so a row per verdict is its sole raiser
+        // (`policy::share_among_siblings` refuses a shared one).
+        modules: &[
+            PresetModule {
+                scope: RuleScope::Tree,
+                provider: None,
+                pointer: "<preset:rust-quality>/module-score.rego",
+                embedded_source: include_str!("policy/presets/rust-quality/module-score.rego"),
+            },
+            PresetModule {
+                scope: RuleScope::Tree,
+                provider: None,
+                pointer: "<preset:rust-quality>/module-cycle.rego",
+                embedded_source: include_str!("policy/presets/rust-quality/module-cycle.rego"),
+            },
+        ],
         verdicts: &[
             VendoredVerdict {
                 id: "module score dropped",

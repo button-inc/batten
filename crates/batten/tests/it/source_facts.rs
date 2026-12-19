@@ -314,18 +314,21 @@ fn a_module_refuses_a_lowered_mscore() {
 }
 
 /// The vendored `rust-quality` preset enabled over `src/*.rs`, judged against
-/// `base`. The preset's own module, not a copy, so its `#MUTANT` rows reach it.
-fn rust_quality_row(base: &str) -> Rule {
-    batten_facts::json::from_value(batten_facts::json::json!({
-        "id": "module graph worse",
-        "kind": "policy",
-        "scope": "tree",
-        "preset": "rust-quality",
-        "use_sources": ["src/*.rs"],
-        "base": base,
-        "severity": "deny",
-    }))
-    .expect("a tree-scoped preset row declaring `use_sources` and `base`")
+/// `base`, as a consumer enables it: one row per verdict, each named for it.
+/// The preset's own modules, not copies, so their `#MUTANT` rows reach them.
+fn rust_quality_rows(base: &str) -> [Rule; 2] {
+    ["module score dropped", "module cycle grown"].map(|id| {
+        batten_facts::json::from_value(batten_facts::json::json!({
+            "id": id,
+            "kind": "policy",
+            "scope": "tree",
+            "preset": "rust-quality",
+            "use_sources": ["src/*.rs"],
+            "base": base,
+            "severity": "deny",
+        }))
+        .expect("a tree-scoped preset row declaring `use_sources` and `base`")
+    })
 }
 
 /// Three independent modules committed as the base; returns the root and base.
@@ -348,7 +351,7 @@ fn three_module_base(name: &str) -> (PathBuf, String) {
 fn the_preset_refuses_a_lowered_mscore() {
     let (root, base) = three_module_base("rq-score");
     fs::write(root.join("src/c.rs"), "pub fn h() { crate::a::f() }\n").expect("c");
-    let found = scan(&root, &[rust_quality_row(&base)]);
+    let found = scan(&root, &rust_quality_rows(&base));
     let rules: Vec<&str> = found.findings.iter().map(|f| f.rule.as_str()).collect();
     assert_eq!(rules, ["module score dropped"], "{:?}", found.findings);
 }
@@ -359,7 +362,7 @@ fn the_preset_refuses_a_grown_cycle() {
     let (root, base) = three_module_base("rq-cycle");
     fs::write(root.join("src/a.rs"), "pub fn f() { crate::b::g() }\n").expect("a");
     fs::write(root.join("src/b.rs"), "pub fn g() { crate::a::f() }\n").expect("b");
-    let found = scan(&root, &[rust_quality_row(&base)]);
+    let found = scan(&root, &rust_quality_rows(&base));
     assert!(
         found
             .findings

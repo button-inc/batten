@@ -497,11 +497,21 @@ model = "some-model-id"
 # severity = "deny"
 #
 # `rust-quality` judges a Rust crate's module graph against a base: its
-# M-score may not fall and its largest cycle of files may not grow. Name the
-# crate's sources and the base, here each commit's parent:
+# M-score may not fall and its largest cycle of files may not grow. One row per
+# verdict, each named for it; name the crate's sources and the base, here each
+# commit's parent:
 #
 # [[rule]]
-# id = "module graph worse"
+# id = "module score dropped"
+# kind = "policy"
+# scope = "tree"
+# preset = "rust-quality"
+# use_sources = ["src/**/*.rs"]
+# base = "HEAD"
+# severity = "deny"
+#
+# [[rule]]
+# id = "module cycle grown"
 # kind = "policy"
 # scope = "tree"
 # preset = "rust-quality"

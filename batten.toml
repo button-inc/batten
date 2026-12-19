@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "01dd3538589ea387384399ecd233205ff0d68a1ea130d6f9f0e65a4e41e48bd9" }
+engine = { source = "0837b0c5950f8793a7e892c99f79f12f78d75533edfbc844092d939df216080b" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -5678,6 +5678,30 @@ frontmatter = [
 ]
 severity = "deny"
 
+# The Rust preset, enabled as `batten doctor` suggests, one row per verdict it
+# ships: no commit lowers the crates' module M-score or grows their largest
+# cycle of files, each against the commit's parent. `modules-ratchet` keeps
+# cycles and propagation cost per crate against a record; M-score is gated
+# only here.
+[[rule]]
+id = "module score dropped"
+no_fix_reason = "class 3 (judgement): restoring a lowered score is a design change no command makes"
+kind = "policy"
+scope = "tree"
+preset = "rust-quality"
+use_sources = ["crates/*/src/**/*.rs"]
+base = "HEAD"
+severity = "deny"
+
+[[rule]]
+id = "module cycle grown"
+no_fix_reason = "class 3 (judgement): breaking a cycle is a design change no command makes"
+kind = "policy"
+scope = "tree"
+preset = "rust-quality"
+use_sources = ["crates/*/src/**/*.rs"]
+base = "HEAD"
+severity = "deny"
 
 # What ONE emitted mediated refusal line may cost (CLOUD-1286, re-declared by
 # CLOUD-2075).
@@ -12191,6 +12215,7 @@ gates = [
   "commit-hygiene",
   "dead-capability",
   "digest-major-agreement",
+  "doctrine",
   "egress-fencing",
   "filed-here",
   "filed-unrefined",
