@@ -40761,6 +40761,11 @@ fn run_diagnose(
             "doctor: {} check(s), {failed} failed",
             report.checks.len()
         )?;
+        // ADVICE, NEVER A FAILURE (task #49): a preset this tree's files call
+        // for, which a `batten.toml` row would enable.
+        for name in &report.suggestions {
+            writeln!(out, "doctor: preset {name} suggested")?;
+        }
         let findings: Vec<refusal::Refusal> = report
             .checks
             .iter()

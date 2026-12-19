@@ -10905,6 +10905,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             crate::preset_catalog::PresetModule {

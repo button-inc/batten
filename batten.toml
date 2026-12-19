@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "07c42505c9814d91f47f27a7725e92e69054443b8c58a8b8a7942e6605f19583" }
+engine = { source = "01dd3538589ea387384399ecd233205ff0d68a1ea130d6f9f0e65a4e41e48bd9" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22857,6 +22857,10 @@ file = "crates/batten-codemods/recipes/fact-session-reads-arms.toml"
 [[codemod]]
 name = "fact-frontmatter-arms"
 file = "crates/batten-codemods/recipes/fact-frontmatter-arms.toml"
+
+[[codemod]]
+name = "manifest-suggest-for"
+file = "crates/batten-codemods/recipes/manifest-suggest-for.toml"
 
 [[codemod]]
 name = "run-spill-bound"

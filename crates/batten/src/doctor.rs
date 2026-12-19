@@ -35,6 +35,7 @@ use crate::handler::HandlerExt as _;
 use crate::hook::HarnessExt as _;
 use crate::hook::HarnessWiringExt as _;
 use crate::rules::RuleExt as _;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -223,6 +224,10 @@ pub struct Report {
     pub ok: bool,
     /// Each diagnostic, in a fixed order.
     pub checks: Vec<Check>,
+    /// The presets this checkout's files call for and no row enables (task
+    /// #49). Advice: it never moves [`Report::ok`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<&'static str>,
 }
 
 impl Report {
@@ -1995,7 +2000,72 @@ pub fn diagnose(dir: &Path) -> Report {
         config_epoch,
         ok: checks.iter().all(|check| check.ok),
         checks,
+        suggestions: diagnose_suggestions(dir),
     }
+}
+
+/// The presets this checkout's files call for and no row enables (task #49):
+/// a language preset is offered here, never switched on by detection.
+///
+/// Empty where the config does not load or the tree cannot be listed: a
+/// suggestion is advice, so a checkout this cannot read is offered nothing
+/// rather than failed.
+fn diagnose_suggestions(dir: &Path) -> Vec<&'static str> {
+    let Ok(root) = git::repo_root(dir) else {
+        return Vec::new();
+    };
+    let Ok(config) = config::load(&root.join(crate::config_model::CONFIG_FILE)) else {
+        return Vec::new();
+    };
+    let (Ok(tracked), Ok(table)) = (
+        git::tracked_paths(&root),
+        crate::file_types::Table::defaults(),
+    ) else {
+        return Vec::new();
+    };
+    let enabled: BTreeSet<&str> = config
+        .rules()
+        .iter()
+        .filter_map(|rule| rule.preset.as_deref())
+        .collect();
+    preset_suggestions(tracked.iter().map(String::as_str), &enabled, &table)
+}
+
+/// Each suggested preset whose `suggest_for` names a type some path in
+/// `tracked` is, and that `enabled` does not hold, in catalog order.
+///
+/// Stops reading paths once every type any candidate names has been seen.
+#[must_use]
+pub fn preset_suggestions<'a>(
+    tracked: impl IntoIterator<Item = &'a str>,
+    enabled: &BTreeSet<&str>,
+    table: &crate::file_types::Table,
+) -> Vec<&'static str> {
+    let candidates: Vec<&crate::preset_catalog::Manifest> = crate::preset_catalog::MANIFESTS
+        .iter()
+        .filter(|manifest| manifest.suggested && !enabled.contains(manifest.name))
+        .filter(|manifest| !manifest.suggest_for.is_empty())
+        .collect();
+    let mut wanted: BTreeSet<&str> = candidates
+        .iter()
+        .flat_map(|manifest| manifest.suggest_for.iter().copied())
+        .collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for path in tracked {
+        if wanted.is_empty() {
+            break;
+        }
+        for kind in table.of(Path::new(path)) {
+            if let Some(found) = wanted.take(kind.as_str()) {
+                seen.insert(found);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|manifest| manifest.suggest_for.iter().any(|kind| seen.contains(kind)))
+        .map(|manifest| manifest.name)
+        .collect()
 }
 
 /// One wiring finding: the event it is about, and a stable reason id.

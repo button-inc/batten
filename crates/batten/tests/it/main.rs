@@ -178,6 +178,7 @@ mod dispatch_tier;
 mod dist;
 mod doctor;
 mod doctor_session;
+mod doctor_suggestions;
 mod doctor_target;
 mod document_facts;
 mod document_read_count;

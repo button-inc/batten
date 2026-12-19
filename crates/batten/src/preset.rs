@@ -759,6 +759,7 @@ mod tests {
         version: semver::Version::new(3, 1, 0),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {

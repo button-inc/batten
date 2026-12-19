@@ -358,6 +358,12 @@ pub struct Manifest {
     /// `the_starter_config_names_every_shipped_preset` holds the starter to naming
     /// exactly the suggested ones.
     pub suggested: bool,
+    /// The file types, by ripgrep's type table, whose presence in the tracked
+    /// tree makes `doctor` suggest this preset where no row enables it (task
+    /// #49): how a language preset is offered rather than switched on. Empty
+    /// for a preset no file type calls for. The names are this preset's data;
+    /// the engine compares them and knows no language.
+    pub suggest_for: &'static [&'static str],
     /// The toolchain install this preset contributes to `[[startup]]`, or `None`
     /// where it installs nothing (CLOUD-2633).
     ///
@@ -579,6 +585,7 @@ pub const MANIFESTS: &[Manifest] = &[
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::Tree,
@@ -645,6 +652,7 @@ writing the family, and re-mint the record from the query.",
         version: semver::Version::new(0, 2, 0),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -851,6 +859,7 @@ value is what does the work, and it is a boolean rather than the string `true`."
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -1133,6 +1142,7 @@ than its producer, which writes whole or removes, and reads the same way.",
         version: semver::Version::new(1, 4, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -1320,6 +1330,7 @@ could-not-look arm exists to refuse.",
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -1346,6 +1357,7 @@ the pipeline.",
         version: semver::Version::new(0, 0, 3),
         composition: Some(LANDING_COMPOSITION),
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -1540,6 +1552,7 @@ abandon the other unread.",
         version: semver::Version::new(0, 0, 3),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         // THE TOOL'S VOCABULARY, NONE OF THE CONSUMER'S (CLOUD-2633). The base
         // configuration always loads; `MISE_ENV` adds exactly the listed
         // environments' files on top, so an env nobody listed is never read and
@@ -1658,6 +1671,7 @@ could not, which is a gate reporting on a surface it never saw.",
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -1731,6 +1745,7 @@ declares, and a probe inside the pin's environment is already correct",
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::Tree,
@@ -1786,6 +1801,7 @@ the record rather than a verdict about the release. Record it again.",
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::Tree,
@@ -1819,6 +1835,7 @@ step.",
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::Tree,
@@ -1878,6 +1895,7 @@ included)",
         version: semver::Version::new(0, 0, 4),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -2095,6 +2113,7 @@ commit.",
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -2423,6 +2442,7 @@ one. Fetch the cited issue and pipe the set again.",
         version: semver::Version::new(0, 0, 3),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -2559,6 +2579,7 @@ dependencies. A recovered crate outside it means the binary was not built from t
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -2602,6 +2623,7 @@ fetched it, so there is no expected value to name that a reader could check",
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -2641,6 +2663,7 @@ remote moved, which is the same operation with the one check that makes it safe.
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -2683,6 +2706,7 @@ push --force-with-lease=<branch>:<the head you rebased onto>",
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &["rust"],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::Tree,
@@ -2737,6 +2761,7 @@ and remove it, move the item down, or inject it",
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::Tree,
@@ -2800,6 +2825,7 @@ workspace packages it may reach, `^$` for none",
         version: semver::Version::new(0, 1, 0),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -2880,6 +2906,7 @@ claims, and this session has not read that document whole at its current text.",
         version: semver::Version::new(0, 1, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -2922,6 +2949,7 @@ look at again. Read each named failed job's log first; reading is what admits th
         version: semver::Version::new(0, 0, 3),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[
             PresetModule {
@@ -2958,6 +2986,7 @@ look at again. Read each named failed job's log first; reading is what admits th
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -2997,6 +3026,7 @@ reader check it, then present the corrected plan",
         version: semver::Version::new(0, 1, 0),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -3036,6 +3066,7 @@ confirm with `batten lint brief`",
         version: semver::Version::new(0, 0, 3),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -3072,6 +3103,7 @@ skill until it reads Ready, then dispatch",
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -3110,6 +3142,7 @@ archive once it exits 0",
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
+        suggest_for: &[],
         install: None,
         modules: &[PresetModule {
             scope: RuleScope::MediatedCall,
@@ -3336,6 +3369,7 @@ mod tests {
             version,
             composition: None,
             suggested: false,
+            suggest_for: &[],
             install: None,
             modules,
             verdicts: &[],
