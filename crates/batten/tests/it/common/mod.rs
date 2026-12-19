@@ -5893,7 +5893,10 @@ pub(crate) fn adjudicate_under(
     // this path decides what the spawned hook decides.
     let answered = batten_ambient::host::with_env(env, || {
         batten::adjudicate_payload_promoted(
-            &batten::rest::Fixture::live(),
+            (
+                &batten::loader::config::ParseCache::off(),
+                &batten::rest::Fixture::live(),
+            ),
             harness,
             instant,
             promoted,

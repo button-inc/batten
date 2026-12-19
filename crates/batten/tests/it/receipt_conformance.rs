@@ -1367,6 +1367,7 @@ fn lap_in_process(dir: &Path, case: &str) -> Output {
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = batten::land_verify_in(
+        &batten::loader::config::ParseCache::off(),
         &batten::rest::Fixture::live(),
         &batten::mutate::schema::RunSuite::real(),
         dir,

@@ -1,0 +1,23 @@
+requires = "^1.3"
+summary = "The sixth ring toward the run root (AU26, AU31): the forge poll and the hook's last public entry take the run's parse cache, and inside each every resolve and load names `cache` instead of the process-wide default"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "adjudicate_payload",
+    "run_forge_poll",
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+  { primitive = "respell-leading-argument", functions = [
+    "resolve::resolve",
+    "resolve::committed",
+    "resolve::committed_here",
+    "resolve::resolve_with_env",
+    "config::load_shared",
+  ], from = [
+    "crate::config::ParseCache::process()",
+    "config::ParseCache::process()",
+  ], to = "cache", within = [
+    "adjudicate_payload",
+    "run_forge_poll",
+  ] },
+]
