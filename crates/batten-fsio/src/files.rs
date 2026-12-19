@@ -140,6 +140,27 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     fn exists(&self, path: &Path) -> bool {
         self.meta(path).is_ok()
     }
+
+    /// A source a parser reads whole, as UTF-8 text: [`Files::open`] read to
+    /// its end, as [`crate::stream::source_text`] reads the disk.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::open`]; `InvalidData` when the bytes are not UTF-8.
+    fn source_text(&self, path: &Path) -> io::Result<String> {
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut self.open(path)?, &mut bytes)?;
+        String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
+    /// The file's change identity: git's stat tuple rendered for a key, and
+    /// the later of its change times since the epoch. `None` where it cannot
+    /// be stat'ed or this filesystem records no change time, so a cache keyed
+    /// on it never believes an entry — the in-memory double's answer.
+    fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {
+        let _ = path;
+        None
+    }
 }
 
 /// The real filesystem: this crate's own functions, unchanged.
@@ -217,6 +238,50 @@ impl Files for Disk {
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         std::fs::read_link(path)
+    }
+
+    fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {
+        let meta = std::fs::metadata(path).ok()?;
+        let since = |time: std::time::SystemTime| time.duration_since(std::time::UNIX_EPOCH).ok();
+        let modified = since(meta.modified().ok()?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let ctime = std::time::Duration::new(
+                u64::try_from(meta.ctime()).ok()?,
+                u32::try_from(meta.ctime_nsec()).ok()?,
+            );
+            Some((
+                format!(
+                    "stat:{}:{}:{}:{}.{}:{}.{}",
+                    meta.dev(),
+                    meta.ino(),
+                    meta.size(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec()
+                ),
+                modified.max(ctime),
+            ))
+        }
+        // Without a device and inode, length and times are all a stat says, and
+        // two different files can share them: the path joins them, so the
+        // fields still name one file (code review of CLOUD-2315).
+        #[cfg(not(unix))]
+        {
+            let created = meta.created().ok().and_then(since).unwrap_or_default();
+            Some((
+                format!(
+                    "stat:{}:{}:{}:{}",
+                    path.display(),
+                    meta.len(),
+                    modified.as_nanos(),
+                    created.as_nanos()
+                ),
+                modified.max(created),
+            ))
+        }
     }
 }
 

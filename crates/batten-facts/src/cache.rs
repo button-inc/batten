@@ -555,47 +555,18 @@ pub const TIMESTAMP_TICK: std::time::Duration = std::time::Duration::from_secs(2
 /// caller, never a stamp that pretends.
 #[must_use]
 pub fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    let since = |time: std::time::SystemTime| time.duration_since(std::time::UNIX_EPOCH).ok();
-    let modified = since(meta.modified().ok()?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let ctime = std::time::Duration::new(
-            u64::try_from(meta.ctime()).ok()?,
-            u32::try_from(meta.ctime_nsec()).ok()?,
-        );
-        Some(Stamp {
-            fields: format!(
-                "stat:{}:{}:{}:{}.{}:{}.{}",
-                meta.dev(),
-                meta.ino(),
-                meta.size(),
-                meta.mtime(),
-                meta.mtime_nsec(),
-                meta.ctime(),
-                meta.ctime_nsec()
-            ),
-            changed: modified.max(ctime),
-        })
-    }
-    // Without a device and inode, length and times are all a stat says, and two
-    // different files can share them: the path joins them, so the fields still
-    // name one file (code review of CLOUD-2315).
-    #[cfg(not(unix))]
-    {
-        let created = meta.created().ok().and_then(since).unwrap_or_default();
-        Some(Stamp {
-            fields: format!(
-                "stat:{}:{}:{}:{}",
-                path.display(),
-                meta.len(),
-                modified.as_nanos(),
-                created.as_nanos()
-            ),
-            changed: modified.max(created),
-        })
-    }
+    stamp_in(&batten_fsio::files::Disk, path)
+}
+
+/// The stamp for `path` as `files` reports its identity
+/// ([`batten_fsio::files::Files::identity`]): `None` on a filesystem that
+/// records no change time, so a cache over the in-memory double never believes
+/// an entry (CLOUD-2904 AU31).
+#[must_use]
+pub fn stamp_in(files: &dyn batten_fsio::files::Files, path: &Path) -> Option<Stamp> {
+    files
+        .identity(path)
+        .map(|(fields, changed)| Stamp { fields, changed })
 }
 
 /// Now, as a duration since the epoch, for an entry's write time.

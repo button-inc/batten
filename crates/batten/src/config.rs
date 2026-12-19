@@ -3635,6 +3635,10 @@ pub struct ParseCache {
     last_digest: std::sync::Mutex<HeldDigest>,
     /// What [`read_text`] last read, see [`HeldText`].
     last_text: std::sync::Mutex<HeldText>,
+    /// The filesystem [`read_text`] reads the authority from (CLOUD-2904
+    /// AU31): the run's, so a case hands it a fresh in-memory one; `None` is
+    /// the disk.
+    files: Option<std::sync::Arc<dyn crate::fsio::files::Files>>,
 }
 
 impl ParseCache {
@@ -3653,7 +3657,22 @@ impl ParseCache {
             last_parse: std::sync::Mutex::new(None),
             last_digest: std::sync::Mutex::new(None),
             last_text: std::sync::Mutex::new(None),
+            files: None,
         }
+    }
+
+    /// This cache reading through `files` rather than the disk (CLOUD-2904
+    /// AU31): the run's filesystem, so two in-process runs each read their own.
+    #[must_use]
+    pub fn with_files(mut self, files: std::sync::Arc<dyn crate::fsio::files::Files>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// The filesystem this cache reads through: the one handed, else the disk.
+    #[must_use]
+    pub fn files(&self) -> &dyn crate::fsio::files::Files {
+        self.files.as_deref().unwrap_or(&crate::fsio::files::Disk)
     }
 
     /// The binary's default: one per process, switched on by [`persist_parses`].
@@ -3953,8 +3972,9 @@ type HeldText = Option<(String, std::time::Duration, std::sync::Arc<String>)>;
 /// An `Arc<String>` rather than an `Arc<str>`: the second would copy the whole
 /// text out of the `String` the read produced, the first moves it.
 pub fn read_text(cache: &ParseCache, path: &Path) -> io::Result<std::sync::Arc<String>> {
-    let Some(stamp) = crate::cache::stamp(path) else {
-        return crate::fsio::stream::source_text(path).map(std::sync::Arc::from);
+    let files = cache.files();
+    let Some(stamp) = crate::cache::stamp_in(files, path) else {
+        return files.source_text(path).map(std::sync::Arc::from);
     };
     if let Ok(last) = cache.last_text.lock()
         && let Some((held, at, text)) = last.as_ref()
@@ -3963,7 +3983,7 @@ pub fn read_text(cache: &ParseCache, path: &Path) -> io::Result<std::sync::Arc<S
         return Ok(std::sync::Arc::clone(text));
     }
     let at = crate::cache::now();
-    let text = std::sync::Arc::new(crate::fsio::stream::source_text(path)?);
+    let text = std::sync::Arc::new(files.source_text(path)?);
     // THE DIGEST THE PARSE KEY TAKES, ONLY WHILE THE PARSE CACHE IS ON (CLOUD-2608):
     // the hook re-hashed this 956 KB text on every call to key its parse entry.
     // Off the cache, nothing here touches a cache directory.
@@ -7094,6 +7114,39 @@ mod tests {
             "an entry written under another key is never served"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Fails by: the authority read going to the disk whatever filesystem the
+    /// run handed, so a case on the in-memory double reads the real tree — or
+    /// believing a remembered text on a filesystem that records no change
+    /// time, so an edit there is never seen (CLOUD-2904 AU31).
+    #[test]
+    fn the_authority_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let root = Path::new("/batten-memory-repo");
+        files.create_dir_all(root).expect("a directory in memory");
+        let path = root.join("batten.toml");
+        files
+            .replace(&path, b"version = 1\n")
+            .expect("a file in memory");
+        let cache = ParseCache::off().with_files(files.clone());
+        assert_eq!(
+            read_text(&cache, &path).expect("read").as_str(),
+            "version = 1\n"
+        );
+        files
+            .replace(&path, b"version = 2\n")
+            .expect("an edit in memory");
+        assert_eq!(
+            read_text(&cache, &path).expect("read").as_str(),
+            "version = 2\n",
+            "no change time to trust, so never a remembered answer"
+        );
+        assert!(
+            read_text(&ParseCache::off(), &path).is_err(),
+            "the disk holds no such tree"
+        );
     }
 
     /// CLOUD-2315: the remembered authority text answers a second read of the
