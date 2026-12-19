@@ -417,6 +417,40 @@ fn a_bare_pinned_call_runs_under_the_pin_and_says_so() {
     );
 }
 
+/// A REWRITE GRANTS NOTHING NO OTHER ROW GRANTED (18 Dec, CLOUD-2904): a bare
+/// pinned call on a line no row pre-approves, `rm -rf build` beside it, still
+/// runs under the pin, but the host asks about it as it would have; the
+/// rewrite never answers `allow` for the rest of the line. Stated on a
+/// developer's machine: in the cloud session the cloud preset's mode grant
+/// pre-approves every non-plan call, so a row there does grant the line.
+///
+/// Fails by: the rewrite pre-approving the whole line (it did: the pin row's
+/// own refusal became the grant whenever the other rows answered plain
+/// `allow`, so a destructive segment ran unasked), or the rewrite dropped.
+#[test]
+fn a_pin_rewrite_asks_where_no_row_grants_the_line() {
+    let data = pinned_store("pin-rewrite-ask", &["cargo"]);
+    let documents = documents_with(
+        &[
+            ("MISE_DATA_DIR", &data.to_string_lossy()),
+            (common::CLOUD_SESSION.0, "false"),
+        ],
+        &shell("default", "cargo metadata --no-deps && rm -rf build"),
+    );
+    let decision = documents.iter().find_map(|document| {
+        document
+            .get("hookSpecificOutput")?
+            .get("permissionDecision")?
+            .as_str()
+            .map(str::to_owned)
+    });
+    assert_eq!(decision.as_deref(), Some("ask"), "{documents:?}");
+    assert_eq!(
+        updated_in(documents).expect("the ask carries the rewrite")["command"],
+        "mise exec -- sh -c 'cargo metadata --no-deps && rm -rf build'"
+    );
+}
+
 /// A PINNED READ KEEPS ITS OWN GRANT AND ITS WARNINGS (5 Dec, CLOUD-2904): a
 /// bare `gh` read another row pre-approves is rewritten under the pin with
 /// that row's reason, never the pin row's, and a warn row after the pin still

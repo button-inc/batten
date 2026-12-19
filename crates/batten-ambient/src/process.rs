@@ -107,10 +107,13 @@ pub fn command(program: &Program) -> std::process::Command {
 )]
 pub fn compio_command(program: &Program) -> compio::process::Command {
     let mut command = compio::process::Command::new(program.program());
-    // As [`command`]: a sealed scope is the whole environment, and the stated
+    // As [`command`]: a sealed scope is the whole environment, each host name
+    // removed by name so a caller's scrub stays recorded, and the stated
     // scope reaches the child.
     if crate::host::is_sealed() {
-        command.env_clear();
+        for (name, _) in std::env::vars_os() {
+            command.env_remove(name);
+        }
     }
     for (name, value) in crate::host::overrides() {
         match value {

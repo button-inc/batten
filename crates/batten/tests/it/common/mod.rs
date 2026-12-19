@@ -1430,7 +1430,15 @@ fn hook_command(program: &Path) -> Batten {
     // nothing the host holds but `RUNS_WITH`, and every setting below goes on
     // top. The removals that follow stay as the record of why each name is
     // never inherited; the seal is what makes the list stop leaking.
-    command.env_clear();
+    // EACH NAME REMOVED, NEVER `env_clear` (18 Dec): under a cleared builder
+    // `std`'s `env_remove` deletes the name from the builder's map instead of
+    // recording a removal, so the scrubs below were invisible to `get_envs`
+    // and `harness_isolation::every_spawn_scrubs_the_host_session_the_engine_reads`
+    // read five scrubbed names as reaching every spawn. The engine's door
+    // (`batten_ambient::process::command`) seals the same way.
+    for (name, _) in batten_ambient::host::vars_os() {
+        command.env_remove(name);
+    }
     for name in RUNS_WITH {
         if let Some(value) = batten_ambient::host::var(name) {
             command.env(name, value);
@@ -2210,19 +2218,32 @@ fn pin_mise(command: &mut Command) {
     for (name, dir) in mise_dirs() {
         command.env(name, dir);
     }
-    command
-        .env("MISE_TASK_RUN_AUTO_INSTALL", "false")
-        .env("MISE_EXEC_AUTO_INSTALL", "false");
-    // A FIXTURE RESOLVES ITS OWN MANIFEST AND NO OTHER (CLOUD-2176). Every
-    // `Fixture` is created under `CARGO_TARGET_TMPDIR`, which sits inside this
-    // checkout, and mise walks up from its cwd: without the ceiling, a fixture
-    // config naming `mise run <task>` runs THIS checkout's task of that name.
-    // Measured on CLOUD-2173: one `SessionStart` in a fixture ran every
-    // `session:*` task against the host, 200 processes and 78s. A case run over
-    // the real repository has its manifest in its own cwd, below no ceiling.
-    // Its guard, for the reason above:
-    // `harness_isolation::every_spawn_stops_mises_walk_at_the_fixture_root`.
-    command.env("MISE_CEILING_PATHS", target_tmp());
+    for (name, value) in mise_bans() {
+        command.env(name, value);
+    }
+}
+
+/// CI's two auto-install settings and the walk ceiling [`pin_mise`] sets,
+/// without the install tree: what a case that states its own pins (or none)
+/// carries, so a mise it reaches fails fast on a missing tool instead of
+/// installing it (18 Dec: a hook case's `mise run -q mcp:guard` under the
+/// scratch home installed rust and node until its 5 s timeout, three times).
+///
+/// A FIXTURE RESOLVES ITS OWN MANIFEST AND NO OTHER (CLOUD-2176). Every
+/// `Fixture` is created under `CARGO_TARGET_TMPDIR`, which sits inside this
+/// checkout, and mise walks up from its cwd: without the ceiling, a fixture
+/// config naming `mise run <task>` runs THIS checkout's task of that name.
+/// Measured on CLOUD-2173: one `SessionStart` in a fixture ran every
+/// `session:*` task against the host, 200 processes and 78s. A case run over
+/// the real repository has its manifest in its own cwd, below no ceiling.
+/// Its guard, for the reason above:
+/// `harness_isolation::every_spawn_stops_mises_walk_at_the_fixture_root`.
+fn mise_bans() -> [(&'static str, std::ffi::OsString); 3] {
+    [
+        ("MISE_TASK_RUN_AUTO_INSTALL", "false".into()),
+        ("MISE_EXEC_AUTO_INSTALL", "false".into()),
+        ("MISE_CEILING_PATHS", target_tmp().into()),
+    ]
 }
 
 /// The mise data dir [`batten`] pins, for the case asserting a state redirect
@@ -6050,23 +6071,21 @@ impl GixRepo {
 /// The environment [`batten_as`] gives a spawned engine, as the host-environment
 /// seam's scope: its pinned home, and the host variables it removes.
 pub(crate) fn spawn_env() -> batten_ambient::host::HostEnv {
-    // THE SPAWNED PATH'S PINS, NOT A COPY OF THEM (18 Dec): the scratch home
-    // with the toolchain beside it (`pin_home`) and mise's install tree with
-    // its auto-install ban (`pin_mise`). Without them a handler this case's
-    // hook spawns (`mise run -q mcp:guard`) saw an empty install tree under
-    // the scratch home and installed rust and node until its 5 s timeout,
-    // three times, so `preapprove`'s plan-mode case ran past nextest's 10 s.
-    let mut pins = batten_ambient::process::declared("batten");
-    pin_home(&mut pins);
-    pin_mise(&mut pins);
+    // MISE'S BANS, NEVER THE MACHINE'S INSTALL TREE (18 Dec): a handler this
+    // case's hook spawns (`mise run -q mcp:guard`) saw no install tree under
+    // the scratch home and, unbanned, installed rust and node until its 5 s
+    // timeout, three times, so `preapprove`'s plan-mode case ran past
+    // nextest's 10 s. Banned, it finishes in ~65 ms. The install tree itself
+    // stays out: which programs are pinned is what these cases decide over,
+    // and a case states its own store (`MISE_DATA_DIR`) where it means one;
+    // pinning this machine's made every verdict depend on what it installed.
     let home = scratch_home();
     let home = home.to_string_lossy();
-    let mut env = pins
-        .get_envs()
-        .filter_map(|(name, value)| Some((name.to_string_lossy(), value?.to_string_lossy())))
+    let mut env = mise_bans()
+        .into_iter()
         .fold(
             batten_ambient::host::HostEnv::default(),
-            |env, (name, value)| env.set(&name, value.into_owned()),
+            |env, (name, value)| env.set(name, value.to_string_lossy().into_owned()),
         )
         .set("HOME", home.as_ref())
         .set("USERPROFILE", home.as_ref())

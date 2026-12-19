@@ -15129,9 +15129,9 @@ struct ClaudeVerdictInner<'a> {
     /// the new variant). So the two travel together, in this one object.
     #[serde(rename = "additionalContext", skip_serializing_if = "Option::is_none")]
     additional_context: Option<&'a str>,
-    /// The call's input as a module rewrote it, on a PRE-APPROVAL only
-    /// (CLOUD-2157). Absent on every other verdict, for `additional_context`'s
-    /// reason: the host applies it only beside a permission decision.
+    /// The call's input as a module rewrote it, on a PRE-APPROVAL (CLOUD-2157)
+    /// or the pin rewrite's ASK (18 Dec, [`encode_ask_rewritten`]). Absent on
+    /// a deny: the host applies it only beside an allow or an ask.
     #[serde(rename = "updatedInput", skip_serializing_if = "Option::is_none")]
     updated_input: Option<&'a Value>,
 }
@@ -15314,6 +15314,23 @@ pub fn encode_ask(
     event: &str,
     reason: &str,
 ) -> batten_facts::json::Result<Option<String>> {
+    encode_ask_rewritten(harness, event, reason, None)
+}
+
+/// [`encode_ask`] carrying the call's input as the engine rewrote it, where the
+/// host applies it beside an ask (18 Dec, CLOUD-2904): Claude Code shows the
+/// person the rewritten call, so a bare pinned call on a line no row granted
+/// still runs under the pin without the rewrite pre-approving the line.
+///
+/// # Errors
+///
+/// Serialization of this fixed shape cannot practically fail.
+pub fn encode_ask_rewritten(
+    harness: Harness,
+    event: &str,
+    reason: &str,
+    updated_input: Option<&Value>,
+) -> batten_facts::json::Result<Option<String>> {
     // The table, consulted before the shape — and asked about THIS EVENT, which
     // is the whole of CLOUD-601. A host that does not enforce the verdict on the
     // surface Batten is standing on cannot be sent one, whatever its wire format
@@ -15325,7 +15342,16 @@ pub fn encode_ask(
         // Documented, and merged most-restrictive-first by the host itself
         // (`deny > defer > ask > allow`), so an ask here cannot override another
         // hook's deny.
-        Harness::ClaudeCode => encode_claude_verdict(event, "ask", reason).map(Some),
+        Harness::ClaudeCode => batten_facts::json::to_string(&ClaudeVerdict {
+            hook_specific_output: ClaudeVerdictInner {
+                hook_event_name: event,
+                permission_decision: "ask",
+                permission_decision_reason: reason,
+                additional_context: None,
+                updated_input,
+            },
+        })
+        .map(Some),
         // Reachable on `beforeShellExecution` and `beforeMCPExecution` only, which
         // the guard above has already established by the time this arm runs. The
         // body is the host's one documented verdict shape, the same one a deny

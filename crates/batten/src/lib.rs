@@ -26406,14 +26406,22 @@ fn rewrite_through_pin(
     // pre-approved, a read among them, keeps that row's reason, and the pin
     // rewrite rides it. Answering with the pin row's refusal instead replaced
     // `call read now`'s grant with `pin reach loose` on every bare `gh` read.
-    let grant = match rest {
-        hook::Decision::Preapproved(grant) => grant,
-        _ => refusal,
+    //
+    // AND NO GRANT IS MINTED (18 Dec): where no row granted the line, the
+    // rewrite once answered with the pin row's own refusal AS the grant, so
+    // `cargo metadata && rm -rf build` ran unasked. The rewritten line goes to
+    // the host as an ask instead: it runs under the pin, and the person is
+    // asked about it as the host would have asked about the bare one.
+    let decision = match rest {
+        hook::Decision::Preapproved(grant) => hook::Decision::Preapproved(grant),
+        _ => hook::Decision::Ask(crate::refusal::Refusal::declared(
+            refusal.rule(),
+            crate::error::Native::CallPinNow,
+            &[],
+            crate::refusal::Fix::None,
+        )),
     };
-    (
-        hook::Decision::Preapproved(grant),
-        Some(batten_facts::json::Value::Object(updated)),
-    )
+    (decision, Some(batten_facts::json::Value::Object(updated)))
 }
 
 /// `command` run through the mediator: `<mediator> exec -- <command>` for one
@@ -36057,7 +36065,7 @@ fn render(
             // of the earlier firings and will not run a lookup to answer the
             // question in front of them.
             let asked = refusal.render_finding(refusal::Arm::Full);
-            match hook::encode_ask(harness, &envelope.raw_event, &asked)? {
+            match hook::encode_ask_rewritten(harness, &envelope.raw_event, &asked, updated_input)? {
                 Some(body) => {
                     writeln!(out, "{body}")?;
                     Ok(ExitCode::Success)
