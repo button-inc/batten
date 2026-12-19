@@ -787,6 +787,7 @@ mod tests {
                 embedded_source: "package d\n# helper(1) in a comment links nothing\nlone := 1\n",
             },
         ],
+        documents: &[],
         verdicts: &[],
         patterns: &[],
         codemods: &[],

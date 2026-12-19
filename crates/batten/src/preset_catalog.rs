@@ -169,6 +169,20 @@ pub struct VendoredRoute {
 /// enabled" lookup and the record cannot be renamed apart.
 pub const RED_HEAD: &str = "red-head";
 
+/// A rule document a preset ships (task #49): rendered into the enabling
+/// repository by `batten wiring register --all`, where its `batten.governs`
+/// frontmatter declares the files it governs, like any document of the
+/// repository's own. The engine reads only the frontmatter; the prose is the
+/// preset's.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct PresetDocument {
+    /// The file name under the preset's directory, e.g. `rust.md`.
+    pub name: &'static str,
+    /// The document, compiled in.
+    pub embedded_source: &'static str,
+}
+
 /// One module inside a preset, with the surface it decides.
 ///
 /// A struct rather than a `(RuleScope, &str, &str)` tuple because the two string
@@ -399,6 +413,9 @@ pub struct Manifest {
     /// has no path in the consumer's tree, and printing one sends a reader
     /// looking for a file that is not there.
     pub modules: &'static [PresetModule],
+    /// The rule documents this preset ships, empty where it ships none. Part
+    /// of the digest, so an edited document moves the version.
+    pub documents: &'static [PresetDocument],
     /// The refusal classes these modules raise, with their glosses and remedies.
     ///
     /// Declared HERE rather than in `verdict.rs`'s native table, which is the
@@ -474,6 +491,13 @@ impl Manifest {
         if let Some(composition) = self.composition {
             hasher.update([0]);
             hasher.update(composition.as_bytes());
+        }
+        // Likewise each shipped document, only when there is one.
+        for document in self.documents {
+            hasher.update([2]);
+            hasher.update(document.name.as_bytes());
+            hasher.update([0]);
+            hasher.update(document.embedded_source.as_bytes());
         }
         hasher
             .finalize()
@@ -597,6 +621,7 @@ pub const MANIFESTS: &[Manifest] = &[
             pointer: "<preset:check-verdict>/latest-run-decides.rego",
             embedded_source: include_str!("policy/presets/check-verdict/latest-run-decides.rego"),
         }],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "check grade red",
@@ -677,6 +702,7 @@ writing the family, and re-mint the record from the query.",
                 ),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "workflow parse unseen",
@@ -893,6 +919,7 @@ value is what does the work, and it is a boolean rather than the string `true`."
                 ),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "lane read partial",
@@ -1235,6 +1262,7 @@ than its producer, which writes whole or removes, and reads the same way.",
                 ),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "proxy route skipped",
@@ -1340,6 +1368,7 @@ could-not-look arm exists to refuse.",
             pointer: "<preset:commit-hygiene>/no-empty-commit.rego",
             embedded_source: include_str!("policy/presets/commit-hygiene/no-empty-commit.rego"),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "commit ship empty",
             gloss: "an empty commit records that somebody wanted a new SHA",
@@ -1403,6 +1432,7 @@ the pipeline.",
                 ),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "head grade twice",
@@ -1606,6 +1636,7 @@ abandon the other unread.",
                 ),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "task reach loose",
@@ -1693,6 +1724,7 @@ could not, which is a gate reporting on a surface it never saw.",
                 ),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "pin reach loose",
@@ -1759,6 +1791,7 @@ declares, and a probe inside the pin's environment is already correct",
                 "policy/presets/release-hygiene/checksums-cover-the-release.rego"
             ),
         }],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "release pin broken",
@@ -1813,6 +1846,7 @@ the record rather than a verdict about the release. Record it again.",
             pointer: "<preset:engine-hygiene>/engine-pin-fresh.rego",
             embedded_source: include_str!("policy/presets/engine-hygiene/engine-pin-fresh.rego"),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "release pin stale",
             gloss: "the engine pin is more releases or days behind the latest release than the consumer allows",
@@ -1845,6 +1879,7 @@ step.",
             pointer: "<preset:rego-hygiene>/binding-is-defined.rego",
             embedded_source: include_str!("policy/presets/rego-hygiene/binding-is-defined.rego"),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "module bind partial",
             gloss: "a Rego `:=` binds a right side that can be undefined",
@@ -1932,6 +1967,7 @@ included)",
                 embedded_source: include_str!("policy/presets/shell-hygiene/no-shell-written.rego"),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "program name unnamed",
@@ -2207,6 +2243,7 @@ commit.",
                 ),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "diff key missing",
@@ -2475,6 +2512,7 @@ one. Fetch the cited issue and pipe the set again.",
                 ),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "release ship unsafe",
@@ -2589,6 +2627,7 @@ dependencies. A recovered crate outside it means the binary was not built from t
             pointer: "<preset:lease-asserted>/lease-unasserted.rego",
             embedded_source: include_str!("policy/presets/lease-asserted/lease-unasserted.rego"),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "branch write unnamed",
             gloss: "a push that overwrites the remote without having said what it expects to find",
@@ -2633,6 +2672,7 @@ fetched it, so there is no expected value to name that a reader could check",
             pointer: "<preset:trunk-based>/no-force-push.rego",
             embedded_source: include_str!("policy/presets/trunk-based/no-force-push.rego"),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "trunk push forced",
             gloss: "a force push rewrites a shared branch under whoever already fetched it",
@@ -2675,6 +2715,7 @@ remote moved, which is the same operation with the one check that makes it safe.
                 "policy/presets/linear-history/no-merge-into-branch.rego"
             ),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "commit write loose",
             gloss: "a merge or a merging pull wove a commit a linear trunk will refuse",
@@ -2705,7 +2746,8 @@ push --force-with-lease=<branch>:<the head you rebased onto>",
     Manifest {
         name: "rust-quality",
         activation: None,
-        version: semver::Version::new(0, 0, 2),
+        // 0.1.0: ships the Rust rule document (task #49).
+        version: semver::Version::new(0, 1, 0),
         composition: None,
         suggested: true,
         suggest_for: &["rust"],
@@ -2726,6 +2768,10 @@ push --force-with-lease=<branch>:<the head you rebased onto>",
                 embedded_source: include_str!("policy/presets/rust-quality/module-cycle.rego"),
             },
         ],
+        documents: &[PresetDocument {
+            name: "rust.md",
+            embedded_source: include_str!("policy/presets/rust-quality/rust.md"),
+        }],
         verdicts: &[
             VendoredVerdict {
                 id: "module score dropped",
@@ -2781,6 +2827,7 @@ and remove it, move the item down, or inject it",
             pointer: "<preset:rust>/crate-reach.rego",
             embedded_source: include_str!("policy/presets/rust/crate-reach.rego"),
         }],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "crate reach unknown",
@@ -2863,6 +2910,7 @@ workspace packages it may reach, `^$` for none",
                 embedded_source: include_str!("policy/presets/doctrine/read-first.rego"),
             },
         ],
+        documents: &[],
         verdicts: &[
             VendoredVerdict {
                 id: "prose write partial",
@@ -2928,6 +2976,7 @@ claims, and this session has not read that document whole at its current text.",
             pointer: "<preset:red-head>/no-push-over-unread-red.rego",
             embedded_source: include_str!("policy/presets/red-head/no-push-over-unread-red.rego"),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "job read unread",
             gloss: "a push would replace a red head whose failed checks were never read",
@@ -2976,6 +3025,7 @@ look at again. Read each named failed job's log first; reading is what admits th
             // `claude-code-cloud`, so both grants read one predicate.
             GIT_HOST_DECIDED,
         ],
+        documents: &[],
         verdicts: &[],
         patterns: &[],
         codemods: &[],
@@ -3010,6 +3060,7 @@ look at again. Read each named failed job's log first; reading is what admits th
                 "policy/presets/claude-code-plan/first-plan-is-pressure-tested.rego"
             ),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "plan check first",
             gloss: "verify, pressure test, validate; present corrected plan",
@@ -3050,6 +3101,7 @@ reader check it, then present the corrected plan",
                 "policy/presets/claude-code-dispatch/dispatch-brief-is-linted.rego"
             ),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "dispatch brief refused",
             gloss: "a session dispatch whose message fails the brief lint",
@@ -3090,6 +3142,7 @@ confirm with `batten lint brief`",
                 "policy/presets/claude-code-dispatch-ready/dispatch-row-is-ready.rego"
             ),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "dispatch row unready",
             gloss: "a dispatch whose named row is not Ready and groomed over its current body",
@@ -3127,6 +3180,7 @@ skill until it reads Ready, then dispatch",
                 "policy/presets/claude-code-dispatch-archive/archive-is-verified.rego"
             ),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "check run missing",
             gloss: "a child session archived with no exit-0 goal-Check receipt at its branch tip",
@@ -3166,6 +3220,7 @@ archive once it exits 0",
                 "policy/presets/claude-code-state/state-repo-is-attached.rego"
             ),
         }],
+        documents: &[],
         verdicts: &[VendoredVerdict {
             id: "lease carry blocked",
             gloss: "the session cannot read its state repository, so no receipt carries",
@@ -3386,6 +3441,7 @@ mod tests {
             suggest_for: &[],
             install: None,
             modules,
+            documents: &[],
             verdicts: &[],
             patterns: &[],
             codemods: &[],

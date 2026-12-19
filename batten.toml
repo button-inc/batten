@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "6028b6de5aea6c6aad075ac4ca106fa15f228486317dff552336ff7c29a16913" }
+engine = { source = "1917093948fa6b9c9ba15aafb6708d3d84da2423d2a7c585c1215b3b4a8c1497" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -5663,6 +5663,7 @@ kind = "policy"
 scope = "mediated_call"
 preset = "doctrine"
 frontmatter = [
+  ".batten/presets/rust-quality/rust.md",
   "rules/policy-modules.md",
   "rules/release.md",
   "rules/rust.md",
@@ -22886,6 +22887,10 @@ file = "crates/batten-codemods/recipes/fact-frontmatter-arms.toml"
 [[codemod]]
 name = "manifest-suggest-for"
 file = "crates/batten-codemods/recipes/manifest-suggest-for.toml"
+
+[[codemod]]
+name = "manifest-documents"
+file = "crates/batten-codemods/recipes/manifest-documents.toml"
 
 [[codemod]]
 name = "run-spill-bound"

@@ -10976,6 +10976,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
                 embedded_source: "package m\n",
             },
         ],
+        documents: &[],
         verdicts: &[],
         patterns: &[],
         codemods: &[],

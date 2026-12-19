@@ -147,9 +147,12 @@ pub fn render(harness: Harness, document: &str, globs: &[String]) -> Option<Load
     if globs.is_empty() {
         return None;
     }
+    // A leading dot is dropped so a document under `.batten/` renders a
+    // visible loader, not a hidden one a host may skip.
     let name = document
         .strip_suffix(".md")
         .unwrap_or(document)
+        .trim_start_matches('.')
         .replace('/', "-");
     let (path, head) = match harness {
         Harness::ClaudeCode => {
@@ -181,22 +184,76 @@ pub fn render(harness: Harness, document: &str, globs: &[String]) -> Option<Load
     })
 }
 
-/// Every loader every host reads for `documents` under `root`, each document
-/// read for its frontmatter through `files`; one that will not read, or
-/// declares no `batten.governs`, renders nothing.
+/// Where the documents an enabled preset ships are rendered in the
+/// repository: `.batten/presets/<preset>/<name>`, beside batten's other
+/// committed state, so a row's `frontmatter` column names them like any other
+/// document and the read-first rule requires reading them.
+pub const PRESET_DOCUMENTS: &str = ".batten/presets";
+
+/// `source` with [`MARKER`] on its own line after its leading frontmatter
+/// block, so the block still opens the file (a reader parses only a leading
+/// block) and the file reads as batten's to rewrite.
+fn marked(source: &str, origin: &str) -> String {
+    let marker = format!(
+        "{MARKER}{origin}; it is rewritten by `batten wiring register --all`, never edited here -->\n"
+    );
+    let block_end = source
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"))
+        .map(|end| "---\n".len() + end + "\n---\n".len());
+    match block_end.and_then(|split| Some((source.get(..split)?, source.get(split..)?))) {
+        Some((block, body)) => format!("{block}\n{marker}{body}"),
+        None => format!("{marker}\n{source}"),
+    }
+}
+
+/// The documents every enabled preset ships, each rendered at
+/// [`PRESET_DOCUMENTS`]`/<preset>/<name>`; a row naming a preset the catalog
+/// does not hold renders nothing (the config load already refused it).
+#[must_use]
+pub fn preset_documents(rules: &[crate::config_model::Rule]) -> Vec<Loader> {
+    let mut presets: Vec<&str> = rules
+        .iter()
+        .filter_map(|rule| rule.preset.as_deref())
+        .collect();
+    presets.sort_unstable();
+    presets.dedup();
+    let mut loaders: Vec<Loader> = presets
+        .into_iter()
+        .filter_map(crate::preset_catalog::find)
+        .flat_map(|manifest| {
+            manifest.documents.iter().map(move |document| Loader {
+                path: format!("{PRESET_DOCUMENTS}/{}/{}", manifest.name, document.name),
+                text: marked(
+                    document.embedded_source,
+                    &format!("<preset:{}>/{}", manifest.name, document.name),
+                ),
+            })
+        })
+        .collect();
+    loaders.sort_by(|a, b| a.path.cmp(&b.path));
+    loaders
+}
+
+/// Every loader every host reads for `documents` under `root`. A document in
+/// `rendered` (a preset's, possibly not yet on disk) is read for its
+/// frontmatter from its rendering; any other through `files`. One that will
+/// not read, or declares no `batten.governs`, renders nothing.
 #[must_use]
 pub fn derive(
     files: &dyn Files,
     root: &Path,
     documents: &[String],
+    rendered: &[Loader],
     table: &crate::file_types::Table,
 ) -> Vec<Loader> {
     let mut loaders = Vec::new();
     for document in documents {
-        let Some(governs) = crate::frontmatter_through(files, &root.join(document))
-            .as_ref()
-            .and_then(Governs::from_frontmatter)
-        else {
+        let frontmatter = match rendered.iter().find(|loader| &loader.path == document) {
+            Some(loader) => crate::frontmatter_from(loader.text.as_bytes()),
+            None => crate::frontmatter_through(files, &root.join(document)),
+        };
+        let Some(governs) = frontmatter.as_ref().and_then(Governs::from_frontmatter) else {
             continue;
         };
         let globs = governs.globs(table);
@@ -285,7 +342,17 @@ pub fn reconcile(
     }
     let derived: std::collections::BTreeSet<&str> =
         loaders.iter().map(|loader| loader.path.as_str()).collect();
-    for dir in LOADER_DIRS {
+    // Each preset's directory under PRESET_DOCUMENTS is scanned too, so a
+    // document a disabled preset shipped is removed like a stale loader.
+    let mut dirs: Vec<String> = LOADER_DIRS.iter().map(|dir| (*dir).to_owned()).collect();
+    if let Ok(presets) = files.list(&root.join(PRESET_DOCUMENTS)) {
+        dirs.extend(
+            presets
+                .into_iter()
+                .map(|preset| format!("{PRESET_DOCUMENTS}/{preset}")),
+        );
+    }
+    for dir in &dirs {
         let Ok(names) = files.list(&root.join(dir)) else {
             continue;
         };
@@ -326,13 +393,15 @@ pub fn documents(rules: &[crate::config_model::Rule]) -> Vec<String> {
 pub fn owed_at(files: &dyn Files, root: &Path, check: bool) -> anyhow::Result<Owed> {
     let config = crate::config::load(&root.join(crate::config_model::CONFIG_FILE))?;
     let table = crate::file_types::Table::defaults()?;
-    let loaders = derive(files, root, &documents(config.rules()), &table);
+    let mut loaders = preset_documents(config.rules());
+    let derived = derive(files, root, &documents(config.rules()), &loaders, &table);
+    loaders.extend(derived);
     Ok(reconcile(files, root, &loaders, check)?)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Governs, MARKER, Owed, derive, reconcile, render};
+    use super::{Governs, Loader, MARKER, Owed, derive, marked, reconcile, render};
     use crate::config_model::Harness;
     use crate::file_types::Table;
     use crate::fsio::files::{Files, Memory};
@@ -461,7 +530,7 @@ mod tests {
             "rules/gone.md",
         ]
         .map(str::to_owned);
-        let paths: Vec<String> = derive(&files, Path::new("/repo"), &documents, &table)
+        let paths: Vec<String> = derive(&files, Path::new("/repo"), &documents, &[], &table)
             .into_iter()
             .map(|loader| loader.path)
             .collect();
@@ -491,7 +560,7 @@ mod tests {
         ])?;
         let root = Path::new("/repo");
         let table = Table::defaults()?;
-        let loaders = derive(&files, root, &["rules/rust.md".to_owned()], &table);
+        let loaders = derive(&files, root, &["rules/rust.md".to_owned()], &[], &table);
 
         let checked = reconcile(&files, root, &loaders, true)?;
         assert_eq!(checked.written.len(), 3, "{checked:?}");
@@ -508,6 +577,83 @@ mod tests {
         assert!(files.meta(&root.join(".cursor/rules/old.mdc")).is_err());
         assert!(files.meta(&root.join(".claude/rules/handmade.md")).is_ok());
         assert_eq!(reconcile(&files, root, &loaders, true)?, Owed::default());
+        Ok(())
+    }
+
+    /// A preset's document keeps its frontmatter first, so the read-first rule
+    /// and the loaders read its declaration; the marker follows the block.
+    ///
+    /// Fails by: the marker put before the block (the declaration unread), or
+    /// the block's closing line dropped.
+    #[test]
+    fn a_preset_document_keeps_its_frontmatter_first() {
+        let text = marked(RUST, "<preset:p>/rust.md");
+        assert!(
+            text.starts_with("---\nbatten:\n  governs:\n    types: [rust]\n---\n\n"),
+            "{text}"
+        );
+        assert!(text.lines().any(|line| line.starts_with(MARKER)), "{text}");
+        assert!(text.ends_with("# Rust\n"), "{text}");
+    }
+
+    /// A document with no frontmatter is still batten's: the marker opens it.
+    ///
+    /// Fails by: an unmarked rendering, which reconcile would never remove.
+    #[test]
+    fn a_preset_document_without_a_block_opens_with_the_marker() {
+        assert!(marked("# Plain\n", "<preset:p>/plain.md").starts_with(MARKER));
+    }
+
+    /// A rendered preset document no enabled preset ships any more is removed;
+    /// a person's file beside it is not.
+    ///
+    /// Fails by: the preset directories left out of the scan (the stale file
+    /// kept), or a hand-written file removed.
+    #[test]
+    fn a_disabled_presets_document_is_removed_and_a_persons_file_kept() -> Result<()> {
+        let stale = marked(RUST, "<preset:gone>/rust.md");
+        let files = repo(&[
+            (".batten/presets/gone/rust.md", &stale),
+            (".batten/presets/gone/notes.md", "# mine\n"),
+        ])?;
+        let root = Path::new("/repo");
+        let owed = reconcile(&files, root, &[], false)?;
+        assert_eq!(owed.removed, [".batten/presets/gone/rust.md"]);
+        assert!(
+            files
+                .meta(&root.join(".batten/presets/gone/notes.md"))
+                .is_ok()
+        );
+        Ok(())
+    }
+
+    /// A preset document not yet on disk still renders its loaders: its
+    /// declaration is read from the rendering, not from the tree, and the
+    /// loader's name drops the leading dot.
+    ///
+    /// Fails by: `derive` reading only the tree, so the first run renders the
+    /// document but none of its loaders; or a hidden loader file.
+    #[test]
+    fn a_preset_document_renders_its_loaders_before_it_is_written() -> Result<()> {
+        let files = repo(&[])?;
+        let path = ".batten/presets/p/rust.md".to_owned();
+        let document = Loader {
+            path: path.clone(),
+            text: marked(RUST, "<preset:p>/rust.md"),
+        };
+        let loaders = derive(
+            &files,
+            Path::new("/repo"),
+            std::slice::from_ref(&path),
+            &[document],
+            &Table::defaults()?,
+        );
+        assert!(
+            loaders
+                .iter()
+                .any(|l| l.path == ".claude/rules/batten-presets-p-rust.md"),
+            "{loaders:?}"
+        );
         Ok(())
     }
 }

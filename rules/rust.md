@@ -6,6 +6,10 @@ batten:
 
 # Rust conventions
 
+The general Rust rules ship in the `rust-quality` preset
+(`.batten/presets/rust-quality/rust.md`, rendered by `batten wiring register
+--all`); this repository's parts below add to them.
+
 **Binding on every Rust edit:**
 
 1. Evidence before code (`rules/sources.md`): the principle from

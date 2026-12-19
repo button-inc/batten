@@ -30244,7 +30244,7 @@ pub(crate) fn frontmatter_through(
 
 /// The leading frontmatter block of what `file` streams, read no further than
 /// [`FRONTMATTER_CAP`] bytes.
-fn frontmatter_from(file: impl std::io::Read) -> Option<batten_facts::json::Value> {
+pub(crate) fn frontmatter_from(file: impl std::io::Read) -> Option<batten_facts::json::Value> {
     use std::io::Read as _;
     let mut prefix = Vec::new();
     file.take(FRONTMATTER_CAP).read_to_end(&mut prefix).ok()?;
