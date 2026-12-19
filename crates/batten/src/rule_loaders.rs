@@ -72,18 +72,62 @@ impl Governs {
         })
     }
 
-    /// Every glob this declaration scopes to, sorted, each once: the paths as
-    /// written, and each type as `**/<glob>` per ripgrep glob. An unknown type
-    /// contributes nothing (the read-first rule's own load refuses it).
+    /// Every glob this declaration scopes to, sorted, each once — the files
+    /// the read-first rule says it governs: a file is governed when it is one
+    /// of the `types` AND under one of the `paths`, an empty list matching
+    /// everything. A host's patterns are alternatives, so the conjunction is
+    /// built into each pattern:
+    ///
+    /// - types alone: `**/<glob>` per ripgrep glob of each type;
+    /// - paths alone: the paths as written;
+    /// - both: a directory path (`dir/**`) once per type glob,
+    ///   `dir/**/<glob>`; a file path only where its own name is one of the
+    ///   types, and dropped where it is not, because the rule governs nothing
+    ///   there.
+    ///
+    /// An unknown type contributes no glob.
     #[must_use]
     pub fn globs(&self, table: &crate::file_types::Table) -> Vec<String> {
-        let mut globs: Vec<String> = self.paths.clone();
-        for name in &self.types {
-            globs.extend(table.globs(name).iter().map(|glob| format!("**/{glob}")));
-        }
+        let type_globs: Vec<&str> = self
+            .types
+            .iter()
+            .flat_map(|name| table.globs(name))
+            .collect();
+        let mut globs: Vec<String> = if self.paths.is_empty() {
+            type_globs.iter().map(|glob| format!("**/{glob}")).collect()
+        } else if self.types.is_empty() {
+            self.paths.clone()
+        } else {
+            self.paths
+                .iter()
+                .flat_map(|path| self.narrowed(path, &type_globs, table))
+                .collect()
+        };
         globs.sort();
         globs.dedup();
         globs
+    }
+
+    /// `path` narrowed to the declared types: see [`Governs::globs`].
+    fn narrowed(
+        &self,
+        path: &str,
+        type_globs: &[&str],
+        table: &crate::file_types::Table,
+    ) -> Vec<String> {
+        if let Some(dir) = path.strip_suffix("**") {
+            return type_globs
+                .iter()
+                .map(|glob| format!("{dir}**/{glob}"))
+                .collect();
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let types = table.of(Path::new(name));
+        if self.types.iter().any(|wanted| types.contains(wanted)) {
+            vec![path.to_owned()]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -311,13 +355,47 @@ mod tests {
 
     /// Fails by: a type rendered as its bare name, or the paths dropped.
     #[test]
-    fn a_type_scopes_to_each_of_its_globs_at_any_depth() -> Result<()> {
+    fn a_type_alone_scopes_to_each_of_its_globs_at_any_depth() -> Result<()> {
+        let table = Table::defaults()?;
+        let types = Governs {
+            types: vec!["rust".to_owned(), "no-such-type".to_owned()],
+            paths: Vec::new(),
+        };
+        assert_eq!(types.globs(&table), ["**/*.rs"]);
+        let paths = Governs {
+            types: Vec::new(),
+            paths: vec!["mise.toml".to_owned(), "mise-tasks/**".to_owned()],
+        };
+        assert_eq!(paths.globs(&table), ["mise-tasks/**", "mise.toml"]);
+        Ok(())
+    }
+
+    /// Fails by: types and paths rendered as a union, which loads a
+    /// document for files the read-first rule does not say it governs, or a
+    /// file path kept whose name is none of the types.
+    #[test]
+    fn types_and_paths_render_as_their_conjunction() -> Result<()> {
         let table = Table::defaults()?;
         let governs = Governs {
-            types: vec!["rust".to_owned(), "no-such-type".to_owned()],
-            paths: vec!["crates/*/tests/**".to_owned()],
+            types: vec!["rust".to_owned(), "toml".to_owned()],
+            paths: vec![
+                "crates/**/tests/**".to_owned(),
+                "clippy.toml".to_owned(),
+                "deny*.toml".to_owned(),
+                ".config/nextest.json".to_owned(),
+            ],
         };
-        assert_eq!(governs.globs(&table), ["**/*.rs", "crates/*/tests/**"]);
+        assert_eq!(
+            governs.globs(&table),
+            [
+                "clippy.toml",
+                "crates/**/tests/**/*.rs",
+                "crates/**/tests/**/*.toml",
+                // ripgrep's `toml` type names the lockfile too.
+                "crates/**/tests/**/Cargo.lock",
+                "deny*.toml",
+            ]
+        );
         Ok(())
     }
 

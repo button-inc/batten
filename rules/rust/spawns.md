@@ -1,7 +1,7 @@
 ---
 batten:
   governs:
-    types: [rust]
+    types: [rust, toml]
     paths: ["crates/**/src/**", "clippy.toml"]
 ---
 
