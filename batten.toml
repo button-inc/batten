@@ -5664,7 +5664,10 @@ scope = "mediated_call"
 preset = "doctrine"
 frontmatter = [
   ".batten/presets/rust-quality/rust.md",
+  "rules/policy-commands.md",
+  "rules/policy-inputs.md",
   "rules/policy-modules.md",
+  "rules/policy-tests.md",
   "rules/release.md",
   "rules/rust.md",
   "rules/rust/boundaries.md",
@@ -5676,6 +5679,10 @@ frontmatter = [
   "rules/rust/types.md",
   "rules/sources.md",
   "rules/toolchain.md",
+  "rules/toolchain/gate.md",
+  "rules/toolchain/guards.md",
+  "rules/toolchain/landing.md",
+  "rules/toolchain/shell-gates.md",
 ]
 severity = "deny"
 
