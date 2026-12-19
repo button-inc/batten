@@ -458,10 +458,8 @@ pub fn run_report(
 
 /// Whether the once-per-boot mark says `boot`'s verdict was already read. An
 /// absent or unreadable mark says nothing, so the report speaks.
-fn marked_for(mark: &Path, boot: &str) -> bool {
-    // BOUNDED (S1): a mark that could equal `boot` is `boot` and a line end, so
-    // one longer than that and a margin is read no further and says nothing.
-    let seen = crate::fsio::stream::whole_text(mark).unwrap_or_default();
+fn marked_for(cache: &crate::config::ParseCache, mark: &Path, boot: &str) -> bool {
+    let seen = cache.files().source_text(mark).unwrap_or_default();
     seen.trim_end() == boot
 }
 
@@ -478,16 +476,17 @@ fn run_report_once(
     };
     let mark = git_dir().map(|git_dir| store(&git_dir, BEATS).join(MARK));
     if let Some(mark) = &mark
-        && marked_for(mark, &boot)
+        && marked_for(cache, mark, &boot)
     {
         return Ok(ExitCode::Success);
     }
     writeln!(out, "{}", in_flight(&epoch, &prev, &boot))?;
+    let files = cache.files();
     if let Some(mark) = mark
         && let Some(dir) = mark.parent()
-        && std::fs::create_dir_all(dir).is_ok()
+        && files.create_dir_all(dir).is_ok()
     {
-        let _ = crate::durable::replace(&mark, format!("{boot}\n"));
+        let _ = files.replace(&mark, format!("{boot}\n").as_bytes());
     }
     Ok(ExitCode::Success)
 }
@@ -690,35 +689,16 @@ mod tests {
     /// when it is already the last one recorded.
     #[test]
     fn a_boot_is_recorded_once_until_another_follows_it() {
-        // ON TMPFS (CLOUD-2904): each append is durable, and an fsync on the
-        // ext4 temp dir costs ~2 ms, two of which broke the trophy budget.
-        let git_dir = crate::claim::tests::scratch_base()
-            .join(format!("batten-reclaim-boots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&git_dir);
-        std::fs::create_dir_all(&git_dir).unwrap();
-        assert_eq!(
-            fold(&crate::config::ParseCache::off(), &git_dir, BOOTS),
-            Some(Vec::new())
-        );
-        assert_eq!(
-            record_boot(&crate::config::ParseCache::off(), &git_dir, "100"),
-            Some(())
-        );
-        assert_eq!(
-            record_boot(&crate::config::ParseCache::off(), &git_dir, "100"),
-            Some(())
-        );
-        assert_eq!(
-            fold(&crate::config::ParseCache::off(), &git_dir, BOOTS),
-            Some(lines(&["100"]))
-        );
-        record_boot(&crate::config::ParseCache::off(), &git_dir, "200").unwrap();
-        assert_eq!(
-            fold(&crate::config::ParseCache::off(), &git_dir, BOOTS),
-            Some(lines(&["100", "200"]))
-        );
+        let cache = held_cache();
+        let git_dir = PathBuf::from("/batten-reclaim-case/git");
+        cache.files().create_dir_all(&git_dir).unwrap();
+        assert_eq!(fold(&cache, &git_dir, BOOTS), Some(Vec::new()));
+        assert_eq!(record_boot(&cache, &git_dir, "100"), Some(()));
+        assert_eq!(record_boot(&cache, &git_dir, "100"), Some(()));
+        assert_eq!(fold(&cache, &git_dir, BOOTS), Some(lines(&["100"])));
+        record_boot(&cache, &git_dir, "200").unwrap();
+        assert_eq!(fold(&cache, &git_dir, BOOTS), Some(lines(&["100", "200"])));
         assert!(store(&git_dir, BOOTS).starts_with(&git_dir));
-        let _ = std::fs::remove_dir_all(&git_dir);
     }
 
     #[test]
@@ -749,11 +729,24 @@ mod tests {
 
     #[test]
     fn a_mark_answers_only_for_the_boot_it_names() {
-        let dir = crate::scratch::scratch("reclaim-mark");
-        let mark = dir.join("mark");
-        assert!(!marked_for(&mark, "2000"), "an absent mark says nothing");
-        std::fs::write(&mark, "2000\n").unwrap();
-        assert!(marked_for(&mark, "2000"));
-        assert!(!marked_for(&mark, "2500"));
+        let cache = held_cache();
+        let mark = Path::new("/batten-reclaim-case/mark");
+        assert!(
+            !marked_for(&cache, mark, "2000"),
+            "an absent mark says nothing"
+        );
+        cache
+            .files()
+            .create_dir_all(Path::new("/batten-reclaim-case"))
+            .unwrap();
+        cache.files().replace(mark, b"2000\n").unwrap();
+        assert!(marked_for(&cache, mark, "2000"));
+        assert!(!marked_for(&cache, mark, "2500"));
+    }
+
+    /// The case's parse cache, over a fresh in-memory filesystem (AU31).
+    fn held_cache() -> crate::config::ParseCache {
+        crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
     }
 }

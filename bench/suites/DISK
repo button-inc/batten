@@ -90,7 +90,7 @@ crates/batten/src/provision.rs 50
 crates/batten/src/prune.rs 39
 crates/batten/src/ready.rs 1
 crates/batten/src/receipt.rs 10
-crates/batten/src/reclaim.rs 3
+crates/batten/src/reclaim.rs 1
 crates/batten/src/record.rs 27
 crates/batten/src/recorder.rs 5
 crates/batten/src/release.rs 1
