@@ -218,9 +218,10 @@ fn cached_forge_slice(cache: &ParseCache, path: &Path, named: &str) -> Option<St
     if !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    let stamp = crate::cache::stamp(path)?;
+    let stamp = crate::cache::stamp_in(cache.files(), path)?;
     let digest = recorded_digest(cache, named, &stamp.fields)?;
-    let body = crate::cache::read(
+    let body = read_entry(
+        cache,
         &entry_for(cache, named, "forge")?,
         &crate::cache::key(FORGE_SLICE_FORMAT, &[named.as_bytes(), &digest]),
     )?;
@@ -242,7 +243,8 @@ fn store_forge_slice(cache: &ParseCache, text: &str, named: &str, slice: &str) {
     ) else {
         return;
     };
-    crate::cache::write(
+    write_entry(
+        cache,
         &entry,
         &crate::cache::key(FORGE_SLICE_FORMAT, &[named.as_bytes(), &digest]),
         slice.as_bytes(),
@@ -3439,7 +3441,7 @@ fn parse_remembered_with(
     });
     let cached = persisted.as_ref().and_then(|(path, key)| {
         path.as_deref()
-            .and_then(|path| read_cached_parse(path, key))
+            .and_then(|path| read_cached_parse(cache, path, key))
     });
     let config = if let Some(config) = cached {
         config
@@ -3452,7 +3454,7 @@ fn parse_remembered_with(
         if config.unresolvable_raw().is_empty()
             && let Some((Some(path), key)) = &persisted
         {
-            write_cached_parse(path, key, &config);
+            write_cached_parse(cache, path, key, &config);
         }
         config
     };
@@ -3550,12 +3552,13 @@ fn warm_config(cache: &ParseCache, path: &Path, source: &str) -> Option<std::syn
         return None;
     }
     let named = canonical_source(cache, source);
-    let stamp = crate::cache::stamp(path)?;
+    let stamp = crate::cache::stamp_in(cache.files(), path)?;
     let digest = recorded_digest(cache, &named, &stamp.fields)?;
     if let Some(config) = remembered_as(cache, &named, &digest) {
         return Some(config);
     }
     let config = std::sync::Arc::new(read_cached_parse(
+        cache,
         &entry_for(cache, &named, "cfg")?,
         &parse_cache_key_as(&named, &digest),
     )?);
@@ -3673,6 +3676,48 @@ pub struct ParseCache {
     /// this value (AU26), so two readers in one process never answer from each
     /// other's working directory or filesystem.
     last_canonical: std::sync::Mutex<Option<(Asked, String)>>,
+    /// Where this value files its entries, see [`Entries`].
+    entries: Entries,
+}
+
+/// WHERE A [`ParseCache`] FILES ITS ENTRIES (CLOUD-2904, AU31): the unit store
+/// under its directory on disk, as the binary always did, or a store the value
+/// owns — redb's `InMemoryBackend` in a case, so no case shares a store, and
+/// none reaches the disk to cache a parse.
+#[derive(Debug)]
+enum Entries {
+    /// The unit store beside the entry's path.
+    OnDisk,
+    /// A store this value owns, keyed by the entry's partition and file name.
+    Held(std::sync::Arc<batten_facts::unit_store::Units>),
+}
+
+/// The entry filed at `path` under exactly `key`, from wherever `cache` files.
+fn read_entry(cache: &ParseCache, path: &Path, key: &str) -> Option<crate::cache::Body> {
+    match &cache.entries {
+        Entries::OnDisk => batten_facts::cache::read(path, key),
+        Entries::Held(units) => crate::cache::read_in(units, &held_row(path)?, key),
+    }
+}
+
+/// File `body` at `path` under `key`, wherever `cache` files. Best-effort.
+fn write_entry(cache: &ParseCache, path: &Path, key: &str, body: &[u8]) {
+    match &cache.entries {
+        Entries::OnDisk => batten_facts::cache::write(path, key, body),
+        Entries::Held(units) => {
+            if let Some(row) = held_row(path) {
+                crate::cache::write_in(units, &row, key, body);
+            }
+        }
+    }
+}
+
+/// An entry's row in a held store: its partition and file name, as the disk
+/// store keys it.
+fn held_row(path: &Path) -> Option<Vec<u8>> {
+    let partition = path.parent()?.file_name()?.to_str()?;
+    let name = path.file_name()?.to_str()?;
+    Some(format!("{partition}/{name}").into_bytes())
 }
 
 /// What [`canonical_source`] was asked: the spelling, and the working directory
@@ -3697,7 +3742,16 @@ impl ParseCache {
             last_text: std::sync::Mutex::new(None),
             files: None,
             last_canonical: std::sync::Mutex::new(None),
+            entries: Entries::OnDisk,
         }
+    }
+
+    /// This cache filing its entries in `store` rather than on disk (CLOUD-2904
+    /// AU31): a store the caller owns, an in-memory one in a case.
+    #[must_use]
+    pub fn with_store(mut self, store: std::sync::Arc<batten_facts::unit_store::Units>) -> Self {
+        self.entries = Entries::Held(store);
+        self
     }
 
     /// This cache reading through `files` rather than the disk (CLOUD-2904
@@ -3818,9 +3872,11 @@ fn parse_cache_path(cache: &ParseCache, source: &str) -> Option<std::path::PathB
 /// its own entry and each case process paid the whole parse (37M of an
 /// `owner_ruling` case's 161M Ir). A source with a sibling keeps its path.
 fn parse_cache_name(cache: &ParseCache, source: &str) -> String {
-    let sibling = Path::new(source)
-        .parent()
-        .is_some_and(|root| root.join(crate::config_model::SCHEMA_PATH).exists());
+    let sibling = Path::new(source).parent().is_some_and(|root| {
+        cache
+            .files()
+            .exists(&root.join(crate::config_model::SCHEMA_PATH))
+    });
     if cache.shares && !sibling {
         return String::from("no-schema");
     }
@@ -3873,6 +3929,7 @@ fn forge_from_cache(cache: &ParseCache, text: &str, source: &str) -> CachedForge
     with_remembered(cache, text, source, |config| config.forge_raw().clone())
         .or_else(|| {
             let config = read_cached_parse(
+                cache,
                 &parse_cache_path(cache, source)?,
                 &parse_cache_key(cache, text, source),
             )?;
@@ -3910,7 +3967,7 @@ fn digest_key(named: &str) -> String {
 
 /// The digest recorded for `named` beside exactly these stamp `fields`.
 fn recorded_digest(cache: &ParseCache, named: &str, fields: &str) -> Option<[u8; 32]> {
-    let body = crate::cache::read(&digest_path(cache, named)?, &digest_key(named))?;
+    let body = read_entry(cache, &digest_path(cache, named)?, &digest_key(named))?;
     let text = std::str::from_utf8(&body).ok()?;
     let (held, hex) = text.split_once('\n')?;
     if held != fields {
@@ -3943,7 +4000,8 @@ fn record_digest(
         return;
     };
     let hex = blake3::Hash::from(*digest).to_hex();
-    crate::cache::write(
+    write_entry(
+        cache,
         &path,
         &digest_key(named),
         format!("{}\n{hex}", stamp.fields).as_bytes(),
@@ -3966,7 +4024,7 @@ fn text_digest(
     (stamp, at): (&crate::cache::Stamp, std::time::Duration),
     text: &str,
 ) -> [u8; 32] {
-    let still = crate::cache::stamp(path).is_some_and(|after| after == *stamp);
+    let still = crate::cache::stamp_in(cache.files(), path).is_some_and(|after| after == *stamp);
     let believed = still && cfg!(unix);
     let recorded = if believed {
         recorded_digest(cache, named, &stamp.fields)
@@ -4102,15 +4160,15 @@ fn parse_cache_key_as(named: &str, digest: &[u8; 32]) -> String {
 }
 
 /// The cached `Config` at `path`, when it was written under exactly `key`.
-fn read_cached_parse(path: &Path, key: &str) -> Option<Config> {
-    rmp_serde::from_slice(&crate::cache::read(path, key)?).ok()
+fn read_cached_parse(cache: &ParseCache, path: &Path, key: &str) -> Option<Config> {
+    rmp_serde::from_slice(&read_entry(cache, path, key)?).ok()
 }
 
 /// Store `config` under `key`. Best-effort: a cache that cannot be written is a
 /// parse next time, never a failure of this one.
-fn write_cached_parse(path: &Path, key: &str, config: &Config) {
+fn write_cached_parse(cache: &ParseCache, path: &Path, key: &str, config: &Config) {
     if let Ok(body) = rmp_serde::to_vec_named(config) {
-        crate::cache::write(path, key, &body);
+        write_entry(cache, path, key, &body);
     }
 }
 
@@ -4782,7 +4840,6 @@ mod tests {
     use super::*;
     #[cfg(test)]
     use crate::error::UsageError;
-    use std::fs;
 
     /// Fails by: deriving before reading (CLOUD-1876). A source with no
     /// committed schema beside it answers `false` without paying for a
@@ -5323,31 +5380,35 @@ mod tests {
 
     #[test]
     fn a_named_site_is_required_an_anchor_is_not_and_a_directory_is_not_a_file() {
-        let dir = crate::scratch::scratch("config-load-site");
+        let cache = held_cache();
+        let dir = Path::new(HELD_ROOT).join("config-load-site");
         let absent = |required| AuthoritySite {
             path: dir.join("absent").join(CONFIG_FILE),
             required,
         };
         assert!(matches!(
-            load_site(&absent(false)),
+            load_site_shared(&cache, &absent(false)),
             Ok((_, Authority::Absent))
         ));
-        assert!(load_site(&absent(true)).is_err());
+        assert!(load_site_shared(&cache, &absent(true)).is_err());
         let present = AuthoritySite {
             path: dir.join(CONFIG_FILE),
             required: true,
         };
-        fs::write(&present.path, "version = 1\n").unwrap();
-        assert!(matches!(load_site(&present), Ok((_, Authority::Present))));
+        write_on(&cache, &present.path, "version = 1\n");
+        assert!(matches!(
+            load_site_shared(&cache, &present),
+            Ok((_, Authority::Present))
+        ));
         // Could-not-look is never defaults, and never a usage error either.
-        assert!(load_authority(&dir).is_err());
-        let unreadable = load_override(&crate::fsio::files::Disk, &dir).unwrap_err();
+        assert!(load_authority_shared(&cache, &dir).is_err());
+        let unreadable = load_override(cache.files(), &dir).unwrap_err();
         assert!(
             unreadable.downcast_ref::<UsageError>().is_none(),
             "{unreadable:#}"
         );
         assert!(
-            load_override(&crate::fsio::files::Disk, &dir.join("absent.toml"))
+            load_override(cache.files(), &dir.join("absent.toml"))
                 .unwrap_err()
                 .downcast_ref::<UsageError>()
                 .is_some()
@@ -5356,15 +5417,18 @@ mod tests {
 
     #[test]
     fn the_parse_cache_answers_only_once_it_is_switched_on() {
-        let dir = crate::scratch::scratch("config-parse-cache-switch");
-        // The case's own value, filed under its own directory and OFF until the
-        // case switches it (AU26): no other case's switch reaches it.
+        // The case's own value, filed in its own store and OFF until the case
+        // switches it (AU26): no other case's switch reaches it.
         let cache = ParseCache {
             on: std::sync::atomic::AtomicBool::new(false),
-            ..ParseCache::at(&dir.join("state"))
+            ..held_cache()
         };
         let entry = parse_cache_path(&cache, "batten.toml").expect("the case's own directory");
-        assert!(entry.starts_with(dir.join("state")), "{}", entry.display());
+        assert!(
+            entry.starts_with(Path::new(HELD_ROOT).join("state")),
+            "{}",
+            entry.display()
+        );
         assert_eq!(
             entry.extension().and_then(std::ffi::OsStr::to_str),
             Some("cfg")
@@ -5385,15 +5449,45 @@ mod tests {
         ));
     }
 
-    /// An authority in its own scratch directory, its canonical name, and an
-    /// instant an hour past its write — clear of its racy window. The parse
-    /// cache it is read through is the case's own (AU26), bound at the case's
-    /// entry and filed under a directory named for it.
-    fn digested_authority(name: &str) -> (std::path::PathBuf, String, std::time::SystemTime) {
-        let dir = crate::scratch::scratch(name);
-        let path = dir.join(CONFIG_FILE);
-        fs::write(&path, "version = 1\n").unwrap();
-        let named = canonical_source(&ParseCache::off(), &path.to_string_lossy());
+    /// Where a held cache's filesystem keeps a case's authorities.
+    const HELD_ROOT: &str = "/batten-config-case";
+
+    /// THE CASE'S OWN PARSE CACHE (AU31): on, its entries in an in-memory unit
+    /// store (redb's `InMemoryBackend`) and its authorities on an in-memory
+    /// filesystem (`vfs`'s `MemoryFS`) — shared with no other case, and on no
+    /// disk.
+    fn held_cache() -> ParseCache {
+        super::ParseCache::at(&Path::new(HELD_ROOT).join("state"))
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+            .with_store(std::sync::Arc::new(
+                batten_facts::unit_store::open_in_memory("config-case")
+                    .expect("an in-memory unit store"),
+            ))
+    }
+
+    /// `path`'s stamp, as the case's filesystem reports it.
+    fn stamp_of(cache: &ParseCache, path: &Path) -> Option<crate::cache::Stamp> {
+        crate::cache::stamp_in(cache.files(), path)
+    }
+
+    /// Write `text` at `path` on `cache`'s filesystem, its directory made first.
+    fn write_on(cache: &ParseCache, path: &Path, text: &str) {
+        let files = cache.files();
+        files
+            .create_dir_all(path.parent().expect("a path in a directory"))
+            .expect("the authority's directory");
+        files.replace(path, text.as_bytes()).expect("the authority");
+    }
+
+    /// An authority on the case's own filesystem, its canonical name, and an
+    /// instant an hour past its write — clear of its racy window.
+    fn digested_authority(
+        cache: &ParseCache,
+        name: &str,
+    ) -> (std::path::PathBuf, String, std::time::SystemTime) {
+        let path = Path::new(HELD_ROOT).join(name).join(CONFIG_FILE);
+        write_on(cache, &path, "version = 1\n");
+        let named = canonical_source(cache, &path.to_string_lossy());
         let later = std::time::SystemTime::now() + std::time::Duration::from_hours(1);
         (path, named, later)
     }
@@ -5402,7 +5496,8 @@ mod tests {
     /// [`record_digest`] writes one clear of its racy window.
     fn plant_digest(cache: &ParseCache, named: &str, fields: &str, digest: &[u8; 32]) {
         let hex = blake3::Hash::from(*digest).to_hex();
-        crate::cache::write(
+        write_entry(
+            cache,
             &digest_path(cache, named).unwrap(),
             &digest_key(named),
             format!("{fields}\n{hex}").as_bytes(),
@@ -5429,10 +5524,8 @@ mod tests {
     /// cached for it (CLOUD-2904).
     #[test]
     fn an_unchanged_authority_is_sliced_for_its_forge_once() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-an_unchanged_authority_is_sliced_for_its_forge_once",
-        ));
-        let (path, _, later) = digested_authority("config-forge-slice-once");
+        let cache = held_cache();
+        let (path, _, later) = digested_authority(&cache, "config-forge-slice-once");
         let dir = path.parent().unwrap().to_path_buf();
         let slices = || {
             cache
@@ -5457,13 +5550,11 @@ mod tests {
     /// planted one comes back, which no hash of the bytes could give.
     #[test]
     fn an_unchanged_authority_is_keyed_by_its_recorded_digest() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-an_unchanged_authority_is_keyed_by_its_recorded_digest",
-        ));
-        let (path, named, later) = digested_authority("config-digest-believed");
+        let cache = held_cache();
+        let (path, named, later) = digested_authority(&cache, "config-digest-believed");
         read_at(&cache, &path, later);
         let planted = [7_u8; 32];
-        let fields = crate::cache::stamp(&path).unwrap().fields;
+        let fields = stamp_of(&cache, &path).unwrap().fields;
         plant_digest(&cache, &named, &fields, &planted);
         forget_reads(&cache);
         let text = read_at(&cache, &path, later);
@@ -5479,10 +5570,10 @@ mod tests {
     /// no hash of its bytes gives, with a `[forge]` table its text does not
     /// carry: an answer carrying that table was read without the text.
     fn planted_parse(cache: &ParseCache, name: &str) -> std::path::PathBuf {
-        let (path, named, later) = digested_authority(name);
+        let (path, named, later) = digested_authority(cache, name);
         read_at(cache, &path, later);
         let planted = [9_u8; 32];
-        let stamp = crate::cache::stamp(&path).unwrap();
+        let stamp = stamp_of(cache, &path).unwrap();
         let at = later.duration_since(std::time::UNIX_EPOCH).unwrap();
         record_digest(cache, &named, (&stamp, at), &planted, true);
         let parse = parse_ungated(
@@ -5492,6 +5583,7 @@ mod tests {
         )
         .unwrap();
         write_cached_parse(
+            cache,
             &entry_for(cache, &named, "cfg").unwrap(),
             &parse_cache_key_as(&named, &planted),
             &parse,
@@ -5506,9 +5598,7 @@ mod tests {
     /// which no read of the file could give.
     #[test]
     fn a_believed_authority_loads_without_reading_its_text() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-a_believed_authority_loads_without_reading_its_text",
-        ));
+        let cache = held_cache();
         let path = planted_parse(&cache, "config-warm-load");
         let loaded = load_shared(&cache, &path).unwrap();
         let expected = cfg!(unix).then(|| vec![String::from("BATTEN_FORGE_WARM")]);
@@ -5524,9 +5614,7 @@ mod tests {
     /// The prologue's `[forge]` read takes the same unread parse.
     #[test]
     fn a_believed_authority_declares_its_forge_without_reading_its_text() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-a_believed_authority_declares_its_forge_without_reading_its_text",
-        ));
+        let cache = held_cache();
         let path = planted_parse(&cache, "config-warm-declare");
         let declared = declared_forge(&cache, path.parent().unwrap());
         let expected = cfg!(unix).then(|| vec![String::from("BATTEN_FORGE_WARM")]);
@@ -5537,17 +5625,21 @@ mod tests {
     /// where [`crate::engine::declared`] stops reading.
     #[test]
     fn a_configs_head_is_its_lines_before_the_first_table() {
-        let dir = crate::scratch::scratch("config-head");
-        let path = dir.join(CONFIG_FILE);
-        fs::write(
+        let cache = held_cache();
+        let files = cache.files();
+        let path = Path::new(HELD_ROOT).join("config-head").join(CONFIG_FILE);
+        write_on(
+            &cache,
             &path,
             "version = 1\nengine = \"x\"\n  [forge]\nengine = \"y\"\n",
-        )
-        .unwrap();
-        assert_eq!(read_head(&path).unwrap(), "version = 1\nengine = \"x\"\n");
-        fs::write(&path, "version = 1\n").unwrap();
+        );
         assert_eq!(
-            read_head(&path).unwrap(),
+            read_head_in(files, &path).unwrap(),
+            "version = 1\nengine = \"x\"\n"
+        );
+        write_on(&cache, &path, "version = 1\n");
+        assert_eq!(
+            read_head_in(files, &path).unwrap(),
             "version = 1\n",
             "no table: all of it"
         );
@@ -5556,12 +5648,10 @@ mod tests {
     /// An edit after the record moves the stamp, so the new bytes are hashed.
     #[test]
     fn an_edited_authority_is_hashed_again() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-an_edited_authority_is_hashed_again",
-        ));
-        let (path, named, later) = digested_authority("config-digest-edited");
+        let cache = held_cache();
+        let (path, named, later) = digested_authority(&cache, "config-digest-edited");
         read_at(&cache, &path, later);
-        fs::write(&path, "version = 1\n# edited\n").unwrap();
+        write_on(&cache, &path, "version = 1\n# edited\n");
         forget_reads(&cache);
         let text = read_at(&cache, &path, later);
         assert_eq!(
@@ -5578,11 +5668,9 @@ mod tests {
     /// over.
     #[test]
     fn a_wanted_digest_clear_of_its_window_is_recorded_and_no_other() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-a_wanted_digest_clear_of_its_window_is_recorded_and_no_other",
-        ));
-        let (path, named, later) = digested_authority("config-digest-recorded");
-        let stamp = crate::cache::stamp(&path).unwrap();
+        let cache = held_cache();
+        let (path, named, later) = digested_authority(&cache, "config-digest-recorded");
+        let stamp = stamp_of(&cache, &path).unwrap();
         let at = later.duration_since(std::time::UNIX_EPOCH).unwrap();
         record_digest(&cache, &named, (&stamp, at), &[9_u8; 32], false);
         assert_eq!(
@@ -5602,14 +5690,19 @@ mod tests {
     /// in the same tick would not show in the stamp beside it.
     #[test]
     fn an_authority_read_in_its_racy_window_records_no_digest() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-an_authority_read_in_its_racy_window_records_no_digest",
-        ));
-        let (path, named, _) = digested_authority("config-digest-racy");
-        let changed = crate::cache::stamp(&path).unwrap().changed;
+        let cache = held_cache();
+        let (path, named, _) = digested_authority(&cache, "config-digest-racy");
+        let changed = stamp_of(&cache, &path).unwrap().changed;
         read_at(&cache, &path, std::time::UNIX_EPOCH + changed);
+        // ASKED OF THE STORE: an entry lives in the unit store, never at its
+        // path, so `exists()` on the path held for any outcome.
         assert!(
-            !digest_path(&cache, &named).unwrap().exists(),
+            read_entry(
+                &cache,
+                &digest_path(&cache, &named).unwrap(),
+                &digest_key(&named)
+            )
+            .is_none(),
             "no record in the window"
         );
     }
@@ -5619,13 +5712,12 @@ mod tests {
     /// format bump or a misfiled record is a miss, never a digest lent.
     #[test]
     fn a_record_under_another_key_is_not_believed() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-a_record_under_another_key_is_not_believed",
-        ));
-        let (path, named, _) = digested_authority("config-digest-key");
-        let fields = crate::cache::stamp(&path).unwrap().fields;
+        let cache = held_cache();
+        let (path, named, _) = digested_authority(&cache, "config-digest-key");
+        let fields = stamp_of(&cache, &path).unwrap().fields;
         let hex = blake3::Hash::from([7_u8; 32]).to_hex();
-        crate::cache::write(
+        write_entry(
+            &cache,
             &digest_path(&cache, &named).unwrap(),
             &digest_key("/elsewhere/batten.toml"),
             format!("{fields}\n{hex}").as_bytes(),
@@ -5648,14 +5740,12 @@ mod tests {
     /// as `||` in `text_digest`'s `wanted`).
     #[test]
     fn a_file_changed_across_its_read_is_hashed() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-a_file_changed_across_its_read_is_hashed",
-        ));
-        let (path, named, later) = digested_authority("config-digest-moving");
-        let before = crate::cache::stamp(&path).unwrap();
+        let cache = held_cache();
+        let (path, named, later) = digested_authority(&cache, "config-digest-moving");
+        let before = stamp_of(&cache, &path).unwrap();
         plant_digest(&cache, &named, &before.fields, &[7_u8; 32]);
         let text = "version = 1\n# moved\n";
-        fs::write(&path, text).unwrap();
+        write_on(&cache, &path, text);
         let at = later.duration_since(std::time::UNIX_EPOCH).unwrap();
         assert_eq!(
             text_digest(&cache, &path, &named, (&before, at), text),
@@ -5672,10 +5762,8 @@ mod tests {
     /// was read from: the same text keyed under another name is hashed.
     #[test]
     fn a_text_read_from_another_path_is_hashed() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-a_text_read_from_another_path_is_hashed",
-        ));
-        let (path, named, later) = digested_authority("config-digest-path");
+        let cache = held_cache();
+        let (path, named, later) = digested_authority(&cache, "config-digest-path");
         let text = read_at(&cache, &path, later);
         assert!(held_digest(&cache, &text, &named).is_some(), "the premise");
         assert_eq!(held_digest(&cache, &text, "/elsewhere/batten.toml"), None);
@@ -5683,12 +5771,11 @@ mod tests {
 
     #[test]
     fn an_unchanged_authority_is_read_once_and_the_same_text_is_shared() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-an_unchanged_authority_is_read_once_and_the_same_text_is_shared",
-        ));
-        let dir = crate::scratch::scratch("config-read-once");
-        let path = dir.join(CONFIG_FILE);
-        fs::write(&path, "version = 1\n").unwrap();
+        let cache = held_cache();
+        let path = Path::new(HELD_ROOT)
+            .join("config-read-once")
+            .join(CONFIG_FILE);
+        write_on(&cache, &path, "version = 1\n");
         // Read at a fixed instant far past any write, clear of the racy window a
         // file just written is in, and never the clock: an assertion over a
         // value derived from `now` asserts on the clock (CLOUD-2991).
@@ -7045,16 +7132,13 @@ mod tests {
     /// reach `[forge]` anyway.
     #[test]
     fn declaring_the_forge_parses_no_config() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-declaring_the_forge_parses_no_config",
-        ));
-        let dir = std::env::temp_dir().join("batten-config-forge-alone");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join(CONFIG_FILE),
+        let cache = held_cache();
+        let dir = Path::new(HELD_ROOT).join("config-forge-alone");
+        write_on(
+            &cache,
+            &dir.join(CONFIG_FILE),
             "version = 1\nkey_no_build_knows = true\n\n[forge]\ncredential_names = [\"BATTEN_FORGE_ALONE\"]\n",
-        )
-        .unwrap();
+        );
         let before = cache.parses();
         let declared = declared_forge(&cache, &dir);
         assert_eq!(
@@ -7111,9 +7195,16 @@ mod tests {
     /// so every case's fixture is a miss.
     #[test]
     fn fixtures_of_one_text_share_a_parse_entry() {
-        let cache = ParseCache::shared(&crate::scratch::scratch("config-parse-shared-fixtures"));
-        let one = crate::scratch::scratch("config-parse-fixture-one");
-        let two = crate::scratch::scratch("config-parse-fixture-two");
+        let files: std::sync::Arc<dyn crate::fsio::files::Files> =
+            std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let cache = ParseCache::shared(&Path::new(HELD_ROOT).join("shared"))
+            .with_files(std::sync::Arc::clone(&files));
+        let unshared = ParseCache::off().with_files(std::sync::Arc::clone(&files));
+        let one = Path::new(HELD_ROOT).join("config-parse-fixture-one");
+        let two = Path::new(HELD_ROOT).join("config-parse-fixture-two");
+        for dir in [&one, &two] {
+            files.create_dir_all(dir).expect("a fixture's directory");
+        }
         let a = one.join("batten.toml").to_string_lossy().into_owned();
         let b = two.join("batten.toml").to_string_lossy().into_owned();
         assert_eq!(parse_cache_path(&cache, &a), parse_cache_path(&cache, &b));
@@ -7122,13 +7213,11 @@ mod tests {
             parse_cache_key(&cache, "version = 1\n", &b)
         );
         assert_ne!(
-            parse_cache_key(&ParseCache::off(), "version = 1\n", &a),
-            parse_cache_key(&ParseCache::off(), "version = 1\n", &b),
+            parse_cache_key(&unshared, "version = 1\n", &a),
+            parse_cache_key(&unshared, "version = 1\n", &b),
             "a cache that shares no directory keys each fixture by its path"
         );
-        let schema = two.join(crate::config_model::SCHEMA_PATH);
-        fs::create_dir_all(schema.parent().unwrap()).unwrap();
-        fs::write(&schema, "{}").unwrap();
+        write_on(&cache, &two.join(crate::config_model::SCHEMA_PATH), "{}");
         assert_ne!(
             parse_cache_path(&cache, &a),
             parse_cache_path(&cache, &b),
@@ -7138,7 +7227,8 @@ mod tests {
 
     #[test]
     fn a_shared_cache_directory_holds_the_parse_entry() {
-        let shared = crate::scratch::scratch("config-parse-cache-shared");
+        // A path, never made: where an entry is filed is computed, not looked up.
+        let shared = Path::new(HELD_ROOT).join("config-parse-cache-shared");
         let entry =
             parse_cache_path(&ParseCache::shared(&shared), "batten.toml").expect("an entry path");
         assert!(
@@ -7151,12 +7241,12 @@ mod tests {
     #[test]
     fn one_config_survives_the_parse_cache_unchanged() {
         let text = super::committed_config_view();
-        let parsed = parse_ungated(&ParseCache::off(), &text, "batten.toml").unwrap();
-        let dir = crate::scratch::scratch("config-parse-cache-roundtrip");
-        let entry = dir.join("entry.cfg");
-        let key = parse_cache_key(&ParseCache::off(), &text, "batten.toml");
-        write_cached_parse(&entry, &key, &parsed);
-        let served = read_cached_parse(&entry, &key).expect("a written entry is served");
+        let cache = held_cache();
+        let parsed = parse_ungated(&cache, &text, "batten.toml").unwrap();
+        let entry = Path::new(HELD_ROOT).join("config").join("entry.cfg");
+        let key = parse_cache_key(&cache, &text, "batten.toml");
+        write_cached_parse(&cache, &entry, &key, &parsed);
+        let served = read_cached_parse(&cache, &entry, &key).expect("a written entry is served");
         // THE ONE NAMED EXCEPTION: `[prune]`'s three keys retired by CLOUD-2198
         // are `skip_serializing` — read so an old config still loads, and read by
         // nothing after that — so the cache carries `None` where the parse kept
@@ -7174,19 +7264,19 @@ mod tests {
         );
         assert!(
             read_cached_parse(
+                &cache,
                 &entry,
-                &parse_cache_key(&ParseCache::off(), &text, "other.toml")
+                &parse_cache_key(&cache, &text, "other.toml")
             )
             .is_none(),
             "an entry written under another key is never served"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Fails by: the authority read going to the disk whatever filesystem the
     /// run handed, so a case on the in-memory double reads the real tree — or
-    /// believing a remembered text on a filesystem that records no change
-    /// time, so an edit there is never seen (CLOUD-2904 AU31).
+    /// believing a remembered text across an edit the filesystem's change
+    /// identity records, so the edit is never seen (CLOUD-2904 AU31).
     #[test]
     fn the_authority_is_read_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
@@ -7256,21 +7346,18 @@ mod tests {
     /// even an edit of the same length.
     #[test]
     fn an_authority_edited_between_two_reads_is_read_again() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-an_authority_edited_between_two_reads_is_read_again",
-        ));
-        let dir = crate::scratch::scratch("config-read-text");
+        let cache = held_cache();
+        let dir = Path::new(HELD_ROOT).join("config-read-text");
         let path = dir.join(CONFIG_FILE);
-        std::fs::write(&path, "version = 1\n").expect("write");
+        write_on(&cache, &path, "version = 1\n");
         let first = super::read_text(&cache, &path).expect("read");
         let again = super::read_text(&cache, &dir.join(".").join(CONFIG_FILE)).expect("read again");
         assert_eq!(first, again, "either spelling reads the same file");
-        std::fs::write(&path, "version = 2\n").expect("edit");
+        write_on(&cache, &path, "version = 2\n");
         assert_eq!(
             super::read_text(&cache, &path).expect("read").as_str(),
             "version = 2\n"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// CLOUD-2315: an edit to the authority is a miss, so a stale validated
@@ -7291,11 +7378,12 @@ mod tests {
 
     #[test]
     fn a_present_authority_is_parsed_and_reported_present() {
-        let dir = std::env::temp_dir().join("batten-config-authority-present");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(CONFIG_FILE);
-        fs::write(&path, "version = 1\nstrictness = \"strict\"\n").unwrap();
-        let (config, present) = load_authority(&path).unwrap();
+        let cache = held_cache();
+        let path = Path::new(HELD_ROOT)
+            .join("config-authority-present")
+            .join(CONFIG_FILE);
+        write_on(&cache, &path, "version = 1\nstrictness = \"strict\"\n");
+        let (config, present) = load_authority_shared(&cache, &path).unwrap();
         assert_eq!(present, Authority::Present);
         assert_eq!(*config.strictness_raw(), Some(Strictness::Strict));
     }
@@ -7306,9 +7394,10 @@ mod tests {
         // invalidity never does. Each of these three would be a *silent policy
         // downgrade* if it defaulted — the operator wrote a file, and answering
         // with the engine's own rules would report green over rules they wrote.
-        let dir = std::env::temp_dir().join("batten-config-authority-invalid");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(CONFIG_FILE);
+        let cache = held_cache();
+        let path = Path::new(HELD_ROOT)
+            .join("config-authority-invalid")
+            .join(CONFIG_FILE);
         for text in [
             "version = = 1\n",          // malformed
             "version = 1\nbogus = 1\n", // unknown key
@@ -7332,8 +7421,8 @@ mod tests {
                                         // binary: below the floor the engine starts and says so, and with no
                                         // floor a bad variant is still refused.
         ] {
-            fs::write(&path, text).unwrap();
-            let err = load_authority(&path).unwrap_err();
+            write_on(&cache, &path, text);
+            let err = load_authority_shared(&cache, &path).unwrap_err();
             assert!(
                 is_usage_error(&err),
                 "{text:?} must be refused, not defaulted"
@@ -7541,11 +7630,8 @@ mod tests {
     /// dropped rows and the "enforces nothing" report would go silent.
     #[test]
     fn an_authority_with_a_dropped_row_is_never_stored_in_the_parse_cache() {
-        let cache = ParseCache::at(&crate::scratch::scratch(
-            "parse-cache-an_authority_with_a_dropped_row_is_never_stored_in_the_parse_cache",
-        ));
-        let dir = crate::scratch::scratch("config-dropped-row-uncached");
-        crate::testing::contain_state(&dir.join("state"));
+        let cache = held_cache();
+        let dir = Path::new(HELD_ROOT).join("config-dropped-row-uncached");
         let text = format!(
             "{}from_a_newer_schema = true\n",
             rule_config("severity = \"deny\"\n", "scope = \"tree\"\n")
@@ -7560,7 +7646,7 @@ mod tests {
         );
         let entry = parse_cache_path(&cache, &source).expect("a cache path");
         assert!(
-            crate::cache::read(&entry, &parse_cache_key(&cache, &text, &source)).is_none(),
+            read_entry(&cache, &entry, &parse_cache_key(&cache, &text, &source)).is_none(),
             "a parse that dropped a row must not be served from the cache"
         );
     }

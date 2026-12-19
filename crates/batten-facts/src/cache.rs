@@ -241,7 +241,14 @@ pub fn content_key(format: &str, inputs: &[&[u8]]) -> String {
 #[must_use]
 pub fn read(path: &Path, key: &str) -> Option<Body> {
     let (units, row) = row_of(path)?;
-    let bytes = units.get(crate::unit_store::FACTS, &row).ok()??;
+    read_in(&units, &row, key)
+}
+
+/// [`read`] from the store `units` at `row`: the reader a value carries its own
+/// store through (CLOUD-2904, AU31), an in-memory one in a case.
+#[must_use]
+pub fn read_in(units: &crate::unit_store::Units, row: &[u8], key: &str) -> Option<Body> {
+    let bytes = units.get(crate::unit_store::FACTS, row).ok()??;
     let (head, rest) = split_line(&bytes)?;
     if head != key.as_bytes() {
         return None;
@@ -287,6 +294,11 @@ pub fn write(path: &Path, key: &str, body: &[u8]) {
     let Some((units, row)) = row_of(path) else {
         return;
     };
+    write_in(&units, &row, key, body);
+}
+
+/// [`write`] into the store `units` at `row`.
+pub fn write_in(units: &crate::unit_store::Units, row: &[u8], key: &str, body: &[u8]) {
     let check = integrity(body);
     let mut bytes = Vec::with_capacity(key.len() + check.len() + 2 + body.len());
     bytes.extend_from_slice(key.as_bytes());
@@ -294,7 +306,7 @@ pub fn write(path: &Path, key: &str, body: &[u8]) {
     bytes.extend_from_slice(check.as_bytes());
     bytes.push(b'\n');
     bytes.extend_from_slice(body);
-    let _ = units.put(crate::unit_store::FACTS, &row, &bytes, "-");
+    let _ = units.put(crate::unit_store::FACTS, row, &bytes, "-");
 }
 
 /// Whether an entry is filed at `path`, whatever it holds.
@@ -559,9 +571,9 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 /// The stamp for `path` as `files` reports its identity
-/// ([`batten_fsio::files::Files::identity`]): `None` on a filesystem that
-/// records no change time, so a cache over the in-memory double never believes
-/// an entry (CLOUD-2904 AU31).
+/// ([`batten_fsio::files::Files::identity`]): `None` where the file cannot be
+/// stat'ed or the filesystem records no change time, so a cache over it never
+/// believes an entry (CLOUD-2904 AU31).
 #[must_use]
 pub fn stamp_in(files: &dyn batten_fsio::files::Files, path: &Path) -> Option<Stamp> {
     files

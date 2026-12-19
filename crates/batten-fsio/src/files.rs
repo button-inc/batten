@@ -156,7 +156,8 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// The file's change identity: git's stat tuple rendered for a key, and
     /// the later of its change times since the epoch. `None` where it cannot
     /// be stat'ed or this filesystem records no change time, so a cache keyed
-    /// on it never believes an entry — the in-memory double's answer.
+    /// on it never believes an entry — the default for an implementation that
+    /// records none.
     fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {
         let _ = path;
         None
@@ -533,6 +534,29 @@ mod memory {
             self.meta(path)?;
             Err(io::Error::new(io::ErrorKind::InvalidInput, "not a link"))
         }
+
+        /// The modification time `vfs` records on every write
+        /// (`MemoryFS` sets it to now), with the length and the path, which
+        /// together name one file as the disk's device and inode do: so a
+        /// cache over this double believes an entry until the file is written
+        /// again, as one over the disk does (CLOUD-2904 AU31).
+        fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {
+            let meta = self.at(path).ok()?.metadata().ok()?;
+            if meta.file_type != vfs::VfsFileType::File {
+                return None;
+            }
+            let modified = meta.modified?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some((
+                format!(
+                    "memory:{}:{}:{}.{}",
+                    path.display(),
+                    meta.len,
+                    modified.as_secs(),
+                    modified.subsec_nanos()
+                ),
+                modified,
+            ))
+        }
     }
 }
 
@@ -573,6 +597,23 @@ mod tests {
             kind(files.replace(&at("a/b/f"), b"one")),
             kind(files.replace(&at("a/b/f"), b"two")),
             read(&at("a/b/f")),
+            // A FILE'S IDENTITY: present for a file, absent for a missing path,
+            // the same until the file is written, and different after — what a
+            // cache keyed on it relies on. The values are each side's own.
+            {
+                let identity = |path: &Path| files.identity(path).map(|(fields, _)| fields);
+                let before = identity(&at("a/b/f"));
+                let again = identity(&at("a/b/f"));
+                let written = kind(files.replace(&at("a/b/f"), b"three"));
+                let after = identity(&at("a/b/f"));
+                format!(
+                    "identity {} {} {written} {} missing {}",
+                    before.is_some(),
+                    before == again,
+                    before != after,
+                    identity(&at("a/nowhere")).is_some()
+                )
+            },
             kind(files.append(&at("a/log"), "x")),
             kind(files.append(&at("a/log"), "y\n")),
             read(&at("a/log")),
