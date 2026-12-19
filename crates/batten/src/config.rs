@@ -2295,6 +2295,12 @@ fn is_unknown_key(err: &toml::de::Error) -> bool {
 /// arm. Only a measured disagreement does. Reached only on a load that already
 /// failed, so the clean path pays nothing.
 fn binary_is_behind_the_config(source: &str, text: &str) -> bool {
+    behind_by(&PROCESS_SCHEMA, source, text)
+}
+
+/// [`binary_is_behind_the_config`] over `derivation`, so a case can count what
+/// the check derived.
+fn behind_by(derivation: &SchemaDerivation, source: &str, text: &str) -> bool {
     if floor_is_above_this_build(text) {
         return true;
     }
@@ -2315,7 +2321,7 @@ fn binary_is_behind_the_config(source: &str, text: &str) -> bool {
     let Ok(committed) = crate::fsio::stream::source_text(&at) else {
         return false;
     };
-    let Ok(derived) = schema() else {
+    let Ok(derived) = derivation.schema() else {
         return false;
     };
     committed.trim_end() != derived.trim_end()
@@ -4231,28 +4237,54 @@ pub(crate) fn report(text: &str) {
 /// Across processes it is still recomputed, so a stale committed artifact still
 /// disagrees with the derivation the next run makes.
 pub fn schema() -> Result<String> {
-    static DERIVED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if let Some(derived) = DERIVED.get() {
-        return Ok(derived.clone());
-    }
-    SCHEMA_DERIVATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut derived = schemars::schema_for!(Config);
-    cap_text_leaves(&mut derived)?;
-    let derived = batten_facts::json::to_string_pretty(&derived)?;
-    Ok(DERIVED.get_or_init(|| derived).clone())
+    PROCESS_SCHEMA.schema()
 }
 
-/// Every derivation [`schema`] has performed in this process.
-///
-/// A counter, never a clock, read as a delta around one call. Process-global,
-/// so the case asserting it relies on nextest's process-per-test: owed to the
-/// value it counts for, as `policy::Bundle::engines` is (AU30's census).
-static SCHEMA_DERIVATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The derivation every caller in this process shares: the schema is a pure
+/// function of the compiled-in type, so one cache is correct for all of them.
+static PROCESS_SCHEMA: SchemaDerivation = SchemaDerivation::new();
 
-/// How many times [`schema`] has derived in this process. Monotonic.
-#[must_use]
-pub fn schema_derivations() -> usize {
-    SCHEMA_DERIVATIONS.load(std::sync::atomic::Ordering::Relaxed)
+/// A schema derivation and its count, on the value (AU26): a case owns its
+/// own, so a count read around one call is never another case's derivation.
+#[derive(Debug, Default)]
+pub struct SchemaDerivation {
+    derived: std::sync::OnceLock<String>,
+    count: std::sync::atomic::AtomicUsize,
+}
+
+impl SchemaDerivation {
+    /// A derivation that has derived nothing yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            derived: std::sync::OnceLock::new(),
+            count: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// The schema, derived on first call and served from this value after.
+    ///
+    /// # Errors
+    ///
+    /// Only if serialization fails, which for this data-only tree does not
+    /// occur in practice.
+    pub fn schema(&self) -> Result<String> {
+        if let Some(derived) = self.derived.get() {
+            return Ok(derived.clone());
+        }
+        self.count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut derived = schemars::schema_for!(Config);
+        cap_text_leaves(&mut derived)?;
+        let derived = batten_facts::json::to_string_pretty(&derived)?;
+        Ok(self.derived.get_or_init(|| derived).clone())
+    }
+
+    /// How many times this value has derived. A counter, never a clock.
+    #[must_use]
+    pub fn derivations(&self) -> usize {
+        self.count.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// Whether the committed authority was there to read (CLOUD-70).
@@ -4682,6 +4714,21 @@ mod tests {
     #[cfg(test)]
     use crate::error::UsageError;
     use std::fs;
+
+    /// Fails by: deriving before reading (CLOUD-1876). A source with no
+    /// committed schema beside it answers `false` without paying for a
+    /// derivation; the count lives on the value this case owns (AU26).
+    #[test]
+    fn a_failing_load_with_no_committed_schema_derives_nothing() {
+        let derivation = SchemaDerivation::new();
+        let behind = behind_by(
+            &derivation,
+            "/batten-case-no-such-tree/batten.toml",
+            "version = 1\nnot_a_key = true\n",
+        );
+        assert!(!behind, "no sibling schema, so not behind");
+        assert_eq!(derivation.derivations(), 0, "read first, derive never");
+    }
 
     /// `forge` as the whole document reads it, and as [`forge_text`]'s slice
     /// reads it.
