@@ -169,8 +169,11 @@ fn selection() -> (
     batten::config_model::Config,
     Vec<batten::config_model::Rule>,
 ) {
-    let config = batten::loader::config::load(&common::committed_config_file("release-rehearsal"))
-        .expect("the committed config loads");
+    let config = batten::loader::config::load(
+        &batten::loader::config::ParseCache::off(),
+        &common::committed_config_file("release-rehearsal"),
+    )
+    .expect("the committed config loads");
     let selected: Vec<batten::config_model::Rule> = config
         .rules()
         .iter()

@@ -3825,7 +3825,12 @@ struct CensusGap {
 /// it would pass on this branch, and a row carrying no `requires_key` cannot
 /// claim the keyless site to avoid saying what it bans here.
 fn census_gaps(config: &str, cases: &[ShapeCase]) -> Vec<CensusGap> {
-    let parsed = batten::loader::config::parse(config, "batten.toml").expect("parse the config");
+    let parsed = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        config,
+        "batten.toml",
+    )
+    .expect("parse the config");
     let rows: Vec<&batten::config_model::Rule> = parsed
         .rules()
         .iter()
@@ -3956,7 +3961,12 @@ fn marked_committed_config_fixture(name: &str) -> PathBuf {
     // The family is READ OFF THE ROW, never written into the case, for the reason
     // `census_gaps` decides the site from the row: a case naming its own marker
     // would keep passing after the row's `while_marker` moved underneath it.
-    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
+    let parsed = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        &committed_config(),
+        "batten.toml",
+    )
+    .expect("parse");
     let family = parsed
         .rules()
         .iter()
@@ -4081,7 +4091,12 @@ fn shape_census_group(slot: usize) {
     // changed severity underneath it, which is the drift this census exists to
     // catch. A `warn` row is silent at default strictness (see
     // `run_hook_in_promoted`), so it is judged with promotion on.
-    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
+    let parsed = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        &committed_config(),
+        "batten.toml",
+    )
+    .expect("parse");
     let promoted_rows: std::collections::BTreeSet<&str> = parsed
         .rules()
         .iter()
@@ -4548,7 +4563,12 @@ fn receipt_census_fixture(name: &str) -> PathBuf {
     committed_policy_modules(&dir);
     // `receipt record` digests every `[epoch] tracked` path at HEAD, so each
     // is copied in, the list read off the committed config.
-    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
+    let parsed = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        &committed_config(),
+        "batten.toml",
+    )
+    .expect("parse");
     for tracked in batten::epoch::tracked_paths(&parsed).expect("the tracked paths") {
         if tracked == "batten.toml" {
             continue;
@@ -4657,7 +4677,12 @@ fn census_payload(call: &CensusCall) -> String {
 /// Receipt rows with no [`RECEIPT_CENSUS`] case, and cases naming no receipt
 /// row: the census is total over the kind, read off the config, never a list.
 fn receipt_census_gaps(config: &str, cases: &[ReceiptCase]) -> Vec<CensusGap> {
-    let parsed = batten::loader::config::parse(config, "batten.toml").expect("parse the config");
+    let parsed = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        config,
+        "batten.toml",
+    )
+    .expect("parse the config");
     let rows: Vec<&str> = parsed
         .rules()
         .iter()
@@ -4695,7 +4720,12 @@ fn receipt_census(rule: &str) {
         .iter()
         .find(|case| case.rule == rule)
         .expect("a census case names the row");
-    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
+    let parsed = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        &committed_config(),
+        "batten.toml",
+    )
+    .expect("parse");
     // A `warn` row ADVISES rather than refuses, and promotion would let any
     // other warn row on the call speak first (`forge read first` fires on every
     // `git push`), so its arm is its own advice line appearing and going away.

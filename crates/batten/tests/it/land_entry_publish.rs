@@ -131,7 +131,14 @@ fn a_sibling_push_before_entry_is_replayed_onto_and_the_commit_is_on_the_remote(
         }
     });
     let sibling = ref_id(&bare, "refs/heads/feat").unwrap();
-    let published = land::publish_at_entry(&forge, &work, REMOTE, BRANCH).unwrap();
+    let published = land::publish_at_entry(
+        &batten::loader::config::ParseCache::off(),
+        &forge,
+        &work,
+        REMOTE,
+        BRANCH,
+    )
+    .unwrap();
 
     let EntryPublish::Pushed(head) = published else {
         panic!("the entry publish answered {published:?}");
@@ -161,7 +168,14 @@ fn an_entry_push_raced_past_its_bound_stops_and_says_so() {
     let rival_bare = bare.clone();
     let (forge, counts) = stand_up(bare, move |get| sibling_push(&rival_bare, get));
 
-    let published = land::publish_at_entry(&forge, &work, REMOTE, BRANCH).unwrap();
+    let published = land::publish_at_entry(
+        &batten::loader::config::ParseCache::off(),
+        &forge,
+        &work,
+        REMOTE,
+        BRANCH,
+    )
+    .unwrap();
 
     assert_eq!(published, EntryPublish::Raced(land::ENTRY_PUSH_ATTEMPTS));
     assert_eq!(published, EntryPublish::Raced(4));
@@ -185,7 +199,14 @@ fn a_head_the_remote_already_contains_is_never_pushed_over_it() {
     };
     git_in(&work, &["reset", "-q", "--hard", "HEAD~1"]);
 
-    let published = land::publish_at_entry(&forge, &work, REMOTE, BRANCH).unwrap();
+    let published = land::publish_at_entry(
+        &batten::loader::config::ParseCache::off(),
+        &forge,
+        &work,
+        REMOTE,
+        BRANCH,
+    )
+    .unwrap();
 
     // A replay onto the remote may bring the head up to C1, and pushing C1 is
     // no rewind; pushing anything else over C1 is.

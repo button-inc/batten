@@ -21,18 +21,18 @@ use batten::output::{self, Mode};
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
+    // The process's own parse cache: the binary is the run's root, and a
+    // launched tool, a wrapped rustc and a verb are each one run.
+    let cache = batten::loader::config::ParseCache::process();
     // BEFORE THE OUTPUT MODE, LET ALONE THE PARSER (CLOUD-1455). When the kernel
     // runs a provisioned tool's launcher it re-enters this binary, and everything
     // after the launcher's path is the tool's argv — so reading `-v` or `--quiet`
     // out of it would answer a flag meant for somebody else's program.
-    if let Some(failure) = batten::provision::launched(std::env::args_os()) {
+    if let Some(failure) = batten::provision::launched(cache, std::env::args_os()) {
         return report(&failure, Mode::default(), &mut batten::exec::stderr());
     }
     // AS CARGO'S `RUSTC_WRAPPER`, for the same reason and before the same
     // parsing (CLOUD-2197): everything after the compiler's path is rustc's.
-    // The process's own parse cache: the binary is the run's root, and a
-    // wrapped rustc is one run.
-    let cache = batten::loader::config::ParseCache::process();
     if let Some(code) = batten::rustc_wrapped(cache, std::env::args_os()) {
         return code;
     }

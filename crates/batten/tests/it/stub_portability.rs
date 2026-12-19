@@ -64,8 +64,11 @@ struct Row {
 /// The `shell * unsafe` rows, read from the committed config — one authority for
 /// the patterns, never a second spelling of them here.
 fn rows() -> Vec<Row> {
-    let config = batten::loader::config::load(&common::committed_config_file("stub_portability"))
-        .expect("the committed config loads");
+    let config = batten::loader::config::load(
+        &batten::loader::config::ParseCache::off(),
+        &common::committed_config_file("stub_portability"),
+    )
+    .expect("the committed config loads");
     rows_of(config.rules())
 }
 

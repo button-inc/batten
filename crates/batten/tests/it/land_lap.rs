@@ -1819,8 +1819,14 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
         let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
         let abandon = batten::lap_tree::Abandon::new(tree);
         let at = &abandon.tree().dir;
-        let replayed =
-            land::replay_onto(at, "refs/remotes/origin/main", "work", &[]).expect("replay");
+        let replayed = land::replay_onto(
+            &batten::loader::config::ParseCache::off(),
+            at,
+            "refs/remotes/origin/main",
+            "work",
+            &[],
+        )
+        .expect("replay");
         assert!(
             matches!(replayed, land::Replay::Replayed { .. }),
             "{replayed:?}"
@@ -1852,7 +1858,14 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
     );
     // KILLED: the guard never runs.
     let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
-    land::replay_onto(&tree.dir, "refs/remotes/origin/main", "work", &[]).expect("replay");
+    land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &tree.dir,
+        "refs/remotes/origin/main",
+        "work",
+        &[],
+    )
+    .expect("replay");
     std::mem::forget(batten::lap_tree::Abandon::new(tree));
     assert_eq!(
         checkout_snapshot(&dir),
@@ -1869,7 +1882,14 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
     let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
     let abandon = batten::lap_tree::Abandon::new(tree);
     let at = abandon.tree().dir.clone();
-    land::replay_onto(&at, "refs/remotes/origin/main", "work", &[]).expect("replay");
+    land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &at,
+        "refs/remotes/origin/main",
+        "work",
+        &[],
+    )
+    .expect("replay");
     let frozen = batten::git::head_commit(&at).expect("the frozen head");
     let out = dir.with_extension("gate-saw");
     let gate = vec![
@@ -2248,8 +2268,14 @@ fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
     let (dir, pushed) = lap_fixture("land-trunk-replay-catch-up");
     common::git_in(&dir, &["checkout", "-q", "--", "tracked.txt"]);
     common::git_in(&dir, &["update-ref", "refs/remotes/origin/work", &pushed]);
-    let replayed =
-        land::replay_onto(&dir, "refs/remotes/origin/main", "work", &[]).expect("trunk replay");
+    let replayed = land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        "refs/remotes/origin/main",
+        "work",
+        &[],
+    )
+    .expect("trunk replay");
     assert!(
         matches!(replayed, land::Replay::Replayed { .. }),
         "{replayed:?}"
@@ -2273,7 +2299,13 @@ fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
         .trim()
         .to_owned();
 
-    let caught = land::catch_up(&dir, "refs/remotes/origin/work", "work").expect("catch up");
+    let caught = land::catch_up(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        "refs/remotes/origin/work",
+        "work",
+    )
+    .expect("catch up");
     assert!(
         matches!(caught, land::Replay::Replayed { .. }),
         "{caught:?}"

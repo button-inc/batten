@@ -21,11 +21,17 @@ fn smells(text: &str) -> Vec<&'static str> {
 /// judged as that file, so this tree's build answers the engine pin it carries
 /// (`engine::check`'s in-tree arm), as every task in the tree does.
 fn smells_from(text: &str, source: &str) -> Vec<&'static str> {
-    batten::lint::smells(text, source, None, &[])
-        .unwrap()
-        .into_iter()
-        .map(|smell| smell.id.as_str())
-        .collect()
+    batten::lint::smells(
+        &batten::loader::config::ParseCache::off(),
+        text,
+        source,
+        None,
+        &[],
+    )
+    .unwrap()
+    .into_iter()
+    .map(|smell| smell.id.as_str())
+    .collect()
 }
 
 #[test]
@@ -34,7 +40,9 @@ fn a_row_with_both_keys_is_malformed() {
         COMMAND,
         "fix = \"true\"\nno_fix_reason = \"class 3 (review): a judgement\"\n",
     );
-    let err = batten::loader::config::parse(&text, "test").unwrap_err();
+    let err =
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), &text, "test")
+            .unwrap_err();
     assert!(format!("{err:#}").contains("never both"), "{err:#}");
     assert!(batten::remedy::malformed(Some("true"), Some("class 3 (x): y")).is_some());
 }
@@ -43,7 +51,12 @@ fn a_row_with_both_keys_is_malformed() {
 fn a_blank_reason_is_malformed() {
     for blank in ["", "   ", "\t\n"] {
         let text = with(FORBID, &format!("no_fix_reason = {blank:?}\n"));
-        let err = batten::loader::config::parse(&text, "test").unwrap_err();
+        let err = batten::loader::config::parse(
+            &batten::loader::config::ParseCache::off(),
+            &text,
+            "test",
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains("is blank"),
             "{blank:?}: {err:#}"
@@ -55,8 +68,14 @@ fn a_blank_reason_is_malformed() {
 fn one_key_alone_is_well_formed() {
     // The anti-vacuity mirror: the refusals above would pass on a loader that
     // refused every row, so a single key of either kind must load.
-    batten::loader::config::parse(&with(COMMAND, "fix = \"true\"\n"), "test").unwrap();
     batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        &with(COMMAND, "fix = \"true\"\n"),
+        "test",
+    )
+    .unwrap();
+    batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
         &with(
             FORBID,
             "no_fix_reason = \"class 3 (review): a judgement\"\n",

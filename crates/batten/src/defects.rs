@@ -209,14 +209,14 @@ impl Problem {
 /// — a shallow clone with no remote HEAD still gets the `HEAD` comparison. The
 /// case where neither resolves is a repository with no commits, where there is
 /// no history to preserve and every row is genuinely an append.
-fn bases(repo: &Path) -> Result<Vec<String>> {
+fn bases(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<String>> {
     let mut bases = Vec::new();
     if crate::git::resolve_ref(repo, "HEAD")?.is_some() {
         bases.push("HEAD".to_owned());
     }
     // The declared trunk, through the one resolver (CLOUD-2188) — and dropped
     // when it does not resolve, as the doc above promises.
-    if let Some(trunk) = crate::worktree::declared_trunk(repo)?
+    if let Some(trunk) = crate::worktree::declared_trunk(cache, repo)?
         && crate::git::resolve_ref(repo, &trunk.tracking)?.is_some()
     {
         bases.push(trunk.tracking);
@@ -242,7 +242,11 @@ fn bases(repo: &Path) -> Result<Vec<String>> {
 /// Returns an error only when git itself cannot be run. A malformed ledger is a
 /// finding here, not a usage error: `check` must be able to report it beside
 /// everything else it found rather than aborting the whole run on one bad row.
-pub fn gate(repo: &Path, declared: &Defects) -> Result<Vec<Finding>> {
+pub fn gate(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    declared: &Defects,
+) -> Result<Vec<Finding>> {
     let working = crate::fsio::stream::source_text(repo.join(&declared.path)).unwrap_or_default();
 
     let mut problems = match parse_lines(&working) {
@@ -258,7 +262,7 @@ pub fn gate(repo: &Path, declared: &Defects) -> Result<Vec<Finding>> {
         }],
     };
 
-    for base in bases(repo)? {
+    for base in bases(cache, repo)? {
         // Absent at the base: there is no history to preserve, so every row is
         // an append. This is the first-commit case, not a skipped check.
         if let Some(text) = at_rev(repo, &base, &declared.path)?
@@ -724,16 +728,24 @@ mod tests {
     #[test]
     fn a_row_rewritten_in_the_working_tree_is_found_against_head() {
         let (repo, declared, row) = committed_ledger("defects-gate");
-        assert_eq!(bases(&repo).unwrap(), vec!["HEAD".to_owned()]);
+        assert_eq!(
+            bases(&crate::config::ParseCache::off(), &repo).unwrap(),
+            vec!["HEAD".to_owned()]
+        );
         assert_eq!(
             at_rev(&repo, "HEAD", &declared.path).unwrap(),
             Some(format!("{row}\n"))
         );
         assert_eq!(at_rev(&repo, "HEAD", "absent.jsonl").unwrap(), None);
-        assert!(gate(&repo, &declared).unwrap().is_empty(), "the premise");
+        assert!(
+            gate(&crate::config::ParseCache::off(), &repo, &declared)
+                .unwrap()
+                .is_empty(),
+            "the premise"
+        );
         let rewritten = record("d-1", "silent-skip").line().unwrap();
         std::fs::write(repo.join(&declared.path), format!("{rewritten}\n")).unwrap();
-        let found = gate(&repo, &declared).unwrap();
+        let found = gate(&crate::config::ParseCache::off(), &repo, &declared).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, NOT_APPEND_ONLY);
         assert_eq!(found[0].line, Some(1));

@@ -102,8 +102,12 @@ pub fn tracked_paths(config: &Config) -> Result<Vec<String>> {
 /// Returns a [`UsageError`] (→ exit `1`) when a tracked path is not a clean
 /// repo-relative path, or cannot be read. See the module docs: skipping an
 /// unreadable path would forge a stable epoch over a changed surface.
-pub fn compute(dir: &Path, base_ref: Option<&str>) -> Result<String> {
-    Ok(describe(dir, base_ref)?.0)
+pub fn compute(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    base_ref: Option<&str>,
+) -> Result<String> {
+    Ok(describe(cache, dir, base_ref)?.0)
 }
 
 /// The epoch and its surface, served from the cache when it revalidates.
@@ -118,13 +122,17 @@ pub fn compute(dir: &Path, base_ref: Option<&str>) -> Result<String> {
 /// As [`compute`]. A cache that cannot be read, parsed, or written is **not**
 /// an error: it is derived out-of-tree state, so every such failure degrades to
 /// the cold recompute. A cache that can fail a run is worse than no cache.
-pub fn describe_cached(dir: &Path, base_ref: Option<&str>) -> Result<(String, Vec<String>)> {
+pub fn describe_cached(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    base_ref: Option<&str>,
+) -> Result<(String, Vec<String>)> {
     // Under `--config-from` the epoch covers a git ref, not the working tree, so
     // a filesystem stamp describes the wrong bytes entirely. Cold path only.
     if base_ref.is_some() {
-        return describe(dir, base_ref);
+        return describe(cache, dir, base_ref);
     }
-    let config = authority(dir, base_ref)?;
+    let config = authority(cache, dir, base_ref)?;
     let tracked = tracked_paths(&config)?;
 
     // A stamp we cannot take is a MISS, never a hit. If a tracked path has gone
@@ -145,7 +153,7 @@ pub fn describe_cached(dir: &Path, base_ref: Option<&str>) -> Result<(String, Ve
         return Ok((epoch, tracked));
     }
 
-    let (epoch, tracked) = describe(dir, base_ref)?;
+    let (epoch, tracked) = describe(cache, dir, base_ref)?;
     // Re-stamped AFTER the read, never reusing the pre-read stamps: a file
     // rewritten between the two would otherwise be cached under the mtime it had
     // before the change, and the next run would serve a hash of bytes that are
@@ -171,8 +179,12 @@ pub fn describe_cached(dir: &Path, base_ref: Option<&str>) -> Result<(String, Ve
 /// # Errors
 ///
 /// As [`compute`].
-pub fn describe(dir: &Path, base_ref: Option<&str>) -> Result<(String, Vec<String>)> {
-    let config = authority(dir, base_ref)?;
+pub fn describe(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    base_ref: Option<&str>,
+) -> Result<(String, Vec<String>)> {
+    let config = authority(cache, dir, base_ref)?;
     let tracked = tracked_paths(&config)?;
     let mut entries = Vec::new();
     for path in &tracked {
@@ -279,10 +291,16 @@ fn write_cache(path: &Path, key: &str, epoch: &str) {
 
 /// The config whose `[epoch] tracked` list governs, from the same place its
 /// bytes will come from.
-fn authority(dir: &Path, base_ref: Option<&str>) -> Result<Config> {
+fn authority(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    base_ref: Option<&str>,
+) -> Result<Config> {
     match base_ref {
-        Some(reference) => trust_pin::load_base(dir, reference, crate::config::parse_base),
-        None => crate::config::load(&dir.join(crate::config_model::CONFIG_FILE)),
+        Some(reference) => trust_pin::load_base(dir, reference, &|text, source| {
+            crate::config::parse_base(cache, text, source)
+        }),
+        None => crate::config::load(cache, &dir.join(crate::config_model::CONFIG_FILE)),
     }
 }
 
@@ -321,8 +339,14 @@ fn authority(dir: &Path, base_ref: Option<&str>) -> Result<Config> {
 /// # Errors
 ///
 /// As [`compute`], and a `batten.toml` that will not parse as TOML.
-pub fn for_rule(dir: &Path, base_ref: Option<&str>, rule: &str, verdict: &str) -> Result<String> {
-    let config = authority(dir, base_ref)?;
+pub fn for_rule(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    base_ref: Option<&str>,
+    rule: &str,
+    verdict: &str,
+) -> Result<String> {
+    let config = authority(cache, dir, base_ref)?;
     let tracked = tracked_paths(&config)?;
     let row = config.rules().iter().find(|row| row.id == rule);
     let reads = match row.and_then(|row| row.module.as_deref()) {
@@ -410,6 +434,7 @@ pub fn for_rule(dir: &Path, base_ref: Option<&str>, rule: &str, verdict: &str) -
 ///
 /// As [`for_rule`].
 pub fn for_admission(
+    cache: &crate::config::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
     rule: &str,
@@ -418,7 +443,7 @@ pub fn for_admission(
 ) -> Result<String> {
     match admission_entries(dir, base_ref, rule, verdict, subject)? {
         Some(entries) => Ok(surface_fingerprint(&entries).to_hex()),
-        None => for_rule(dir, base_ref, rule, verdict),
+        None => for_rule(cache, dir, base_ref, rule, verdict),
     }
 }
 
@@ -506,15 +531,16 @@ fn admission_entries(
 ///
 /// As [`for_rule`].
 pub fn for_rule_cached(
+    cache: &crate::config::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
     rule: &str,
     verdict: &str,
 ) -> Result<String> {
     if base_ref.is_some() {
-        return for_rule(dir, base_ref, rule, verdict);
+        return for_rule(cache, dir, base_ref, rule, verdict);
     }
-    let (surface, _) = describe_cached(dir, None)?;
+    let (surface, _) = describe_cached(cache, dir, None)?;
     let entry = state_dir(dir)
         .as_deref()
         .and_then(crate::cache::root_under)
@@ -543,7 +569,7 @@ pub fn for_rule_cached(
     {
         return Ok(value.to_owned());
     }
-    let value = for_rule(dir, None, rule, verdict)?;
+    let value = for_rule(cache, dir, None, rule, verdict)?;
     let module = crate::fsio::stream::source_bytes(dir.join(crate::config_model::CONFIG_FILE))
         .ok()
         .and_then(|text| project(&text, rule, verdict, &|_| Ok(None)).ok())
@@ -969,7 +995,7 @@ mod tests {
     use crate::loader::config;
 
     fn parse(text: &str) -> Config {
-        config::parse(text, "test").unwrap()
+        config::parse(&crate::config::ParseCache::off(), text, "test").unwrap()
     }
 
     /// The admitted rule `owned` with its module, an unrelated rule `other`,
@@ -993,7 +1019,15 @@ mod tests {
     }
 
     fn admission_epoch(dir: &std::path::Path) -> String {
-        super::for_admission(dir, None, "owned", "owned refused", "src/held.rs Edit").unwrap()
+        super::for_admission(
+            &crate::config::ParseCache::off(),
+            dir,
+            None,
+            "owned",
+            "owned refused",
+            "src/held.rs Edit",
+        )
+        .unwrap()
     }
 
     /// AN ADMISSION BINDS WHAT IT ADMITS AND NOTHING ELSE: the projected config
@@ -1106,9 +1140,15 @@ mod tests {
     fn the_cached_epoch_is_the_uncached_one() {
         let dir = repo("cached", "version = 1\n");
         crate::testing::contain_state(&dir.join("state"));
-        let uncached = describe(&dir, None).unwrap();
-        assert_eq!(describe_cached(&dir, None).unwrap(), uncached);
-        assert_eq!(describe_cached(&dir, None).unwrap(), uncached);
+        let uncached = describe(&crate::config::ParseCache::off(), &dir, None).unwrap();
+        assert_eq!(
+            describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap(),
+            uncached
+        );
+        assert_eq!(
+            describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap(),
+            uncached
+        );
     }
 
     /// Fails by: no entry written where the state directory files one, or an
@@ -1117,7 +1157,7 @@ mod tests {
     fn the_cache_is_written_and_never_outlives_its_surface() {
         let dir = repo("cache-written", "version = 1\n");
         crate::testing::contain_state(&dir.join("state"));
-        describe_cached(&dir, None).unwrap();
+        describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap();
         let entry = cache_path(&state_dir(&dir).unwrap()).unwrap();
         assert!(crate::cache::held(&entry), "{}", entry.display());
         // Whichever case contained the process first, the entry lies under it.
@@ -1129,8 +1169,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            describe_cached(&dir, None).unwrap(),
-            describe(&dir, None).unwrap()
+            describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap(),
+            describe(&crate::config::ParseCache::off(), &dir, None).unwrap()
         );
     }
 
@@ -1183,19 +1223,25 @@ mod tests {
     #[test]
     fn the_same_surface_hashes_the_same_twice() {
         let dir = repo("stable", "version = 1\n");
-        assert_eq!(compute(&dir, None).unwrap(), compute(&dir, None).unwrap());
+        assert_eq!(
+            compute(&crate::config::ParseCache::off(), &dir, None).unwrap(),
+            compute(&crate::config::ParseCache::off(), &dir, None).unwrap()
+        );
     }
 
     #[test]
     fn changing_a_tracked_file_changes_the_epoch() {
         let dir = repo("changes", "version = 1\n");
-        let before = compute(&dir, None).unwrap();
+        let before = compute(&crate::config::ParseCache::off(), &dir, None).unwrap();
         fs::write(
             dir.join("batten.toml"),
             "version = 1\nstrictness = \"strict\"\n",
         )
         .unwrap();
-        assert_ne!(before, compute(&dir, None).unwrap());
+        assert_ne!(
+            before,
+            compute(&crate::config::ParseCache::off(), &dir, None).unwrap()
+        );
     }
 
     #[test]
@@ -1205,8 +1251,8 @@ mod tests {
         let unix = repo("eol-lf", "version = 1\n");
         let windows = repo("eol-crlf", "version = 1\r\n");
         assert_eq!(
-            compute(&unix, None).unwrap(),
-            compute(&windows, None).unwrap()
+            compute(&crate::config::ParseCache::off(), &unix, None).unwrap(),
+            compute(&crate::config::ParseCache::off(), &windows, None).unwrap()
         );
     }
 
@@ -1219,7 +1265,7 @@ mod tests {
             "unreadable",
             "version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"gone\"]\n",
         );
-        let err = compute(&dir, None).unwrap_err();
+        let err = compute(&crate::config::ParseCache::off(), &dir, None).unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
         assert!(
             err.to_string().contains("gone"),
@@ -1230,7 +1276,7 @@ mod tests {
     #[test]
     fn the_epoch_is_lowercase_hex_of_the_expected_width() {
         let dir = repo("shape", "version = 1\n");
-        let epoch = compute(&dir, None).unwrap();
+        let epoch = compute(&crate::config::ParseCache::off(), &dir, None).unwrap();
         assert_eq!(epoch.len(), 64);
         assert!(
             epoch
@@ -1291,7 +1337,7 @@ mod rule_surface_tests {
     }
 
     fn epoch(dir: &Path) -> String {
-        for_rule(dir, None, RULE, VERDICT).unwrap()
+        for_rule(&crate::config::ParseCache::off(), dir, None, RULE, VERDICT).unwrap()
     }
 
     /// Fails by: a table the module is never handed, or a tracked file its row
@@ -1352,7 +1398,9 @@ mod rule_surface_tests {
     #[test]
     fn a_module_rules_cached_epoch_is_served_while_its_module_holds() {
         let dir = repo("epoch-rule-cached", &config("", "restore it"));
-        let cold = super::for_rule_cached(&dir, None, RULE, VERDICT).unwrap();
+        let cold =
+            super::for_rule_cached(&crate::config::ParseCache::off(), &dir, None, RULE, VERDICT)
+                .unwrap();
         assert_eq!(cold, epoch(&dir), "the cache answers what `for_rule` does");
         let root = super::state_dir(&dir)
             .as_deref()
@@ -1373,7 +1421,8 @@ mod rule_surface_tests {
         );
         fs::write(&entries[0], format!("served-from-cache\n{rest}")).unwrap();
         assert_eq!(
-            super::for_rule_cached(&dir, None, RULE, VERDICT).unwrap(),
+            super::for_rule_cached(&crate::config::ParseCache::off(), &dir, None, RULE, VERDICT)
+                .unwrap(),
             "served-from-cache",
             "an unchanged module is a hit"
         );
@@ -1383,7 +1432,8 @@ mod rule_surface_tests {
         )
         .unwrap();
         assert_ne!(
-            super::for_rule_cached(&dir, None, RULE, VERDICT).unwrap(),
+            super::for_rule_cached(&crate::config::ParseCache::off(), &dir, None, RULE, VERDICT)
+                .unwrap(),
             "served-from-cache",
             "an edited module is a miss"
         );

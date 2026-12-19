@@ -211,8 +211,11 @@ pub(crate) fn recorded_stores(
 /// tree half's inputs digest. Without a loadable config the engine's own
 /// verb-written stores are still read, as [`recorded_stores`] reads them
 /// whatever the consumer declared.
-pub(crate) fn recorded_for_digest(root: &Path) -> Option<String> {
-    let config = crate::config::load(&root.join(crate::config_model::CONFIG_FILE)).ok();
+pub(crate) fn recorded_for_digest(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> Option<String> {
+    let config = crate::config::load(cache, &root.join(crate::config_model::CONFIG_FILE)).ok();
     let (records, blocked) = match &config {
         Some(config) => recorded_stores(root, config.recorders(), config.records()),
         None => recorded_stores(root, &[], &[]),

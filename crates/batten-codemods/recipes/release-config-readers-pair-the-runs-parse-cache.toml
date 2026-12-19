@@ -1,0 +1,15 @@
+requires = "^1.9"
+summary = "`release.rs` calls `release_state::run_cut`, whose parse cache and forge fixture are one pair (AU26, AU31): the call folds its first two arguments"
+edition = "2024"
+roots = ["crates/batten/src/release.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "crate::release_state::run_cut",
+  ], pair = [
+    "cache",
+    "fixture",
+  ], at = [
+    0,
+    1,
+  ] },
+]

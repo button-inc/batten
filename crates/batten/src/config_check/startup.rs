@@ -206,7 +206,12 @@ mod tests {
     fn refusal(rule_tail: &str, placed: bool) -> String {
         format!(
             "{:#}",
-            crate::config::parse(&config(rule_tail, placed), "test").unwrap_err()
+            crate::config::parse(
+                &crate::config::ParseCache::off(),
+                &config(rule_tail, placed),
+                "test"
+            )
+            .unwrap_err()
         )
     }
 
@@ -226,6 +231,7 @@ mod tests {
     #[test]
     fn an_environment_list_parses_and_reaches_the_rule() {
         let parsed = crate::config::parse(
+            &crate::config::ParseCache::off(),
             &config(
                 "environments = [\"agent\"]\ninstall_env = [\"MISE_LOCKED=1\"]\n",
                 true,
@@ -278,7 +284,10 @@ mod tests {
         let text = "version = 1\n\n[[rule]]\nid = \"pin table other\"\nkind = \"policy\"\n\
                     scope = \"mediated_call\"\npreset = \"pinned-toolchain\"\nseverity = \"warn\"\n\
                     environments = [\"agent\"]\n";
-        let err = format!("{:#}", crate::config::parse(text, "test").unwrap_err());
+        let err = format!(
+            "{:#}",
+            crate::config::parse(&crate::config::ParseCache::off(), text, "test").unwrap_err()
+        );
         assert!(err.contains("declares none"), "{err}");
     }
 
@@ -286,7 +295,10 @@ mod tests {
     fn a_placed_row_may_not_also_write_its_own_argv() {
         // The `[[startup]]` row is the last table, so this key lands on it.
         let text = config("environments = [\"agent\"]\n", true) + "check = [\"true\"]\n";
-        let err = format!("{:#}", crate::config::parse(&text, "test").unwrap_err());
+        let err = format!(
+            "{:#}",
+            crate::config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap_err()
+        );
         assert!(err.contains("may not also declare"), "{err}");
     }
 

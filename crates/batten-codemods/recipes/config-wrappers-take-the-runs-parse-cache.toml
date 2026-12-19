@@ -1,0 +1,28 @@
+requires = "^1.3"
+summary = "The config loader's convenience readers take the run's parse cache (AU26, AU31): `parse`, `parse_base`, `load`, `load_authority` and `load_site` read through the cache they are handed, never the process default; their cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/config.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "load_authority_shared",
+    "load_shared",
+    "load_site_shared",
+    "parse_shared",
+    "parse_ungated_with",
+  ], from = [
+    "ParseCache::process()",
+  ], to = "cache", within = [
+    "load",
+    "load_authority",
+    "load_site",
+    "parse",
+    "parse_base",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "load",
+    "load_authority",
+    "load_site",
+    "parse",
+    "parse_base",
+  ], param = "cache: &ParseCache", arg = "cache", test_arg = "&ParseCache::off()" },
+]

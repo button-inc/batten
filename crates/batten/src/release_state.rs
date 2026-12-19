@@ -762,8 +762,11 @@ fn slug_or_say(
 
 /// The trunk's tracking ref and short name in the clone at `here`, or the
 /// could-not-look pointer.
-fn trunk(here: &std::path::Path) -> Result<(String, String), String> {
-    match crate::worktree::declared_trunk(here) {
+fn trunk(
+    cache: &crate::config::ParseCache,
+    here: &std::path::Path,
+) -> Result<(String, String), String> {
+    match crate::worktree::declared_trunk(cache, here) {
         Ok(Some(trunk)) => Ok((trunk.tracking, trunk.short)),
         Ok(None) => Err(crate::worktree::NO_TRUNK.to_owned()),
         Err(why) => Err(why.to_string()),
@@ -844,6 +847,7 @@ fn run_discard_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_in_flight(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     workflows: &[String],
@@ -856,7 +860,7 @@ pub fn run_in_flight(
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
     let now = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
-    let flight = trunk(here)
+    let flight = trunk(cache, here)
         .and_then(|(_, short)| read_flight(&slug, (&short, workflows), now, LAND_HOLD_SECS, &get));
     match flight.map(|flight| in_flight(&flight)) {
         Ok(None) => {
@@ -876,13 +880,14 @@ pub fn run_in_flight(
 
 /// `land`'s step (a) facts, read from the forge and the local clone.
 fn land_facts(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     slug: &str,
     (tag, sha): (&str, &str),
     get: Get<'_>,
 ) -> Result<LandFacts, String> {
-    let (tracking, _) = trunk(here)?;
+    let (tracking, _) = trunk(cache, here)?;
     let read = read_release(slug, tag, get)?;
     let commit = match &read {
         Read::Absent => None,
@@ -933,6 +938,7 @@ fn land_facts(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_land_state(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
@@ -945,7 +951,7 @@ pub fn run_land_state(
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
-    match land_facts(fixture, here, &slug, (tag, sha), &get) {
+    match land_facts(cache, fixture, here, &slug, (tag, sha), &get) {
         Ok(facts) => {
             writeln!(out, "{}", land_state(&facts).line())?;
             Ok(crate::ExitCode::Success)
@@ -1040,6 +1046,7 @@ fn sha_in(answer: Option<crate::rest::Answer>, what: &str, key: &str) -> Result<
 
 /// Whether vX is unusable, read from the forge and the local trunk.
 fn judge_unusable(
+    cache: &crate::config::ParseCache,
     here: &std::path::Path,
     slug: &str,
     tag: &str,
@@ -1048,7 +1055,7 @@ fn judge_unusable(
     let found = read_found(slug, tag, get)?;
     let reachable = match &found {
         Found::Published => {
-            let (tracking, _) = trunk(here)?;
+            let (tracking, _) = trunk(cache, here)?;
             crate::release_verify::tag_commit(slug, tag, get).is_some_and(|commit| {
                 crate::git::is_ancestor(here, &commit, &tracking)
                     .ok()
@@ -1135,6 +1142,7 @@ fn commit_onto(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bump_unusable(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
@@ -1147,7 +1155,7 @@ pub fn run_bump_unusable(
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
-    let why = match judge_unusable(here, &slug, tag, &get) {
+    let why = match judge_unusable(cache, here, &slug, tag, &get) {
         Ok(Some(why)) => why,
         Ok(None) => {
             writeln!(out, "usable {tag}")?;
@@ -1303,7 +1311,7 @@ enum Discarded {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_cut(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     root: &Path,
     tag: &str,
     sha: &str,
@@ -1311,11 +1319,12 @@ pub fn run_cut(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_cut_in(fixture, root, (tag, sha), files, out, err)
+    run_cut_in(cache, fixture, root, (tag, sha), files, out, err)
 }
 
 /// [`run_cut`] in the clone at `here`.
 fn run_cut_in(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     (tag, sha): (&str, &str),
@@ -1338,7 +1347,7 @@ fn run_cut_in(
         }
     };
     let cut = (|| -> Result<Result<Option<String>, String>, String> {
-        let (_, trunk) = trunk(here)?;
+        let (_, trunk) = trunk(cache, here)?;
         // CUT OR LAND, BEFORE ANYTHING IS DISCARDED (CLOUD-2287): the bake's own
         // CI on the release branch brings this job back at B, and cutting B
         // again would discard the draft B was baked from, forever.
@@ -1760,7 +1769,7 @@ mod tests {
         );
         assert!(err.is_empty());
         assert_eq!(
-            trunk(&dir),
+            trunk(&crate::config::ParseCache::off(), &dir),
             Ok((
                 String::from("refs/remotes/origin/main"),
                 String::from("main")
@@ -1775,7 +1784,7 @@ mod tests {
                 .contains("release x: could not look"),
             declared.is_none()
         );
-        assert!(trunk(&bare).is_err());
+        assert!(trunk(&crate::config::ParseCache::off(), &bare).is_err());
     }
 
     /// A draft `v1` (id 5), its release deleted with `release` and its tag
@@ -1911,7 +1920,14 @@ mod tests {
         );
         let facts = {
             let fixture = crate::rest::Fixture::at(&published);
-            land_facts(&fixture, &dir, "o/r", ("v1", b), &rest_get(&fixture))
+            land_facts(
+                &crate::config::ParseCache::off(),
+                &fixture,
+                &dir,
+                "o/r",
+                ("v1", b),
+                &rest_get(&fixture),
+            )
         }
         .unwrap();
         assert_eq!(facts.relation, Relation::MainAhead);
@@ -1930,7 +1946,14 @@ mod tests {
         );
         let moved = {
             let fixture = crate::rest::Fixture::at(&draft);
-            land_facts(&fixture, &dir, "o/r", ("v1", b), &rest_get(&fixture))
+            land_facts(
+                &crate::config::ParseCache::off(),
+                &fixture,
+                &dir,
+                "o/r",
+                ("v1", b),
+                &rest_get(&fixture),
+            )
         }
         .unwrap();
         assert_eq!(moved.relation, Relation::MainAhead);
@@ -1938,7 +1961,14 @@ mod tests {
         assert_eq!(moved.draft_sums.as_deref(), Some("sums"));
         let at_target = {
             let fixture = crate::rest::Fixture::at(&draft);
-            land_facts(&fixture, &dir, "o/r", ("v1", a), &rest_get(&fixture))
+            land_facts(
+                &crate::config::ParseCache::off(),
+                &fixture,
+                &dir,
+                "o/r",
+                ("v1", a),
+                &rest_get(&fixture),
+            )
         }
         .unwrap();
         assert_eq!((at_target.head, at_target.draft_sums), (None, None));
@@ -1962,7 +1992,13 @@ mod tests {
             );
             {
                 let fixture = crate::rest::Fixture::at(&fixture);
-                judge_unusable(&dir, "o/r", "v1", &rest_get(&fixture))
+                judge_unusable(
+                    &crate::config::ParseCache::off(),
+                    &dir,
+                    "o/r",
+                    "v1",
+                    &rest_get(&fixture),
+                )
             }
         };
         assert_eq!(judged("judge-reached", &shas[0]), Ok(None));
@@ -2030,6 +2066,7 @@ mod tests {
             let code = {
                 let fixture = crate::rest::Fixture::at(&fixture);
                 run_cut_in(
+                    &crate::config::ParseCache::off(),
                     &fixture,
                     &dir,
                     ("v1.0.0", &shas[0]),
@@ -2103,6 +2140,7 @@ mod tests {
         let code = {
             let fixture = crate::rest::Fixture::at(&fixture);
             run_cut_in(
+                &crate::config::ParseCache::off(),
                 &fixture,
                 &dir,
                 ("v1.0.0", &shas[1]),

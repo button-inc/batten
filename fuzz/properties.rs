@@ -119,10 +119,12 @@ pub fn exercise_config_parse(data: &[u8]) {
     // DETERMINISM, same reason as above: `config show` is byte-stable by
     // contract (house-style §6), which is a claim about the parse as much as
     // about the printing.
-    let parsed = batten::loader::config::parse(text, "fuzz");
+    let parsed =
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), text, "fuzz");
     assert_eq!(
         parsed.is_ok(),
-        batten::loader::config::parse(text, "fuzz").is_ok(),
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), text, "fuzz")
+            .is_ok(),
         "parse is not a function of its input"
     );
 
@@ -153,8 +155,12 @@ pub fn exercise_config_parse(data: &[u8]) {
         // config surface, which is a finding rather than a case to tolerate.
         let emitted =
             batten::loader::config::emit(&config).expect("an accepted Config must be re-emittable");
-        let reread = batten::loader::config::parse(&emitted, "fuzz")
-            .expect("an accepted Config must survive its own emitted form");
+        let reread = batten::loader::config::parse(
+            &batten::loader::config::ParseCache::off(),
+            &emitted,
+            "fuzz",
+        )
+        .expect("an accepted Config must survive its own emitted form");
         assert_eq!(
             config, reread,
             "the loader accepted a value it does not read back: a silently-wrong parse"

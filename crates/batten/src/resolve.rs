@@ -1234,7 +1234,7 @@ fn authority(
         dir,
         reference,
         crate::trust_pin::OfflineFallback::Permitted,
-        config::parse_base,
+        &|text, source| config::parse_base(cache, text, source),
     )? {
         // `Authority::Present` either way, and a pin does not weaken that: it is
         // a previously validated instance of the same one authority, so every

@@ -1,0 +1,24 @@
+requires = "^1.3"
+summary = "Every caller of the config loader's convenience readers hands them the run's parse cache (AU26, AU31); qualified names only, so a same-named function elsewhere is never threaded; cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src"]
+skip = ["crates/batten/src/config.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::loader::config::load",
+    "batten::loader::config::load_authority",
+    "batten::loader::config::load_site",
+    "batten::loader::config::parse",
+    "batten::loader::config::parse_base",
+    "config::load",
+    "config::load_authority",
+    "config::load_site",
+    "config::parse",
+    "config::parse_base",
+    "crate::config::load",
+    "crate::config::load_authority",
+    "crate::config::load_site",
+    "crate::config::parse",
+    "crate::config::parse_base",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

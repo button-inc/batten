@@ -640,7 +640,11 @@ fn declared_with(board: &str) -> Declared {
         .replace("::", "-");
     let dir = common::scratch(&format!("released-declared-{case}"));
     common::write(&dir, "batten.toml", &authority(board));
-    let config = batten::loader::config::load(&dir.join("batten.toml")).expect("the authority");
+    let config = batten::loader::config::load(
+        &batten::loader::config::ParseCache::off(),
+        &dir.join("batten.toml"),
+    )
+    .expect("the authority");
     Declared { config }
 }
 

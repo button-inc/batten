@@ -32,7 +32,10 @@ use crate::git;
 /// commit that split this module out. Taking the parser as an argument keeps
 /// the read below every module that reaches it, and it costs each caller one
 /// word that says which grammar a ref's bytes are judged by.
-pub type ParseBase = fn(&str, &str) -> Result<Config>;
+///
+/// A borrowed closure, not a `fn` pointer, so the caller binds the run's parse
+/// cache into it (AU26) without this module naming the cache's type.
+pub type ParseBase<'a> = &'a dyn Fn(&str, &str) -> Result<Config>;
 
 /// Load the committed authority from a git ref instead of the working tree.
 ///
@@ -46,7 +49,7 @@ pub type ParseBase = fn(&str, &str) -> Result<Config>;
 /// Returns a [`crate::UsageError`] (→ exit `1`) when the ref is unknown, the
 /// config is absent at that ref, or it fails to parse — every one a statement
 /// about the *invocation*, never a policy verdict.
-pub fn load_base(dir: &Path, reference: &str, parse: ParseBase) -> Result<Config> {
+pub fn load_base(dir: &Path, reference: &str, parse: ParseBase<'_>) -> Result<Config> {
     match load(dir, reference, OfflineFallback::Refuse, parse)? {
         Load::Loaded(loaded) => Ok(loaded.config),
         Load::RefUnreachable { reference } => Err(UsageError::raise(format!(
@@ -193,7 +196,7 @@ pub fn load(
     dir: &Path,
     reference: &str,
     fallback: OfflineFallback,
-    parse: ParseBase,
+    parse: ParseBase<'_>,
 ) -> Result<Load> {
     match git::read_at(dir, reference, crate::config_model::CONFIG_FILE)? {
         git::BaseBlob::Found { text, commit } => {
@@ -350,7 +353,7 @@ impl Pin {
     /// match the bytes, or when the bytes do not parse as a config. Both refuse
     /// rather than falling through to the strict path: a pin that fails its own
     /// check is a fact about this clone's state that the operator has to see.
-    fn verify(self, reference: &str, parse: ParseBase) -> Result<(Config, PinEvidence)> {
+    fn verify(self, reference: &str, parse: ParseBase<'_>) -> Result<(Config, PinEvidence)> {
         let computed = pin_digest(&self.config);
         if computed != self.digest {
             return Err(UsageError::raise(format!(
@@ -455,8 +458,17 @@ mod tests {
     use super::*;
     use crate::loader::config;
 
+    /// The base parser over a fresh parse cache, as each case hands it.
+    const BASE: ParseBase<'static> =
+        &|text, source| config::parse_base(&config::ParseCache::off(), text, source);
+
     fn config(extra: &str) -> Config {
-        config::parse(&format!("version = 1\n{extra}"), "test").unwrap()
+        config::parse(
+            &crate::config::ParseCache::off(),
+            &format!("version = 1\n{extra}"),
+            "test",
+        )
+        .unwrap()
     }
 
     /// A pin is recorded for the ref a run read, read back only for that ref,
@@ -483,10 +495,7 @@ mod tests {
         record_pin(&dir, &loaded);
         assert!(Pin::read(&dir, "origin/other").unwrap().is_none());
         let pin = Pin::read(&dir, "origin/main").unwrap().expect("the pin");
-        let (pinned, evidence) = pin
-            .clone()
-            .verify("origin/main", config::parse_base)
-            .unwrap();
+        let (pinned, evidence) = pin.clone().verify("origin/main", BASE).unwrap();
         assert!(offline_fallback(&pinned));
         assert_eq!(evidence.reference(), "origin/main");
         assert_eq!(evidence.commit(), "0123456789abcdef0123");
@@ -500,7 +509,7 @@ mod tests {
 
         let mut tampered = pin;
         tampered.config.push_str("\n# edited\n");
-        assert!(tampered.verify("origin/main", config::parse_base).is_err());
+        assert!(tampered.verify("origin/main", BASE).is_err());
 
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir_all(&path).unwrap();
@@ -533,28 +542,17 @@ mod tests {
         };
         pin("[trust]\noffline_fallback = true\n");
         assert!(matches!(
-            load(&dir, reference, OfflineFallback::Refuse, config::parse_base).unwrap(),
+            load(&dir, reference, OfflineFallback::Refuse, BASE).unwrap(),
             Load::RefUnreachable { .. }
         ));
-        let Load::Loaded(served) = load(
-            &dir,
-            reference,
-            OfflineFallback::Permitted,
-            config::parse_base,
-        )
-        .unwrap() else {
+        let Load::Loaded(served) = load(&dir, reference, OfflineFallback::Permitted, BASE).unwrap()
+        else {
             panic!("a permitted call with a valid pin is served from it");
         };
         assert!(matches!(served.provenance, Provenance::Pin(_)));
         pin("");
         assert!(matches!(
-            load(
-                &dir,
-                reference,
-                OfflineFallback::Permitted,
-                config::parse_base
-            )
-            .unwrap(),
+            load(&dir, reference, OfflineFallback::Permitted, BASE).unwrap(),
             Load::RefUnreachable { .. }
         ));
     }

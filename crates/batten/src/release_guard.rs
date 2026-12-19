@@ -167,6 +167,7 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_settings(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     last_run: Option<&str>,
     out: &mut dyn std::io::Write,
@@ -179,7 +180,7 @@ pub fn run_settings(
         )?;
         return Ok(crate::ExitCode::Internal);
     };
-    let trunk = match crate::worktree::declared_trunk(std::path::Path::new(".")) {
+    let trunk = match crate::worktree::declared_trunk(cache, std::path::Path::new(".")) {
         Ok(Some(trunk)) => trunk.short,
         Ok(None) => {
             writeln!(

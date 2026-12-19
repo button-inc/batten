@@ -277,8 +277,14 @@ fn a_real_conflict_writes_the_record_the_module_refuses_on() {
     // speaks the forge's HTTP protocol and would need a server rather than a
     // repository. The fetch is not what this case is about — the rebase, the
     // mapping and the record are, and they are one function.
-    let outcome = land::replay_onto(&repo, "refs/heads/trunk", &branch, &[])
-        .expect("the replay itself must run");
+    let outcome = land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &repo,
+        "refs/heads/trunk",
+        &branch,
+        &[],
+    )
+    .expect("the replay itself must run");
     let Replay::Conflicted { .. } = outcome else {
         panic!("two sides editing one path must conflict, got {outcome:?}");
     };
@@ -351,8 +357,14 @@ fn a_generated_path_is_regenerated_after_a_replay_not_merged() {
     );
     common::git_in(&repo, &["checkout", "-q", &branch]);
 
-    let outcome =
-        land::replay_onto(&repo, "refs/heads/trunk", &branch, &[]).expect("the replay runs");
+    let outcome = land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &repo,
+        "refs/heads/trunk",
+        &branch,
+        &[],
+    )
+    .expect("the replay runs");
     let Replay::Replayed { head, .. } = outcome else {
         panic!("a generated path must not stop the replay, got {outcome:?}");
     };
@@ -377,8 +389,14 @@ fn a_generated_path_is_regenerated_after_a_replay_not_merged() {
 fn a_generated_path_with_no_command_refuses_the_replay() {
     let (repo, branch) = generated_fixture("land-generated-undeclared", false);
     commit_files(&repo, &[("b", "b2\n")], "branch side");
-    let refused = land::replay_onto(&repo, "refs/heads/trunk", &branch, &[])
-        .expect_err("an undeclared generated path refuses");
+    let refused = land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &repo,
+        "refs/heads/trunk",
+        &branch,
+        &[],
+    )
+    .expect_err("an undeclared generated path refuses");
     assert!(
         format!("{refused:#}").contains("out.txt"),
         "the refusal names the path: {refused:#}"
@@ -400,8 +418,14 @@ fn a_regeneration_that_changes_nothing_commits_nothing() {
     commit_files(&repo, &[("c", "c\n")], "trunk side");
     common::git_in(&repo, &["checkout", "-q", &branch]);
 
-    let outcome =
-        land::replay_onto(&repo, "refs/heads/trunk", &branch, &[]).expect("the replay runs");
+    let outcome = land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &repo,
+        "refs/heads/trunk",
+        &branch,
+        &[],
+    )
+    .expect("the replay runs");
     let Replay::Replayed { head, .. } = outcome else {
         panic!("a clean replay replays, got {outcome:?}");
     };

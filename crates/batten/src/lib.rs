@@ -849,7 +849,9 @@ pub fn run(
         // total — the workspace lints forbid panicking on a reachable path.
         None => Ok(ExitCode::Success),
         Some(Command::Check(flags)) => run_check(cache, &flags, mode, &overrides, out, err),
-        Some(Command::Enforce(flags)) if flags.inputs_digest => run_inputs_digest(&flags, out),
+        Some(Command::Enforce(flags)) if flags.inputs_digest => {
+            run_inputs_digest(cache, &flags, out)
+        }
         Some(Command::Enforce(flags)) => run_rules(
             cache,
             out,
@@ -889,7 +891,7 @@ pub fn run(
             out,
             err,
         ),
-        Some(Command::Codemod { command }) => run_codemod(Path::new("."), &command, out),
+        Some(Command::Codemod { command }) => run_codemod(cache, Path::new("."), &command, out),
         // `init` reads no config — it is the verb that exists because there is
         // none — so the §8 chain is deliberately not threaded through it.
         Some(Command::Init { dry_run }) => run_init(
@@ -990,7 +992,9 @@ pub fn run(
         // Edits the COMMITTED authority, never a layered view of it: the rows
         // it changes have to exist in the file it writes (CLOUD-2290).
         Some(Command::Preset { command }) => match command {
-            PresetCommand::Eject { target } => run_preset_eject(Path::new("."), &target, out),
+            PresetCommand::Eject { target } => {
+                run_preset_eject(cache, Path::new("."), &target, out)
+            }
         },
         // Commit metadata is neither tree content nor a mediated call, so the §8
         // config chain supplies the patterns and git supplies the object. The
@@ -1025,7 +1029,7 @@ pub fn run(
         Some(Command::Override { command }) => {
             run_override(cache, &mut input, command, &overrides, out, err)
         }
-        Some(Command::Semver { command }) => run_semver(command, mode, out, err),
+        Some(Command::Semver { command }) => run_semver(cache, command, mode, out, err),
         Some(Command::Perf { command }) => {
             run_perf(cache, &mut input, command, &overrides, out, err)
         }
@@ -1036,9 +1040,15 @@ pub fn run(
         // is why nothing on the `check` or `hook` surface may reach this module —
         // `policy/module-layering.rego` forbids both edges over the resolved use
         // graph rather than by review.
-        Some(Command::Lease { command }) => {
-            run_lease(fixture, Path::new("."), command, &overrides, out, err)
-        }
+        Some(Command::Lease { command }) => run_lease(
+            cache,
+            fixture,
+            Path::new("."),
+            command,
+            &overrides,
+            out,
+            err,
+        ),
         // The landing lap (CLOUD-1335). It reaches the network through `lease`
         // and the worktree through `gitwrite`, so the same two edges are
         // forbidden — transitively, which the layering table states rather than
@@ -1107,7 +1117,7 @@ pub fn run(
         // no rule set: the subject is the pinned binary's own answer about
         // itself, and a `batten.toml` row could only say where the artifact is —
         // which the engine already states, because the engine writes it.
-        Some(Command::Hk { command }) => run_hk(Path::new("."), command, mode, out, err),
+        Some(Command::Hk { command }) => run_hk(cache, Path::new("."), command, mode, out, err),
         // The green verdict (CLOUD-1143). Reads a reading, never the network:
         // the fetch stays with the poller that already holds the body.
         Some(Command::Checks { command }) => run_checks(fixture, &mut input, command, out, err),
@@ -1281,7 +1291,7 @@ pub fn run(
                 out,
                 err,
             ),
-            other => release::run(fixture, std::path::Path::new("."), other, out, err),
+            other => release::run(cache, fixture, std::path::Path::new("."), other, out, err),
         },
         Some(Command::Bench { command }) => run_bench(Path::new("."), command, out, err),
         // CLOUD-843's foundation surface: the arguments are final, and each body
@@ -1417,9 +1427,11 @@ pub fn run(
             cli::StepCommand::Costs => {
                 crate::step::run_costs(cache, std::path::Path::new("."), out, err)
             }
-            cli::StepCommand::Base { log, paths } => crate::step::run_base(&paths, log, out, err),
+            cli::StepCommand::Base { log, paths } => {
+                crate::step::run_base(cache, &paths, log, out, err)
+            }
             cli::StepCommand::LapBase => {
-                crate::step::run_lap_base(std::path::Path::new("."), out, err)
+                crate::step::run_lap_base(cache, std::path::Path::new("."), out, err)
             }
             cli::StepCommand::Env { exclude, patterns } => {
                 crate::step::run_env(&exclude, &patterns, out, err)
@@ -4897,6 +4909,7 @@ fn run_hk_plan(
 /// hunting a change nobody made. Could-not-look is the honest answer, and
 /// regenerating at the new pin is the remedy the message names.
 fn run_hk(
+    cache: &crate::config::ParseCache,
     root: &Path,
     command: HkCommand,
     mode: Mode,
@@ -4916,7 +4929,7 @@ fn run_hk(
             )?;
             return Ok(ExitCode::Internal);
         };
-        if let facts::Look::Is(record) = hk::observe(root, &git_dir, session.as_deref())? {
+        if let facts::Look::Is(record) = hk::observe(cache, root, &git_dir, session.as_deref())? {
             writeln!(out, "{}", record.state.as_str())?;
         } else {
             // A host that names no session is told so and exits `0`: there is
@@ -8406,7 +8419,7 @@ fn run_receipt(
 ) -> Result<ExitCode> {
     match command {
         ReceiptCommand::Clean => receipt::run_clean(root, out, err),
-        ReceiptCommand::Record { check } => receipt::run_record(root, &check, mode, err),
+        ReceiptCommand::Record { check } => receipt::run_record(cache, root, &check, mode, err),
         // `--or` absent is the single-check reading every earlier caller makes,
         // through the same walk: a one-element disjunction IS `run_status`.
         ReceiptCommand::Status {
@@ -8417,9 +8430,9 @@ fn run_receipt(
             json,
         } => {
             let checks: Vec<String> = std::iter::once(check).chain(or).collect();
-            receipt::run_status_any(&checks, key, base.as_deref(), json, out)
+            receipt::run_status_any(cache, &checks, key, base.as_deref(), json, out)
         }
-        ReceiptCommand::Verified => receipt::run_verified(root, out),
+        ReceiptCommand::Verified => receipt::run_verified(cache, root, out),
         // A WRONG BUILD'S RECEIPTS GO AS A SET (CLOUD-1544 V2), by the minter
         // every receipt records. A pointer, the count: never the rows.
         // A REVOCATION BURIES (#1276): the tombstones publish like any put, so a
@@ -8723,10 +8736,16 @@ mod unexported_verdict_tests {
     }
 }
 
-fn retain_at_entry(fixture: &crate::rest::Fixture, root: &Path, branch: &str, err: &mut dyn Write) {
+fn retain_at_entry(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    branch: &str,
+    err: &mut dyn Write,
+) {
     // `pruned` IS ALWAYS REPORTED (CLOUD-3043 E6, E7): a lap that removed
     // nothing says 0, so "landing keeps receipts" is a count, not a silence.
-    let Some(budget) = config::load(&root.join(config_model::CONFIG_FILE))
+    let Some(budget) = config::load(cache, &root.join(config_model::CONFIG_FILE))
         .ok()
         .and_then(|config| config.retention().clone())
         .and_then(|retention| retention.budget)
@@ -9853,7 +9872,7 @@ fn run_claim_keys(
         };
         // THE DECLARED TRUNK, never `origin/main` (CLOUD-2188). An unresolvable
         // one reads no authored commits, the same empty log a missing ref gave.
-        let trunk = worktree::declared_trunk(repo).ok().flatten();
+        let trunk = worktree::declared_trunk(cache, repo).ok().flatten();
         let base = trunk.as_ref().map_or("", |trunk| trunk.tracking.as_str());
         (head, race::authored_log(repo, base))
     };
@@ -10158,8 +10177,8 @@ fn run_claim_bot(
 /// no trunk is declared or the range cannot be read.
 ///
 /// Computed once per run, never once per competitor commit.
-fn own_commits(repo: &Path) -> race::Ours {
-    let Some(trunk) = worktree::declared_trunk(repo).ok().flatten() else {
+fn own_commits(cache: &crate::config::ParseCache, repo: &Path) -> race::Ours {
+    let Some(trunk) = worktree::declared_trunk(cache, repo).ok().flatten() else {
         return race::Ours::default();
     };
     let shas: Vec<String> =
@@ -10271,7 +10290,7 @@ pub fn run_claim_race(
     let mine_number = me.number.clone();
     // WHICH COMMITS SPEAK FOR THIS BRANCH is [`own_log`]'s, including the one
     // state it cannot judge for itself: `Err` carries the sentence to exit on.
-    let log = match own_log(fixture, repo, published, &slug, me, &mine_number, &grammar) {
+    let log = match own_log((cache, fixture), repo, published, &slug, me, &grammar) {
         Ok(log) => log,
         Err(blind) => return clean(out, blind),
     };
@@ -10317,7 +10336,7 @@ pub fn run_claim_race(
     // on it, "claimed" five of its keys). A competitor's commits that this
     // branch also holds are subtracted BY SHA before its trailers are read,
     // from local history rather than the forge, whose listing is capped.
-    let ours = own_commits(repo);
+    let ours = own_commits(cache, repo);
     let race::Filled { pulls, unanswered } =
         race::with_logs_batched(pulls, &mine_number, &mine, &grammar, |numbers| {
             pull_commits_many(fixture, repo, &slug, numbers)
@@ -10489,12 +10508,11 @@ pub fn run_claim_race(
 /// - Reading the variable with `!is_empty()` rather than `!trim().is_empty()`
 ///   is caught by `a_blank_speculative_base_is_no_base_and_the_forge_still_answers`.
 fn own_log(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     repo: &Path,
     published: Option<&str>,
     slug: &str,
     me: &race::Pull,
-    mine_number: &str,
     grammar: &ready::Grammar,
 ) -> Result<Option<String>, &'static str> {
     // THE SAME PREDICATE `authored_log` APPLIES, spelled the same way on
@@ -10504,7 +10522,7 @@ fn own_log(
     // that owns the variable treats as unset, while the RANGE fell back to the
     // trunk — one decision taken on two predicates.
     if published.is_some_and(|base| !base.trim().is_empty()) {
-        let trunk = worktree::declared_trunk(repo).ok().flatten();
+        let trunk = worktree::declared_trunk(cache, repo).ok().flatten();
         let base = trunk.as_ref().map_or("", |trunk| trunk.tracking.as_str());
         return Ok(Some(race::authored_log_from(
             repo,
@@ -10515,7 +10533,7 @@ fn own_log(
     // `Option` RATHER THAN A PARALLEL FLAG, for the vocabulary `with_logs`
     // argues: a read that failed is not a log that is empty, and `Some("")` is
     // an answer. Two values could disagree where one cannot.
-    match bot::forge::commit_messages(fixture, slug, mine_number) {
+    match bot::forge::commit_messages(fixture, slug, &me.number) {
         Ok(log) => Ok(Some(log)),
         Err(_) if race::closes(&me.body, grammar).is_empty() => Err(
             "claim race: this branch's own commit log could not be read and its body closes no \
@@ -10845,7 +10863,7 @@ fn run_claim(
             out,
             err,
         ),
-        ClaimCommand::Carry { json } => run_claim_carry(root, mode, json, out, err),
+        ClaimCommand::Carry { json } => run_claim_carry(cache, root, mode, json, out, err),
     }
 }
 
@@ -11510,6 +11528,7 @@ fn carry_document(branch: &str, carried: usize, refusal: Option<&str>) -> Result
 /// [`UsageError`] when there is no branch to key a receipt to, or when the merge
 /// base or the table cannot be read — could-not-look, never a silent pass.
 fn run_claim_carry(
+    cache: &crate::config::ParseCache,
     repo: &Path,
     mode: Mode,
     json: bool,
@@ -11521,7 +11540,7 @@ fn run_claim_carry(
             "claim carry: a detached HEAD carries no branch to key a receipt to".to_owned(),
         ));
     };
-    let Some(trunk) = worktree::declared_trunk(repo)? else {
+    let Some(trunk) = worktree::declared_trunk(cache, repo)? else {
         return Err(UsageError::raise(format!(
             "claim carry: {}",
             worktree::NO_TRUNK
@@ -11859,7 +11878,7 @@ fn run_wiring(
             check,
         } => run_wiring_reclaim(cache, *yes, *dry_run, *check, mode, overrides, err),
         cli::WiringCommand::Register { check, all } => {
-            run_wiring_register(files, *check, *all, mode, err)
+            run_wiring_register(cache, files, *check, *all, mode, err)
         }
         cli::WiringCommand::Gate {
             body: Some(body), ..
@@ -11918,6 +11937,7 @@ fn run_wiring(
 /// Whatever [`wiring::register_user`] or [`wiring::register_committed`] could
 /// not write.
 fn run_wiring_register(
+    cache: &crate::config::ParseCache,
     files: &dyn fsio::files::Files,
     check: bool,
     all: bool,
@@ -11934,7 +11954,7 @@ fn run_wiring_register(
         // the documents the rows read are unknowable, so nothing is written or
         // removed, and the reason is said once. The `config` check reports the
         // config itself; before step 7 this verb registered hooks without one.
-        let loaders = match rule_loaders::owed_at(files, &repo, check) {
+        let loaders = match rule_loaders::owed_at(cache, files, &repo, check) {
             Ok(loaders) => loaders,
             Err(why) => {
                 output::message(
@@ -12967,9 +12987,14 @@ fn run_policy(
 
 /// `batten preset eject <preset>/<module>` (CLOUD-2290): one pointer per file
 /// written, then the two rows it touched.
-fn run_preset_eject(root: &Path, target: &str, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_preset_eject(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    target: &str,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let site = config::authority_site(root, None);
-    let (committed, _) = config::load_site(&site)?;
+    let (committed, _) = config::load_site(cache, &site)?;
     let ejection = preset::eject(root, &site.path, committed.rules(), target)?;
     for path in &ejection.written {
         writeln!(out, "{path} ejected")?;
@@ -13126,13 +13151,13 @@ fn run_override(
             verdict,
             subject,
         } => run_override_spend(
+            cache,
             (Path::new("."), overrides),
             &admission,
             &rule,
             &verdict,
             &admission::subject_as_bound(&subject),
-            out,
-            err,
+            (out, err),
         ),
     }
 }
@@ -13171,13 +13196,13 @@ fn run_override(
 ///
 /// Returns an internal error when the store cannot be reached.
 fn run_override_spend(
+    cache: &crate::config::ParseCache,
     (root, overrides): (&Path, &Overrides),
     admission: &str,
     rule: &str,
     token: &str,
     subject: &str,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
     // READ FROM THE RECORD, NEVER RE-DERIVED, and the asymmetry with `request` is
     // the whole point (CLOUD-1125). `Situation` is "the five fields a caller can
@@ -13209,7 +13234,14 @@ fn run_override_spend(
         |record| record.binding.anchor.token(),
     );
     // WHAT IT ADMITS (CLOUD-2779, narrowed to the subject 12 Dec).
-    let epoch = epoch::for_admission(root, overrides.config_from.as_deref(), rule, token, subject)?;
+    let epoch = epoch::for_admission(
+        cache,
+        root,
+        overrides.config_from.as_deref(),
+        rule,
+        token,
+        subject,
+    )?;
     // AN OWNER-ONLY ROUTE IS THE OWNER'S TO OPEN (CLOUD-2926). `request` takes
     // the agent's answers on stdin, so an address and a situation hash alone let
     // an agent admit its own write to the rules it is judged by, which two
@@ -13830,6 +13862,7 @@ fn run_override_request(
     // THIS RULE'S EPOCH (CLOUD-2779): the surface that decides `rule` and its
     // verdict, so an unrelated config edit leaves the admission bound.
     let epoch = epoch::for_admission(
+        cache,
         root,
         overrides.config_from.as_deref(),
         rule,
@@ -14235,7 +14268,7 @@ fn run_perf(
     let root = hook_authority_root();
     match command {
         cli::PerfCommand::Pair { null } => {
-            match perf::pair(root, perf::Options { null }) {
+            match perf::pair(cache, root, perf::Options { null }) {
                 Ok(perf::Outcome::Measured(records)) => {
                     for record in records {
                         writeln!(out, "{record}")?;
@@ -14273,7 +14306,7 @@ fn run_perf(
         },
         cli::PerfCommand::Record => {
             // OFF TRUNK IS A REFUSAL, loudly, and nothing is written.
-            if let Some(branch) = perf::on_trunk(root)? {
+            if let Some(branch) = perf::on_trunk(cache, root)? {
                 writeln!(
                     err,
                     "::error:: perf record: HEAD is on {branch}, not the trunk — a branch's \
@@ -14301,7 +14334,7 @@ fn run_perf(
             report_comparison(perf::compare(&text), out, err)
         }
         cli::PerfCommand::Gate { null } => {
-            match perf::gate(root, perf::Options { null }) {
+            match perf::gate(cache, root, perf::Options { null }) {
                 // A SKIP IS A PASS. `pair` established that the binary cannot
                 // have changed, so there is nothing to compare and nothing to
                 // refuse.
@@ -14460,6 +14493,7 @@ fn report_comparison(
 /// refusal here fails closed, because the thing it protects is `main` rather than
 /// a runner's budget.
 fn run_lease(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     command: cli::LeaseCommand,
@@ -14473,7 +14507,7 @@ fn run_lease(
     // reason: a clone that cannot name a remote can still answer both, and
     // resolving one first would refuse a question that never needed it.
     if let cli::LeaseCommand::Carries { head } = &command {
-        return run_lease_carries(fixture, root, overrides, head, out, err);
+        return run_lease_carries(cache, fixture, root, overrides, head, out, err);
     }
     let terms = match lease::terms(root) {
         Ok(terms) => terms,
@@ -14492,58 +14526,9 @@ fn run_lease(
         // stopping the fleet because a clone has no remote is exactly the cost
         // that arm exists never to pay. Reaching it required this branch, because
         // the terms resolve BEFORE the arm does.
-        Err(lease::TermsMissing::NoRemote) => match command {
-            cli::LeaseCommand::Status { json } => {
-                return lease_report(json, "unconfigured", &[], out);
-            }
-            cli::LeaseCommand::Authorises { .. } => {
-                writeln!(
-                    out,
-                    "lease: no remote is configured, so no lease governs this clone"
-                )?;
-                return Ok(ExitCode::Success);
-            }
-            // THE GUARD STILL ASKS ITS OTHER HALF. A clone with no lease remote
-            // has no lease to honour, but the STALENESS question is answered by
-            // the forge and does not need one — so reaching `Authorises`' arm
-            // here would skip a reading that was available. `guard` takes `None`
-            // for the authority, which it reads as fail-open.
-            cli::LeaseCommand::Guard { head, branch, run } => {
-                let asking = Standing {
-                    head: &head,
-                    branch: &branch,
-                    run: &run,
-                };
-                return run_lease_guard_unleased(fixture, root, overrides, &asking, out, err);
-            }
-            cli::LeaseCommand::Check => {
-                writeln!(
-                    out,
-                    "lease: unconfigured - no remote, so there is no lease to judge"
-                )?;
-                return Ok(ExitCode::Success);
-            }
-            // `peek` is silent when no lease names a field, and a clone with no
-            // lease at all is the same reading.
-            cli::LeaseCommand::Peek { .. } => return Ok(ExitCode::Success),
-            // `held` asks whether THIS clone holds it. It does not.
-            cli::LeaseCommand::Held => return Ok(ExitCode::Violation),
-            // UNREACHABLE — the arm returns before the terms resolve, above.
-            // Spelled rather than wildcarded so the next arm added here cannot
-            // be swallowed by a `_`, which is the property that forced this row.
-            cli::LeaseCommand::Carries { head } => {
-                return run_lease_carries(fixture, root, overrides, &head, out, err);
-            }
-            cli::LeaseCommand::Acquire { .. }
-            | cli::LeaseCommand::Renew
-            | cli::LeaseCommand::Hold
-            | cli::LeaseCommand::Release
-            | cli::LeaseCommand::Reserve { .. } => {
-                let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
-                writeln!(err, "::error:: lease: no remote named {name} is configured")?;
-                return Ok(ExitCode::Internal);
-            }
-        },
+        Err(lease::TermsMissing::NoRemote) => {
+            return run_lease_unremoted(command, (cache, fixture), root, overrides, out, err);
+        }
         Err(reason) => {
             let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
             writeln!(err, "::error:: lease: {}", reason.say(&name))?;
@@ -14602,14 +14587,84 @@ fn run_lease(
                 branch: &branch,
                 run: &run,
             };
-            run_lease_guard((fixture, root), overrides, &terms, &asking, now, out, err)
+            run_lease_guard(
+                cache,
+                (fixture, root),
+                overrides,
+                &terms,
+                &asking,
+                now,
+                (out, err),
+            )
         }
         // UNREACHABLE, and stated rather than wildcarded: the arm returns above,
         // before the terms this match is built on resolve. A `_` here would
         // silently swallow the next arm somebody adds, which is what the
         // exhaustive match exists to prevent — it is what forced this very row.
         cli::LeaseCommand::Carries { head } => {
-            run_lease_carries(fixture, root, overrides, &head, out, err)
+            run_lease_carries(cache, fixture, root, overrides, &head, out, err)
+        }
+    }
+}
+
+/// `batten lease` in a clone with no lease remote: each arm's answer when
+/// there is no lease to read, split from [`run_lease`] by the remote's absence.
+fn run_lease_unremoted(
+    command: cli::LeaseCommand,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    root: &Path,
+    overrides: &resolve::Overrides,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    match command {
+        cli::LeaseCommand::Status { json } => lease_report(json, "unconfigured", &[], out),
+        cli::LeaseCommand::Authorises { .. } => {
+            writeln!(
+                out,
+                "lease: no remote is configured, so no lease governs this clone"
+            )?;
+            Ok(ExitCode::Success)
+        }
+        // THE GUARD STILL ASKS ITS OTHER HALF. A clone with no lease remote
+        // has no lease to honour, but the STALENESS question is answered by
+        // the forge and does not need one — so reaching `Authorises`' arm
+        // here would skip a reading that was available. `guard` takes `None`
+        // for the authority, which it reads as fail-open.
+        cli::LeaseCommand::Guard { head, branch, run } => {
+            let asking = Standing {
+                head: &head,
+                branch: &branch,
+                run: &run,
+            };
+            run_lease_guard_unleased(cache, fixture, root, overrides, &asking, out, err)
+        }
+        cli::LeaseCommand::Check => {
+            writeln!(
+                out,
+                "lease: unconfigured - no remote, so there is no lease to judge"
+            )?;
+            Ok(ExitCode::Success)
+        }
+        // `peek` is silent when no lease names a field, and a clone with no
+        // lease at all is the same reading.
+        cli::LeaseCommand::Peek { .. } => Ok(ExitCode::Success),
+        // `held` asks whether THIS clone holds it. It does not.
+        cli::LeaseCommand::Held => Ok(ExitCode::Violation),
+        // UNREACHABLE — [`run_lease`] answers this arm before the terms
+        // resolve. Spelled rather than wildcarded so the next arm added here
+        // cannot be swallowed by a `_`, which is the property that forced this row.
+        cli::LeaseCommand::Carries { head } => {
+            run_lease_carries(cache, fixture, root, overrides, &head, out, err)
+        }
+        cli::LeaseCommand::Acquire { .. }
+        | cli::LeaseCommand::Renew
+        | cli::LeaseCommand::Hold
+        | cli::LeaseCommand::Release
+        | cli::LeaseCommand::Reserve { .. } => {
+            let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+            writeln!(err, "::error:: lease: no remote named {name} is configured")?;
+            Ok(ExitCode::Internal)
         }
     }
 }
@@ -14910,7 +14965,7 @@ fn run_land_on(
             let Some(url) = land_remote(root, err)? else {
                 return Ok(ExitCode::Internal);
             };
-            let Some(reference) = land_reference(root, reference.as_deref(), err)? else {
+            let Some(reference) = land_reference(cache, root, reference.as_deref(), err)? else {
                 return Ok(ExitCode::Internal);
             };
             run_land_replay(
@@ -14933,14 +14988,14 @@ fn run_land_on(
         // The verdict is the LAP's to read; a hand-driven wait reports the code
         // and nothing else, exactly as it did before the tap needed one.
         cli::LandCommand::Wait { reference } => {
-            let Some(reference) = land_reference(root, reference.as_deref(), err)? else {
+            let Some(reference) = land_reference(cache, root, reference.as_deref(), err)? else {
                 return Ok(ExitCode::Internal);
             };
             run_land_wait(fixture, root, &reference, &branch, false, out, err)
                 .map(|(code, _, _)| code)
         }
         cli::LandCommand::Push => {
-            if let Some(refused) = refuse_unread_red_head(root, &branch, err)? {
+            if let Some(refused) = refuse_unread_red_head(cache, root, &branch, err)? {
                 return Ok(refused);
             }
             let Some(url) = land_remote(root, err)? else {
@@ -14952,7 +15007,7 @@ fn run_land_on(
             let Some(url) = land_remote(root, err)? else {
                 return Ok(ExitCode::Internal);
             };
-            let Some(reference) = land_reference(root, reference.as_deref(), err)? else {
+            let Some(reference) = land_reference(cache, root, reference.as_deref(), err)? else {
                 return Ok(ExitCode::Internal);
             };
             run_land_lap(
@@ -14969,10 +15024,10 @@ fn run_land_on(
             let Some(url) = land_remote(root, err)? else {
                 return Ok(ExitCode::Internal);
             };
-            let Some(reference) = land_reference(root, reference.as_deref(), err)? else {
+            let Some(reference) = land_reference(cache, root, reference.as_deref(), err)? else {
                 return Ok(ExitCode::Internal);
             };
-            run_land_linear(fixture, root, &url, &reference, out, err)
+            run_land_linear(cache, fixture, root, &url, &reference, out, err)
         }
         // ANSWERED ABOVE, before the branch is resolved.
         cli::LandCommand::Corpus { .. } => Ok(ExitCode::Internal),
@@ -14990,12 +15045,17 @@ fn run_land_on(
 /// # Errors
 ///
 /// A write failure, or a present `batten.toml` that will not load.
-fn land_reference(root: &Path, named: Option<&str>, err: &mut dyn Write) -> Result<Option<String>> {
+fn land_reference(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    named: Option<&str>,
+    err: &mut dyn Write,
+) -> Result<Option<String>> {
     if let Some(named) = named {
         return Ok(Some(named.to_owned()));
     }
     let authority = git::worktree_root(root).unwrap_or_else(|_| root.to_path_buf());
-    if let Some(trunk) = worktree::declared_trunk(&authority)? {
+    if let Some(trunk) = worktree::declared_trunk(cache, &authority)? {
         Ok(Some(trunk.short))
     } else {
         writeln!(err, "::error:: land: {}", worktree::NO_TRUNK)?;
@@ -15068,6 +15128,7 @@ fn shallow_refused(root: &Path, verb: &str, reference: &str, err: &mut dyn Write
 ///
 /// Only a write failure on either channel; every failure to look is an exit code.
 fn run_land_linear(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -15109,7 +15170,7 @@ fn run_land_linear(
     // carrying one is refused here, before the matrix, not at the fast-forward.
     // Whether it does is the trunk's own ruleset, as `[ci]` projects it
     // (CLOUD-2273) — never a constant this verb assumes.
-    let requires_line = match land::requires_line(root) {
+    let requires_line = match land::requires_line(cache, root) {
         Ok(requires_line) => requires_line,
         Err(error) => {
             writeln!(
@@ -15853,7 +15914,7 @@ fn run_land_lap(
     // stages a lap ran, so the lap's verdict depended on bytes outside the
     // commit it judges (traced 8 Dec). This read validates before a lap
     // spends anything; each lap recomposes from its own frozen commit.
-    let stages = match committed_stages(&resolved, "HEAD") {
+    let stages = match committed_stages(cache, &resolved, "HEAD") {
         Ok(stages) => stages,
         Err(error) => {
             writeln!(
@@ -15914,13 +15975,13 @@ fn run_land_lap(
     // RETENTION AT LAP ENTRY AND NOWHERE ELSE (CLOUD-2979): least recently used
     // (step, branch) groups go until the store fits `[records] budget`, never
     // this lap's branch. Unset, nothing goes.
-    retain_at_entry(fixture, root, branch, err);
+    retain_at_entry(cache, fixture, root, branch, err);
     // BEFORE ANY GATE ASKS (CLOUD-1544): what a sibling container of this
     // branch already proved — its step receipts, its claim, its verdict
     // journal and reach record — is here before the claim gate and before
     // verify, so neither re-asks what is already answered.
     carry_quietly(cache, fixture, false, err);
-    if let Some(code) = run_land_entry_gates(fixture, root, branch, out, err)? {
+    if let Some(code) = run_land_entry_gates(cache, fixture, root, branch, out, err)? {
         return Ok(code);
     }
 
@@ -15981,7 +16042,7 @@ fn run_land_lap(
             .provisioned
             .as_ref()
             .map(|(at, abandon)| (at.as_str(), abandon.tree().dir.as_path()));
-        match publish_at_landing_entry(fixture, root, url, branch, early, out, err)? {
+        match publish_at_landing_entry((cache, fixture), root, url, branch, early, out, err)? {
             Err(code) => return Ok(code),
             Ok(pushed) => run.start = pushed,
         }
@@ -16203,7 +16264,7 @@ fn record_a_landing_at_entry(
 /// conflicting replay or a race past the bound. A skip or a transport error is
 /// one line and the landing proceeds. No repository slug is no forge to ask.
 fn publish_at_landing_entry(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     root: &Path,
     url: &str,
     branch: &str,
@@ -16239,6 +16300,7 @@ fn publish_at_landing_entry(
         // provision here only removed and relinked it — a whole checkout, and
         // the sequence CLOUD-3126's lost tree came from. Anywhere else, provision.
         EntryPush::Push => match land::publish_at_entry(
+            cache,
             fixture,
             &match early {
                 Some((at, dir)) if local.as_deref() == Some(at) => dir.to_path_buf(),
@@ -16713,15 +16775,18 @@ fn room_for_a_lap(cache: &config::ParseCache, owner: &Path, out: &mut dyn Write)
 ///
 /// The committed authority does not parse.
 pub(crate) fn committed_stages(
+    cache: &crate::config::ParseCache,
     root: &Path,
     revision: &str,
 ) -> Result<Vec<crate::pipeline::StepRow>> {
     let Ok(text) = git::show(root, revision, crate::config_model::CONFIG_FILE) else {
         return Ok(Vec::new());
     };
-    Ok(config::parse(&text, crate::config_model::CONFIG_FILE)?
-        .stages()
-        .clone())
+    Ok(
+        config::parse(cache, &text, crate::config_model::CONFIG_FILE)?
+            .stages()
+            .clone(),
+    )
 }
 
 /// `min` MiB, or `None` where the lap has room.
@@ -16759,7 +16824,7 @@ fn the_lap_tree(
     // `HEAD`'s, and a carried pushed start the checkout has committed past
     // composes from its own committed authority, never `HEAD`'s.
     let lapped = pipeline::Pipeline::load(
-        &committed_stages(owner, &from)?,
+        &committed_stages(cache, owner, &from)?,
         preset_catalog::LANDING_COMPOSITION,
     );
     let faults = lapped.validate();
@@ -18344,11 +18409,12 @@ fn run_land_fast_forward(
 /// mediated `red-head` gate cannot see. Asked at the lap's entry and by the
 /// hand-driven `land push`, the two engine routes to the branch ref.
 fn refuse_unread_red_head(
+    cache: &crate::config::ParseCache,
     root: &Path,
     branch: &str,
     err: &mut dyn Write,
 ) -> Result<Option<ExitCode>> {
-    let Some(owed) = land::red_head_owed(root, branch) else {
+    let Some(owed) = land::red_head_owed(cache, root, branch) else {
         return Ok(None);
     };
     writeln!(
@@ -18463,9 +18529,9 @@ fn run_land_replay(
         // (CLOUD-2253 A8): fetched again here it bought a round trip and no fact.
         let tracking = crate::lease::tracking_ref(reference);
         let replayed = if trunk_advanced(&tracking) {
-            land::replay_onto(root, &tracking, branch, resolve)?
+            land::replay_onto(cache, root, &tracking, branch, resolve)?
         } else {
-            land::replay(fixture, root, url, reference, branch, resolve)?
+            land::replay(cache, fixture, root, url, reference, branch, resolve)?
         };
         (replayed, Vec::new())
     };
@@ -19012,7 +19078,7 @@ fn run_land_verify(
     // A STANDALONE VERIFY IS A LAP'S ENTRY TOO (CLOUD-2979): retention runs,
     // and reports `pruned`, once per lap. Under `land lap` its own entry ran it.
     if host::var(land::LAP_GATE).is_none() {
-        retain_at_entry(fixture, root, branch, err);
+        retain_at_entry(cache, fixture, root, branch, err);
     }
     // NOTHING REGISTERED: a standalone `land verify` arms the stall only under a
     // supervising task's own `$BATTEN_TASK_PID`.
@@ -19194,7 +19260,7 @@ fn run_land_verify_seen(
     // THE TWO FACTS, read before this lap records its own verdict.
     let last = land::last_verified(root, branch);
     let receipt = land_verify_receipt(cache, root);
-    let pulled = !receipt.is_empty() && receipt::head_receipt_valid(&receipt);
+    let pulled = !receipt.is_empty() && receipt::head_receipt_valid(cache, &receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
     let wall = std::time::Instant::now();
     let result = run_land_verify_gate(
@@ -19409,7 +19475,9 @@ fn run_land_verify_gate(
     }
     // A HEAD THE GATE ALREADY PROVED IS ANSWERED FROM ITS RECEIPT (CLOUD-1891),
     // with the same line a run would print, so the lap reads identically.
-    if let Some(land::Verified::Clean(head)) = land::verified_by_receipt(root, branch, receipt)? {
+    if let Some(land::Verified::Clean(head)) =
+        land::verified_by_receipt(cache, root, branch, receipt)?
+    {
         writeln!(out, "land: {head} passed the configured gate")?;
         return Ok((ExitCode::Success, false));
     }
@@ -19463,7 +19531,7 @@ fn run_land_verify_gate(
     // ONE LINE, so a conformance case's typed scenario is checked against
     // the one its lap is (CLOUD-3123).
     writeln!(err, "land: scenario {}", scenario.as_str())?;
-    let environment = verify_environment(root);
+    let environment = verify_environment(cache, root);
     // RACED AGAINST THE BASE, which is CLOUD-423's other half (CLOUD-1586).
     // `land::stale` runs as a PRECHECK on the step after this one and saves the
     // metered spend; it cannot save the gate's own minutes, because by the time
@@ -19693,10 +19761,13 @@ fn verify_refusal(
 ///
 /// A root that will not resolve falls back to the anchor: this function's whole
 /// posture is that a reading it cannot take yields no rows rather than an error.
-fn verify_environment(root: &Path) -> Vec<crate::config_model::OutputPattern> {
+fn verify_environment(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> Vec<crate::config_model::OutputPattern> {
     let anchor = git::worktree_root(root).unwrap_or_else(|_| root.to_path_buf());
     let site = config::authority_site(&anchor, None);
-    config::load_site(&site)
+    config::load_site(cache, &site)
         .ok()
         .map_or_default(|(loaded, _)| loaded.verify_environment_patterns().clone())
 }
@@ -19856,20 +19927,20 @@ struct Standing<'a> {
 ///
 /// Only for a stream that will not accept output.
 fn run_lease_guard(
+    cache: &crate::config::ParseCache,
     (fixture, root): (&crate::rest::Fixture, &Path),
     overrides: &resolve::Overrides,
     terms: &lease::Terms,
     asking: &Standing<'_>,
     now: i64,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
     let Standing { head, branch, run } = *asking;
-    if let Some(code) = fast_forward_lane(root, overrides, branch, out)? {
+    if let Some(code) = fast_forward_lane(cache, root, overrides, branch, out)? {
         return Ok(code);
     }
     let repo = repo_or_placeholder(root);
-    let carries = lease_staleness(fixture, root, overrides, &repo, head);
+    let carries = lease_staleness(cache, fixture, root, overrides, &repo, head);
 
     // THE LEASE IS ASKED UNLESS STALENESS ALREADY STOPPED, which is the
     // predecessor's ordering: one fewer forge read on a head that is doomed
@@ -19909,6 +19980,7 @@ fn run_lease_guard(
 /// the environment names no repository either, the answer is still `None` and
 /// the fail-open posture is exactly what it was.
 fn run_lease_guard_unleased(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
@@ -19917,11 +19989,11 @@ fn run_lease_guard_unleased(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let Standing { head, branch, run } = *asking;
-    if let Some(code) = fast_forward_lane(root, overrides, branch, out)? {
+    if let Some(code) = fast_forward_lane(cache, root, overrides, branch, out)? {
         return Ok(code);
     }
     let repo = repo_or_placeholder(root);
-    let carries = lease_staleness(fixture, root, overrides, &repo, head);
+    let carries = lease_staleness(cache, fixture, root, overrides, &repo, head);
     // STALENESS FIRST AND THE LEASE ONLY IF IT DID NOT STOP, which is the same
     // ordering the leased sibling takes and the predecessor's own.
     let authority = match &carries {
@@ -19948,13 +20020,14 @@ fn run_lease_guard_unleased(
 ///
 /// `Some(Success)` means *not judging this branch*; `None` means carry on.
 fn fast_forward_lane(
+    cache: &crate::config::ParseCache,
     root: &Path,
     overrides: &resolve::Overrides,
     branch: &str,
     out: &mut dyn Write,
 ) -> Result<Option<ExitCode>> {
     let prefixes =
-        lease_config(root, overrides).map_or_default(|lease| lease.fast_forward_branches);
+        lease_config(cache, root, overrides).map_or_default(|lease| lease.fast_forward_branches);
     if !lease::lands_by_fast_forward(branch, &prefixes) {
         return Ok(None);
     }
@@ -19995,7 +20068,11 @@ fn fast_forward_lane(
 /// is, and the guard is judged by trunk's policy rather than by the head's.
 ///
 /// `None` is could-not-look and every caller reads it that way.
-fn lease_config(root: &Path, overrides: &resolve::Overrides) -> Option<crate::config_model::Lease> {
+fn lease_config(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    overrides: &resolve::Overrides,
+) -> Option<crate::config_model::Lease> {
     // ANCHORED ON THE WORKING TREE'S ROOT, BECAUSE `authority_site` PERFORMS NO
     // DIRECTORY WALK BY DESIGN (house-style §8, review of #848). `root` is
     // `Path::new(".")` from `run_lease`, so a call from a subdirectory resolved
@@ -20012,7 +20089,7 @@ fn lease_config(root: &Path, overrides: &resolve::Overrides) -> Option<crate::co
         crate::git::worktree_root(root).unwrap_or_else(|_| root.to_path_buf())
     };
     let site = config::authority_site(&anchored, overrides.config_in.as_deref().map(Path::new));
-    config::load_site(&site)
+    config::load_site(cache, &site)
         .ok()
         .and_then(|(loaded, _)| loaded.lease().clone())
 }
@@ -20022,14 +20099,15 @@ fn lease_config(root: &Path, overrides: &resolve::Overrides) -> Option<crate::co
 /// One place both guard arms read it, so they cannot disagree about which paths
 /// or which trunk.
 fn lease_staleness(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
     repo: &str,
     head: &str,
 ) -> lease::Carries {
-    let paths = lease_config(root, overrides).map_or_default(|lease| lease.landing_paths);
-    lease_trunk(root).map_or_else(no_lease_trunk, |trunk| {
+    let paths = lease_config(cache, root, overrides).map_or_default(|lease| lease.landing_paths);
+    lease_trunk(cache, root).map_or_else(no_lease_trunk, |trunk| {
         lease::carries(fixture, repo, &trunk, head, &paths)
     })
 }
@@ -20040,9 +20118,9 @@ fn lease_staleness(
 /// `None` is never `main`. Both readers turn it into [`no_lease_trunk`], which
 /// is could-not-look, which is exit `3`, which the caller reads as run — the
 /// direction this gate already takes for every reading it cannot make.
-fn lease_trunk(root: &Path) -> Option<String> {
+fn lease_trunk(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
     host::var("LEASE_TRUNK").or_else(|| {
-        worktree::declared_trunk(root)
+        worktree::declared_trunk(cache, root)
             .ok()
             .flatten()
             .map(|trunk| trunk.short)
@@ -20081,6 +20159,7 @@ fn no_lease_trunk() -> lease::Carries {
 /// Only for a stream that will not accept output. Every failure to reach the
 /// forge is a could-not-look reported as `3`.
 fn run_lease_carries(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
@@ -20088,9 +20167,9 @@ fn run_lease_carries(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let paths = lease_config(root, overrides).map_or_default(|lease| lease.landing_paths);
+    let paths = lease_config(cache, root, overrides).map_or_default(|lease| lease.landing_paths);
     let repo = repo_or_placeholder(root);
-    let trunk = lease_trunk(root);
+    let trunk = lease_trunk(cache, root);
     let reading = trunk.as_deref().map_or_else(no_lease_trunk, |trunk| {
         lease::carries(fixture, &repo, trunk, head, &paths)
     });
@@ -20492,13 +20571,14 @@ fn fired(
 /// cannot finish without a pull request anyway — `run_land_fast_forward` stops on
 /// the same absence — so this refuses at the cheap end instead of after a matrix.
 fn run_land_entry_gates(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Option<ExitCode>> {
-    if let Some(refused) = refuse_unread_red_head(root, branch, err)? {
+    if let Some(refused) = refuse_unread_red_head(cache, root, branch, err)? {
         return Ok(Some(refused));
     }
     let declared = lap_env::var(lap_env::ENTRY_GATES).unwrap_or_default();
@@ -22527,8 +22607,13 @@ struct Narrowed {
 /// a flag would change the public `MutateCommand` — measured, `cargo
 /// semver-checks` read it as three major breaks (a removed `Copy`, a unit variant
 /// changing kind).
-fn narrow_to_change(root: &Path, names: Vec<String>, err: &mut dyn Write) -> Result<Narrowed> {
-    let Some(base) = mutate::changed_since() else {
+fn narrow_to_change(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    names: Vec<String>,
+    err: &mut dyn Write,
+) -> Result<Narrowed> {
+    let Some(base) = mutate::changed_since(cache) else {
         return Ok(Narrowed {
             names,
             change: None,
@@ -22690,10 +22775,11 @@ fn run_registered_runner(
 /// `gates`, and the sweep would then enforce a smaller set than the file says
 /// while reporting coverage over it.
 fn mutate_table(
+    cache: &crate::config::ParseCache,
     root: &Path,
     err: &mut dyn Write,
 ) -> Result<std::result::Result<Option<crate::config_model::Mutate>, ExitCode>> {
-    let config = match config::load_authority(&root.join(crate::config_model::CONFIG_FILE)) {
+    let config = match config::load_authority(cache, &root.join(crate::config_model::CONFIG_FILE)) {
         Ok((config, _)) => config,
         Err(reason) => {
             writeln!(err, "::error:: mutate: {reason:#}")?;
@@ -22752,7 +22838,7 @@ fn run_mutate(
     if command == cli::MutateCommand::Cargo {
         return run_mutate_cargo(cache, fixture, run_suite, root, out, err);
     }
-    let declared = match mutate_table(root, err)? {
+    let declared = match mutate_table(cache, root, err)? {
         Ok(declared) => declared,
         Err(code) => return Ok(code),
     };
@@ -23074,7 +23160,7 @@ fn run_mutate_cargo(
     // A CHANGE OR THE WHOLE WORKSPACE, NEVER BOTH (CLOUD-2849): under the
     // schedule's `MUTANT_WHOLE_TREE` the lap's base is not read at all
     // (`mutate::changed_since`), so an inherited base cannot narrow the sweep.
-    let base = match (mutate::changed_since(), mutate::whole_tree()) {
+    let base = match (mutate::changed_since(cache), mutate::whole_tree()) {
         (None, false) => {
             writeln!(
                 err,
@@ -23206,7 +23292,7 @@ fn run_test_replay(
     let head = crate::git::head_commit(root)?;
     // ONLY THE LAP'S BASELINE NARROWS: an explicit `--base` that is not
     // `$BATTEN_LAP_BASE` is the range the caller asked for, and it wins.
-    let lap = step::env_var(root, exec::LAP_BASE)
+    let lap = step::env_var(cache, root, exec::LAP_BASE)
         .and_then(|lap| crate::git::rev_ids(root, &[lap.trim()]).ok())
         .and_then(|ids| ids.into_iter().flatten().next());
     let chosen = if since::is_commit(&resolved) && lap.as_deref() == Some(resolved.as_str()) {
@@ -23468,7 +23554,7 @@ fn run_mutate_sweep(
                 return Ok(ExitCode::Usage);
             }
         };
-    let narrowed = narrow_to_change(root, names, err)?;
+    let narrowed = narrow_to_change(cache, root, names, err)?;
     // ONE SHARD IS A SLICE OF BOTH HALVES (CLOUD-1746). The declared runner's
     // gates cost a suite build per mutant, and 94 of them across 14 touched gates
     // ran the `ci` job past its 87-minute bound on #1132; so `$MUTANT_SHARD`
@@ -23788,6 +23874,7 @@ fn run_declared_sweep(
 }
 
 fn run_semver(
+    cache: &crate::config::ParseCache,
     command: SemverCommand,
     mode: Mode,
     out: &mut dyn Write,
@@ -23799,6 +23886,7 @@ fn run_semver(
             release_type,
             package,
         } => run_semver_check(
+            cache,
             baseline.as_deref(),
             release_type.as_deref(),
             package.as_deref(),
@@ -23815,6 +23903,7 @@ fn run_semver(
 /// could not resolve. `crate::semver` states why that fallback exists and why it
 /// applies more of the gate rather than less.
 fn run_semver_check(
+    cache: &crate::config::ParseCache,
     baseline: Option<&str>,
     release_type: Option<&str>,
     package: Option<&str>,
@@ -23828,7 +23917,7 @@ fn run_semver_check(
     let trunk = if let Some(named) = baseline {
         named.to_owned()
     } else {
-        let Some(trunk) = worktree::declared_trunk(root)? else {
+        let Some(trunk) = worktree::declared_trunk(cache, root)? else {
             output::message(
                 mode,
                 Verbosity::Normal,
@@ -24091,7 +24180,11 @@ fn commit_admissions(
 /// CLOUD-1638: an empty map is "this revision declares no arm", which is a
 /// comparison the caller can complete, and reading a parse failure as one turned
 /// could-not-look into a refusal of the very shape this section rules out.
-fn conserves_arms(text: &str, source: &str) -> Option<std::collections::BTreeMap<String, String>> {
+fn conserves_arms(
+    cache: &crate::config::ParseCache,
+    text: &str,
+    source: &str,
+) -> Option<std::collections::BTreeMap<String, String>> {
     let mut arms = std::collections::BTreeMap::new();
     // COULD-NOT-LOOK, NEVER AN EMPTY SET (CLOUD-1638). An empty map here reads as
     // "the base declared no arm", which makes every arm the head declares look
@@ -24101,7 +24194,7 @@ fn conserves_arms(text: &str, source: &str) -> Option<std::collections::BTreeMap
     // the ratchet ledger is read at each commit's PARENT. `None` is the honest
     // answer and the function's own doc already names the direction a miss must
     // fail in.
-    let Ok(parsed) = config::parse_base(text, source) else {
+    let Ok(parsed) = config::parse_base(cache, text, source) else {
         return None;
     };
     for rule in parsed.rules() {
@@ -24232,6 +24325,7 @@ fn commit_arm_sequencing(
                     continue;
                 };
                 sequences.push(arm_sequence(
+                    cache,
                     root,
                     &parent,
                     &write.commit,
@@ -24259,7 +24353,7 @@ fn commit_arm_sequencing(
             else {
                 return Ok(Vec::new());
             };
-            let Some(introduced) = introduced_arms(&before, after) else {
+            let Some(introduced) = introduced_arms(cache, &before, after) else {
                 return Ok(Vec::new());
             };
             if introduced.is_empty() {
@@ -24315,15 +24409,16 @@ fn commit_arm_sequencing(
 /// same on both sides the token set is too, and the answer is the empty map
 /// without either parse.
 fn introduced_arms(
+    cache: &crate::config::ParseCache,
     before: &str,
     after: &str,
 ) -> Option<std::collections::BTreeMap<String, String>> {
     if arm_skeleton(before).eq(arm_skeleton(after)) {
         return Some(std::collections::BTreeMap::new());
     }
-    let held = conserves_arms(before, "the parent revision's batten.toml")?;
+    let held = conserves_arms(cache, before, "the parent revision's batten.toml")?;
     Some(
-        conserves_arms(after, crate::config_model::CONFIG_FILE)?
+        conserves_arms(cache, after, crate::config_model::CONFIG_FILE)?
             .into_iter()
             .filter(|(token, _)| !held.contains_key(token))
             .map(|(token, pointer)| (pointer, token))
@@ -24350,6 +24445,7 @@ fn arm_skeleton(text: &str) -> impl Iterator<Item = &str> {
 
 /// One commit's two sets, resolved.
 fn arm_sequence(
+    cache: &crate::config::ParseCache,
     root: &Path,
     parent: &str,
     rev: &str,
@@ -24359,7 +24455,7 @@ fn arm_sequence(
 ) -> commit::ArmSequence {
     let before = git::show(root, parent, crate::config_model::CONFIG_FILE).unwrap_or_default();
     let after = git::show(root, rev, crate::config_model::CONFIG_FILE).unwrap_or_default();
-    let introduced = introduced_arms(&before, &after).unwrap_or_default();
+    let introduced = introduced_arms(cache, &before, &after).unwrap_or_default();
     if introduced.is_empty() {
         // No arm arrived, so no line can spend one. Returning early keeps the
         // ledger's blobs unread on every commit that merely edited the config.
@@ -25084,6 +25180,7 @@ struct Recency<'a> {
 /// Resolved HERE and not inside `adjudicate` for that function's standing
 /// reason: it is contractually pure, and this reads a file and two git refs.
 fn receipt_evidence(
+    cache: &crate::config::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     instant: std::time::SystemTime,
@@ -25116,7 +25213,7 @@ fn receipt_evidence(
         policy.named_receipt_subject(envelope).as_deref(),
     );
     let receipts: hook::ReceiptFacts = receipt_facts(
-        policy,
+        (cache, policy),
         envelope,
         &sourced,
         sourced_store.as_ref(),
@@ -25131,7 +25228,7 @@ fn receipt_evidence(
 }
 
 fn receipt_facts(
-    policy: &hook::Policy,
+    (cache, policy): (&crate::config::ParseCache, &hook::Policy),
     envelope: &hook::Envelope,
     sourced: &[(&String, &crate::config_model::ReceiptKey)],
     store: Option<&receipt::SourcedStore>,
@@ -25176,6 +25273,7 @@ fn receipt_facts(
         // the agent-sourced loop below reads it too; this is read once, on the
         // one branch that has a receipt file to open at all.
         receipt::verdicts(
+            cache,
             receipted,
             policy.named_receipt_subject(envelope).as_deref(),
             // Resolved HERE beside the field bounds, for the identical reason
@@ -26481,7 +26579,7 @@ fn dispatch_envelope(
     // the same "nothing to answer" absence a failed lookup produces. The
     // `check-ignore` behind it runs only when a write-triggered row actually
     // selected, so a repository declaring none pays nothing for it.
-    let (receipts, agent_sourced) = receipt_evidence(policy, &envelope, instant);
+    let (receipts, agent_sourced) = receipt_evidence(cache, policy, &envelope, instant);
     let keys = call_keys(policy, &envelope);
     // The declared side effects (CLOUD-91), fired BEFORE the decision is written
     // and structurally unable to reach it: `action::fire` returns nothing, so
@@ -26602,7 +26700,7 @@ fn dispatch_envelope(
     // in that same commit: before it, `encode_advice` answered `None` here and
     // the advice went to the operator's stream. The other three delivering
     // events carry no verdict, so none of them can collide.
-    let decision = admitted(handled, policy, &envelope, &facts, out, err)?;
+    let decision = admitted(cache, handled, policy, &envelope, &facts, out, err)?;
     // A REFUSAL OUTRANKS ADVICE ABOUT THE SAME CALL, which is this function's own
     // rule rather than a new one: the nudge block above keeps a module's line out
     // of a buffer a handler already filled because that turn "has been told
@@ -26646,6 +26744,7 @@ fn dispatch_envelope(
         record_findings(&found, &envelope, err);
     }
     answer_decision(
+        cache,
         (harness, &envelope, raw),
         decision,
         (policy, &facts),
@@ -26659,6 +26758,7 @@ fn dispatch_envelope(
 /// the advisory channel, then the rendering. Split from [`dispatch_envelope`]
 /// to keep that function inside the line budget; the order is its own.
 fn answer_decision(
+    cache: &crate::config::ParseCache,
     (harness, envelope, raw): (crate::config_model::Harness, &hook::Envelope, &str),
     decision: hook::Decision,
     (policy, facts): (&hook::Policy, &hook::Facts<'_>),
@@ -26671,7 +26771,7 @@ fn answer_decision(
     // writer of `out`, because WorktreeCreate's stdout is the new path and
     // nothing else.
     if let Some(code) = worktree_answer(
-        harness,
+        (cache, harness),
         envelope,
         raw,
         &decision,
@@ -28111,7 +28211,11 @@ fn settle_repair(
 /// Propagates only a store-resolution failure. An unreadable store, an
 /// unparseable record and an absent directory are all "no admission" inside
 /// [`admission::admitted`] — the fail-closed direction for a suppression.
-fn admit_mediated(decision: hook::Decision, out: &mut dyn Write) -> Result<hook::Decision> {
+fn admit_mediated(
+    cache: &crate::config::ParseCache,
+    decision: hook::Decision,
+    out: &mut dyn Write,
+) -> Result<hook::Decision> {
     let hook::Decision::Deny(refusal) = &decision else {
         return Ok(decision);
     };
@@ -28140,7 +28244,8 @@ fn admit_mediated(decision: hook::Decision, out: &mut dyn Write) -> Result<hook:
         // rule's row, its verdict rows, its module and the subject's own path
         // ([`epoch::for_admission`]), so another session's push to an unrelated
         // row leaves an owner's answer bound.
-        let Ok(epoch) = epoch::for_admission(root, None, refusal.rule(), class, subject) else {
+        let Ok(epoch) = epoch::for_admission(cache, root, None, refusal.rule(), class, subject)
+        else {
             continue;
         };
         let mut found = None;
@@ -28226,6 +28331,7 @@ fn admit_mediated(decision: hook::Decision, out: &mut dyn Write) -> Result<hook:
 /// `run_hook` stays one line under `rustfmt`: measured, the four-argument form
 /// wrapped to six lines and put `run_hook` back over `too_many_lines`.
 fn admitted(
+    cache: &crate::config::ParseCache,
     handled: Option<hook::Decision>,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -28234,7 +28340,7 @@ fn admitted(
     err: &mut dyn Write,
 ) -> Result<hook::Decision> {
     let decision = compose(handled, policy, envelope, facts);
-    let decision = pull_ripcord(envelope, admit_mediated(decision, out)?, out, err)?;
+    let decision = pull_ripcord(envelope, admit_mediated(cache, decision, out)?, out, err)?;
     snapshot_protected(policy, envelope, &decision);
     Ok(decision)
 }
@@ -28403,12 +28509,17 @@ fn moved_in_by_history(
 /// READ AT `HEAD`, BEFORE THE WRITE: this runs after the call, so the working
 /// tree holds the admitted write's own bytes, and the subject's content an
 /// admission binds is what it was issued against.
-fn write_admitted(root: &Path, head: Option<&str>, path: &str) -> Result<bool> {
+fn write_admitted(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    head: Option<&str>,
+    path: &str,
+) -> Result<bool> {
     let Some(head) = head else {
         return Ok(false);
     };
     let (rule, verdict) = (hook::PROTECTED_MUTATION, "path write refused");
-    let Ok(epoch) = epoch::for_admission(root, Some("HEAD"), rule, verdict, path) else {
+    let Ok(epoch) = epoch::for_admission(cache, root, Some("HEAD"), rule, verdict, path) else {
         return Ok(false);
     };
     for anchor in call_anchors(root, rule, path, head) {
@@ -28429,6 +28540,7 @@ fn write_admitted(root: &Path, head: Option<&str>, path: &str) -> Result<bool> {
 /// channel and names the override route, which is how a deliberate protected
 /// write is recorded rather than laundered through a script.
 fn protected_escape(
+    cache: &crate::config::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     out: &mut dyn Write,
@@ -28467,7 +28579,7 @@ fn protected_escape(
     let head = git::head_commit(&root).ok();
     let mut unnamed = Vec::new();
     for changed_path in changed {
-        if !write_admitted(&root, head.as_deref(), &changed_path)? {
+        if !write_admitted(cache, &root, head.as_deref(), &changed_path)? {
             unnamed.push(changed_path);
         }
     }
@@ -29355,7 +29467,7 @@ fn post_tool(
     // A PROTECTED PATH THE CALL CHANGED WITHOUT NAMING IT (step 14) answers
     // first: the write has landed, and what is owed is the refusal, not the
     // ordinary post-call recording of a call that should not have passed.
-    if let Some(escaped) = protected_escape(harness, envelope, out, err)? {
+    if let Some(escaped) = protected_escape(cache, harness, envelope, out, err)? {
         return Ok(Some(escaped));
     }
     note_session_read(cache, loads, envelope);
@@ -30356,7 +30468,7 @@ fn emit_channel(
 /// trunk does not carry survives a remove, as does every branch when no trunk
 /// resolves: fail closed on a delete.
 fn worktree_answer(
-    harness: crate::config_model::Harness,
+    (cache, harness): (&crate::config::ParseCache, crate::config_model::Harness),
     envelope: &hook::Envelope,
     raw: &str,
     decision: &hook::Decision,
@@ -30391,7 +30503,7 @@ fn worktree_answer(
     let answer = if create {
         create_worktree(&field("cwd"), &field("name")).map(Some)
     } else {
-        remove_worktree(&field("worktree_path")).map(|()| None)
+        remove_worktree(cache, &field("worktree_path")).map(|()| None)
     };
     let pending = std::mem::take(advice);
     if !pending.is_empty() {
@@ -30423,7 +30535,7 @@ fn create_worktree(cwd: &str, name: &str) -> Result<std::path::PathBuf> {
 
 /// [`worktree_answer`]'s remove: [`gitwrite::unlink_worktree`], then the branch
 /// only when the declared trunk carries it.
-fn remove_worktree(worktree_path: &str) -> Result<()> {
+fn remove_worktree(cache: &crate::config::ParseCache, worktree_path: &str) -> Result<()> {
     let (common, branch) = gitwrite::unlink_worktree(Path::new(worktree_path))?;
     let Some(branch) = branch else {
         return Ok(());
@@ -30431,7 +30543,7 @@ fn remove_worktree(worktree_path: &str) -> Result<()> {
     let Some(top) = common.parent() else {
         return Ok(());
     };
-    let Ok(Some(trunk)) = worktree::declared_trunk(top) else {
+    let Ok(Some(trunk)) = worktree::declared_trunk(cache, top) else {
         return Ok(());
     };
     let carried = gitwrite::carries(&common, &branch, &trunk.tracking);
@@ -32102,7 +32214,7 @@ fn filed_rows_rung(
     if keys.is_empty() {
         return;
     }
-    let changed = worktree::declared_trunk(root)
+    let changed = worktree::declared_trunk(cache, root)
         .ok()
         .flatten()
         .and_then(|trunk| git::paths_changed_between(root, &trunk.tracking, "HEAD").ok())
@@ -33739,6 +33851,7 @@ fn filed_records_digest(root: &Path, config: &resolve::Resolved) -> blake3::Hash
 
 /// The rows this branch's own commits close, read as a delta (CLOUD-3141).
 fn closed_by_branch(
+    cache: &crate::config::ParseCache,
     root: &Path,
     config: &resolve::Resolved,
     branch: &str,
@@ -33749,7 +33862,7 @@ fn closed_by_branch(
     ready::Grammar::from_compiled(&crate::pattern::compiled(&config.patterns))
         .ok()
         .zip(
-            worktree::declared_trunk(root)
+            worktree::declared_trunk(cache, root)
                 .ok()
                 .flatten()
                 .and_then(|trunk| git::rev_ids(root, &[&trunk.tracking]).ok())
@@ -33978,7 +34091,7 @@ fn filed_here_rows(
     // checklist asked every Stop for an answer the branch had already given,
     // and only rows still open to the question belong on it. A log that cannot
     // be read closes nothing, the could-not-look direction.
-    let closed_here = closed_by_branch(root, &config, &branch, &mut work);
+    let closed_here = closed_by_branch(cache, root, &config, &branch, &mut work);
     let filed = filed
         .into_iter()
         .filter(|id| !row_closed(root, id) && !closed_here.contains(id))
@@ -34670,7 +34783,7 @@ fn settle_envelope(
     overrides: &Overrides,
     envelope: &mut hook::Envelope,
 ) {
-    envelope.relativise_writes(seed_hook_authority(envelope));
+    envelope.relativise_writes(seed_hook_authority(cache, envelope));
     resolve_backgrounded(cache, loads, fixture, overrides, envelope);
 }
 
@@ -36042,7 +36155,10 @@ fn hook_reach() -> &'static hook::Reach {
 ///
 /// A recorded fact, never a search, so no directory is walked (house-style §8).
 /// A session that never stood in a Batten repository stays fail-open (CLOUD-70).
-fn seed_hook_authority(envelope: &hook::Envelope) -> &'static Path {
+fn seed_hook_authority(
+    cache: &crate::config::ParseCache,
+    envelope: &hook::Envelope,
+) -> &'static Path {
     let start = envelope
         .cwd
         .clone()
@@ -36064,6 +36180,7 @@ fn seed_hook_authority(envelope: &hook::Envelope) -> &'static Path {
         })
     });
     let reach: &'static hook::Reach = Box::leak(Box::new(reach_of(
+        cache,
         &start,
         placed.as_deref(),
         home.as_deref(),
@@ -36140,7 +36257,12 @@ fn target_root(placed: Option<&[PathBuf]>) -> Option<PathBuf> {
 /// The reach the policy input and the reach gate read. The home's config is
 /// read only for a call that leaves the home or cannot be placed, so a call at
 /// home costs no second load.
-fn reach_of(start: &Path, placed: Option<&[PathBuf]>, home: Option<&Path>) -> hook::Reach {
+fn reach_of(
+    cache: &crate::config::ParseCache,
+    start: &Path,
+    placed: Option<&[PathBuf]>,
+    home: Option<&Path>,
+) -> hook::Reach {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let roots = placed.map(|placed| {
         let mut roots: Vec<String> = placed.iter().map(|root| text(root)).collect();
@@ -36154,7 +36276,7 @@ fn reach_of(start: &Path, placed: Option<&[PathBuf]>, home: Option<&Path>) -> ho
             .is_none_or(|roots| roots.iter().any(|root| *root != text(home)))
     });
     let grade = home.filter(|_| outward).and_then(|home| {
-        let loaded = config::load(&home.join(crate::config_model::CONFIG_FILE)).ok()?;
+        let loaded = config::load(cache, &home.join(crate::config_model::CONFIG_FILE)).ok()?;
         Some(rules::native_grade(
             loaded.rules(),
             crate::config_model::NativeGate::RepositoryReach,
@@ -38426,14 +38548,18 @@ fn anchor(root: &Path) -> PathBuf {
 ///
 /// A [`error::UsageError`] (exit `1`) without `--half tree`; an I/O failure
 /// resolving the store as an internal error (exit `3`).
-fn run_inputs_digest(flags: &cli::EnforceFlags, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_inputs_digest(
+    cache: &crate::config::ParseCache,
+    flags: &cli::EnforceFlags,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     if flags.half != Some(crate::surface_table::Half::Tree) {
         return Err(error::UsageError::raise(
             "`--inputs-digest` keys the tree half's receipt and takes `--half tree`",
         ));
     }
     let root = anchor(Path::new("."));
-    writeln!(out, "{}", step::tree_inputs_digest(&root)?)?;
+    writeln!(out, "{}", step::tree_inputs_digest(cache, &root)?)?;
     Ok(ExitCode::Success)
 }
 
@@ -38511,6 +38637,7 @@ fn apply_baseline(
 /// unresolvable HEAD or epoch admits nothing. An unreadable store admits
 /// nothing. A store this cannot read must not be able to suppress.
 fn apply_admissions(
+    cache: &crate::config::ParseCache,
     findings: Vec<crate::findings::Finding>,
     scan: &rules::Scan,
     root: &Path,
@@ -38570,7 +38697,15 @@ fn apply_admissions(
         let resolved = epochs
             .entry((finding.rule.clone(), class.clone(), finding.path.clone()))
             .or_insert_with(|| {
-                epoch::for_admission(root, config_from, &finding.rule, class, &finding.path).ok()
+                epoch::for_admission(
+                    cache,
+                    root,
+                    config_from,
+                    &finding.rule,
+                    class,
+                    &finding.path,
+                )
+                .ok()
             })
             .clone();
         let Some(epoch) = resolved else {
@@ -39474,13 +39609,14 @@ fn select_rules(
 ///
 /// Returns an error when a declared budget entry or the ledger cannot be read.
 fn engine_side_findings(
+    cache: &crate::config::ParseCache,
     root: &Path,
     config: &resolve::Resolved,
 ) -> Result<Vec<crate::findings::Finding>> {
     let reports = budget::measure_all(root, config.budget.as_ref())?;
     let mut found: Vec<crate::findings::Finding> =
         reports.iter().filter_map(budget::Report::finding).collect();
-    found.extend(ledger_findings(root, config)?);
+    found.extend(ledger_findings(cache, root, config)?);
     Ok(found)
 }
 
@@ -39498,11 +39634,12 @@ fn engine_side_findings(
 ///
 /// Returns an error when the declared ledger cannot be read.
 fn ledger_findings(
+    cache: &crate::config::ParseCache,
     root: &Path,
     config: &resolve::Resolved,
 ) -> Result<Vec<crate::findings::Finding>> {
     match config.defects.as_ref() {
-        Some(declared) => defects::gate(root, declared),
+        Some(declared) => defects::gate(cache, root, declared),
         None => Ok(Vec::new()),
     }
 }
@@ -39779,9 +39916,9 @@ fn run_rules(
     // about" this comment already refuses. The ledger is the security property;
     // the budget is not.
     if live && only.is_empty() {
-        findings.extend(engine_side_findings(&root, &config)?);
+        findings.extend(engine_side_findings(cache, &root, &config)?);
     } else if live && surface == Surface::Spawning {
-        findings.extend(ledger_findings(&root, &config)?);
+        findings.extend(ledger_findings(cache, &root, &config)?);
     }
 
     // The transcript capability (CLOUD-95), resolved BESIDE the runner rather than
@@ -39863,9 +40000,9 @@ fn run_rules(
     // reads `base_ref`, bound once at the top: this used to rebind the identical
     // `overrides.config_from.as_deref()` under a second name, so one value had
     // two spellings in one function and a reader had to prove they agreed.
-    let findings = apply_admissions(findings, &scan, &root, base_ref, mode, err)?;
+    let findings = apply_admissions(cache, findings, &scan, &root, base_ref, mode, err)?;
 
-    let delta = config_delta(Path::new("."), config.base.as_ref());
+    let delta = config_delta(cache, Path::new("."), config.base.as_ref());
     if json {
         // A data channel emits its document unconditionally — including the
         // empty one for a clean run. "Prints nothing when clean" (§6) is the
@@ -40101,9 +40238,13 @@ fn announce_degrade(
 /// to be un-loweable (CLOUD-243). An unreadable authority grants no policy, so
 /// it is compared as one that declares nothing: every key the base declares
 /// reports as removed, each under its own key path.
-fn config_delta(root: &Path, base: Option<&trust_pin::Loaded>) -> Option<Vec<trust::Weakening>> {
+fn config_delta(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    base: Option<&trust_pin::Loaded>,
+) -> Option<Vec<trust::Weakening>> {
     let base = base?;
-    let working = config::load(&root.join(crate::config_model::CONFIG_FILE))
+    let working = config::load(cache, &root.join(crate::config_model::CONFIG_FILE))
         .unwrap_or_else(|_| crate::config_model::Config::declaring_nothing());
     Some(trust::weakenings(&base.config, &working))
 }
@@ -40335,6 +40476,7 @@ fn release_baseline(root: &Path) -> Result<(String, String)> {
 
 /// `batten config epoch`: the digest of whichever authority governed the run.
 fn run_config_epoch(
+    cache: &crate::config::ParseCache,
     root: &Path,
     json: bool,
     no_cache: bool,
@@ -40350,9 +40492,9 @@ fn run_config_epoch(
     // (CLOUD-232); `--no-cache` selects the cold one so a test can hold
     // the two side by side.
     let (value, tracked) = if no_cache {
-        epoch::describe(root, overrides.config_from.as_deref())?
+        epoch::describe(cache, root, overrides.config_from.as_deref())?
     } else {
-        epoch::describe_cached(root, overrides.config_from.as_deref())?
+        epoch::describe_cached(cache, root, overrides.config_from.as_deref())?
     };
     if json {
         // The digest alone cannot say what it covers, and a caller
@@ -40685,7 +40827,7 @@ fn run_config(
         // tracked` set is config, so a path it names that cannot be read is
         // unreadable config, which §7 routes to 1 — see `epoch`.
         ConfigCommand::Epoch { json, no_cache } => {
-            run_config_epoch(root, *json, *no_cache, overrides, out)
+            run_config_epoch(cache, root, *json, *no_cache, overrides, out)
         }
         ConfigCommand::Deprecations { json, against } => {
             run_config_deprecations(cache, root, *json, against, out)
@@ -40705,7 +40847,7 @@ fn run_config(
                 )?;
                 return Ok(ExitCode::Usage);
             }
-            let dropped: Vec<_> = lint::run(root, None)?
+            let dropped: Vec<_> = lint::run(cache, root, None)?
                 .into_iter()
                 .filter(|smell| smell.id == lint::SmellId::RowUnresolved)
                 .collect();
@@ -40723,7 +40865,7 @@ fn run_config(
                 Some(explicit) => Some(explicit.to_owned()),
                 None => claimed_fork_point(cache, root, overrides),
             };
-            let mut smells = lint::run(root, base.as_deref())?;
+            let mut smells = lint::run(cache, root, base.as_deref())?;
             // The drift half (CLOUD-54), added only when the caller supplied a
             // payload — so lint's behaviour without the flag is byte-identical
             // to what it was.
@@ -40802,12 +40944,13 @@ fn run_config(
 /// and prints `<name> rewrote <files> of <parsed> parsed, <scanned> scanned`.
 /// A recipe that cannot run is named with why, exit `1`.
 fn run_codemod(
+    cache: &crate::config::ParseCache,
     root: &Path,
     command: &cli::CodemodCommand,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let root = git::repo_root(root)?;
-    let config = config::load(&root.join(config_model::CONFIG_FILE))?;
+    let config = config::load(cache, &root.join(config_model::CONFIG_FILE))?;
     let available = codemod_recipe::available(&root, &config);
     let refused = |name: &str, why: codemod_recipe::NotRun| {
         let why = match why {
@@ -40895,7 +41038,9 @@ fn run_doctor(
         cli::DoctorCommand::Hooks { json } => run_doctor_hooks(cache, root, json, out),
         cli::DoctorCommand::Mediator { json } => run_doctor_mediator(root, json, out),
         cli::DoctorCommand::Session { json } => run_doctor_session(cache, root, json, out),
-        cli::DoctorCommand::Egress { json } => run_doctor_egress(fixture.answering(), json, out),
+        cli::DoctorCommand::Egress { json } => {
+            run_doctor_egress(cache, fixture.answering(), json, out)
+        }
         cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(json, out),
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
             run_doctor_toolchain(input, manifest, json, out)
@@ -41292,11 +41437,12 @@ fn run_doctor_config(
 /// reader nothing they can act on. The remedy is a change to the container's
 /// Environment variables field, and the verdict is what says whether to make it.
 fn run_doctor_egress(
+    cache: &crate::config::ParseCache,
     answering: &crate::fetch::Answering,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let report = doctor::diagnose_egress(answering);
+    let report = doctor::diagnose_egress(cache, answering);
     if json {
         // A data channel emits its document unconditionally, including when the
         // container is unproxied: JSON that is sometimes absent is unparseable.
@@ -42070,7 +42216,15 @@ pub fn land_ready_owes(
         max_ages: &policy.max_age_for(&envelope),
         now,
     };
-    let receipts = receipt_facts(policy, &envelope, &[], None, &receipted, &recency, true);
+    let receipts = receipt_facts(
+        (cache, policy),
+        &envelope,
+        &[],
+        None,
+        &receipted,
+        &recency,
+        true,
+    );
     let stop = stop::StopFacts::default();
     // RECEIPTS ARE ALL A RECEIPT ROW READS, so every other fact is
     // the could-not-look a caller that asked nothing else passes.
@@ -43034,7 +43188,7 @@ mod tests {
         .expect("remote");
         std::fs::write(repo.join("a.txt"), "two").expect("write");
         crate::gitwrite::commit_paths(&repo, &[String::from("a.txt")], "mine").expect("commit");
-        let ours = super::own_commits(&repo);
+        let ours = super::own_commits(&crate::config::ParseCache::off(), &repo);
         assert_eq!(ours.shas.len(), 1, "only the commit past the trunk is ours");
         assert_eq!(ours.identities.len(), 1, "and it carries its identity");
     }
@@ -43071,7 +43225,7 @@ mod tests {
         let before = "[[rule]\nid = \"a b c\"\n# one\nreason = \"x\"\n";
         let after = "[[rule]\nid = \"a b c\"\n# two\nreason = \"y\"\n";
         assert_eq!(
-            super::introduced_arms(before, after),
+            super::introduced_arms(&crate::config::ParseCache::off(), before, after),
             Some(std::collections::BTreeMap::new())
         );
     }

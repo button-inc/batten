@@ -14338,7 +14338,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 ";
 
     fn sets(text: &str) -> Sets {
-        let config = crate::config::parse(text, "test").unwrap();
+        let config = crate::config::parse(&crate::config::ParseCache::off(), text, "test").unwrap();
         Sets::from_config(&config).unwrap()
     }
 
@@ -14445,7 +14445,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         // refused rather than reinterpreted.
         for key in ["protected", "unlanded"] {
             let text = format!("version = 1\n{key} = [\"!src/**\"]\n");
-            let config = crate::config::parse(&text, "test").unwrap();
+            let config =
+                crate::config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap();
             let err = Sets::from_config(&config).unwrap_err();
             assert!(err.downcast_ref::<UsageError>().is_some());
             assert!(
@@ -14457,7 +14458,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     #[test]
     fn a_bare_exclude_marker_is_a_usage_error() {
-        let config = crate::config::parse("version = 1\nscope = [\"!\"]\n", "test").unwrap();
+        let config = crate::config::parse(
+            &crate::config::ParseCache::off(),
+            "version = 1\nscope = [\"!\"]\n",
+            "test",
+        )
+        .unwrap();
         let err = Sets::from_config(&config).unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
     }

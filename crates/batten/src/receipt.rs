@@ -511,7 +511,7 @@ struct RepoFacts {
     repo_root: String,
 }
 
-fn repo_facts(root: &Path) -> Result<RepoFacts> {
+fn repo_facts(cache: &crate::config::ParseCache, root: &Path) -> Result<RepoFacts> {
     let git_dir = crate::git::store_git_dir(root)
         .map_err(|_| {
             UsageError::raise("not a git repository, so there is no HEAD to key a receipt to")
@@ -536,7 +536,7 @@ fn repo_facts(root: &Path) -> Result<RepoFacts> {
     // records at length — config is the working tree's, state the repository's.
     let authority =
         git::worktree_root(root).unwrap_or_else(|_| std::path::PathBuf::from(&repo_root));
-    let trunk = crate::worktree::declared_trunk(&authority)?.ok_or_else(|| {
+    let trunk = crate::worktree::declared_trunk(cache, &authority)?.ok_or_else(|| {
         UsageError::raise(format!(
             "{}, so currency cannot be judged. This is a checkout problem, not a verification failure",
             crate::worktree::NO_TRUNK
@@ -627,7 +627,7 @@ fn published_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
 }
 
 /// The [`Bound`] HEAD carries here, resolved as [`run_record`] resolves it.
-fn head_bound(root: &Path) -> Result<Bound> {
+fn head_bound(cache: &crate::config::ParseCache, root: &Path) -> Result<Bound> {
     let policy = git::show(root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(
@@ -637,7 +637,7 @@ fn head_bound(root: &Path) -> Result<Bound> {
         .into_bytes();
     Ok(Bound {
         policy_digest: hex_sha256(&policy),
-        config_epoch: crate::epoch::compute(root, Some("HEAD"))?,
+        config_epoch: crate::epoch::compute(cache, root, Some("HEAD"))?,
     })
 }
 
@@ -683,7 +683,11 @@ fn local_head_validity(facts: &RepoFacts, check: &str) -> Validity {
 /// Only `Missing` falls through. Every other local verdict is a statement about a
 /// receipt THIS checkout minted, and a published one must not paper over a
 /// stale or refuted local reading.
-fn head_validity(facts: &RepoFacts, check: &str) -> Result<Validity> {
+fn head_validity(
+    cache: &crate::config::ParseCache,
+    facts: &RepoFacts,
+    check: &str,
+) -> Result<Validity> {
     let local = local_head_validity(facts, check);
     if local != Validity::Missing {
         return Ok(local);
@@ -706,7 +710,7 @@ fn head_validity(facts: &RepoFacts, check: &str) -> Result<Validity> {
         check,
         &facts.head,
         &facts.main,
-        &head_bound(Path::new("."))?,
+        &head_bound(cache, Path::new("."))?,
     ))
 }
 
@@ -1046,6 +1050,7 @@ fn older_than(path: &Path, max_age: u64, now: std::time::SystemTime) -> bool {
 /// precedent, so the decision this feeds stays a pure function of facts somebody
 /// else resolved.
 pub(crate) fn verdicts(
+    cache: &crate::config::ParseCache,
     checks: &BTreeMap<String, ReceiptKey>,
     subject: Option<&str>,
     key_bases: &BTreeMap<String, String>,
@@ -1053,7 +1058,7 @@ pub(crate) fn verdicts(
     field_bounds: &BTreeMap<String, crate::config_model::FieldBound>,
     now: std::time::SystemTime,
 ) -> Option<BTreeMap<String, Validity>> {
-    let facts = repo_facts(Path::new(".")).ok()?;
+    let facts = repo_facts(cache, Path::new(".")).ok()?;
     // Resolved once, and only when a branch-keyed row asked for it: a head-keyed
     // caller must not pay two extra git invocations for a question it never
     // asks. `None` here is "could not look" rather than a missing receipt — see
@@ -1595,16 +1600,16 @@ fn judgeable_in(dir: &Path, path: &str) -> bool {
 /// statement — is `false`, which runs the gate. That is the only safe direction
 /// for a reader whose `true` SKIPS work.
 #[must_use]
-pub fn head_receipt_valid(check: &str) -> bool {
+pub fn head_receipt_valid(cache: &crate::config::ParseCache, check: &str) -> bool {
     if validate_check_name(check).is_err() {
         return false;
     }
-    let Ok(facts) = repo_facts(Path::new(".")) else {
+    let Ok(facts) = repo_facts(cache, Path::new(".")) else {
         return false;
     };
     // Through the published fallback (CLOUD-1544): a lifecycle reader, never
     // the mediated path, so the epoch it may compute is off the hot path.
-    head_validity(&facts, check).is_ok_and(|verdict| verdict == Validity::Valid)
+    head_validity(cache, &facts, check).is_ok_and(|verdict| verdict == Validity::Valid)
 }
 
 fn load_statement(path: &Path) -> Option<Statement> {
@@ -1784,9 +1789,15 @@ fn tree_is_head(facts: &RepoFacts, err: &mut dyn Write) -> Result<()> {
 ///
 /// A transcript this verb cannot read is NOT among them (CLOUD-819): see
 /// [`record_agent_context`].
-pub fn run_record(root: &Path, check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_record(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    check: &str,
+    mode: Mode,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     validate_check_name(check)?;
-    let facts = repo_facts(root)?;
+    let facts = repo_facts(cache, root)?;
     tree_is_head(&facts, err)?;
     let policy = git::show(root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
@@ -1801,7 +1812,7 @@ pub fn run_record(root: &Path, check: &str, mode: Mode, err: &mut dyn Write) -> 
     // bytes from the ref, so an uncommitted edit to a governing file — a pin
     // bump included — does not move this value, and the next `record` after it
     // lands does.
-    let config_epoch = crate::epoch::compute(root, Some("HEAD"))?;
+    let config_epoch = crate::epoch::compute(cache, root, Some("HEAD"))?;
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1863,7 +1874,15 @@ pub fn run_record(root: &Path, check: &str, mode: Mode, err: &mut dyn Write) -> 
     crate::durable::replace(&compat, &facts.main)
         .with_context(|| format!("write the compatibility receipt {}", compat.display()))?;
 
-    record_agent_context(root, check, &facts, &statement.subject, now, mode, err)?;
+    record_agent_context(
+        (cache, root),
+        check,
+        &facts,
+        &statement.subject,
+        now,
+        mode,
+        err,
+    )?;
 
     Ok(ExitCode::Success)
 }
@@ -1904,7 +1923,7 @@ pub fn run_record(root: &Path, check: &str, mode: Mode, err: &mut dyn Write) -> 
 /// transcript as a clean one is the false green this whole module exists to
 /// avoid. The narrowing is to this verb, whose subject is a receipt.
 fn record_agent_context(
-    root: &Path,
+    (cache, root): (&crate::config::ParseCache, &Path),
     check: &str,
     facts: &RepoFacts,
     subject: &[Subject],
@@ -1912,7 +1931,7 @@ fn record_agent_context(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<()> {
-    let config = crate::config::load(Path::new(crate::config_model::CONFIG_FILE))?;
+    let config = crate::config::load(cache, Path::new(crate::config_model::CONFIG_FILE))?;
     let declared = config
         .transcript()
         .as_ref()
@@ -1987,7 +2006,7 @@ fn record_agent_context(
         predicate: AgentPredicate {
             check: check.to_owned(),
             session: agent.session.clone(),
-            config_epoch: crate::epoch::compute(root, Some("HEAD"))?,
+            config_epoch: crate::epoch::compute(cache, root, Some("HEAD"))?,
             models: agent.agent.models.iter().cloned().collect(),
             harness_versions: agent.agent.harness_versions.iter().cloned().collect(),
             entrypoints: agent.agent.entrypoints.iter().cloned().collect(),
@@ -2072,6 +2091,7 @@ struct StatusReport<'a> {
 /// verdict, for [`branch_facts`]'s reason: a rebase detaches, and answering
 /// "not valid" there would make every rebase look like an unclaimed branch.
 pub fn run_status(
+    cache: &crate::config::ParseCache,
     check: &str,
     key: ReceiptKey,
     base: Option<&str>,
@@ -2086,7 +2106,7 @@ pub fn run_status(
             "receipt status --base: a base is what a `delta` receipt's change identity is taken against, and no other keying reads one",
         ));
     }
-    let facts = repo_facts(Path::new("."))?;
+    let facts = repo_facts(cache, Path::new("."))?;
     let (subject, verdict) = match key {
         // REFUSED FROM THIS VERB, and stated rather than left inert (CLOUD-987).
         //
@@ -2135,7 +2155,7 @@ pub fn run_status(
                 None => ("-".to_owned(), Validity::Missing),
             }
         }
-        ReceiptKey::Head => (facts.head.clone(), head_validity(&facts, check)?),
+        ReceiptKey::Head => (facts.head.clone(), head_validity(cache, &facts, check)?),
         ReceiptKey::Branch => {
             let Some((branch, own)) = branch_facts(Path::new(&facts.repo_root), &facts.main) else {
                 return Err(anyhow::anyhow!(
@@ -2203,6 +2223,7 @@ pub fn run_status(
 /// one check: the verb's document is ONE verdict, and several documents on one
 /// stream are not one document.
 pub fn run_status_any(
+    cache: &crate::config::ParseCache,
     checks: &[String],
     key: ReceiptKey,
     base: Option<&str>,
@@ -2214,7 +2235,9 @@ pub fn run_status_any(
             "receipt status: --json reports one receipt's verdict and --or asks about several; drop one of them",
         ));
     }
-    any_valid(checks, &mut |check| run_status(check, key, base, json, out))
+    any_valid(checks, &mut |check| {
+        run_status(cache, check, key, base, json, out)
+    })
 }
 
 /// The walk [`run_status_any`] takes, over a judge the caller supplies, so the
@@ -2284,10 +2307,10 @@ pub(crate) const VERIFIED_BY: [&str; 2] = ["verify", "linear-check"];
 /// # Errors
 ///
 /// Propagates [`crate::config::load_site`] where the file is there and unreadable.
-fn verified_by(root: &Path) -> Result<Vec<String>> {
+fn verified_by(cache: &crate::config::ParseCache, root: &Path) -> Result<Vec<String>> {
     let site = crate::config::authority_site(root, None);
     let declared = if site.path.is_file() {
-        crate::config::load_site(&site)?
+        crate::config::load_site(cache, &site)?
             .0
             .receipt()
             .clone()
@@ -2333,8 +2356,12 @@ fn verified_by(root: &Path) -> Result<Vec<String>> {
 ///
 /// As [`run_status`]: a checkout that cannot be judged is a [`UsageError`], and
 /// an unwritable stream is an internal error.
-pub fn run_verified(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
-    let facts = repo_facts(root)?;
+pub fn run_verified(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let facts = repo_facts(cache, root)?;
     // `[receipt] verified_by`, or this repository's own pair where a consumer
     // declares none — see `verified_by`, which records why the undeclared case
     // takes a default rather than the refusal it was first written as. Never
@@ -2383,12 +2410,12 @@ pub fn run_verified(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     // resolve must not turn a judgement into a second failure.
     let authority = crate::git::worktree_root(root)
         .unwrap_or_else(|_| std::path::PathBuf::from(&facts.repo_root));
-    let required = verified_by(&authority)?;
+    let required = verified_by(cache, &authority)?;
     let mut unverified = Vec::new();
     for check in &required {
         // The published fallback too (CLOUD-1544), so a head a sibling container
         // verified and published reads verified here.
-        let verdict = head_validity(&facts, check)?;
+        let verdict = head_validity(cache, &facts, check)?;
         if verdict != Validity::Valid {
             unverified.push((check.clone(), verdict));
         }
@@ -3651,14 +3678,15 @@ mod tests {
         // ABSENT: the fixture repository with no `batten.toml` at all, which is
         // the case the default exists for.
         assert_eq!(
-            verified_by(&dir).expect("an absent config is not a failure"),
+            verified_by(&crate::config::ParseCache::off(), &dir)
+                .expect("an absent config is not a failure"),
             VERIFIED_BY.map(str::to_owned).to_vec()
         );
 
         // PRESENT AND UNREADABLE: could-not-look, reported rather than defaulted.
         std::fs::write(dir.join("batten.toml"), "this is not toml [[[").expect("write");
         assert!(
-            verified_by(&dir).is_err(),
+            verified_by(&crate::config::ParseCache::off(), &dir).is_err(),
             "a config that will not load must not be answered with the compiled default"
         );
 
@@ -3764,8 +3792,14 @@ mod tests {
 
     #[test]
     fn a_check_with_no_receipt_is_never_a_valid_head() {
-        assert!(!head_receipt_valid("batten-unit-never-minted"));
-        assert!(!head_receipt_valid("not a check name"));
+        assert!(!head_receipt_valid(
+            &crate::config::ParseCache::off(),
+            "batten-unit-never-minted"
+        ));
+        assert!(!head_receipt_valid(
+            &crate::config::ParseCache::off(),
+            "not a check name"
+        ));
     }
 
     /// The delta subject is the branch's patch identity, and an empty change

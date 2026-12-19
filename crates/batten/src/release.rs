@@ -941,6 +941,7 @@ pub fn run_backfill(
 ///
 /// Whatever the chosen sub-verb returns.
 pub fn run(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     command: crate::cli::ReleaseCommand,
@@ -986,16 +987,16 @@ pub fn run(
             crate::release_state::run_discard(fixture, root, &tag, out, err)
         }
         crate::cli::ReleaseCommand::InFlight { workflows } => {
-            crate::release_state::run_in_flight(fixture, root, &workflows, out, err)
+            crate::release_state::run_in_flight(cache, fixture, root, &workflows, out, err)
         }
         crate::cli::ReleaseCommand::LandState { tag, sha } => {
-            crate::release_state::run_land_state(fixture, root, &tag, &sha, out, err)
+            crate::release_state::run_land_state(cache, fixture, root, &tag, &sha, out, err)
         }
         crate::cli::ReleaseCommand::BumpUnusable {
             tag,
             branch,
             changelog,
-        } => run_bump_unusable(fixture, root, &tag, (&branch, &changelog), out, err),
+        } => run_bump_unusable(cache, fixture, root, &tag, (&branch, &changelog), out, err),
         crate::cli::ReleaseCommand::Cut {
             tag,
             sha,
@@ -1003,7 +1004,7 @@ pub fn run(
             workflow,
             land_workflow,
         } => crate::release_state::run_cut(
-            fixture,
+            (cache, fixture),
             root,
             &tag,
             &sha,
@@ -1015,7 +1016,7 @@ pub fn run(
             crate::release_state::run_pin(root, at.as_deref(), out, err)
         }
         crate::cli::ReleaseCommand::Settings { last_run } => {
-            crate::release_guard::run_settings(fixture, last_run.as_deref(), out, err)
+            crate::release_guard::run_settings(cache, fixture, last_run.as_deref(), out, err)
         }
         crate::cli::ReleaseCommand::Guard { tag, sha } => {
             crate::release_state::run_guard(fixture, root, &tag, &sha, out, err)

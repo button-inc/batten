@@ -330,7 +330,7 @@ pub fn land_trunk(repo: &Path, must_land_on: Option<&str>) -> Result<Option<Trun
 /// # Errors
 ///
 /// Propagates a present `batten.toml` that will not load, and [`land_trunk`]'s.
-pub fn declared_trunk(root: &Path) -> Result<Option<Trunk>> {
+pub fn declared_trunk(cache: &crate::config::ParseCache, root: &Path) -> Result<Option<Trunk>> {
     // THE AUTHORITY FOR `root`, not `root` itself (CLOUD-2532): a caller standing
     // in a worktree subdirectory passes `.`, which carries no `batten.toml`, and
     // `must_land_on` must come from the worktree's file rather than read as
@@ -338,7 +338,10 @@ pub fn declared_trunk(root: &Path) -> Result<Option<Trunk>> {
     let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let site = crate::config::authority_site(&authority, None);
     let declared = if site.path.is_file() {
-        crate::config::load_site(&site)?.0.must_land_on().clone()
+        crate::config::load_site(cache, &site)?
+            .0
+            .must_land_on()
+            .clone()
     } else {
         None
     };
@@ -401,7 +404,7 @@ pub fn committed_trunk(
     overrides: &crate::resolve::Overrides,
 ) -> Result<Option<Trunk>> {
     if overrides.config_from.is_none() && overrides.config_in.is_none() {
-        return declared_trunk(root);
+        return declared_trunk(cache, root);
     }
     let declared = crate::resolve::committed(cache, root, overrides)?
         .must_land_on()

@@ -134,11 +134,23 @@ fn a_host_with_no_session_writes_nothing() {
     let git_dir = dir.join(".git");
 
     assert_eq!(
-        hk::observe(&dir, &git_dir, None).expect("the verb runs"),
+        hk::observe(
+            &batten::loader::config::ParseCache::off(),
+            &dir,
+            &git_dir,
+            None
+        )
+        .expect("the verb runs"),
         Look::IsNot
     );
     assert_eq!(
-        hk::observe(&dir, &git_dir, Some("")).expect("the verb runs"),
+        hk::observe(
+            &batten::loader::config::ParseCache::off(),
+            &dir,
+            &git_dir,
+            Some("")
+        )
+        .expect("the verb runs"),
         Look::IsNot,
         "an empty token names no session either"
     );
@@ -160,7 +172,12 @@ fn a_second_event_in_one_session_does_not_reprobe() {
     common::init_repo(&dir);
     let git_dir = dir.join(".git");
 
-    let Ok(Look::Is(first)) = hk::observe(&dir, &git_dir, Some("sess")) else {
+    let Ok(Look::Is(first)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some("sess"),
+    ) else {
         panic!("the first observation records")
     };
     let path = hk::observation_path(&git_dir, "sess", &first.contract_digest);
@@ -173,7 +190,12 @@ fn a_second_event_in_one_session_does_not_reprobe() {
     )
     .expect("seed the record");
 
-    let Ok(Look::Is(second)) = hk::observe(&dir, &git_dir, Some("sess")) else {
+    let Ok(Look::Is(second)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some("sess"),
+    ) else {
         panic!("the second observation reads back")
     };
     assert_eq!(
@@ -189,7 +211,12 @@ fn a_changed_digest_is_observed_afresh() {
     common::init_repo(&dir);
     let git_dir = dir.join(".git");
 
-    let Ok(Look::Is(first)) = hk::observe(&dir, &git_dir, Some("sess")) else {
+    let Ok(Look::Is(first)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some("sess"),
+    ) else {
         panic!("the first observation records")
     };
 
@@ -202,7 +229,12 @@ fn a_changed_digest_is_observed_afresh() {
     )
     .expect("commit a contract");
 
-    let Ok(Look::Is(second)) = hk::observe(&dir, &git_dir, Some("sess")) else {
+    let Ok(Look::Is(second)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some("sess"),
+    ) else {
         panic!("the second observation records")
     };
     assert_ne!(
@@ -229,7 +261,12 @@ fn no_record_carries_the_raw_session_or_a_path() {
     let git_dir = dir.join(".git");
     let raw = "session-token-7f3a-not-for-disk";
 
-    let Ok(Look::Is(record)) = hk::observe(&dir, &git_dir, Some(raw)) else {
+    let Ok(Look::Is(record)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some(raw),
+    ) else {
         panic!("the observation records")
     };
     let path = hk::observation_path(&git_dir, raw, &record.contract_digest);

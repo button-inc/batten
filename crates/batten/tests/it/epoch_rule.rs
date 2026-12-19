@@ -50,7 +50,14 @@ fn repo(name: &str, config: &str, module: &str) -> PathBuf {
 }
 
 fn epoch(dir: &Path, rule: &str) -> String {
-    batten::epoch::for_rule(dir, None, rule, rule).expect("the rule's epoch resolves")
+    batten::epoch::for_rule(
+        &batten::loader::config::ParseCache::off(),
+        dir,
+        None,
+        rule,
+        rule,
+    )
+    .expect("the rule's epoch resolves")
 }
 
 /// Fails by: a row no part of `shape-refuses` reads moving its epoch, which is
@@ -66,8 +73,8 @@ fn an_unrelated_pattern_leaves_a_rules_epoch_unchanged() {
     );
     // ...while the whole surface's epoch, the one admissions used to bind, moves.
     assert_ne!(
-        batten::epoch::compute(&before, None).unwrap(),
-        batten::epoch::compute(&after, None).unwrap()
+        batten::epoch::compute(&batten::loader::config::ParseCache::off(), &before, None).unwrap(),
+        batten::epoch::compute(&batten::loader::config::ParseCache::off(), &after, None).unwrap()
     );
     // A comment is no rule's either.
     let commented = repo("unrelated-comment", &format!("# a note\n{CONFIG}"), MODULE);

@@ -569,11 +569,13 @@ fn an_absent_closes_record_judges_nothing() {
 /// than leaving every case above passing over a module nothing runs.
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
-    let committed: Vec<Rule> =
-        batten::loader::config::load(&common::committed_config_file("obligations-bound"))
-            .expect("the committed config loads")
-            .rules()
-            .to_vec();
+    let committed: Vec<Rule> = batten::loader::config::load(
+        &batten::loader::config::ParseCache::off(),
+        &common::committed_config_file("obligations-bound"),
+    )
+    .expect("the committed config loads")
+    .rules()
+    .to_vec();
     let declared = committed
         .iter()
         .find(|rule| rule.id == "test name undefined")

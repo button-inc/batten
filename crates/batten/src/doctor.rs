@@ -1056,11 +1056,14 @@ const EGRESS_NEVER_FENCED_HOST: &str = "egress-probe.invalid";
 /// Asking the narrower question first would report a fully bypassed container as
 /// partially fenced.
 #[must_use]
-pub fn diagnose_egress(answering: &crate::fetch::Answering) -> Egress {
+pub fn diagnose_egress(
+    cache: &crate::config::ParseCache,
+    answering: &crate::fetch::Answering,
+) -> Egress {
     egress_of(
         crate::fetch::is_direct(EGRESS_NEVER_FENCED_HOST),
         crate::fetch::is_direct(EGRESS_RESOLVER_HOST),
-        || crate::provision::credential_quiet(answering),
+        || crate::provision::credential_quiet(cache, answering),
     )
 }
 
@@ -1543,11 +1546,12 @@ pub const CODEMODS: &str = "codemods";
 /// <name>` applies. A config that does not load names nothing here: the
 /// `config` check already reports it.
 #[must_use]
-pub fn diagnose_codemods(dir: &Path) -> Check {
+pub fn diagnose_codemods(cache: &crate::config::ParseCache, dir: &Path) -> Check {
     let Ok(root) = git::repo_root(dir) else {
         return Check::passed(CODEMODS);
     };
-    let Ok(config) = crate::config::load(&root.join(crate::config_model::CONFIG_FILE)) else {
+    let Ok(config) = crate::config::load(cache, &root.join(crate::config_model::CONFIG_FILE))
+    else {
         return Check::passed(CODEMODS);
     };
     // A TREE RECIPE IS A RESTRUCTURING CHOSEN, NEVER A MIGRATION OWED: dry-
@@ -1582,7 +1586,7 @@ pub fn diagnose_codemods(dir: &Path) -> Check {
 /// startup row asks it alone, and a second reading could drift from the report.
 #[must_use]
 pub fn diagnose_config(cache: &crate::config::ParseCache, dir: &Path) -> Check {
-    match config::load(&dir.join(crate::config_model::CONFIG_FILE)) {
+    match config::load(cache, &dir.join(crate::config_model::CONFIG_FILE)) {
         // Loading proves the file parses and the version gates pass; resolving
         // proves the §8 chain (including a `batten.local.toml`) is coherent too.
         // Both are wanted — a config that parses but whose local override is
@@ -1817,7 +1821,7 @@ pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
     let mut checks = Vec::new();
 
     checks.push(diagnose_config(cache, dir));
-    checks.push(diagnose_codemods(dir));
+    checks.push(diagnose_codemods(cache, dir));
 
     checks.push(match git::repo_root(dir) {
         Ok(_) => Check::passed(GIT_REPO),
@@ -1990,18 +1994,18 @@ pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
     // `this_repository_is_healthy` red once, and a user-level registration is
     // exactly one.
     checks.push(hook_wiring_check(cache, dir));
-    checks.push(rule_loaders_check(dir));
+    checks.push(rule_loaders_check(cache, dir));
 
     // The working-tree authority: `doctor` diagnoses the checkout in front of
     // it, so it does not take a base ref.
-    let config_epoch = crate::epoch::compute(dir, None).ok();
+    let config_epoch = crate::epoch::compute(cache, dir, None).ok();
 
     Report {
         version: config::VERSION,
         config_epoch,
         ok: checks.iter().all(|check| check.ok),
         checks,
-        suggestions: diagnose_suggestions(dir),
+        suggestions: diagnose_suggestions(cache, dir),
     }
 }
 
@@ -2011,11 +2015,11 @@ pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
 /// Empty where the config does not load or the tree cannot be listed: a
 /// suggestion is advice, so a checkout this cannot read is offered nothing
 /// rather than failed.
-fn diagnose_suggestions(dir: &Path) -> Vec<&'static str> {
+fn diagnose_suggestions(cache: &crate::config::ParseCache, dir: &Path) -> Vec<&'static str> {
     let Ok(root) = git::repo_root(dir) else {
         return Vec::new();
     };
-    let Ok(config) = config::load(&root.join(crate::config_model::CONFIG_FILE)) else {
+    let Ok(config) = config::load(cache, &root.join(crate::config_model::CONFIG_FILE)) else {
         return Vec::new();
     };
     let (Ok(tracked), Ok(table)) = (
@@ -2137,11 +2141,11 @@ const RULE_LOADERS: &str = "rule-loaders";
 /// renders, or is a rendered file no document derives any more; repaired by
 /// `batten wiring register --all`. A checkout whose config does not load is
 /// the `config` check's to report, so it passes here.
-fn rule_loaders_check(dir: &Path) -> Check {
+fn rule_loaders_check(cache: &crate::config::ParseCache, dir: &Path) -> Check {
     let Ok(root) = git::repo_root(dir) else {
         return Check::passed(RULE_LOADERS);
     };
-    match crate::rule_loaders::owed_at(&crate::fsio::files::Disk, &root, true) {
+    match crate::rule_loaders::owed_at(cache, &crate::fsio::files::Disk, &root, true) {
         Ok(owed) if !owed.is_empty() => Check::failed(RULE_LOADERS, "rule-loaders-drift"),
         Ok(_) | Err(_) => Check::passed(RULE_LOADERS),
     }

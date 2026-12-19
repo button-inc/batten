@@ -917,13 +917,25 @@ fn a_subtree_key_without_an_archive_is_refused_at_load() {
         "{}bin = \"bin/tool\"\n",
         manifest("file:///nonexistent/tool", &"0".repeat(64))
     );
-    let error = batten::loader::config::parse(&with_bin, "batten.toml").unwrap_err();
+    let error = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        &with_bin,
+        "batten.toml",
+    )
+    .unwrap_err();
     assert!(
         error.downcast_ref::<batten::UsageError>().is_some(),
         "{error:#}"
     );
     let without = manifest("file:///nonexistent/tool", &"0".repeat(64));
-    assert!(batten::loader::config::parse(&without, "batten.toml").is_ok());
+    assert!(
+        batten::loader::config::parse(
+            &batten::loader::config::ParseCache::off(),
+            &without,
+            "batten.toml"
+        )
+        .is_ok()
+    );
 }
 
 // --- byte-stability -------------------------------------------------------------

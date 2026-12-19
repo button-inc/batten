@@ -641,7 +641,7 @@ fn material_with(
     lines.push(row_line(row)?);
     lines.extend(args.iter().map(|arg| format!("arg {}", quoted(arg))));
     if let Some(command) = command {
-        let var = |name: &str| env_var(root, name);
+        let var = |name: &str| env_var(cache, root, name);
         // THE STEP'S OWN ROWS ARE READ UNDER DEFAULT OVERRIDES (`declared`), so
         // the pin is too: one authority keys the row and launches it.
         let pinned = || {
@@ -672,7 +672,7 @@ fn material_with(
             .and_then(|command| observed_config_said(cache, root, &row.id, command));
         let (code, said) = match observed {
             Some(said) => (0, said),
-            None => tool_said(root, tool)?,
+            None => tool_said(cache, root, tool)?,
         };
         let said = said.trim();
         if code != 0 || said.is_empty() {
@@ -2062,7 +2062,7 @@ fn inproc_of(
             .flatten();
         let (code, said) = match observed {
             Some(said) => (0, said),
-            None => tool_said(root, tool)?,
+            None => tool_said(cache, root, tool)?,
         };
         if code != 0 {
             return None;
@@ -2076,11 +2076,15 @@ fn inproc_of(
     Some(crate::tools::digest(lines.join("\n").as_bytes()))
 }
 
-fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
+fn tool_said(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    tool: &[String],
+) -> Option<(i32, String)> {
     let answered =
         |said: Option<String>| Some(said.map_or_else(|| (1, String::new()), |said| (0, said)));
     if inputs_digest(tool) {
-        return answered(tree_inputs_digest_in(root).ok());
+        return answered(tree_inputs_digest_in(cache, root).ok());
     }
     if tool.iter().map(String::as_str).eq(UNTRACED) {
         return answered(Some(String::from("untraced")));
@@ -2089,7 +2093,7 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
         return answered(Some(String::from("at-commit")));
     }
     if let Some(words) = after(tool, &BASE) {
-        let var = |name: &str| env_var(root, name);
+        let var = |name: &str| env_var(cache, root, name);
         return answered(base_ask(words).and_then(|ask| base_said(root, &ask, &var)));
     }
     if let Some(words) = after(tool, &EXISTS) {
@@ -2252,7 +2256,7 @@ use crate::exec::LAP_BASE;
 /// call, 58-61 ms of every git hook, measured 4 Dec, for a value most calls
 /// never read. `land` and CI still set it, and a set value wins.
 #[must_use]
-pub fn env_var(root: &Path, name: &str) -> Option<String> {
+pub fn env_var(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Option<String> {
     let set = crate::exec::published_var(name).or_else(|| batten_ambient::host::var(name));
     if name == HOST_VAR {
         return set.or_else(|| Some(HOST.to_owned()));
@@ -2261,7 +2265,7 @@ pub fn env_var(root: &Path, name: &str) -> Option<String> {
         return set;
     }
     set.filter(|value| !value.trim().is_empty())
-        .or_else(|| computed_lap_base(root))
+        .or_else(|| computed_lap_base(cache, root))
 }
 
 /// The variable naming the target triple of the host this engine runs on,
@@ -2273,11 +2277,11 @@ pub const HOST_VAR: &str = "BATTEN_HOST";
 /// The merge base of `HEAD` with `BATTEN_SPEC_BASE` when set and non-empty,
 /// else with the declared trunk's tracking ref; `None` when none resolves.
 #[must_use]
-pub fn computed_lap_base(root: &Path) -> Option<String> {
+pub fn computed_lap_base(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
     let against = batten_ambient::host::var("BATTEN_SPEC_BASE")
         .filter(|value| !value.is_empty())
         .or_else(|| {
-            crate::worktree::declared_trunk(root)
+            crate::worktree::declared_trunk(cache, root)
                 .ok()
                 .flatten()
                 .map(|trunk| trunk.tracking)
@@ -2490,12 +2494,13 @@ pub(crate) fn base_lines_at(root: &Path, commit: &str, paths: &[String]) -> Opti
 ///
 /// `out` or `err` cannot be written.
 pub fn run_base(
+    cache: &crate::config::ParseCache,
     paths: &[String],
     log: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let var = |name: &str| env_var(Path::new("."), name);
+    let var = |name: &str| env_var(cache, Path::new("."), name);
     base_verb(Path::new("."), paths, log, &var, out, err)
 }
 
@@ -2541,8 +2546,13 @@ fn base_verb(
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
-pub fn run_lap_base(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let Some(fork) = computed_lap_base(root) else {
+pub fn run_lap_base(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let Some(fork) = computed_lap_base(cache, root) else {
         writeln!(
             err,
             "step lap-base: no merge base of HEAD with the lap's trunk resolves"
@@ -5019,7 +5029,7 @@ pub fn resolve_command(
     } else {
         command.to_vec()
     };
-    let var = |name: &str| env_var(root, name);
+    let var = |name: &str| env_var(cache, root, name);
     let engine = || {
         crate::own_image::named_image()
             .ok()
@@ -6869,7 +6879,7 @@ fn graph_phase<'a>(
                 }
                 argv
             } else {
-                let var = |name: &str| env_var(root, name);
+                let var = |name: &str| env_var(cache, root, name);
                 let pinned = || {
                     crate::engine::pinned_path(root, &Overrides::default())
                         .ok()
@@ -7392,8 +7402,8 @@ fn stage_line(step: &str, how: &str, millis: Option<u64>) -> String {
 /// # Errors
 ///
 /// As [`tree_inputs_digest`].
-pub fn tree_inputs_digest_in(dir: &Path) -> Result<String> {
-    tree_inputs_digest(&crate::config::anchor_at(dir))
+pub fn tree_inputs_digest_in(cache: &crate::config::ParseCache, dir: &Path) -> Result<String> {
+    tree_inputs_digest(cache, &crate::config::anchor_at(dir))
 }
 
 /// The digest `run_inputs_digest` prints.
@@ -7401,7 +7411,7 @@ pub fn tree_inputs_digest_in(dir: &Path) -> Result<String> {
 /// # Errors
 ///
 /// When the baseline's path does not resolve under `root`.
-pub fn tree_inputs_digest(root: &Path) -> Result<String> {
+pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
     fn frame(hasher: &mut blake3::Hasher, label: &str, bytes: Option<&[u8]>) {
         hasher.update(label.as_bytes());
         hasher.update(b"\0");
@@ -7468,7 +7478,7 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
     frame(
         &mut hasher,
         "records",
-        crate::recorder::recorded_for_digest(root)
+        crate::recorder::recorded_for_digest(cache, root)
             .as_deref()
             .map(str::as_bytes),
     );
@@ -8797,14 +8807,14 @@ mod tests {
         .map(str::to_owned)
         .to_vec();
         assert_eq!(
-            tool_said(&root, &line),
+            tool_said(&crate::config::ParseCache::off(), &root, &line),
             Some((0, String::from("exists \"sib/src/lib.rs\"")))
         );
         let absent: Vec<String> = ["batten", "step", "exists", "--", "sib/build.rs"]
             .map(str::to_owned)
             .to_vec();
         assert_eq!(
-            tool_said(&root, &absent),
+            tool_said(&crate::config::ParseCache::off(), &root, &absent),
             Some((0, String::from("exists none"))),
             "nothing present still says something, so the step keys"
         );
@@ -9342,7 +9352,11 @@ mod tests {
         // A name no environment sets: its line is `none`, whatever runs this.
         let absent = "BATTEN_CLOUD_2786_NEVER_SET";
         assert_eq!(
-            tool_said(&root, &line(&["--", absent])),
+            tool_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &line(&["--", absent])
+            ),
             Some((0, format!(r#"env "{absent}" none"#)))
         );
         let mut out = Vec::new();
@@ -9360,7 +9374,7 @@ mod tests {
             &["--bogus", "--", absent][..],
         ] {
             assert_eq!(
-                tool_said(&root, &line(malformed)),
+                tool_said(&crate::config::ParseCache::off(), &root, &line(malformed)),
                 Some((1, String::new())),
                 "{malformed:?}"
             );
@@ -9395,8 +9409,11 @@ mod tests {
             .iter()
             .map(|word| (*word).to_owned())
             .collect();
-        let digest = tree_inputs_digest_in(&root).unwrap();
-        assert_eq!(tool_said(&root, &native), Some((0, digest.clone())));
+        let digest = tree_inputs_digest_in(&crate::config::ParseCache::off(), &root).unwrap();
+        assert_eq!(
+            tool_said(&crate::config::ParseCache::off(), &root, &native),
+            Some((0, digest.clone()))
+        );
         let row = Step {
             id: String::from("s"),
             inputs: Some(vec![String::from("input")]),
@@ -9434,18 +9451,18 @@ mod tests {
         crate::gitwrite::init_on_main(&root).unwrap();
         std::fs::write(root.join("input"), "x\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
-        let before = tree_inputs_digest_in(&root).unwrap();
+        let before = tree_inputs_digest_in(&crate::config::ParseCache::off(), &root).unwrap();
         let git_dir = crate::git::git_dir(&root).unwrap();
         let branch = crate::git::record_key(&root).unwrap();
         let path = crate::recorder::record_path(&git_dir, "plan", &branch, None);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "CLOUD-1 planned\n").unwrap();
-        let recorded = tree_inputs_digest_in(&root).unwrap();
+        let recorded = tree_inputs_digest_in(&crate::config::ParseCache::off(), &root).unwrap();
         assert_ne!(before, recorded, "a new record moves the key");
         std::fs::write(&path, "CLOUD-2 planned\n").unwrap();
         assert_ne!(
             recorded,
-            tree_inputs_digest_in(&root).unwrap(),
+            tree_inputs_digest_in(&crate::config::ParseCache::off(), &root).unwrap(),
             "an edited record moves the key"
         );
     }
@@ -9819,7 +9836,10 @@ mod keyed_command_tests {
 
     #[test]
     fn the_engine_supplies_its_host_triple() {
-        assert_eq!(env_var(Path::new("."), HOST_VAR).as_deref(), Some(HOST));
+        assert_eq!(
+            env_var(&crate::config::ParseCache::off(), Path::new("."), HOST_VAR).as_deref(),
+            Some(HOST)
+        );
     }
 
     #[test]

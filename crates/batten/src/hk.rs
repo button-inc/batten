@@ -1198,6 +1198,7 @@ pub fn capability(committed: Option<&Contract>, current: Option<&Contract>) -> C
 ///
 /// Propagates an I/O failure creating the directory or writing the record.
 pub fn observe(
+    cache: &crate::config::ParseCache,
     root: &Path,
     git_dir: &Path,
     session: Option<&str>,
@@ -1225,7 +1226,8 @@ pub fn observe(
         predicate_type: OBSERVATION_PREDICATE.to_owned(),
         session: hashed(session),
         contract_digest: contract_digest.clone(),
-        config_epoch: crate::epoch::compute(root, None).unwrap_or_else(|_| "unknown".to_owned()),
+        config_epoch: crate::epoch::compute(cache, root, None)
+            .unwrap_or_else(|_| "unknown".to_owned()),
         tool_version: current
             .as_ref()
             .map(|contract| contract.tool_version.clone()),
@@ -1953,11 +1955,18 @@ mod tests {
         let mine = record(OBSERVATION_PREDICATE);
         write_record(&git_dir, &mine);
         assert_eq!(
-            observe(&root, &git_dir, Some("")).expect("observed"),
+            observe(&crate::config::ParseCache::off(), &root, &git_dir, Some(""))
+                .expect("observed"),
             Look::IsNot
         );
         assert_eq!(
-            observe(&root, &git_dir, Some("one")).expect("observed"),
+            observe(
+                &crate::config::ParseCache::off(),
+                &root,
+                &git_dir,
+                Some("one")
+            )
+            .expect("observed"),
             Look::Is(mine)
         );
     }

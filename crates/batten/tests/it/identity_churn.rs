@@ -56,7 +56,12 @@ pattern = \"TODO\"
 /// Rules as a consumer declares them — parsed from TOML rather than built as
 /// structs, so a fixture cannot pass against a rule the loader would reject.
 fn rules_of(text: &str) -> Vec<Rule> {
-    let config: Config = config::parse(text, "identity-churn fixture").unwrap();
+    let config: Config = config::parse(
+        &batten::loader::config::ParseCache::off(),
+        text,
+        "identity-churn fixture",
+    )
+    .unwrap();
     config.rules().to_vec()
 }
 

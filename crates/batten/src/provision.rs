@@ -1158,7 +1158,10 @@ fn launcher(entry: &Provision, cached: &Path) -> Result<Vec<u8>> {
 ///
 /// `None` means an ordinary invocation, and the caller carries on. `Some` is a
 /// launcher run that FAILED, because a successful one never returns.
-pub fn launched(argv: impl Iterator<Item = std::ffi::OsString>) -> Option<anyhow::Error> {
+pub fn launched(
+    cache: &crate::config::ParseCache,
+    argv: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<anyhow::Error> {
     let mut argv = argv.skip(1);
     if argv.next()? != *LAUNCHER_VERB {
         return None;
@@ -1166,7 +1169,7 @@ pub fn launched(argv: impl Iterator<Item = std::ffi::OsString>) -> Option<anyhow
     let script = PathBuf::from(argv.next()?);
     let rest: Vec<std::ffi::OsString> = argv.collect();
     Some(
-        match exec_launcher(&crate::fetch::Answering::network(), &script, &rest) {
+        match exec_launcher(cache, &crate::fetch::Answering::network(), &script, &rest) {
             Err(failure) => failure,
             // Unreachable by type: `Infallible` has no value, so the success arm
             // cannot be constructed. Spelled out rather than `unreachable!()`, which
@@ -1282,6 +1285,7 @@ fn launcher_declares(linked: &Path, entry: &Provision, cached: &Path) -> bool {
 /// launcher that disagree, and is repaired by `provision apply`. On Unix a
 /// successful `exec` never returns, so a returned error is always a real one.
 pub fn exec_launcher(
+    cache: &crate::config::ParseCache,
     answering: &crate::fetch::Answering,
     script: &Path,
     args: &[std::ffi::OsString],
@@ -1319,7 +1323,7 @@ pub fn exec_launcher(
         command.arg0(name);
     }
     command.args(args);
-    for (name, action) in resolved_env(answering, &launch.env) {
+    for (name, action) in resolved_env(cache, answering, &launch.env) {
         match action {
             // The one exposure on this path, and it is the wire: the value is
             // going into a child process's environment, which is the entire
@@ -1471,9 +1475,11 @@ fn attribute_text(value: &x509_cert::der::Any) -> Option<String> {
 /// one — the same conflation [`Look`] exists to refuse, reintroduced one
 /// function up. A caller cannot act on the answer without knowing which step
 /// gave it.
-fn credential_declaration() -> std::result::Result<CredentialProbe, String> {
+fn credential_declaration(
+    cache: &crate::config::ParseCache,
+) -> std::result::Result<CredentialProbe, String> {
     let cwd = std::env::current_dir().map_err(|err| format!("no working directory: {err}"))?;
-    credential_declaration_in(&cwd)
+    credential_declaration_in(cache, &cwd)
 }
 
 /// [`credential_declaration`] for a call made at `start`.
@@ -1482,7 +1488,10 @@ fn credential_declaration() -> std::result::Result<CredentialProbe, String> {
 /// linked worktree `repo_root` is the MAIN checkout, so `land` → `verify` in a
 /// worktree reported `<main checkout>/batten.toml will not load` over a branch
 /// whose own file loaded fine.
-fn credential_declaration_in(start: &Path) -> std::result::Result<CredentialProbe, String> {
+fn credential_declaration_in(
+    cache: &crate::config::ParseCache,
+    start: &Path,
+) -> std::result::Result<CredentialProbe, String> {
     let root = crate::config::authority_root(start)
         .map_err(|err| format!("{} is in no repository: {err}", start.display()))?;
     // The FILE, not the directory. `load` takes a path to `batten.toml`, and
@@ -1491,8 +1500,8 @@ fn credential_declaration_in(start: &Path) -> std::result::Result<CredentialProb
     // as "no probe declared" over a repository whose `[credential]` table was
     // right there.
     let at = root.join(crate::config_model::CONFIG_FILE);
-    let config =
-        crate::config::load(&at).map_err(|err| format!("{} will not load: {err}", at.display()))?;
+    let config = crate::config::load(cache, &at)
+        .map_err(|err| format!("{} will not load: {err}", at.display()))?;
     config
         .credential()
         .clone()
@@ -1599,8 +1608,11 @@ fn credential_usable(answering: &crate::fetch::Answering, value: &Secret, probe:
 /// situation: one is the operator's credential to replace and the others are the
 /// consumer's config to write. Reporting the distinction is the only thing
 /// separating this from a mechanism that loads clean and decides nothing.
-pub(crate) fn credential_health(answering: &crate::fetch::Answering) -> Credential {
-    credential_check(answering, true)
+pub(crate) fn credential_health(
+    cache: &crate::config::ParseCache,
+    answering: &crate::fetch::Answering,
+) -> Credential {
+    credential_check(cache, answering, true)
 }
 
 /// [`credential_health`] without its could-not-look reports (#1276): `doctor
@@ -1610,14 +1622,21 @@ pub(crate) fn credential_health(answering: &crate::fetch::Answering) -> Credenti
 /// reported (`credential_usable`), because that is the state where the session
 /// silently degrades. The same decision, so the two never disagree about
 /// whether the fence is owed.
-pub(crate) fn credential_quiet(answering: &crate::fetch::Answering) -> Credential {
-    credential_check(answering, false)
+pub(crate) fn credential_quiet(
+    cache: &crate::config::ParseCache,
+    answering: &crate::fetch::Answering,
+) -> Credential {
+    credential_check(cache, answering, false)
 }
 
 /// The credential decision itself, saying its could-not-look reasons where
 /// `report` asks.
-fn credential_check(answering: &crate::fetch::Answering, report: bool) -> Credential {
-    let declaration = match credential_declaration() {
+fn credential_check(
+    cache: &crate::config::ParseCache,
+    answering: &crate::fetch::Answering,
+    report: bool,
+) -> Credential {
+    let declaration = match credential_declaration(cache) {
         Ok(declaration) => declaration,
         // No declared table is could-not-look, not health. Reading it as healthy
         // would authorise stripping the host's wiring on a consumer that never
@@ -1874,6 +1893,7 @@ fn probe_credential(probe: &str, token: &Secret, get: DirectGet<'_>) -> Look {
 /// A rule that resolves to nothing sets nothing, which is what keeps an absent
 /// credential absent rather than empty.
 fn resolved_env(
+    cache: &crate::config::ParseCache,
     answering: &crate::fetch::Answering,
     rules: &[ProvisionEnv],
 ) -> Vec<(String, EnvAction)> {
@@ -1891,7 +1911,7 @@ fn resolved_env(
         .iter()
         .any(|rule| rule.unset || rule.reject_prefix.is_some() || bypasses(rule))
     {
-        credential_health(answering)
+        credential_health(cache, answering)
     } else {
         Credential::Unusable
     };
@@ -3496,7 +3516,7 @@ mod tests {
         let nested = linked.join("src");
         fs::create_dir_all(&nested).unwrap();
 
-        let probe = credential_declaration_in(&nested).expect(
+        let probe = credential_declaration_in(&crate::config::ParseCache::off(), &nested).expect(
             "a worktree whose own batten.toml declares a probe answers with it, \
              not with the main checkout's load failure",
         );
@@ -3754,14 +3774,14 @@ mod tests {
     #[test]
     fn only_a_launcher_invocation_is_launched() {
         let ordinary = ["batten", "status"].map(std::ffi::OsString::from);
-        assert!(launched(ordinary.into_iter()).is_none());
+        assert!(launched(&crate::config::ParseCache::off(), ordinary.into_iter()).is_none());
         let launcher = [
             std::ffi::OsString::from("batten"),
             std::ffi::OsString::from(LAUNCHER_VERB),
             std::ffi::OsString::from("/nowhere/launcher"),
         ];
         assert!(
-            launched(launcher.into_iter()).is_some(),
+            launched(&crate::config::ParseCache::off(), launcher.into_iter()).is_some(),
             "an unreadable launcher fails rather than running batten"
         );
     }

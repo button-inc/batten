@@ -55,7 +55,9 @@ fn main() -> std::process::ExitCode {
     // The committed authority, relative to the repository root the task layer
     // runs from — the same path the suite's `common::at_root` resolves `batten.toml` to for the
     // harness this is measuring on behalf of.
-    match batten::perf::config_load(Path::new("batten.toml")) {
+    // The bench is its own process, so the process's parse cache is its run's.
+    let cache = batten::loader::config::ParseCache::process();
+    match batten::perf::config_load(cache, Path::new("batten.toml")) {
         Ok(reading) => {
             _ = write!(batten::exec::stdout(), "{reading}");
             std::process::ExitCode::SUCCESS

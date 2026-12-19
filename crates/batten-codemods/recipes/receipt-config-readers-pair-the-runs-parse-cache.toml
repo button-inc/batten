@@ -1,0 +1,12 @@
+requires = "^1.9"
+summary = "`receipt::record_agent_context` took the run's parse cache past clippy's limit of seven arguments (AU26, AU31): it pairs the cache with the root it reads"
+edition = "2024"
+roots = ["crates/batten/src/receipt.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "record_agent_context",
+  ], pair = [
+    "cache",
+    "root",
+  ] },
+]

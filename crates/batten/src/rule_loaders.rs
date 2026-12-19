@@ -390,8 +390,13 @@ pub fn documents(rules: &[crate::config_model::Rule]) -> Vec<String> {
 ///
 /// The config does not load, ripgrep's table does not compile, or a loader
 /// cannot be written or removed.
-pub fn owed_at(files: &dyn Files, root: &Path, check: bool) -> anyhow::Result<Owed> {
-    let config = crate::config::load(&root.join(crate::config_model::CONFIG_FILE))?;
+pub fn owed_at(
+    cache: &crate::config::ParseCache,
+    files: &dyn Files,
+    root: &Path,
+    check: bool,
+) -> anyhow::Result<Owed> {
+    let config = crate::config::load(cache, &root.join(crate::config_model::CONFIG_FILE))?;
     let table = crate::file_types::Table::defaults()?;
     let mut loaders = preset_documents(config.rules());
     let derived = derive(files, root, &documents(config.rules()), &loaders, &table);

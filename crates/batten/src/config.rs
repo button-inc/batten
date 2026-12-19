@@ -85,8 +85,8 @@ use crate::config_model::Unresolvable;
 /// Returns a [`UsageError`] (→ exit `1`) for a malformed file, an unknown key,
 /// or an unsupported [`Config::version`]. These are bad *input*, not internal
 /// failures.
-pub fn parse(text: &str, source: &str) -> Result<Config> {
-    parse_shared(ParseCache::process(), text, source).map(std::sync::Arc::unwrap_or_clone)
+pub fn parse(cache: &ParseCache, text: &str, source: &str) -> Result<Config> {
+    parse_shared(cache, text, source).map(std::sync::Arc::unwrap_or_clone)
 }
 
 /// [`parse`], sharing the remembered parse rather than cloning it out: for a
@@ -686,7 +686,7 @@ pub const RETIRED_KEYS: &[(&str, &str)] = &[
 /// all.
 ///
 /// [`trust_pin::load_base`]: crate::trust_pin::load_base
-pub fn parse_base(text: &str, source: &str) -> Result<Config> {
+pub fn parse_base(cache: &ParseCache, text: &str, source: &str) -> Result<Config> {
     let mut table: toml::Table =
         toml::from_str(text).map_err(|err| config_error(source, text, &err))?;
     // Nothing is reported when a key is dropped: the report this feeds is a
@@ -712,7 +712,7 @@ pub fn parse_base(text: &str, source: &str) -> Result<Config> {
     }
     let text = toml::to_string(&table)
         .map_err(|err| UsageError::raise(format!("invalid config {source}: {err}")))?;
-    let config = parse_ungated_with(ParseCache::process(), &text, source, Grammar::Skewed)?;
+    let config = parse_ungated_with(cache, &text, source, Grammar::Skewed)?;
     check_min_version(&config, source)?;
     Ok(config)
 }
@@ -4607,8 +4607,8 @@ fn default_rules() -> Vec<Rule> {
 /// Returns a [`UsageError`] (→ exit `1`) when the file is missing, malformed,
 /// carries an unknown key, or declares an unsupported version. A non-`NotFound`
 /// I/O failure propagates as an internal error (→ exit `3`).
-pub fn load(path: &Path) -> Result<Config> {
-    load_shared(ParseCache::process(), path).map(std::sync::Arc::unwrap_or_clone)
+pub fn load(cache: &ParseCache, path: &Path) -> Result<Config> {
+    load_shared(cache, path).map(std::sync::Arc::unwrap_or_clone)
 }
 
 /// [`load`], sharing the remembered parse: for a caller that only reads it.
@@ -4657,8 +4657,8 @@ pub fn load_shared(cache: &ParseCache, path: &Path) -> Result<std::sync::Arc<Con
 /// # Errors
 ///
 /// As [`load`], minus the missing-file case.
-pub fn load_authority(path: &Path) -> Result<(Config, Authority)> {
-    load_authority_shared(ParseCache::process(), path)
+pub fn load_authority(cache: &ParseCache, path: &Path) -> Result<(Config, Authority)> {
+    load_authority_shared(cache, path)
         .map(|(config, present)| (std::sync::Arc::unwrap_or_clone(config), present))
 }
 
@@ -4777,8 +4777,8 @@ pub fn authority_site(anchor: &Path, config_in: Option<&Path>) -> AuthoritySite 
 /// Returns a [`UsageError`] (→ exit `1`) when the site is `required` and the
 /// file is not there — the could-not-look answer §5 asks for, never a clean
 /// verdict — and otherwise exactly as [`load_authority`].
-pub fn load_site(site: &AuthoritySite) -> Result<(Config, Authority)> {
-    load_site_shared(ParseCache::process(), site)
+pub fn load_site(cache: &ParseCache, site: &AuthoritySite) -> Result<(Config, Authority)> {
+    load_site_shared(cache, site)
         .map(|(config, present)| (std::sync::Arc::unwrap_or_clone(config), present))
 }
 
@@ -5349,7 +5349,10 @@ mod tests {
     fn a_rule_id_is_left_as_written_without_a_vocabulary() {
         let text = "version = 1\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"*\"\n\
                     pattern = \"x\"\nseverity = \"deny\"\n";
-        assert_eq!(parse(text, "test").unwrap().rules_raw()[0].id, "no-todo");
+        assert_eq!(
+            parse(&ParseCache::off(), text, "test").unwrap().rules_raw()[0].id,
+            "no-todo"
+        );
     }
 
     /// A remedy naming a declared step or step group resolves (CLOUD-3129), and
@@ -6422,8 +6425,9 @@ mod tests {
             (&redirect, 512, "redirect[0].mutation"),
             (&reason, REMEDY_MAX, "rule[0].reason"),
         ] {
-            parse(&config(cap), "test").unwrap_or_else(|err| panic!("{pointer} at cap: {err:#}"));
-            let err = parse(&config(cap + 1), "test").expect_err(pointer);
+            parse(&ParseCache::off(), &config(cap), "test")
+                .unwrap_or_else(|err| panic!("{pointer} at cap: {err:#}"));
+            let err = parse(&ParseCache::off(), &config(cap + 1), "test").expect_err(pointer);
             let message = prose_refusal(&err);
             assert!(
                 message.contains(&format!("{pointer} {} over {cap}", cap + 1)),
@@ -6453,8 +6457,10 @@ mod tests {
                 prose(len)
             )
         };
-        parse(&forbid(TEXT_MAX), "test").expect("an unlisted column at the ceiling loads");
-        let err = parse(&forbid(TEXT_MAX + 1), "test").expect_err("one over the ceiling");
+        parse(&ParseCache::off(), &forbid(TEXT_MAX), "test")
+            .expect("an unlisted column at the ceiling loads");
+        let err = parse(&ParseCache::off(), &forbid(TEXT_MAX + 1), "test")
+            .expect_err("one over the ceiling");
         let message = prose_refusal(&err);
         assert!(message.contains("rule[0].glob 1537 over 1536"), "{message}");
     }
@@ -6499,21 +6505,28 @@ mod tests {
             "version = 1\n[[startup]]\nid = \"long\"\ncheck = [\"true\"]\ngloss = \"{}\"\n",
             prose(121)
         );
-        parse_base(&text, "origin/main:batten.toml").expect("a base ref is compared, not metered");
-        let err = parse(&text, "test").expect_err("the working tree is metered");
+        parse_base(&ParseCache::off(), &text, "origin/main:batten.toml")
+            .expect("a base ref is compared, not metered");
+        let err =
+            parse(&ParseCache::off(), &text, "test").expect_err("the working tree is metered");
         prose_refusal(&err);
     }
 
     #[test]
     fn minimal_config_parses() {
-        let config = parse("version = 1\n", "test").unwrap();
+        let config = parse(&ParseCache::off(), "version = 1\n", "test").unwrap();
         assert_eq!(*config.version_raw(), 1);
         assert_eq!(*config.min_batten_version_raw(), None);
     }
 
     #[test]
     fn optional_fields_round_trip() {
-        let config = parse("version = 1\nmin_batten_version = \"0.0.0\"\n", "test").unwrap();
+        let config = parse(
+            &ParseCache::off(),
+            "version = 1\nmin_batten_version = \"0.0.0\"\n",
+            "test",
+        )
+        .unwrap();
         assert_eq!(config.min_batten_version_raw().as_deref(), Some("0.0.0"));
     }
 
@@ -6529,13 +6542,23 @@ mod tests {
 
     #[test]
     fn strictness_round_trips_through_toml() {
-        let config = parse("version = 1\nstrictness = \"strict\"\n", "test").unwrap();
+        let config = parse(
+            &ParseCache::off(),
+            "version = 1\nstrictness = \"strict\"\n",
+            "test",
+        )
+        .unwrap();
         assert_eq!(*config.strictness_raw(), Some(Strictness::Strict));
     }
 
     #[test]
     fn unknown_strictness_value_is_a_usage_error() {
-        let err = parse("version = 1\nstrictness = \"whatever\"\n", "test").unwrap_err();
+        let err = parse(
+            &ParseCache::off(),
+            "version = 1\nstrictness = \"whatever\"\n",
+            "test",
+        )
+        .unwrap_err();
         assert!(is_usage_error(&err));
     }
 
@@ -6543,12 +6566,22 @@ mod tests {
     fn fail_on_warning_round_trips_through_toml() {
         // The config surface of the one promotion setting (CLOUD-49). Absent is
         // distinct from `false`: only the former lets a later layer claim the key.
-        let config = parse("version = 1\nfail_on_warning = true\n", "test").unwrap();
+        let config = parse(
+            &ParseCache::off(),
+            "version = 1\nfail_on_warning = true\n",
+            "test",
+        )
+        .unwrap();
         assert_eq!(*config.fail_on_warning_raw(), Some(true));
-        let off = parse("version = 1\nfail_on_warning = false\n", "test").unwrap();
+        let off = parse(
+            &ParseCache::off(),
+            "version = 1\nfail_on_warning = false\n",
+            "test",
+        )
+        .unwrap();
         assert_eq!(*off.fail_on_warning_raw(), Some(false));
         assert_eq!(
-            *parse("version = 1\n", "test")
+            *parse(&ParseCache::off(), "version = 1\n", "test")
                 .unwrap()
                 .fail_on_warning_raw(),
             None
@@ -6561,8 +6594,12 @@ mod tests {
         // merely looks like one is bad input, not a value to coerce. This is the
         // same typing discipline `version = "1"` is held to above.
         for value in ["\"true\"", "1", "\"yes\""] {
-            let err =
-                parse(&format!("version = 1\nfail_on_warning = {value}\n"), "test").unwrap_err();
+            let err = parse(
+                &ParseCache::off(),
+                &format!("version = 1\nfail_on_warning = {value}\n"),
+                "test",
+            )
+            .unwrap_err();
             assert!(
                 is_usage_error(&err),
                 "fail_on_warning = {value} must be refused"
@@ -6572,7 +6609,7 @@ mod tests {
 
     #[test]
     fn unknown_key_is_a_usage_error() {
-        let err = parse("version = 1\nbogus = true\n", "test").unwrap_err();
+        let err = parse(&ParseCache::off(), "version = 1\nbogus = true\n", "test").unwrap_err();
         assert!(is_usage_error(&err), "unknown key must be a usage error");
     }
 
@@ -6585,11 +6622,11 @@ mod tests {
         // tree makes a retired key silently inert in the file an author edits.
         let text = "version = 1\n[worktree]\npileup_threshold = 3\n";
 
-        let base = parse_base(text, "origin/main:batten.toml")
+        let base = parse_base(&ParseCache::off(), text, "origin/main:batten.toml")
             .expect("a base carrying a retired key is still comparable");
         assert_eq!(*base.version_raw(), SUPPORTED_VERSION);
 
-        let err = parse(text, "batten.toml").unwrap_err();
+        let err = parse(&ParseCache::off(), text, "batten.toml").unwrap_err();
         assert!(
             is_usage_error(&err),
             "the working tree gets no such tolerance"
@@ -6601,7 +6638,12 @@ mod tests {
         // The census is what keeps this from being blanket leniency: only the
         // keys `RETIRED_KEYS` names are dropped, so a typo in a base ref is the
         // usage error it has always been.
-        let err = parse_base("version = 1\nbogus = true\n", "origin/main:batten.toml").unwrap_err();
+        let err = parse_base(
+            &ParseCache::off(),
+            "version = 1\nbogus = true\n",
+            "origin/main:batten.toml",
+        )
+        .unwrap_err();
         assert!(is_usage_error(&err));
     }
 
@@ -6641,7 +6683,7 @@ mod tests {
             "a configured VALUE must never reach the diagnostic (rule 4)"
         );
         // And the stripped text is what the typed parse then accepts.
-        parse(&stripped, "batten.toml").expect("the stripped config is valid");
+        parse(&ParseCache::off(), &stripped, "batten.toml").expect("the stripped config is valid");
     }
 
     #[test]
@@ -6711,7 +6753,8 @@ mod tests {
             reported.is_empty(),
             "nothing to report about a key we never had"
         );
-        let unknown = parse(&passed, "batten.toml").expect_err("unknown keys stay errors");
+        let unknown = parse(&ParseCache::off(), &passed, "batten.toml")
+            .expect_err("unknown keys stay errors");
 
         let (expired, unknown) = (format!("{expired}"), format!("{unknown}"));
         assert!(
@@ -6842,21 +6885,26 @@ mod tests {
 
     #[test]
     fn unsupported_version_is_a_usage_error() {
-        let err = parse("version = 2\n", "test").unwrap_err();
+        let err = parse(&ParseCache::off(), "version = 2\n", "test").unwrap_err();
         assert!(is_usage_error(&err));
         assert!(err.to_string().contains("unsupported config version 2"));
     }
 
     #[test]
     fn missing_version_is_a_usage_error() {
-        let err = parse("min_batten_version = \"0.0.0\"\n", "test").unwrap_err();
+        let err = parse(
+            &ParseCache::off(),
+            "min_batten_version = \"0.0.0\"\n",
+            "test",
+        )
+        .unwrap_err();
         assert!(is_usage_error(&err));
     }
 
     #[test]
     fn malformed_toml_is_a_usage_error() {
         // A syntactic parse failure is bad input (→ exit 1), not an internal error.
-        let err = parse("version = = 1\n", "test").unwrap_err();
+        let err = parse(&ParseCache::off(), "version = = 1\n", "test").unwrap_err();
         assert!(is_usage_error(&err), "malformed TOML must be a usage error");
     }
 
@@ -6865,7 +6913,7 @@ mod tests {
         // `version` is a u32; a string must be refused rather than coerced. This
         // pins the parser's typing behaviour — the surface a `toml` bump is most
         // likely to shift silently (see auto-bot-land.yml).
-        let err = parse("version = \"1\"\n", "test").unwrap_err();
+        let err = parse(&ParseCache::off(), "version = \"1\"\n", "test").unwrap_err();
         assert!(is_usage_error(&err), "type mismatch must be a usage error");
     }
 
@@ -6873,14 +6921,19 @@ mod tests {
     fn duplicate_key_is_a_usage_error() {
         // TOML forbids a key defined twice; ensure that stays a hard error and is
         // not last-wins-silently coerced by a future parser.
-        let err = parse("version = 1\nversion = 1\n", "test").unwrap_err();
+        let err = parse(&ParseCache::off(), "version = 1\nversion = 1\n", "test").unwrap_err();
         assert!(is_usage_error(&err), "duplicate key must be a usage error");
     }
 
     #[test]
     fn error_message_attributes_the_source() {
         // Parse errors must name their source so a consumer can locate the file.
-        let err = parse("version = = 1\n", "some/path/batten.toml").unwrap_err();
+        let err = parse(
+            &ParseCache::off(),
+            "version = = 1\n",
+            "some/path/batten.toml",
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("some/path/batten.toml"),
             "parse error must attribute its source, got: {err}"
@@ -7013,7 +7066,7 @@ mod tests {
         // — `config_forward_compatible.rs` is the case that holds that.
         let mut want = config.clone();
         *want.unresolvable_mut() = Vec::new();
-        parse(&emitted, "round-trip").is_ok_and(|reread| reread == want)
+        parse(&ParseCache::off(), &emitted, "round-trip").is_ok_and(|reread| reread == want)
     }
 
     #[test]
@@ -7026,7 +7079,7 @@ mod tests {
         let mut refused = 0_usize;
         for seed in 0..SEEDS {
             let text = document(seed);
-            match parse(&text, "seeded") {
+            match parse(&ParseCache::off(), &text, "seeded") {
                 Ok(config) => {
                     accepted += 1;
                     assert!(
@@ -7062,7 +7115,7 @@ mod tests {
             (0..SEEDS)
                 .map(|seed| {
                     let text = document(seed);
-                    let verdict = parse(&text, "seeded").is_ok();
+                    let verdict = parse(&ParseCache::off(), &text, "seeded").is_ok();
                     (text, verdict)
                 })
                 .collect()
@@ -7077,7 +7130,12 @@ mod tests {
         // that ACCEPTS a wrong value — the residual a flat auto-land cannot see,
         // and the one a `toml` bump is most likely to introduce by coercing a
         // value, dropping a table, or last-wins-merging a duplicate.
-        let honest = parse("version = 1\nstrictness = \"strict\"\n", "test").unwrap();
+        let honest = parse(
+            &ParseCache::off(),
+            "version = 1\nstrictness = \"strict\"\n",
+            "test",
+        )
+        .unwrap();
         assert!(round_trips(&honest), "an honest parse round-trips");
 
         // The same input read by a loader that quietly coerced one field. Note
@@ -7088,7 +7146,7 @@ mod tests {
         let mut coerced = honest.clone();
         *coerced.strictness_mut() = Some(Strictness::Permissive);
         assert!(
-            parse(&emit(&coerced).unwrap(), "test").is_ok(),
+            parse(&ParseCache::off(), &emit(&coerced).unwrap(), "test").is_ok(),
             "the wrong value is still a valid config, which is what makes it silent"
         );
         assert_ne!(
@@ -7100,7 +7158,7 @@ mod tests {
         // `round_trips` is a fixed point of an honest loader, so the way to fail
         // it is for the value the loader reports to differ from the value its
         // own emitted bytes parse to.
-        let reread = parse(&emit(&honest).unwrap(), "test").unwrap();
+        let reread = parse(&ParseCache::off(), &emit(&honest).unwrap(), "test").unwrap();
         assert_ne!(
             reread, coerced,
             "the round-trip comparison cannot distinguish the coerced value from the honest one"
@@ -7113,14 +7171,15 @@ mod tests {
         // loader, not this one: `doctor` reports a missing config as a finding
         // and `trust` compares an unreadable one against `declaring_nothing`,
         // and a `load` that answered with defaults would silently break both.
-        let err = load(Path::new("does/not/exist/batten.toml")).unwrap_err();
+        let err = load(&ParseCache::off(), Path::new("does/not/exist/batten.toml")).unwrap_err();
         assert!(is_usage_error(&err));
     }
 
     #[test]
     fn a_missing_authority_loads_the_defaults() {
         // CLOUD-70's whole change, at the loader: absence selects layer 0.
-        let (config, present) = load_authority(Path::new("does/not/exist/batten.toml")).unwrap();
+        let (config, present) =
+            load_authority(&ParseCache::off(), Path::new("does/not/exist/batten.toml")).unwrap();
         assert_eq!(present, Authority::Absent);
         assert_eq!(config, defaults());
         assert_eq!(*config.version_raw(), SUPPORTED_VERSION);
@@ -7505,7 +7564,7 @@ mod tests {
     fn the_committed_example_loads() {
         // The shipped batten.example.toml must actually load (DoD: it round-trips).
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.example.toml");
-        let config = load(&example).expect("batten.example.toml loads");
+        let config = load(&ParseCache::off(), &example).expect("batten.example.toml loads");
         assert_eq!(*config.version_raw(), SUPPORTED_VERSION);
     }
 
@@ -7515,7 +7574,8 @@ mod tests {
         // artifact a consumer actually receives — the example above is a document
         // a reader copies by hand, and the two are gated separately until the
         // retirement lands (CLOUD-206's follow-up).
-        let config = parse(crate::init::STARTER, CONFIG_FILE).expect("the starter loads");
+        let config = parse(&ParseCache::off(), crate::init::STARTER, CONFIG_FILE)
+            .expect("the starter loads");
         assert_eq!(*config.version_raw(), SUPPORTED_VERSION);
     }
 
@@ -7531,6 +7591,7 @@ mod tests {
     #[test]
     fn a_rule_with_explicit_severity_and_scope_parses() {
         let config = parse(
+            &ParseCache::off(),
             &rule_config("severity = \"warn\"\n", "scope = \"tree\"\n"),
             "test",
         )
@@ -7551,7 +7612,12 @@ mod tests {
         // The explicit-defaults discipline (CLOUD-61): a committed rule states
         // its severity or the file does not parse. No implicit fallback exists
         // for the parser to fall into.
-        let err = parse(&rule_config("", "scope = \"tree\"\n"), "test").unwrap_err();
+        let err = parse(
+            &ParseCache::off(),
+            &rule_config("", "scope = \"tree\"\n"),
+            "test",
+        )
+        .unwrap_err();
         assert!(is_usage_error(&err));
         assert!(
             err.to_string().contains("severity"),
@@ -7565,6 +7631,7 @@ mod tests {
         // one axis's value into the other key is bad input, not a lenient read.
         for token in ["deny", "warn", "allow"] {
             let err = parse(
+                &ParseCache::off(),
                 &rule_config("severity = \"deny\"\n", &format!("scope = \"{token}\"\n")),
                 "test",
             )
@@ -7584,7 +7651,12 @@ mod tests {
     /// buys a dropped row.
     #[test]
     fn a_scope_token_in_the_severity_key_is_a_usage_error() {
-        let err = parse(&rule_config("severity = \"tree\"\n", ""), "test").unwrap_err();
+        let err = parse(
+            &ParseCache::off(),
+            &rule_config("severity = \"tree\"\n", ""),
+            "test",
+        )
+        .unwrap_err();
         assert!(is_usage_error(&err), "severity = \"tree\" must be refused");
     }
 
@@ -7600,6 +7672,7 @@ mod tests {
         // drop, which is CLOUD-1428's fail-open returning, and this reddens
         // instead of it returning silently.
         let dropped = parse(
+            &ParseCache::off(),
             &format!(
                 "{}from_a_newer_schema = true\n",
                 rule_config("severity = \"deny\"\n", "scope = \"tree\"\n")
@@ -7618,7 +7691,12 @@ mod tests {
         );
         assert_eq!(dropped.unresolvable_raw()[0].line(), "rule r");
 
-        let refused = parse(&rule_config("severity = \"nonesuch\"\n", ""), "test").unwrap_err();
+        let refused = parse(
+            &ParseCache::off(),
+            &rule_config("severity = \"nonesuch\"\n", ""),
+            "test",
+        )
+        .unwrap_err();
         assert!(
             is_usage_error(&refused),
             "a value whose KEY this build knows is bad input, never a lenient drop"

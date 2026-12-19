@@ -125,7 +125,12 @@ fn the_epoch_stamp_join_round_trips_against_a_changed_config() {
     // from a literal — a test that typed its own hash would assert nothing about
     // the join.
     let fixture = Fixture::new("decision-epoch-join").config("version = 1\n");
-    let before = epoch::compute(fixture.path(), None).unwrap();
+    let before = epoch::compute(
+        &batten::loader::config::ParseCache::off(),
+        fixture.path(),
+        None,
+    )
+    .unwrap();
     let first = record_at(&before, declared());
     assert_eq!(first.config_epoch, before);
 
@@ -134,7 +139,12 @@ fn the_epoch_stamp_join_round_trips_against_a_changed_config() {
         "version = 1\nstrictness = \"strict\"\n",
     )
     .unwrap();
-    let after = epoch::compute(fixture.path(), None).unwrap();
+    let after = epoch::compute(
+        &batten::loader::config::ParseCache::off(),
+        fixture.path(),
+        None,
+    )
+    .unwrap();
     let second = record_at(&after, declared());
 
     assert_ne!(
@@ -145,7 +155,12 @@ fn the_epoch_stamp_join_round_trips_against_a_changed_config() {
     // Round-trippable in the direction a consumer reads it: the stamped value is
     // exactly what recomputing the surface yields.
     assert_eq!(
-        epoch::compute(fixture.path(), None).unwrap(),
+        epoch::compute(
+            &batten::loader::config::ParseCache::off(),
+            fixture.path(),
+            None
+        )
+        .unwrap(),
         second.config_epoch
     );
 }

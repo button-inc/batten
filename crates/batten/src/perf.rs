@@ -395,7 +395,7 @@ pub enum Outcome {
 /// a worktree that cannot be created — and each is an error rather than an empty
 /// measurement. A gate that answers "regression" because its own setup broke is
 /// worse than one that says it could not look.
-pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
+pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) -> Result<Outcome> {
     // ABSOLUTE FROM HERE DOWN, and it is a correctness requirement rather than
     // hygiene: every arm is invoked from the pinned fixture directory, so a
     // relative root makes each binary path resolve against the fixture and not
@@ -419,7 +419,7 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
         .or_else(|| batten_ambient::host::var(BASE_REF_VAR));
     let base_ref = match set {
         Some(named) if !named.trim().is_empty() => named,
-        _ => trunk(repo, "perf-pair")?.tracking,
+        _ => trunk(cache, repo, "perf-pair")?.tracking,
     };
 
     let base_sha = if options.null {
@@ -442,7 +442,7 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
         }
 
         let changed = changed_between(repo, &base_sha)?;
-        let config = crate::config::load(&repo.join("batten.toml"))
+        let config = crate::config::load(cache, &repo.join("batten.toml"))
             .context("perf-pair: the committed config is what the wired arm adjudicates against, so a config that will not load is a could-not-look rather than a skip")?;
         let mut registered = registered_paths(config.rules());
         // The authority itself, beside the modules it registers. `wired`'s whole
@@ -498,8 +498,12 @@ fn changed_between(repo: &Path, base: &str) -> Result<BTreeSet<String>> {
 }
 
 /// The declared trunk, or the could-not-look naming why there is none.
-fn trunk(repo: &Path, verb: &str) -> Result<crate::worktree::Trunk> {
-    crate::worktree::declared_trunk(repo)?
+fn trunk(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    verb: &str,
+) -> Result<crate::worktree::Trunk> {
+    crate::worktree::declared_trunk(cache, repo)?
         .ok_or_else(|| UsageError::raise(format!("{verb}: {}", crate::worktree::NO_TRUNK)))
 }
 
@@ -2233,11 +2237,11 @@ const RUNNER_VAR: &str = "BENCH_RUNNER";
 /// # Errors
 ///
 /// A checkout whose branch cannot be resolved, or with no trunk to compare it to.
-pub fn on_trunk(repo: &Path) -> Result<Option<String>> {
+pub fn on_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Result<Option<String>> {
     // `$BENCH_TRUNK`, else the declared trunk's short name (CLOUD-2188).
     let trunk = match batten_ambient::host::var(TRUNK_VAR) {
         Some(named) => named,
-        None => trunk(repo, "perf record")?.short,
+        None => trunk(cache, repo, "perf record")?.short,
     };
     let branch = crate::git::current_branch(repo)?;
     Ok(match branch {
@@ -3155,8 +3159,8 @@ pub enum Gate {
 /// Whatever [`pair`] or [`compare`] could not do. Every one is a property of the
 /// CHECKOUT rather than a verdict about the branch, and the caller maps it to a
 /// could-not-look rather than to a regression.
-pub fn gate(repo: &Path, options: Options) -> Result<Gate> {
-    match pair(repo, options)? {
+pub fn gate(cache: &crate::config::ParseCache, repo: &Path, options: Options) -> Result<Gate> {
+    match pair(cache, repo, options)? {
         // A SKIP IS A PASS, NOT AN EMPTY MEASUREMENT. `pair` has already
         // established that the binary cannot have changed, and handing an empty
         // stream to `compare` would turn a sound skip into a could-not-look —
@@ -3520,7 +3524,7 @@ const LOAD_SAMPLES_VAR: &str = "BENCH_LOAD_SAMPLES";
 /// A file that cannot be read or does not parse — properties of the checkout
 /// rather than verdicts about the cost — and a sample count that is zero or
 /// unparseable. Never an empty measurement reported as a reading.
-pub fn config_load(path: &Path) -> Result<Sweep> {
+pub fn config_load(cache: &crate::config::ParseCache, path: &Path) -> Result<Sweep> {
     let samples: usize = env_or(LOAD_SAMPLES_VAR, DEFAULT_LOAD_SAMPLES)
         .parse()
         .with_context(|| format!("perf-config-load: {LOAD_SAMPLES_VAR} is not a count"))?;
@@ -3534,7 +3538,7 @@ pub fn config_load(path: &Path) -> Result<Sweep> {
     // BEFORE any timing rather than as a zero.
     let text = crate::fsio::stream::source_text(path)
         .with_context(|| format!("perf-config-load: could not read {source}"))?;
-    crate::config::parse(&text, &source)
+    crate::config::parse(cache, &text, &source)
         .with_context(|| format!("perf-config-load: {source} does not parse"))?;
 
     let bytes = text.len();
@@ -3543,7 +3547,7 @@ pub fn config_load(path: &Path) -> Result<Sweep> {
     // whatever the allocator has to grow, and including that in a per-call figure
     // reports a one-off as a recurring cost.
     for _ in 0..samples.min(16) {
-        crate::config::load(path)?;
+        crate::config::load(cache, path)?;
     }
 
     let time = |mut body: Box<dyn FnMut() -> Result<()>>| -> Result<Vec<f64>> {
@@ -3559,21 +3563,21 @@ pub fn config_load(path: &Path) -> Result<Sweep> {
     let load_arm = summarise(
         "load",
         &format!("config-load-{bytes}b"),
-        &time(Box::new(|| crate::config::load(path).map(|_| ())))?,
+        &time(Box::new(|| crate::config::load(cache, path).map(|_| ())))?,
         None,
     )?;
     let parse_arm = summarise(
         "parse",
         &format!("config-parse-{bytes}b"),
         &time(Box::new(|| {
-            crate::config::parse(&text, &source).map(|_| ())
+            crate::config::parse(cache, &text, &source).map(|_| ())
         }))?,
         None,
     )?;
     let null_arm = summarise(
         "null",
         &format!("config-load-null-{bytes}b"),
-        &time(Box::new(|| crate::config::load(path).map(|_| ())))?,
+        &time(Box::new(|| crate::config::load(cache, path).map(|_| ())))?,
         None,
     )?;
 
@@ -5855,7 +5859,7 @@ mod tests {
             "version = 1\nmust_land_on = \"origin/main\"\n",
         )?;
         crate::gitwrite::commit_paths(&repo, &[String::from("batten.toml")], "one")?;
-        assert_eq!(on_trunk(&repo)?, None);
+        assert_eq!(on_trunk(&crate::config::ParseCache::off(), &repo)?, None);
 
         let head = crate::git::head_commit(&repo)?;
         let said = record_series(&repo, "path=noop p50=1\n  \npath=check p50=2\n")?;
@@ -5877,7 +5881,10 @@ mod tests {
             repo.join("batten.toml"),
             "version = 1\nmust_land_on = \"origin/trunk\"\n",
         )?;
-        assert_eq!(on_trunk(&repo)?, Some(String::from("main")));
+        assert_eq!(
+            on_trunk(&crate::config::ParseCache::off(), &repo)?,
+            Some(String::from("main"))
+        );
         Ok(())
     }
 
@@ -6172,7 +6179,7 @@ mod tests {
         let dir = perf_scratch("config-load");
         let path = dir.join("batten.toml");
         std::fs::write(&path, "version = 1\n")?;
-        let sweep = config_load(&path)?;
+        let sweep = config_load(&crate::config::ParseCache::off(), &path)?;
         let paths: Vec<&str> = sweep.arms.iter().map(|arm| arm.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -6212,7 +6219,8 @@ mod tests {
             "quiet = true\n"
         );
         assert!(two.join(".git").is_dir());
-        let config = crate::config::parse(&authority, "batten.toml")?;
+        let config =
+            crate::config::parse(&crate::config::ParseCache::off(), &authority, "batten.toml")?;
         assert_eq!(registered_paths(config.rules()), ["policy-acquisition"]);
         Ok(())
     }
@@ -6246,7 +6254,11 @@ mod tests {
         };
 
         let base = point_trunk_at_head()?;
-        let own = skipped(pair(&repo, Options::default())?);
+        let own = skipped(pair(
+            &crate::config::ParseCache::off(),
+            &repo,
+            Options::default(),
+        )?);
         assert_eq!(
             own,
             Some(format!(
@@ -6258,14 +6270,19 @@ mod tests {
 
         std::fs::write(repo.join("README.md"), "docs")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("README.md")], "docs")?;
-        let docs = skipped(pair(&repo, Options::default())?).unwrap_or_default();
+        let docs = skipped(pair(
+            &crate::config::ParseCache::off(),
+            &repo,
+            Options::default(),
+        )?)
+        .unwrap_or_default();
         assert!(docs.starts_with("perf-pair: nothing between "), "{docs}");
 
         std::fs::create_dir_all(repo.join("crates"))?;
         std::fs::write(repo.join("crates/lib.rs"), "fn main() {}")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("crates/lib.rs")], "code")?;
         assert!(
-            pair(&repo, Options::default()).is_err(),
+            pair(&crate::config::ParseCache::off(), &repo, Options::default()).is_err(),
             "a crate change is measured, and nothing here can be built"
         );
         Ok(())

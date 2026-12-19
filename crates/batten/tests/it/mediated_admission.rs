@@ -563,7 +563,17 @@ fn a_spent_admission_admits_the_next_edit_before_any_commit() {
 #[test]
 fn a_commit_to_the_admitted_path_unbinds_and_one_elsewhere_does_not() {
     let dir = doc_fixture("mediated-admission-subject-scope");
-    let epoch = || batten::epoch::for_admission(&dir, None, RULE, CLASS, DOC).expect("an epoch");
+    let epoch = || {
+        batten::epoch::for_admission(
+            &batten::loader::config::ParseCache::off(),
+            &dir,
+            None,
+            RULE,
+            CLASS,
+            DOC,
+        )
+        .expect("an epoch")
+    };
     let issued = epoch();
     common::write(&dir, ORDINARY, "another session's push\n");
     common::git_in(&dir, &["commit", "-qam", "elsewhere"]);
@@ -594,7 +604,15 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     let dir = doc_fixture("mediated-admission-legacy-call");
     assert_eq!(verdict(&dir, DOC), Some(2), "the premise");
     let head = batten::git::head_commit(&dir).expect("a head");
-    let epoch = batten::epoch::for_admission(&dir, None, RULE, CLASS, DOC).expect("an epoch");
+    let epoch = batten::epoch::for_admission(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        None,
+        RULE,
+        CLASS,
+        DOC,
+    )
+    .expect("an epoch");
     let anchor = Anchor::Call { head };
     let token = anchor.token();
     let issued = admission::issue(

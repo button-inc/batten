@@ -1191,6 +1191,7 @@ fn an_over_cap_column_is_refused_by_both_the_schema_and_the_binary() {
 #[test]
 fn land_verify_is_refused_with_a_pointer_to_groups() {
     let refused = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
         "version = 1\n\n[land]\nverify = [\"mise\", \"run\", \"verify\"]\n",
         "batten.toml",
     )
@@ -1200,6 +1201,7 @@ fn land_verify_is_refused_with_a_pointer_to_groups() {
         "the refusal points at groups: {refused:#}"
     );
     batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
         "version = 1\n\n[land]\ngroups = [\"g\"]\nreceipt = \"verify\"\n",
         "batten.toml",
     )

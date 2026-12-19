@@ -136,8 +136,12 @@ mod tests {
     /// does not parse is the one defect that makes every other property moot.
     #[test]
     fn the_starter_parses_as_a_config() {
-        let config =
-            config::parse(STARTER, crate::config_model::CONFIG_FILE).expect("the starter parses");
+        let config = config::parse(
+            &crate::config::ParseCache::off(),
+            STARTER,
+            crate::config_model::CONFIG_FILE,
+        )
+        .expect("the starter parses");
         assert_eq!(*config.version(), crate::config_model::SUPPORTED_VERSION);
     }
 
@@ -146,8 +150,12 @@ mod tests {
     /// the "did it even run" ambiguity a starter should not ship with.
     #[test]
     fn the_starter_declares_a_live_rule() {
-        let config =
-            config::parse(STARTER, crate::config_model::CONFIG_FILE).expect("the starter parses");
+        let config = config::parse(
+            &crate::config::ParseCache::off(),
+            STARTER,
+            crate::config_model::CONFIG_FILE,
+        )
+        .expect("the starter parses");
         assert!(
             !config.rules().is_empty(),
             "the starter ships no rule: the first `check` would report on nothing"
@@ -160,8 +168,12 @@ mod tests {
     /// the config that declares it.
     #[test]
     fn no_starter_rule_fires_on_the_starter_itself() {
-        let config =
-            config::parse(STARTER, crate::config_model::CONFIG_FILE).expect("the starter parses");
+        let config = config::parse(
+            &crate::config::ParseCache::off(),
+            STARTER,
+            crate::config_model::CONFIG_FILE,
+        )
+        .expect("the starter parses");
         for rule in config.rules() {
             let Some(glob) = rule.glob.as_deref() else {
                 continue;

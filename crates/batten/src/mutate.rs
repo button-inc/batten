@@ -225,11 +225,11 @@ fn declared_mutate() -> Option<&'static crate::config_model::Mutate> {
 /// has. Read from the environment for `task_manifest`'s reason: the sweep's
 /// scope is declared there. ONE BASE PER LAP: no variable of the sweep's own.
 #[must_use]
-pub fn changed_since() -> Option<String> {
+pub fn changed_since(cache: &crate::config::ParseCache) -> Option<String> {
     if whole_tree() {
         return None;
     }
-    crate::step::env_var(std::path::Path::new("."), crate::exec::LAP_BASE)
+    crate::step::env_var(cache, std::path::Path::new("."), crate::exec::LAP_BASE)
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
 }

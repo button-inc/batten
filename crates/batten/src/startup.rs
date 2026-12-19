@@ -744,6 +744,7 @@ mod tests {
     fn placed(environments: &str) -> crate::config_model::Config {
         let flags: Vec<String> = LOCKED.iter().map(|flag| format!("\"{flag}\"")).collect();
         crate::config::parse(
+            &crate::config::ParseCache::off(),
             &format!(
                 "version = 1\n\n[[rule]]\nid = \"task reach loose\"\nkind = \"policy\"\n\
                  scope = \"mediated_call\"\npreset = \"mise\"\nseverity = \"warn\"\n\

@@ -648,7 +648,8 @@ mod tests {
         let tree = || crate::git::WorktreeRoot::at(&lap).unwrap_or_else(|err| panic!("{err}"));
         let clean =
             crate::mutate::schema::resource_ids(&tree()).unwrap_or_else(|err| panic!("{err}"));
-        let composed = crate::committed_stages(&top, "HEAD").unwrap_or_else(|err| panic!("{err}"));
+        let composed = crate::committed_stages(&crate::config::ParseCache::off(), &top, "HEAD")
+            .unwrap_or_else(|err| panic!("{err}"));
 
         // THE OWNER, POISONED: an edited tracked file, a file the commit never
         // had, a toolchain that will not parse and an authority with a stage.
@@ -674,7 +675,8 @@ mod tests {
             "the lap's content ids do not see the owner's edits"
         );
         assert_eq!(
-            crate::committed_stages(&top, "HEAD").unwrap_or_else(|err| panic!("{err}")),
+            crate::committed_stages(&crate::config::ParseCache::off(), &top, "HEAD")
+                .unwrap_or_else(|err| panic!("{err}")),
             composed,
             "land composes the lap from the committed authority, not the owner's edit"
         );
@@ -683,7 +685,8 @@ mod tests {
         gitwrite::commit_paths(&top, &["batten.toml".to_owned()], "past the lapped commit")
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            crate::committed_stages(&top, &marker.commit).unwrap_or_else(|err| panic!("{err}")),
+            crate::committed_stages(&crate::config::ParseCache::off(), &top, &marker.commit)
+                .unwrap_or_else(|err| panic!("{err}")),
             composed,
             "a carried start composes from the commit it laps, not HEAD"
         );

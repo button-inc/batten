@@ -1116,8 +1116,12 @@ fn this_repositorys_own_config_is_clean() {
     // IN-PROCESS (CLOUD-2904): the verb's own decision, with no base ref, over
     // the committed config and modules where they are committed. The verb's
     // exit for an empty report is `cli::config_lint_emits_its_document_even_when_clean`.
-    let smells = batten::lint::run(&common::at_root("."), None)
-        .expect("this repository's batten.toml lints");
+    let smells = batten::lint::run(
+        &batten::loader::config::ParseCache::off(),
+        &common::at_root("."),
+        None,
+    )
+    .expect("this repository's batten.toml lints");
     assert!(
         smells.is_empty(),
         "this repository's batten.toml has a smell: {smells:?}"
@@ -1863,11 +1867,15 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
     )
     .unwrap();
     common::git_in(&dir, &["commit", "-q", "-am", "move x into b"]);
-    let found: Vec<String> = batten::lint::run(&dir, Some("origin/main"))
-        .unwrap()
-        .iter()
-        .map(batten::lint::Smell::line_text)
-        .collect();
+    let found: Vec<String> = batten::lint::run(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        Some("origin/main"),
+    )
+    .unwrap()
+    .iter()
+    .map(batten::lint::Smell::line_text)
+    .collect();
     assert!(
         !found
             .iter()
@@ -1891,11 +1899,15 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
     fs::create_dir_all(unmoved.join("crates/b/src")).unwrap();
     fs::write(unmoved.join("crates/b/src/y.rs"), "pub fn y() {}\n").unwrap();
     crate::common::commit_all(&unmoved, "add y in b");
-    let found: Vec<String> = batten::lint::run(&unmoved, Some("origin/main"))
-        .unwrap()
-        .iter()
-        .map(batten::lint::Smell::line_text)
-        .collect();
+    let found: Vec<String> = batten::lint::run(
+        &batten::loader::config::ParseCache::off(),
+        &unmoved,
+        Some("origin/main"),
+    )
+    .unwrap()
+    .iter()
+    .map(batten::lint::Smell::line_text)
+    .collect();
     assert!(
         found
             .iter()

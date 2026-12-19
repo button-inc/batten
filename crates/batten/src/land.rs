@@ -244,12 +244,12 @@ pub fn linearity(root: &Path, tip: &str, head: &str, requires_line: bool) -> Lin
 /// # Errors
 ///
 /// A present `batten.toml` that will not load.
-pub fn requires_line(root: &Path) -> Result<bool> {
+pub fn requires_line(cache: &crate::config::ParseCache, root: &Path) -> Result<bool> {
     let site = crate::config::authority_site(root, None);
     if !site.path.is_file() {
         return Ok(true);
     }
-    Ok(crate::config::load_site(&site)?
+    Ok(crate::config::load_site(cache, &site)?
         .0
         .ci()
         .as_ref()
@@ -360,6 +360,7 @@ pub fn stale_tracking(local: &[String], advertised: &[String], prefix: &str) -> 
 /// for every lap: the driver passes `&[]` so an unattended loop can never apply
 /// one, which is [`crate::gitwrite::rebase_resolving`]'s whole precondition.
 pub fn replay(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -369,7 +370,7 @@ pub fn replay(
 ) -> Result<Replay> {
     let tracking = crate::lease::tracking_ref(reference);
     advance(fixture, root, remote, reference, &tracking)?;
-    replay_onto(root, &tracking, branch, resolutions)
+    replay_onto(cache, root, &tracking, branch, resolutions)
 }
 
 /// The half of [`replay`] that runs once the tracking ref is in place: rebase,
@@ -396,13 +397,14 @@ pub fn replay(
 /// a resolution spent on the wrong path is a resolution the right one did not
 /// get. An internal error when the record cannot be written.
 pub fn replay_onto(
+    cache: &crate::config::ParseCache,
     root: &Path,
     tracking: &str,
     branch: &str,
     resolutions: &[String],
 ) -> Result<Replay> {
     let from = pre_replay_head(root, branch);
-    let generated = generated_commands(root)?;
+    let generated = generated_commands(cache, root)?;
     // IN A LAP WORKTREE THE REPLAY MOVES ONLY ITS DETACHED `HEAD` (CLOUD-2971):
     // the worktree shares every ref with the checkout, so rebasing the branch
     // there would move the agent's branch under it.
@@ -445,14 +447,17 @@ pub fn replay_onto(
 /// A [`UsageError`] naming each marked path with no declared command: a replay
 /// would take its replayed side and nothing would ever regenerate it. A present
 /// `batten.toml` that will not load.
-pub fn generated_commands(root: &Path) -> Result<Vec<(String, Vec<String>)>> {
+pub fn generated_commands(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> Result<Vec<(String, Vec<String>)>> {
     let marked = gitwrite::generated_paths(root);
     if marked.is_empty() {
         return Ok(Vec::new());
     }
     let site = crate::config::authority_site(root, None);
     let declared = if site.path.is_file() {
-        crate::config::load_site(&site)?
+        crate::config::load_site(cache, &site)?
             .0
             .land()
             .as_ref()
@@ -1905,14 +1910,18 @@ pub fn red_head_fact(root: &Path) -> crate::facts::Look<batten_facts::json::Valu
 /// The record is read first: most landings start green and have none, so the
 /// config is loaded only when a record could owe something.
 #[must_use]
-pub fn red_head_owed(root: &Path, branch: &str) -> Option<Vec<String>> {
+pub fn red_head_owed(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    branch: &str,
+) -> Option<Vec<String>> {
     let crate::facts::Look::Is(record) = read_red_head(root, branch) else {
         return None;
     };
     let owed = record.owed()?;
     let site = crate::config::authority_site(root, None);
     let enabled = site.path.is_file()
-        && crate::config::load_site(&site).is_ok_and(|(config, _)| {
+        && crate::config::load_site(cache, &site).is_ok_and(|(config, _)| {
             config
                 .rules()
                 .iter()
@@ -2059,6 +2068,7 @@ pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
 /// None today: every failure is an [`EntryPublish`] arm, because the entry
 /// publish is durability and never stops a landing on a transport error.
 pub fn publish_at_entry(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -2084,7 +2094,7 @@ pub fn publish_at_entry(
         };
         let tip_moved = last_tip.as_deref() != Some(tip.as_str());
         last_tip = Some(tip);
-        let replay = match catch_up(root, &tracking, branch) {
+        let replay = match catch_up(cache, root, &tracking, branch) {
             Ok(replay) => replay,
             Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
         };
@@ -2112,9 +2122,14 @@ pub fn publish_at_entry(
 /// # Errors
 ///
 /// As [`replay_onto`], and a graft that cannot be attempted.
-pub fn catch_up(root: &Path, tracking: &str, branch: &str) -> Result<Replay> {
+pub fn catch_up(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    tracking: &str,
+    branch: &str,
+) -> Result<Replay> {
     let Some((head, from, tip)) = trunk_replay(root, tracking, branch) else {
-        return replay_onto(root, tracking, branch, &[]);
+        return replay_onto(cache, root, tracking, branch, &[]);
     };
     let outcome = gitwrite::graft(
         root,
@@ -2766,8 +2781,13 @@ impl Verified {
 /// # Errors
 ///
 /// A HEAD this clone cannot resolve, or a lap record that will not append.
-pub fn verified_by_receipt(root: &Path, branch: &str, receipt: &str) -> Result<Option<Verified>> {
-    if receipt.is_empty() || !crate::receipt::head_receipt_valid(receipt) {
+pub fn verified_by_receipt(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    branch: &str,
+    receipt: &str,
+) -> Result<Option<Verified>> {
+    if receipt.is_empty() || !crate::receipt::head_receipt_valid(cache, receipt) {
         return Ok(None);
     }
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
@@ -8173,7 +8193,10 @@ mod tests {
         assert_eq!(paid.owed(), None, "a read failure owes nothing");
         assert!(super::clear_red_head(&root, branch).unwrap());
         assert!(!super::clear_red_head(&root, branch).unwrap());
-        assert_eq!(super::red_head_owed(&root, branch), None);
+        assert_eq!(
+            super::red_head_owed(&crate::config::ParseCache::off(), &root, branch),
+            None
+        );
         // A record that is there and will not read or remove is no absence.
         let blocked = "work/blocked";
         std::fs::create_dir_all(super::red_head_path(&root, blocked).unwrap()).unwrap();
@@ -8310,10 +8333,13 @@ mod tests {
     #[test]
     fn only_a_claimed_false_relaxes_the_linear_history_rule() {
         let root = crate::scratch::scratch("land-line");
-        assert!(super::requires_line(&root).unwrap(), "no batten.toml");
+        assert!(
+            super::requires_line(&crate::config::ParseCache::off(), &root).unwrap(),
+            "no batten.toml"
+        );
         let config = |body: &str| {
             std::fs::write(root.join("batten.toml"), format!("version = 1\n{body}")).unwrap();
-            super::requires_line(&root)
+            super::requires_line(&crate::config::ParseCache::off(), &root)
         };
         assert!(config("").unwrap(), "no [ci]");
         assert!(

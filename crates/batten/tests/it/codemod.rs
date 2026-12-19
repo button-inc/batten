@@ -1470,7 +1470,8 @@ fn doctor_names_a_pending_codemod_until_it_is_applied() {
     common::write(&root, "tools/c.rs", "fn f(r: R) -> u32 { r.draw() }\n");
     common::git_in(&root, &["add", "-A"]);
 
-    let check = batten::doctor::diagnose_codemods(&root);
+    let check =
+        batten::doctor::diagnose_codemods(&batten::loader::config::ParseCache::off(), &root);
     assert!(!check.ok, "{check:?}");
     assert_eq!(check.reason, Some("codemod-pending"));
     assert!(format!("{check:?}").contains("draw-sample:1"), "{check:?}");
@@ -1484,7 +1485,9 @@ fn doctor_names_a_pending_codemod_until_it_is_applied() {
         "fn f(r: R) -> u32 { r.draw() }\n",
         "outside `roots`, nothing is rewritten"
     );
-    assert!(batten::doctor::diagnose_codemods(&root).ok);
+    assert!(
+        batten::doctor::diagnose_codemods(&batten::loader::config::ParseCache::off(), &root).ok
+    );
 }
 
 /// A ONE-OFF MIGRATION RUNS FROM ITS FILE (#1276): `batten codemod run <path>`

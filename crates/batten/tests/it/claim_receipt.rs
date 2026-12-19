@@ -218,18 +218,24 @@ fn verdict(dir: &Path, path: &str) -> Option<i32> {
 fn status(dir: &Path, check: &str, key: ReceiptKey) -> (Option<i32>, String, String) {
     std::env::set_current_dir(dir).expect("enter the fixture");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code =
-        match batten::receipt::run_status_any(&[check.to_owned()], key, None, false, &mut out) {
-            Ok(code) => code.code(),
-            Err(failure) if failure.downcast_ref::<batten::UsageError>().is_some() => {
-                err.extend(format!("{failure:#}\n").bytes());
-                batten::exit::ExitCode::Usage.code()
-            }
-            Err(failure) => {
-                err.extend(format!("{failure:#}\n").bytes());
-                batten::exit::ExitCode::Internal.code()
-            }
-        };
+    let code = match batten::receipt::run_status_any(
+        &batten::loader::config::ParseCache::off(),
+        &[check.to_owned()],
+        key,
+        None,
+        false,
+        &mut out,
+    ) {
+        Ok(code) => code.code(),
+        Err(failure) if failure.downcast_ref::<batten::UsageError>().is_some() => {
+            err.extend(format!("{failure:#}\n").bytes());
+            batten::exit::ExitCode::Usage.code()
+        }
+        Err(failure) => {
+            err.extend(format!("{failure:#}\n").bytes());
+            batten::exit::ExitCode::Internal.code()
+        }
+    };
     (
         Some(code),
         String::from_utf8_lossy(&out).into_owned(),
