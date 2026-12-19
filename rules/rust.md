@@ -306,8 +306,7 @@ full text where marked open):
 | Claessen and Hughes, "QuickCheck" (ICFP 2000)                                                          | 1,434 citations, not retracted | random property testing (proptest's lineage)                                                                                                                                                        | `proptest` strategies vary typed fixtures                                                    |
 
 **Martin Fowler's testing canon, read 19 Dec 2026** (martinfowler.com, nine
-pages; "The Practical Test Pyramid" read to 40 of 91 thousand characters,
-the rest summarised and owed). What it confirms here:
+pages, all read in full). What it confirms here:
 
 - **Classicist, sociable tests.** Fowler, a self-described classicist ("Mocks
   Aren't Stubs", 2004/2007): "use real objects if possible and a double if
@@ -355,6 +354,14 @@ Where Fowler differs, settled:
   run on purpose, whose diff is the "periodic check". Both of Fowler's goals
   hold — no live service in the pipeline, the double checked against the
   real one.
+- **The Practical Test Pyramid** (Vocke, on martinfowler.com, 2018; read in
+  full from the page downloaded here): the client takes the service's
+  address by injection so a test points it at a local fake — HERE: the
+  forge address is part of the per-run forge value (AU23 removed the
+  hard-coded one); consumer-driven contracts (Pact) where the provider is
+  in-house, while a public provider "won't implement a CDC test for us" —
+  HERE: GitHub is public, so the consumer records it; end-to-end tests are
+  few, flaky and slow, kept to the core user journeys — HERE: the thin top.
 - **Randomised tests not as regression tests** (Fowler). `proptest` writes
   each failing seed to a regressions file that replays deterministically,
   which answers the objection; a case found by a property is also kept as a
@@ -396,8 +403,8 @@ Fragile Test, Creation Method.
   irrelevant detail — the factory of step 3.
 
 **_Software Engineering at Google_ (Winters, Manshreck, Wright, eds.; 133
-citations), chapters 11–14, read 19 Dec 2026** at abseil.io to about 40 of
-59–67 thousand characters each (the tails owed):
+citations), chapters 11–14, read 19 Dec 2026** at abseil.io in full (the first 40 thousand characters by
+a fetch agent, the rest from the pages downloaded to this container):
 
 - Ch. 13, Test Doubles (Trenk, Bly): "our first choice for tests is to use the
   real implementations of the system under test's dependencies", then fakes,
@@ -422,6 +429,18 @@ citations), chapters 11–14, read 19 Dec 2026** at abseil.io to about 40 of
   direct conflict"; external services through record/replay proxies —
   recorded post-submit, replayed pre-submit. HERE: the recorder and the
   committed recordings.
+- Ch. 13 on stubs: a stub hard-codes part of the real contract with no way
+  to guarantee fidelity, and holds no state (a save cannot be read back),
+  so a fake is preferred even where a stub would do; a stub only to force a
+  specific return or error. Interaction testing only as a fallback, and
+  then only for STATE-CHANGING calls (side effects such as sending or
+  saving), never for queries; verify only the arguments the test is about.
+  HERE: a spy or mock checks only side effects leaving the system (a
+  publish, a push); reads are answered by a fake and asserted by state.
+- Ch. 14: A-A testing (a system against itself) to expose
+  nondeterminism; reactive, event-driven tests over timed sleeps; a
+  failure message names the case and what was expected against what
+  arrived. HERE: no `sleep`; assertions print expected and actual.
 
 Where Google differs, settled: its suggested mix by count (about 80% unit,
 15% integration, 5% end-to-end) against the trophy's heavy middle. By
@@ -431,8 +450,7 @@ both put the mass of the suite in fast, hermetic, single-process tests of
 real collaborators. No ratio is adopted; the layers are defined by what
 they double.
 
-Open rows: "The Practical Test Pyramid" past 40k characters; the tails of
-SWE at Google ch. 11–14; Freeman and Pryce, _Growing Object-Oriented
+Open rows: Freeman and Pryce, _Growing Object-Oriented
 Software_; Feathers, _Working Effectively with Legacy Code_ (seams);
 Khorikov, _Unit Testing Principles, Practices, and Patterns_ — the last
 three in the organisation's O'Reilly catalogue, text through the reader.
