@@ -2,6 +2,59 @@
 
 These load when you touch Rust; they do not need to be in context otherwise.
 
+## Proudly found elsewhere: evidence before code
+
+**Every design choice starts from what the ecosystem has already proven, and
+is made on evidence, never on recall.** Before writing a pattern, a double, a
+fixture, a harness or a helper, look in this order:
+
+1. **The dependency under test, at the pinned version:** its features, public
+   modules, backends and `#[macro_export]`s, read in
+   `~/.cargo/registry/src/*/<crate>-<version>/` and its docs.rs page.
+2. **Its companion crates:** published from the same repository or
+   organisation for exactly this purpose (gix → `gix-testtools`, rustls →
+   `rcgen`, serde → `serde_test`, insta → `cargo-insta`).
+3. **The ecosystem's established crate for that kind of problem**, judged on
+   evidence: maintenance (latest release), adoption (crates.io dependents and
+   downloads), licence, transitive cost (`cargo tree`; tokio stays out of the
+   shipped closure), and fit with what is already adopted.
+4. **Only then write it here**, with the reason at the code naming what was
+   searched and why none fit.
+
+**Evidence is recorded where the decision is:** the task note or tracker row
+names the source read (crate, version, file or docs page), the alternatives
+looked at, and the reason for the choice. "I know" is not evidence: a pattern
+or crate named from memory is a hypothesis until its source is read at the
+pinned version. A doctrine line that names a tool or idiom cites where it was
+read.
+
+**Read, 19 Dec 2026, at the pinned versions** (each row from the crate's own
+source or `cargo info`; extend this table as each slice's search reads more):
+
+| Dependency       | Ships for testing                                                                               | Here                                                          |
+| ---------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `compio` 0.19.2  | feature `macros` (`#[compio::test]`)                                                            | not enabled — owed                                            |
+| `redb` 5.0.0     | `backends::InMemoryBackend` (public)                                                            | used by the in-memory unit store                              |
+| `vfs` 0.13.0     | `MemoryFS`, `OverlayFS`; feature `export-test-macros` exports the `test_vfs!` conformance suite | `MemoryFS`/`OverlayFS` used; `test_vfs!` not run — owed       |
+| `hyper` 1.13.0   | nothing public (`mod mock` private, commented out)                                              | forge recorded and replayed through httpmock (admitted)       |
+| `gix` 0.91.0     | companion `gix-testtools`                                                                       | a dependency                                                  |
+| `rustls` 0.23.46 | companion `rcgen` 0.14 (rustls/rcgen)                                                           | a dependency (test certificates)                              |
+| `serde` 1.0.230  | companion `serde_test` 1.0.177 (serde-rs/test)                                                  | not used — judge in the slice that tests a `Deserialize` impl |
+| `clap` 4.6.10    | features `unstable-derive-ui-tests`; `snapbox`/`trycmd` 1.2 (assert-rs/snapbox)                 | not used — judge in the process-boundary slice                |
+| `insta` 1.49.0   | companion `cargo-insta`                                                                         | `insta` a dependency                                          |
+
+**A crate named anywhere else in this file and absent from this table is a
+CANDIDATE, not a decision** — `rstest`, `proptest`, `mockall`, `autospy`,
+`temp-env`, `mock_instant`, `assert_fs`, `tempfile`, `expect-test`,
+`trybuild` among them — until its slice reads it and adds its row with the
+evidence.
+
+Not yet read (each read in the slice that touches it, never filled from
+recall): `regorus`, `toml`/`toml_edit`, `jsonschema`, `schemars`, `json5`,
+`yaml-rust2`, `struson`, `ignore`/`globset`, `tar`/`zip`, `sysinfo`, `nix`,
+`rustix`, `signal-hook`, `etcetera`, `ra_ap_syntax`, `syn`, `object`, and the
+remaining `compio-*` crates.
+
 - Keep `main` thin: logic in the library (`lib.rs` + modules) so it's testable.
   The binary only parses args, calls `run`, and maps the result to an exit status.
 - Library code obeys the workspace lints: no `unwrap`/`expect`/`panic` on
@@ -19,42 +72,38 @@ These load when you touch Rust; they do not need to be in context otherwise.
   Dodds, "The Testing Trophy and Testing Classifications"; The Rust Book
   ch. 11.3 "Test Organization"):
 
-  1. **Static — the base, built from Rust's proven idioms.** A rule a type or a
-     lint can hold is never left to a test; a value that cannot be constructed
-     needs no case. The idioms, each a default, never an option:
-     - **Parse, don't validate:** untrusted input (config, argv, a recording, a
-       forge reply) is parsed ONCE at its boundary into a type that carries the
-       proof — `FromStr`/`TryFrom`, private fields — so nothing downstream
-       re-checks or meets an unchecked value.
-     - **Newtypes** for every domain value carried as a string or number (a
-       digest, a branch, a pin, a repo-relative path): two cannot be swapped at
-       a call site (API Guidelines C-NEWTYPE, C-NEWTYPE-HIDE).
-     - **Illegal states unrepresentable:** enums over `bool`/`Option`
-       combinations; the TYPESTATE pattern for lifecycles (a step that must be
-       committed before pushed is two types); builders whose required fields
-       are enforced by type (C-BUILDER).
-     - **Exhaustive matching:** no `_` arm over our own enums, so a new variant
-       breaks every site that must handle it (`clippy::wildcard_enum_match_arm`,
-       owed); `#[non_exhaustive]` only at a public boundary.
-     - **Encapsulation:** sealed traits for a seam (C-SEALED) so its only
-       implementers are the real one and its double; private fields
-       (C-STRUCT-PRIVATE); `pub(crate)` by default.
-     - **RAII:** `Drop` owns cleanup (scratch directories, locks, scopes); a
-       result or guard that must be used is `#[must_use]`.
-     - **Errors are typed enums in `Result`** (C-GOOD-ERR), never a panic on a
-       reachable path (`unwrap_used`, `expect_used`, `panic` denied).
-     - **Concurrency facts are types:** `Send`/`Sync` bounds state what may
-       cross a task; a compile-time fact is `const _: () = assert!(..)` (owed).
-     - **Lints and tools:** `unsafe_code = "forbid"`, clippy `pedantic` with
-       `-D warnings` in the lap, `disallowed-methods`/`disallowed-types` gates,
-       rustfmt, `cargo-deny` (advisories, bans, licences, duplicates),
-       `cargo-semver-checks` for the public API.
-     - **The static gates are themselves proven:** a `trybuild` compile-fail
-       case shows the illegal form does not compile (owed) — the static
-       counterpart of showing a runtime gate red with a planted defect.
+  1. **Static — the base.** A rule a type or a lint can hold is never left to a
+     test; a value that cannot be constructed needs no case. The authority is
+     the **Rust API Guidelines**, read 19 Dec 2026 at
+     `rust-lang.github.io/api-guidelines` (checklist and type-safety pages).
+     Items read and adopted as defaults:
+     - **Type safety:** C-NEWTYPE (newtypes provide static distinctions — a
+       digest, a branch, a pin, a repo-relative path are distinct types);
+       C-CUSTOM-TYPE (arguments convey meaning through types, not `bool` or
+       `Option`); C-BITFLAG; C-BUILDER (builders enable construction of
+       complex values).
+     - **Dependability:** C-VALIDATE (functions validate their arguments);
+       C-DTOR-FAIL (destructors never fail); C-DTOR-BLOCK.
+     - **Future proofing:** C-SEALED (sealed traits protect against downstream
+       implementations — a seam's implementers are its real one and its
+       double); C-STRUCT-PRIVATE; C-NEWTYPE-HIDE; C-STRUCT-BOUNDS.
+     - **Predictability and debuggability:** C-CTOR, C-METHOD, C-NO-OUT,
+       C-DEREF, C-CONV-SPECIFIC, C-OVERLOAD, C-SMART-PTR; C-DEBUG,
+       C-DEBUG-NONEMPTY.
 
-     Sources: the Rust API Guidelines checklist; Alexis King, "Parse, don't
-     validate"; Cliffle, "The Typestate Pattern in Rust".
+     **Lints and tools in force (read in the workspace, 19 Dec):**
+     `unsafe_code = "forbid"`, clippy `pedantic` under `-D warnings` in the
+     lap, `unwrap_used`, `disallowed-methods`/`disallowed-types` gates,
+     rustfmt, `cargo-deny`, `cargo-semver-checks`.
+
+     **Not yet read, so not yet doctrine (each read before it is relied on):**
+     the guidelines' interoperability, macros, documentation, flexibility,
+     naming and necessities sections (C-GOOD-ERR, C-COMMON-TRAITS, C-CONV and
+     the rest); "Parse, don't validate" (Alexis King); the typestate pattern
+     (Cliffle); exhaustive matching via `clippy::wildcard_enum_match_arm`;
+     `trybuild` compile-fail cases as the proof a static gate holds; `const`
+     assertions. Each is a hypothesis until its source is read and recorded
+     here; AU32 reads them first.
 
   2. **Unit — `#[cfg(test)] mod tests` beside the code.** Private decision
      functions tested directly, without the I/O around them (`markers::scannable`
