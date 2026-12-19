@@ -457,6 +457,10 @@ pub struct Bundle {
     /// one at most, however many checks read it. A count on the bundle, never
     /// the process (AU26), so a case reads the bundles it built.
     descriptions: std::sync::atomic::AtomicUsize,
+    /// How many evaluators were constructed for this bundle ([`new_engine`]),
+    /// besides a lazy interpreter's own count: on the bundle, never the
+    /// process (AU26).
+    engines: std::sync::atomic::AtomicUsize,
 }
 
 /// What a bundle reads off the tree input document: see [`Bundle::tree_reads`].
@@ -485,6 +489,19 @@ impl Bundle {
     #[must_use]
     pub fn descriptions(&self) -> usize {
         self.descriptions.load(Ordering::Relaxed)
+    }
+
+    /// How many evaluators were constructed for this bundle: at its compile,
+    /// for its bytecode or suite program, and by a lazy interpreter it
+    /// carries. `0` for a bundle read whole from the cache. Monotonic.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn engines(&self) -> usize {
+        let lazy = match &self.evaluator {
+            Evaluator::Compiled(_, Some(interp)) => interp.built.load(Ordering::Relaxed),
+            _ => 0,
+        };
+        self.engines.load(Ordering::Relaxed) + lazy
     }
 
     /// This bundle's interpreter's [`Ast`], rendered on first use; `None`
@@ -894,42 +911,27 @@ impl Clone for Bundle {
             // The clone carries the description memo, so it carries the count
             // that memo accounts for: a clone describes nothing new.
             descriptions: AtomicUsize::new(self.descriptions.load(Ordering::Relaxed)),
+            // Likewise the engines: a clone builds none.
+            engines: AtomicUsize::new(self.engines.load(Ordering::Relaxed)),
         }
     }
 }
 
-/// Every `Engine::new()` this process has performed.
+/// The one place an evaluator is constructed, counted on `built`.
 ///
 /// A **counter, not a timing assertion**, and CLOUD-837 §7 says why: the claim
 /// is "N modules yield one engine", and a wall-clock measurement of that
 /// discriminates nothing — engine construction is cheap enough that a
 /// per-module implementation and a per-bundle one are indistinguishable on a
-/// clock, which is exactly how the N-linear cost went unmeasured for as long as
-/// it did.
+/// clock.
 ///
-/// Read it with [`engines_constructed`], around a single [`load`] call. The
-/// count is process-global, so a test asserting a delta must be the only thing
-/// building engines in its process — `tests/policy_engine_count.rs` is its own
-/// binary for that reason.
-static ENGINES_CONSTRUCTED: AtomicUsize = AtomicUsize::new(0);
-
-/// The one place an evaluator is constructed.
-///
-/// Funnelled through a single function so [`ENGINES_CONSTRUCTED`] cannot be
-/// bypassed by a second `Engine::new()` appearing elsewhere — the counter would
-/// then under-report, and a gate that under-reports is worse than none.
-fn new_engine() -> regorus::Engine {
-    ENGINES_CONSTRUCTED.fetch_add(1, Ordering::Relaxed);
+/// `built` belongs to the value the engine is built for — a [`Bundle`]'s own
+/// count, read with [`Bundle::engines`] — never the process (AU26): a case
+/// reads the bundles it built, so cases running beside it cannot move its
+/// count. Funnelled through one function so no `Engine::new()` escapes a count.
+fn new_engine(built: &AtomicUsize) -> regorus::Engine {
+    built.fetch_add(1, Ordering::Relaxed);
     regorus::Engine::new()
-}
-
-/// How many evaluators this process has constructed.
-///
-/// Exposed for the construction-count assertion described on
-/// [`ENGINES_CONSTRUCTED`]. Monotonic: callers take a delta.
-#[must_use]
-pub fn engines_constructed() -> usize {
-    ENGINES_CONSTRUCTED.load(Ordering::Relaxed)
 }
 
 /// The declared vocabulary a policy module reads: named patterns, and the
@@ -2009,13 +2011,17 @@ fn asks_library(sources: &[(String, String)]) -> bool {
 /// name. Everything [`compile`] does before its smoke query.
 type Prepared = (regorus::Engine, Vec<Module>, BTreeSet<Vec<String>>);
 
-fn prepared(sources: &[(String, String)], data: &batten_facts::json::Value) -> Result<Prepared> {
+fn prepared(
+    built: &AtomicUsize,
+    sources: &[(String, String)],
+    data: &batten_facts::json::Value,
+) -> Result<Prepared> {
     // ONE ENGINE FOR THE WHOLE BUNDLE. `add_policy` once per file into it, so
     // the bundle compiles once and a helper defined in one module is callable
     // from another. This is how Conftest and OPA load a policy directory, and
     // constructing the engine outside the loop is the entire fix: it used to sit
     // inside it, which is why there was no composed rule set to speak of.
-    let mut engine = new_engine();
+    let mut engine = new_engine(built);
     // BEFORE `add_policy`, so a module compiled against the table cannot be
     // compiled against an empty one. An unusable data document is a config
     // fault at exit 1, not a silent empty map — a module reading
@@ -2084,7 +2090,8 @@ fn compile_stripped(
     data: &batten_facts::json::Value,
     full: &Bundle,
 ) -> Result<Bundle> {
-    let (engine, modules, packages) = prepared(sources, data)?;
+    let built = AtomicUsize::new(0);
+    let (engine, modules, packages) = prepared(&built, sources, data)?;
     Ok(Bundle {
         id: full.id.clone(),
         modules,
@@ -2101,6 +2108,7 @@ fn compile_stripped(
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
         descriptions: std::sync::atomic::AtomicUsize::new(0),
+        engines: built,
     })
 }
 
@@ -2131,7 +2139,8 @@ pub fn compile(
     // given and the one authority for the table remains `Config`.
     data: &batten_facts::json::Value,
 ) -> Result<Bundle> {
-    let (mut engine, modules, packages) = prepared(sources, data)?;
+    let built = AtomicUsize::new(0);
+    let (mut engine, modules, packages) = prepared(&built, sources, data)?;
     let pointer = sources
         .first()
         .map_or_else(|| id.to_owned(), |(path, _)| path.clone());
@@ -2195,6 +2204,7 @@ pub fn compile(
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
         descriptions: std::sync::atomic::AtomicUsize::new(0),
+        engines: built,
     })
 }
 
@@ -2467,6 +2477,9 @@ enum Evaluator {
 struct Interp {
     engine: std::sync::OnceLock<Option<regorus::Engine>>,
     from: Option<(Vec<(String, String)>, batten_facts::json::Value)>,
+    /// The engines this interpreter compiled when first read: summed into its
+    /// bundle's [`Bundle::engines`]. A ready one was counted by its builder.
+    built: AtomicUsize,
 }
 
 impl Interp {
@@ -2475,6 +2488,7 @@ impl Interp {
         Self {
             engine: std::sync::OnceLock::from(Some(engine)),
             from: None,
+            built: AtomicUsize::new(0),
         }
     }
 
@@ -2483,6 +2497,7 @@ impl Interp {
         Self {
             engine: std::sync::OnceLock::new(),
             from: Some((sources.to_vec(), data.clone())),
+            built: AtomicUsize::new(0),
         }
     }
 
@@ -2492,7 +2507,9 @@ impl Interp {
         self.engine
             .get_or_init(|| {
                 let (sources, data) = self.from.as_ref()?;
-                prepared(sources, data).ok().map(|(engine, _, _)| engine)
+                prepared(&self.built, sources, data)
+                    .ok()
+                    .map(|(engine, _, _)| engine)
             })
             .as_ref()
     }
@@ -2792,7 +2809,8 @@ fn with_answers<R>(body: impl FnOnce(&mut Option<Answers>) -> R) -> R {
 }
 
 /// Every bytecode evaluation this process has run — a counter, never a clock,
-/// for `engines_constructed`'s reason.
+/// for [`new_engine`]'s reason. Process-wide still: owed to the value it counts
+/// for (AU30's census).
 static BYTECODE_EVALUATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -3436,7 +3454,7 @@ pub fn rule_splits(bundle: &Bundle, data: &batten_facts::json::Value, input: &st
     let Some(guarded) = guarded_sources(source) else {
         return Vec::new();
     };
-    let mut engine = new_engine();
+    let mut engine = new_engine(&bundle.engines);
     let Ok(value) = regorus::Value::from_json_str(&data.to_string()) else {
         return Vec::new();
     };
@@ -3782,7 +3800,8 @@ pub fn input_paths(bundle: &Bundle) -> Vec<String> {
 /// can hand it. Parsed, never compiled against a table: the question is which
 /// names the code reads, not what they evaluate to.
 pub(crate) fn module_input_paths(path: &str, source: &str) -> Option<BTreeSet<String>> {
-    let mut engine = new_engine();
+    // A parse for its paths, built for no bundle: no case reads this count.
+    let mut engine = new_engine(&AtomicUsize::new(0));
     engine.add_policy(path.to_owned(), source.to_owned()).ok()?;
     let described = describe(&engine)?;
     Some(
@@ -4044,6 +4063,7 @@ fn read_cached(
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
         descriptions: std::sync::atomic::AtomicUsize::new(0),
+        engines: std::sync::atomic::AtomicUsize::new(0),
     })
 }
 
@@ -4141,6 +4161,7 @@ fn read_checked(
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
         descriptions: std::sync::atomic::AtomicUsize::new(0),
+        engines: std::sync::atomic::AtomicUsize::new(0),
     };
     Some((bundle, entry.classes))
 }
@@ -4305,7 +4326,7 @@ impl Compiled {
         // over the same data the interpreter holds. `compile` already refused
         // a data document that will not load, so those two arms do not fire.
         let value = regorus::Value::from_json_str(&data.to_string()).map_err(|e| refused(&e))?;
-        let mut engine = new_engine();
+        let mut engine = new_engine(&bundle.engines);
         engine.add_data(value.clone()).map_err(|e| refused(&e))?;
         let Some(interpreter) = bundle.evaluator.engine() else {
             return Err((Fallback::GuardUnavailable, String::from("no interpreter")));
@@ -7859,8 +7880,10 @@ enum Reading {
 impl SuiteProgram {
     /// `id`'s suite program: the cached entry under `root` where it holds one,
     /// else compiled from `engine` and written for the next run. `Err` is why
-    /// no case can decide on bytecode.
+    /// no case can decide on bytecode. A compile counts its engines on
+    /// `built`, the bundle's own count.
     fn load(
+        built: &AtomicUsize,
         id: &str,
         (engine, ast): (&regorus::Engine, Option<&Ast>),
         root: Option<&Path>,
@@ -7874,7 +7897,7 @@ impl SuiteProgram {
         {
             return Ok(program);
         }
-        let program = Self::compile_with(engine, ast)?;
+        let program = Self::compile_with(built, engine, ast)?;
         if let (Some(path), Some(key)) = (path.as_deref(), key.as_deref()) {
             program.write(path, key);
         }
@@ -7916,12 +7939,13 @@ impl SuiteProgram {
     /// ([`Compiled::compile_unchecked`]).
     #[cfg(test)]
     fn compile(engine: &regorus::Engine) -> std::result::Result<Self, (Fallback, String)> {
-        Self::compile_with(engine, Ast::of(engine).as_ref())
+        Self::compile_with(&AtomicUsize::new(0), engine, Ast::of(engine).as_ref())
     }
 
     /// [`Self::compile`] over `engine`'s [`Ast`] already in hand, or `None`
-    /// where it would not serialise.
+    /// where it would not serialise; the engines it builds count on `built`.
     fn compile_with(
+        built: &AtomicUsize,
         engine: &regorus::Engine,
         ast: Option<&Ast>,
     ) -> std::result::Result<Self, (Fallback, String)> {
@@ -7935,7 +7959,7 @@ impl SuiteProgram {
         };
         let (sources, tests) = ast.and_then(plan_suite).ok_or_else(unserialisable)?;
         let data = engine.get_data();
-        let mut desugared = new_engine();
+        let mut desugared = new_engine(built);
         desugared.add_data(data.clone()).map_err(|e| refused(&e))?;
         for (path, text) in &sources {
             desugared
@@ -7946,7 +7970,7 @@ impl SuiteProgram {
             return Err(refusal);
         }
         let guarded = guarded_sources_native(&desugared).ok_or_else(unserialisable)?;
-        let mut compiling = new_engine();
+        let mut compiling = new_engine(built);
         compiling.add_data(data.clone()).map_err(|e| refused(&e))?;
         for (path, text) in guarded {
             compiling
@@ -8135,7 +8159,7 @@ pub fn suite_splits(bundle: &Bundle, input: &str) -> Vec<String> {
     if !has_cases {
         return Vec::new();
     }
-    let program = match SuiteProgram::compile_with(engine, bundle.ast()) {
+    let program = match SuiteProgram::compile_with(&bundle.engines, engine, bundle.ast()) {
         Ok(program) => program,
         Err((why, detail)) => return vec![format!("{}: {}: {detail}", bundle.id, why.as_str())],
     };
@@ -8419,7 +8443,7 @@ fn verdicts(
     let program = if discovered.is_empty() {
         Err((Fallback::TestWith, String::from("no case")))
     } else {
-        SuiteProgram::load(&bundle.id, (engine, bundle.ast()), cache)
+        SuiteProgram::load(&bundle.engines, &bundle.id, (engine, bundle.ast()), cache)
     };
     let (decided, cached, why) = match &program {
         Ok(program) => {
@@ -8884,7 +8908,8 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
     // cost. A module that will not parse here goes on to the load, which
     // reports it as it always did.
     if let Ok(text) = crate::fsio::stream::source_text(root.join(module)) {
-        let mut engine = new_engine();
+        // A parse for the case's name, built for no bundle: no case reads it.
+        let mut engine = new_engine(&AtomicUsize::new(0));
         let name = format!("test_{case}");
         if engine.add_policy(module.to_owned(), text).is_ok()
             && let Some(described) = describe(&engine)
@@ -9222,7 +9247,7 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
     /// Every committed module that loads, in one engine: the AST a real corpus
     /// renders, for the two proofs below.
     fn committed_corpus() -> regorus::Engine {
-        let mut engine = new_engine();
+        let mut engine = new_engine(&AtomicUsize::new(0));
         let mut loaded = 0;
         for (path, text) in committed_module_texts() {
             if engine.add_policy(path, text).is_ok() {
@@ -9497,11 +9522,15 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         let engine = bundle.evaluator.engine().expect("an interpreter");
         let root = crate::scratch::scratch("policy-suite-cache");
-        let Ok(first) = SuiteProgram::load("row", (engine, bundle.ast()), Some(&root)) else {
+        let Ok(first) =
+            SuiteProgram::load(&bundle.engines, "row", (engine, bundle.ast()), Some(&root))
+        else {
             panic!("the suite program compiles");
         };
         assert!(!first.cached, "THE PREMISE: an empty cache holds nothing");
-        let Ok(second) = SuiteProgram::load("row", (engine, bundle.ast()), Some(&root)) else {
+        let Ok(second) =
+            SuiteProgram::load(&bundle.engines, "row", (engine, bundle.ast()), Some(&root))
+        else {
             panic!("the suite program loads");
         };
         assert!(second.cached);
@@ -9618,9 +9647,12 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
 
     #[test]
     fn a_bundle_answers_for_its_row_its_modules_and_what_it_publishes() {
-        let before = engines_constructed();
         let a = bundle_of("row", &[("policy/a.rego", MODULE)]);
-        assert!(engines_constructed() > before, "compile counts its engine");
+        assert_eq!(
+            a.engines(),
+            1,
+            "compile counts its one engine on the bundle"
+        );
         assert_eq!(a.id(), "row");
         assert_eq!(a.pointer(), "policy/a.rego");
         assert_eq!(
@@ -9991,10 +10023,10 @@ violation contains {"rule": "commit name refused", "verdict": "commit name refus
         // As `compile_cached` builds it, and nothing re-decides its answer.
         let compiled = bytecode(bundle_of("row", &[("policy/h.rego", UNDEFINED_HELPER)]));
         assert!(compiled.is_bytecode());
-        let before = engines_constructed();
+        let before = compiled.engines();
         let _ = verdicts(&compiled, wrong);
         assert_eq!(
-            engines_constructed() - before,
+            compiled.engines() - before,
             0,
             "the program decides a refusal alone: no interpreter is built to re-decide it"
         );
@@ -10325,12 +10357,11 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         let sources = sources_of(&[("policy/c.rego", module)]);
         assert!(hot(&root, "one", &sources, &on).is_bytecode());
         hot(&root, "two", &sources, &off);
-        let before = engines_constructed();
         let warm_on = hot(&root, "one", &sources, &on);
         let warm_off = hot(&root, "two", &sources, &off);
         assert_eq!(
-            engines_constructed(),
-            before,
+            warm_on.engines() + warm_off.engines(),
+            0,
             "a warm load compiles nothing"
         );
         assert_eq!(verdicts(&warm_on, "{}"), Some(vec!["on".to_owned()]));

@@ -383,6 +383,9 @@ pub struct Decided {
     pub notes: Vec<String>,
     /// The ready frontier, `board_frontier`, in byte-stable order.
     pub frontier: Vec<String>,
+    /// The evaluators built for this decision's bundle ([`crate::policy::Bundle::engines`]):
+    /// `0` when the preset was read whole from the cache.
+    pub engines: usize,
 }
 
 impl Decided {
@@ -546,6 +549,7 @@ fn decide(
             .collect(),
         notes,
         frontier,
+        engines: bundle.engines(),
     })
 }
 
@@ -1671,14 +1675,10 @@ mod tests {
         crate::testing::contain_state(&dir.join("state"));
         let root = dir.join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        super::decide(&root, super::GRAPH, &[]).unwrap();
-        let before = crate::policy::engines_constructed();
-        super::decide(&root, super::GRAPH, &[]).unwrap();
-        assert_eq!(
-            crate::policy::engines_constructed(),
-            before,
-            "a warm decision compiles nothing"
-        );
+        let cold = super::decide(&root, super::GRAPH, &[]).unwrap();
+        assert!(cold.engines > 0, "THE PREMISE: the first decision compiles");
+        let warm = super::decide(&root, super::GRAPH, &[]).unwrap();
+        assert_eq!(warm.engines, 0, "a warm decision compiles nothing");
         assert!(
             crate::policy::execution_census()
                 .iter()
@@ -1825,6 +1825,7 @@ mod tests {
                 .collect(),
             notes: notes.iter().map(|note| (*note).to_owned()).collect(),
             frontier: Vec::new(),
+            engines: 0,
         }
     }
 

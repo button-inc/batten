@@ -154,11 +154,10 @@ fn two_modules_under_one_row_id_both_stay_cached() {
     ] {
         let _ = load_as(&first, &id, checks);
         let _ = load_as(&second, &id, checks);
-        let before = policy::engines_constructed();
-        let _ = load_as(&first, &id, checks);
-        let _ = load_as(&second, &id, checks);
+        let warm_first = load_as(&first, &id, checks);
+        let warm_second = load_as(&second, &id, checks);
         assert_eq!(
-            policy::engines_constructed() - before,
+            warm_first.engines() + warm_second.engines(),
             0,
             "at {checks:?}, both modules under one id must answer from the cache"
         );
@@ -169,10 +168,10 @@ fn two_modules_under_one_row_id_both_stay_cached() {
 fn a_warm_load_compiles_no_engine() {
     let root = root_with("warm", ANSWERS_EVERY_RULE);
     let cold = load(&root, policy::ModuleChecks::SkipOnHotPath);
-    let before = policy::engines_constructed();
+    assert!(cold.engines() > 0, "THE PREMISE: the cold load compiles");
     let warm = load(&root, policy::ModuleChecks::SkipOnHotPath);
     assert_eq!(
-        policy::engines_constructed() - before,
+        warm.engines(),
         0,
         "the second hot-path load of unchanged sources must read the cached \
          bytecode, not parse and compile the module again"
@@ -192,10 +191,9 @@ fn a_warm_load_from_the_working_directory_compiles_no_engine() {
     std::env::set_current_dir(&root).expect("enter the scratch root");
     let here = std::path::Path::new(".");
     let _cold = load(here, policy::ModuleChecks::SkipOnHotPath);
-    let before = policy::engines_constructed();
     let warm = load(here, policy::ModuleChecks::SkipOnHotPath);
     assert_eq!(
-        policy::engines_constructed() - before,
+        warm.engines(),
         0,
         "a load rooted at `.` must find the entry its previous load wrote"
     );

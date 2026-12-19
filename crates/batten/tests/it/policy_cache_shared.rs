@@ -105,6 +105,7 @@ fn child_loads_the_module() {
     );
     common::scratch_state_root();
     let verdicts = common::verdicts(&["shared probe"]);
+    let mut engines = 0;
     for checks in [
         policy::ModuleChecks::SkipOnHotPath,
         policy::ModuleChecks::RunOverSelection,
@@ -117,12 +118,9 @@ fn child_loads_the_module() {
             .expect("the fixture loads")
             .remove(0);
         assert!(bundle.is_bytecode(), "{checks:?} decides on bytecode");
+        // The bundles this child built, summed: their own counts (AU26).
+        engines += bundle.engines();
     }
     // The parent's pipe, unbuffered by libtest under `--nocapture`.
-    writeln!(
-        batten::exec::stdout(),
-        "{ENGINES}{}",
-        policy::engines_constructed()
-    )
-    .expect("tell the parent");
+    writeln!(batten::exec::stdout(), "{ENGINES}{engines}").expect("tell the parent");
 }

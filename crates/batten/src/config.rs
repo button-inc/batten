@@ -4244,9 +4244,9 @@ pub fn schema() -> Result<String> {
 
 /// Every derivation [`schema`] has performed in this process.
 ///
-/// A counter, never a clock, in `policy::engines_constructed`'s shape: read as
-/// a delta around one call. Process-global, so the case asserting it relies on
-/// nextest's process-per-test.
+/// A counter, never a clock, read as a delta around one call. Process-global,
+/// so the case asserting it relies on nextest's process-per-test: owed to the
+/// value it counts for, as `policy::Bundle::engines` is (AU30's census).
 static SCHEMA_DERIVATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// How many times [`schema`] has derived in this process. Monotonic.
