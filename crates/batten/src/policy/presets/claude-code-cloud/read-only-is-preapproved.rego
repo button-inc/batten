@@ -54,63 +54,130 @@ program_call(name, arguments) := {"call": {
 	"programs": [{"name": name, "arguments": arguments, "reads-only": false}],
 }}
 
-test_flag_checked_reads_are_preapproved if {
-	every case in [
-		["sort", ["f"]],
-		["find", [".", "-name", "x", "-print"]],
-		["awk", ["1", "f"]],
-		["sed", ["-n", "1,20p", "f"]],
-		["gh", ["pr", "view", "1"]],
-		["gh", ["api", "repos/a/b"]],
-		["curl", ["-sS", "https://example.com"]],
-		["read", ["f"]],
-	] {
-		"call read now" in preapprove with input as program_call(case[0], case[1])
-	}
+# One spelling per case: bytecode compiles a `with` only at the top of a case's
+# own body — never inside `every`, a comprehension, or a helper rule.
+test_a_plain_sort_is_a_read if {
+	"call read now" in preapprove with input as program_call("sort", ["f"])
 }
 
-test_flag_checked_writes_are_not if {
-	every case in [
-		["sort", ["-o", "g", "f"]],
-		["sort", ["--compress-program=sh", "f"]],
-		["find", [".", "-delete"]],
-		["awk", ["{print > \"g\"}", "f"]],
-		["sed", ["-i", "s/x/y/", "f"]],
-		["sed", ["-n", "1w out", "f"]],
-		["gh", ["pr", "merge", "1"]],
-		["gh", ["co", "list"]],
-		["gh", ["api", "-X", "POST", "repos/a/b"]],
-		["gh", ["api", "-XPOST", "repos/a/b"]],
-		["gh", ["api", "repos/a/b", "-f", "x=y"]],
-		["curl", ["-d", "x", "https://example.com"]],
-		["curl", ["-o", "out", "https://example.com"]],
-	] {
-		count(preapprove) == 0 with input as program_call(case[0], case[1])
-	}
+test_a_printing_find_is_a_read if {
+	"call read now" in preapprove with input as program_call("find", [".", "-name", "x", "-print"])
 }
 
-test_git_network_reads_are_preapproved if {
-	every case in [
-		[[], "fetch", []],
-		[[], "fetch", ["origin", "main"]],
-		[[], "ls-remote", ["origin"]],
-		[[], "remote", ["show", "origin"]],
-	] {
-		"call read now" in preapprove with input as git_call(case)
-	}
+test_a_plain_awk_is_a_read if {
+	"call read now" in preapprove with input as program_call("awk", ["1", "f"])
 }
 
-test_git_network_writes_are_not if {
-	every case in [
-		[[], "fetch", ["origin", "main:main"]],
-		[[], "fetch", ["-u", "origin"]],
-		[[], "fetch", ["ext::sh -c x"]],
-		[[], "ls-remote", ["-u", "sh", "origin"]],
-		[[], "ls-remote", ["--upload-pack=sh", "origin"]],
-		[[], "pull", []],
-	] {
-		count(preapprove) == 0 with input as git_call(case)
-	}
+test_a_printing_sed_is_a_read if {
+	"call read now" in preapprove with input as program_call("sed", ["-n", "1,20p", "f"])
+}
+
+test_gh_pr_view_is_a_read if {
+	"call read now" in preapprove with input as program_call("gh", ["pr", "view", "1"])
+}
+
+test_a_gh_api_get_is_a_read if {
+	"call read now" in preapprove with input as program_call("gh", ["api", "repos/a/b"])
+}
+
+test_a_plain_curl_is_a_read if {
+	"call read now" in preapprove with input as program_call("curl", ["-sS", "https://example.com"])
+}
+
+test_read_is_a_read if {
+	"call read now" in preapprove with input as program_call("read", ["f"])
+}
+
+test_sort_with_an_output_file_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("sort", ["-o", "g", "f"])
+}
+
+test_sort_with_a_compress_program_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("sort", ["--compress-program=sh", "f"])
+}
+
+test_a_deleting_find_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("find", [".", "-delete"])
+}
+
+test_an_awk_redirect_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("awk", ["{print > \"g\"}", "f"])
+}
+
+test_sed_in_place_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("sed", ["-i", "s/x/y/", "f"])
+}
+
+test_a_sed_write_command_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("sed", ["-n", "1w out", "f"])
+}
+
+test_gh_pr_merge_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("gh", ["pr", "merge", "1"])
+}
+
+test_an_unknown_gh_verb_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("gh", ["co", "list"])
+}
+
+test_a_gh_api_post_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("gh", ["api", "-X", "POST", "repos/a/b"])
+}
+
+test_a_joined_gh_api_post_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("gh", ["api", "-XPOST", "repos/a/b"])
+}
+
+test_a_gh_api_field_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("gh", ["api", "repos/a/b", "-f", "x=y"])
+}
+
+test_a_curl_post_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("curl", ["-d", "x", "https://example.com"])
+}
+
+test_a_curl_output_file_is_not_a_read if {
+	count(preapprove) == 0 with input as program_call("curl", ["-o", "out", "https://example.com"])
+}
+
+test_a_bare_fetch_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "fetch", []])
+}
+
+test_a_named_fetch_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "fetch", ["origin", "main"]])
+}
+
+test_ls_remote_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "ls-remote", ["origin"]])
+}
+
+test_remote_show_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "remote", ["show", "origin"]])
+}
+
+test_a_fetch_into_a_local_branch_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "fetch", ["origin", "main:main"]])
+}
+
+test_a_fetch_updating_head_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "fetch", ["-u", "origin"]])
+}
+
+test_a_fetch_over_an_ext_transport_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "fetch", ["ext::sh -c x"]])
+}
+
+test_ls_remote_with_an_upload_pack_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "ls-remote", ["-u", "sh", "origin"]])
+}
+
+test_ls_remote_with_a_long_upload_pack_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "ls-remote", ["--upload-pack=sh", "origin"]])
+}
+
+test_pull_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "pull", []])
 }
 
 test_a_skill_is_preapproved if {
@@ -206,16 +273,24 @@ test_an_implementer_subagent_is_not_a_read if {
 	}}
 }
 
-test_printenv_and_ps_are_reads if {
-	every name in ["printenv", "ps"] {
-		"call read now" in preapprove with input as {"call": {
-			"event": "pre-tool",
-			"tool": "Bash",
-			"command": name,
-			"segments": [{"words": [name]}],
-			"programs": [{"name": name, "arguments": [], "reads-only": false}],
-		}}
-	}
+test_printenv_is_a_read if {
+	"call read now" in preapprove with input as {"call": {
+		"event": "pre-tool",
+		"tool": "Bash",
+		"command": "printenv",
+		"segments": [{"words": ["printenv"]}],
+		"programs": [{"name": "printenv", "arguments": [], "reads-only": false}],
+	}}
+}
+
+test_ps_is_a_read if {
+	"call read now" in preapprove with input as {"call": {
+		"event": "pre-tool",
+		"tool": "Bash",
+		"command": "ps",
+		"segments": [{"words": ["ps"]}],
+		"programs": [{"name": "ps", "arguments": [], "reads-only": false}],
+	}}
 }
 
 # The projected keys are written by hand, never computed: computing them here
@@ -234,48 +309,124 @@ git_call(case) := {"call": {
 	arguments := array.concat(array.concat(case[0], [case[1]]), case[2])
 }
 
-test_git_global_options_come_before_the_verb if {
-	every case in [
-		[["-C", "/x"], "status", ["--short"]],
-		[["--git-dir=/x/.git"], "log", ["-1"]],
-		[["--no-pager", "-C", "/x"], "diff", []],
-		[[], "stash", ["list"]],
-		[[], "branch", ["--show-current"]],
-		[[], "branch", []],
-		[[], "remote", ["-v"]],
-		[[], "config", ["--get", "user.name"]],
-	] {
-		"call read now" in preapprove with input as git_call(case)
-	}
+test_status_after_a_directory_option_is_a_read if {
+	"call read now" in preapprove with input as git_call([["-C", "/x"], "status", ["--short"]])
 }
 
-test_git_global_options_never_hide_a_writer if {
-	every case in [
-		[["-C", "/x"], "commit", ["-m", "x"]],
-		[["-C", "status"], "commit", []],
-		[["-c", "core.pager=sh -c x"], "log", []],
-		[["-c", "core.fsmonitor=x"], "status", []],
-		[["--exec-path=/x"], "status", []],
-		[["--config-env=core.pager=X"], "log", []],
-		[[], "stash", []],
-		[[], "stash", ["pop"]],
-		[[], "branch", ["new-branch"]],
-		[[], "branch", ["-D", "old"]],
-		[[], "remote", ["add", "o", "u"]],
-		[[], "remote", ["-v", "add", "o", "u"]],
-		[[], "stash", ["show", "-p", "--output=x"]],
-		[[], "stash", ["list", "--output=x"]],
-		[[], "config", ["user.name", "x"]],
-		[[], "config", ["alias.zz", "--list"]],
-		[[], "grep", ["-Osh", "x"]],
-		[[], "grep", ["--open-files-in-pager=./x", "y"]],
-		[[], "grep", ["-iOsh", "x"]],
-		[[], "grep", ["--open=sh", "x"]],
-		[["-C", "/x"], "grep", ["--op=sh", "x"]],
-		[[], "diff", ["--ext"]],
-	] {
-		count(preapprove) == 0 with input as git_call(case)
-	}
+test_log_after_a_git_dir_option_is_a_read if {
+	"call read now" in preapprove with input as git_call([["--git-dir=/x/.git"], "log", ["-1"]])
+}
+
+test_diff_after_two_global_options_is_a_read if {
+	"call read now" in preapprove with input as git_call([["--no-pager", "-C", "/x"], "diff", []])
+}
+
+test_stash_list_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "stash", ["list"]])
+}
+
+test_branch_show_current_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "branch", ["--show-current"]])
+}
+
+test_a_bare_branch_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "branch", []])
+}
+
+test_remote_verbose_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "remote", ["-v"]])
+}
+
+test_config_get_is_a_read if {
+	"call read now" in preapprove with input as git_call([[], "config", ["--get", "user.name"]])
+}
+
+test_a_directory_option_never_hides_a_commit if {
+	count(preapprove) == 0 with input as git_call([["-C", "/x"], "commit", ["-m", "x"]])
+}
+
+test_a_directory_named_like_a_reader_never_hides_a_commit if {
+	count(preapprove) == 0 with input as git_call([["-C", "status"], "commit", []])
+}
+
+test_a_pager_config_never_makes_log_a_read if {
+	count(preapprove) == 0 with input as git_call([["-c", "core.pager=sh -c x"], "log", []])
+}
+
+test_an_fsmonitor_config_never_makes_status_a_read if {
+	count(preapprove) == 0 with input as git_call([["-c", "core.fsmonitor=x"], "status", []])
+}
+
+test_an_exec_path_never_makes_status_a_read if {
+	count(preapprove) == 0 with input as git_call([["--exec-path=/x"], "status", []])
+}
+
+test_a_config_env_never_makes_log_a_read if {
+	count(preapprove) == 0 with input as git_call([["--config-env=core.pager=X"], "log", []])
+}
+
+test_a_bare_stash_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "stash", []])
+}
+
+test_stash_pop_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "stash", ["pop"]])
+}
+
+test_a_new_branch_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "branch", ["new-branch"]])
+}
+
+test_a_branch_delete_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "branch", ["-D", "old"]])
+}
+
+test_remote_add_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "remote", ["add", "o", "u"]])
+}
+
+test_remote_add_after_verbose_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "remote", ["-v", "add", "o", "u"]])
+}
+
+test_stash_show_to_an_output_file_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "stash", ["show", "-p", "--output=x"]])
+}
+
+test_stash_list_to_an_output_file_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "stash", ["list", "--output=x"]])
+}
+
+test_a_config_set_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "config", ["user.name", "x"]])
+}
+
+test_a_config_key_before_list_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "config", ["alias.zz", "--list"]])
+}
+
+test_grep_opening_a_pager_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "grep", ["-Osh", "x"]])
+}
+
+test_grep_with_a_long_pager_option_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "grep", ["--open-files-in-pager=./x", "y"]])
+}
+
+test_grep_with_a_pager_in_bundled_flags_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "grep", ["-iOsh", "x"]])
+}
+
+test_grep_with_an_abbreviated_pager_option_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "grep", ["--open=sh", "x"]])
+}
+
+test_grep_with_the_shortest_pager_prefix_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([["-C", "/x"], "grep", ["--op=sh", "x"]])
+}
+
+test_diff_with_an_external_tool_is_not_a_read if {
+	count(preapprove) == 0 with input as git_call([[], "diff", ["--ext"]])
 }
 
 test_a_git_writer_is_not if {

@@ -34,16 +34,26 @@ preapprove contains "watch drop now" if {
 
 unwatch_method(tool) if regex.match(`^mcp__[^_].*__unsubscribe_pr_activity$`, tool)
 
-# One mode per call, the `with` at the top of the helper's body: a `with`
-# nested inside `every` cannot be compiled to bytecode.
-unsubscribe_granted_in(mode) if {
-	"watch drop now" in preapprove with input as {"call": {"event": "pre-tool", "tool": "mcp__Claude_Code_Remote__unsubscribe_pr_activity", "permission-mode": mode}}
+# One mode per case: bytecode compiles a `with` only at the top of a case's own
+# body — never inside `every`, a comprehension, or a helper rule.
+test_an_unsubscribe_is_granted_in_plan if {
+	"watch drop now" in preapprove with input as {"call": {"event": "pre-tool", "tool": "mcp__Claude_Code_Remote__unsubscribe_pr_activity", "permission-mode": "plan"}}
 }
 
-test_an_unsubscribe_is_granted_in_every_mode if {
-	every mode in ["plan", "auto", "default", "acceptEdits", null] {
-		unsubscribe_granted_in(mode)
-	}
+test_an_unsubscribe_is_granted_in_auto if {
+	"watch drop now" in preapprove with input as {"call": {"event": "pre-tool", "tool": "mcp__Claude_Code_Remote__unsubscribe_pr_activity", "permission-mode": "auto"}}
+}
+
+test_an_unsubscribe_is_granted_in_default if {
+	"watch drop now" in preapprove with input as {"call": {"event": "pre-tool", "tool": "mcp__Claude_Code_Remote__unsubscribe_pr_activity", "permission-mode": "default"}}
+}
+
+test_an_unsubscribe_is_granted_in_accept_edits if {
+	"watch drop now" in preapprove with input as {"call": {"event": "pre-tool", "tool": "mcp__Claude_Code_Remote__unsubscribe_pr_activity", "permission-mode": "acceptEdits"}}
+}
+
+test_an_unsubscribe_is_granted_with_no_mode if {
+	"watch drop now" in preapprove with input as {"call": {"event": "pre-tool", "tool": "mcp__Claude_Code_Remote__unsubscribe_pr_activity", "permission-mode": null}}
 }
 
 test_either_connector_spelling_is_granted if {
