@@ -1128,7 +1128,7 @@ fn race_in(repo: &std::path::Path, forge: &std::path::Path, published: Option<&s
     let answered = {
         let fixture = batten::rest::Fixture::at(forge);
         batten::run_claim_race(
-            &fixture,
+            (&batten::loader::config::ParseCache::off(), &fixture),
             repo,
             published,
             batten::Mode::default(),

@@ -30,7 +30,10 @@ fn main() -> ExitCode {
     }
     // AS CARGO'S `RUSTC_WRAPPER`, for the same reason and before the same
     // parsing (CLOUD-2197): everything after the compiler's path is rustc's.
-    if let Some(code) = batten::rustc_wrapped(std::env::args_os()) {
+    // The process's own parse cache: the binary is the run's root, and a
+    // wrapped rustc is one run.
+    let cache = batten::loader::config::ParseCache::process();
+    if let Some(code) = batten::rustc_wrapped(cache, std::env::args_os()) {
         return code;
     }
     // AS A LOCK-WAIT HELPER (CLOUD-2789): a waiter off Linux re-enters this

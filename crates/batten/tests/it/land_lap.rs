@@ -552,7 +552,8 @@ reason = "dispatch the code-review skill"
     // one keeps the clock out of the assertion.
     let now = std::time::UNIX_EPOCH;
 
-    let owed = batten::land_ready_owes(&dir, now)
+    let cache = batten::loader::config::ParseCache::off();
+    let owed = batten::land_ready_owes(&cache, &dir, now)
         .expect("the authority resolves")
         .expect("an unreviewed change owes its review");
     assert_eq!(owed.rule(), "review ask missing");
@@ -564,7 +565,7 @@ reason = "dispatch the code-review skill"
 
     common::dispatch_skill(&dir, "code-review");
     assert!(
-        batten::land_ready_owes(&dir, now)
+        batten::land_ready_owes(&cache, &dir, now)
             .expect("the authority resolves")
             .is_none(),
         "a reviewed change owes the lap nothing"
@@ -622,8 +623,10 @@ reason = "dispatch the code-review skill"
             head: head.to_owned(),
         },
     };
+    let cache = batten::loader::config::ParseCache::off();
     let gate = |read: batten::PushRead| {
-        batten::land_push_gate(&dir, now, Some(local), read).expect("the authority resolves")
+        batten::land_push_gate(&cache, &dir, now, Some(local), read)
+            .expect("the authority resolves")
     };
     let redrafts = |read: batten::PushRead| matches!(gate(read), batten::PushGate::Redraft { pr, node } if pr == "7" && node == "PR_node");
     let goes = |read: batten::PushRead| matches!(gate(read), batten::PushGate::Go);

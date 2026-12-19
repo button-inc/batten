@@ -212,7 +212,7 @@ fn board_check(dir: &Path, config: &Path, args: &[&str], input: &str) -> Ran {
     overrides.config_in = Some(config.display().to_string());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = match batten::board_check_over(
-        dir,
+        (&batten::loader::config::ParseCache::off(), dir),
         input,
         args.contains(&"--cites"),
         args.contains(&"--refs"),

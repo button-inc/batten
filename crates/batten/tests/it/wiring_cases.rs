@@ -123,7 +123,7 @@ mod reclaim {
                         check,
                     },
             }) => batten::wiring_reclaim_on(
-                repo,
+                (&batten::loader::config::ParseCache::off(), repo),
                 Some(home),
                 env,
                 Reclaim {
