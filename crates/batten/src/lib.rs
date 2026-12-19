@@ -1263,7 +1263,7 @@ pub fn run(
         }) => attestation::run(fixture, tag.as_deref(), &binary, verifier.as_deref(), err),
         Some(Command::Record {
             command: cli::RecordCommand::Census { command },
-        }) => reclaim::run(command, input.boot_time(), out, err),
+        }) => reclaim::run(cache, command, input.boot_time(), out, err),
         Some(Command::Record { command }) => {
             record::run(cache, fixture, command, &overrides, &mut input, out, err)
         }
@@ -6002,6 +6002,7 @@ fn run_state_settle(
         )));
     }
     journal::append(
+        cache,
         &dir,
         &journal::shard_id(&repo),
         &journal::Entry {
@@ -26601,7 +26602,7 @@ fn dispatch_envelope(
     // grant that call already had, and nothing below runs again (owner ruling,
     // 2026-11-23). No rule kind selects them; without this each went unanswered.
     if hook::is_permission_event(envelope.event) {
-        return answer_permission_event(policy, &envelope, &advice, out, err);
+        return answer_permission_event(cache, policy, &envelope, &advice, out, err);
     }
     // The receipt facts, resolved HERE because `adjudicate` is contractually
     // pure — no I/O, no environment, no clock — and a receipt predicate reads a
@@ -26848,7 +26849,7 @@ fn answer_decision(
         hook::Decision::Deny(refusal) => Some(refusal.rule().to_owned()),
         _ => None,
     };
-    let rendered = render(harness, envelope, decision, &rendering, out, err);
+    let rendered = render(cache, harness, envelope, decision, &rendering, out, err);
     Ok(HookDispatch { rendered, deny })
 }
 
@@ -27169,6 +27170,7 @@ fn is_adjudicable(envelope: &hook::Envelope) -> bool {
 /// fallback `emit_channel` itself uses. With no grant, no document and exit 0:
 /// the prompt is the host's and the person's.
 fn answer_permission_event(
+    cache: &crate::config::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     advice: &[advisory::Advice],
@@ -27178,6 +27180,7 @@ fn answer_permission_event(
     let granted = hook::permission_grant(policy, envelope).is_some();
     if hook::permission_counted(envelope, granted) {
         doctor::record_permission_event(
+            cache,
             hook_session_home(),
             envelope.event.as_str(),
             &hook::permission_subject(envelope),
@@ -27628,7 +27631,7 @@ fn hook_config_or_floor(
                     true,
                 )))
             } else {
-                deny_unadjudicable(harness, envelope, &unreadable, out, err).map(Err)
+                deny_unadjudicable(cache, harness, envelope, &unreadable, out, err).map(Err)
             }
         }
     }
@@ -28073,6 +28076,7 @@ fn already_ran(ran: Option<&Path>, build: &Path) -> bool {
 /// answers `engine-cannot-adjudicate` from the engine's own table with no config
 /// (CLOUD-2142).
 fn deny_unadjudicable(
+    cache: &crate::config::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     unreadable: &dyn std::fmt::Display,
@@ -28132,6 +28136,7 @@ fn deny_unadjudicable(
     // contract says as much. The two arms below are therefore not a preference
     // between codes, they are the two protocols.
     match render(
+        cache,
         harness,
         envelope,
         hook::Decision::Deny(refusal),
@@ -31193,6 +31198,28 @@ fn push_drained(advice: &mut Vec<advisory::Advice>, refusal: refusal::Refusal) {
     ));
 }
 
+/// This session's wake state when the drain is due, or `None` when the wake
+/// coalesces (recorded here) or has given up.
+fn drain_woken(
+    dir: &Path,
+    session: &str,
+    config: &crate::config_model::DrainConfig,
+    (now_ms, seqno): (u64, u64),
+) -> Result<Option<drain::WakeState>> {
+    let mut state = drain::load_wake(dir, session);
+    match drain::decide_wake(&state, config, now_ms, seqno) {
+        drain::Wake::Coalesced => {
+            state.coalesce();
+            drain::save_wake(dir, session, &state)?;
+            Ok(None)
+        }
+        // Nothing is read, which is the whole saving: the give-up is measured
+        // against a one-file format read that has already happened above.
+        drain::Wake::GaveUp => Ok(None),
+        drain::Wake::Drain => Ok(Some(state)),
+    }
+}
+
 fn drain_advisories(
     cache: &config::ParseCache,
     envelope: &hook::Envelope,
@@ -31232,20 +31259,10 @@ fn drain_advisories(
     let registry = resolved.verdicts.as_slice();
     let access = journal::open(cache, &dir)?;
     let seqno = access.format().seqno;
-    let mut state = drain::load_wake(&dir, session);
-
     let now_ms = unix_millis();
-    match drain::decide_wake(&state, &config, now_ms, seqno) {
-        drain::Wake::Coalesced => {
-            state.coalesce();
-            drain::save_wake(&dir, session, &state)?;
-            return Ok(());
-        }
-        // Nothing is read, which is the whole saving: the give-up is measured
-        // against a one-file format read that has already happened above.
-        drain::Wake::GaveUp => return Ok(()),
-        drain::Wake::Drain => {}
-    }
+    let Some(mut state) = drain_woken(&dir, session, &config, (now_ms, seqno))? else {
+        return Ok(());
+    };
 
     // The ref this checkout is on, so the count shown is the one for the tree in
     // front of the agent. A detached `HEAD` has none, and the cycle falls back to
@@ -31263,7 +31280,7 @@ fn drain_advisories(
         // than `since`, because a ratio is computed over a window of the history
         // and a cursor read would hand back a delta and take a position this
         // process has no business holding — the drain's cursor is the lineage's.
-        &journal::all(&dir),
+        &journal::all(cache, &dir),
     );
 
     // Persist before emit. A degraded store cannot record the suppression, and
@@ -31271,7 +31288,7 @@ fn drain_advisories(
     // The emission still happens — dedupe and reporting work read-only — so the
     // agent is not silenced by an out-of-date binary.
     if access.is_writable()
-        && drain::journal_suppressions(&dir, &journal::shard_id(here), &drained)? > 0
+        && drain::journal_suppressions(cache, &dir, &journal::shard_id(here), &drained)? > 0
     {
         // Fold the entries into their records now rather than leaving them for
         // whenever `state record` next runs. Two reasons, and the second is the
@@ -31321,7 +31338,13 @@ fn drain_advisories(
     // showed nothing and must not spend the cap.
     if emitted
         && access.is_writable()
-        && drain::record_emissions(&dir, &journal::shard_id(here), &records, &drained.counts)? > 0
+        && drain::record_emissions(
+            cache,
+            &dir,
+            &journal::shard_id(here),
+            &records,
+            &drained.counts,
+        )? > 0
     {
         let _ = journal::merge(cache, &dir)?;
     }
@@ -36959,6 +36982,7 @@ fn arm_for(source: hook::HookSource, envelope: &hook::Envelope, refusal: &Refusa
 const UNADJUDICABLE: &str = "engine-cannot-adjudicate";
 
 fn render(
+    cache: &crate::config::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     decision: hook::Decision,
@@ -36996,7 +37020,7 @@ fn render(
         hook::Decision::Deny(refusal) => {
             // A refusal its rule asked to be counted (CLOUD-2292). A write at
             // the boundary like the one below; the rule decides, not the engine.
-            doctor::record_gap(hook_session_home(), &refusal);
+            doctor::record_gap(cache, hook_session_home(), &refusal);
             // THE EFFECT IS HERE AND THE RENDERING IS NOT (CLOUD-1386).
             // `render_finding` projects and stays pure; consulting-and-marking
             // the context's store is a write, and a write belongs at the boundary
@@ -37880,6 +37904,7 @@ fn journal_evaluations(
             continue;
         };
         journal::append(
+            cache,
             store_dir,
             &shard,
             &journal::Entry {
@@ -41122,7 +41147,7 @@ fn run_doctor(
 ) -> Result<ExitCode> {
     match *command {
         cli::DoctorCommand::Forge => run_doctor_forge(cache, fixture, root, overrides, out),
-        cli::DoctorCommand::Gaps => doctor::run_gaps(root, out),
+        cli::DoctorCommand::Gaps => doctor::run_gaps(cache, root, out),
         cli::DoctorCommand::Diagnose { json } => run_diagnose(cache, root, json, out, err),
         cli::DoctorCommand::Hooks { json } => run_doctor_hooks(cache, root, json, out),
         cli::DoctorCommand::Mediator { json } => run_doctor_mediator(root, json, out),
@@ -43001,7 +43026,15 @@ mod tests {
             super::advisory::Advice::new(tier, ""),
         ];
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        super::answer_permission_event(&policy, &envelope, &advice, &mut out, &mut err).unwrap();
+        super::answer_permission_event(
+            &crate::config::ParseCache::off(),
+            &policy,
+            &envelope,
+            &advice,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
         assert_eq!(String::from_utf8(err).unwrap(), "batten note a\n");
     }
 

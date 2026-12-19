@@ -209,8 +209,8 @@ fn store(git_dir: &Path, family: &str) -> PathBuf {
 }
 
 /// Every whole record of a family, or `None` when its store cannot be read.
-fn fold(git_dir: &Path, family: &str) -> Option<Vec<String>> {
-    match crate::journal::fold_lines(&store(git_dir, family)) {
+fn fold(cache: &crate::config::ParseCache, git_dir: &Path, family: &str) -> Option<Vec<String>> {
+    match crate::journal::fold_lines(cache, &store(git_dir, family)) {
         crate::journal::Fold::Nothing => Some(Vec::new()),
         crate::journal::Fold::Records(records) => Some(records),
         crate::journal::Fold::Unreadable(_) => None,
@@ -233,8 +233,13 @@ pub const SHARD: &str = "census";
 /// the old boot, reading an interrupted landing as idle and swallowing the new
 /// record. Each family has one sequential writer — the landing's own notes, and
 /// the session start's boot record — which is what that path requires.
-fn append(git_dir: &Path, family: &str, line: &str) -> Result<()> {
-    crate::journal::append_line_healing(&store(git_dir, family), SHARD, line)
+fn append(
+    cache: &crate::config::ParseCache,
+    git_dir: &Path,
+    family: &str,
+    line: &str,
+) -> Result<()> {
+    crate::journal::append_line_healing(cache, &store(git_dir, family), SHARD, line)
 }
 
 /// The per-worktree git directory, or `None` outside a repository.
@@ -261,8 +266,12 @@ fn now() -> u64 {
 /// A [`UsageError`] when the kind is neither `h` nor `x`, or the reason is not
 /// one word — a reason with a space would fold back as a record with extra
 /// fields, and one with a newline as two records.
-pub fn run_note(kind: &str, reason: Option<&str>) -> Result<ExitCode> {
-    run_note_in(None, kind, reason)
+pub fn run_note(
+    cache: &crate::config::ParseCache,
+    kind: &str,
+    reason: Option<&str>,
+) -> Result<ExitCode> {
+    run_note_in(cache, None, kind, reason)
 }
 
 /// [`run_note`] under `boot` where a caller names it.
@@ -270,7 +279,12 @@ pub fn run_note(kind: &str, reason: Option<&str>) -> Result<ExitCode> {
 /// # Errors
 ///
 /// As [`run_note`].
-pub fn run_note_in(boot: Option<&str>, kind: &str, reason: Option<&str>) -> Result<ExitCode> {
+pub fn run_note_in(
+    cache: &crate::config::ParseCache,
+    boot: Option<&str>,
+    kind: &str,
+    reason: Option<&str>,
+) -> Result<ExitCode> {
     if !matches!(kind, "h" | "x") {
         return Err(UsageError::raise(format!(
             "record census note: the kind is h or x, not {kind:?}"
@@ -290,7 +304,7 @@ pub fn run_note_in(boot: Option<&str>, kind: &str, reason: Option<&str>) -> Resu
         Some(reason) => format!("{kind} {epoch} {boot} {reason}"),
         None => format!("{kind} {epoch} {boot}"),
     };
-    let _ = append(&git_dir, BEATS, &line);
+    let _ = append(cache, &git_dir, BEATS, &line);
     Ok(ExitCode::Success)
 }
 
@@ -298,10 +312,10 @@ pub fn run_note_in(boot: Option<&str>, kind: &str, reason: Option<&str>) -> Resu
 ///
 /// Idempotent by the LAST line rather than by membership: a boot time that
 /// recurs after a different one is a genuine new boundary.
-fn record_boot(git_dir: &Path, boot: &str) -> Option<()> {
-    let boots = fold(git_dir, BOOTS)?;
+fn record_boot(cache: &crate::config::ParseCache, git_dir: &Path, boot: &str) -> Option<()> {
+    let boots = fold(cache, git_dir, BOOTS)?;
     if boots.last().map(String::as_str) != Some(boot) {
-        append(git_dir, BOOTS, boot).ok()?;
+        append(cache, git_dir, BOOTS, boot).ok()?;
     }
     Some(())
 }
@@ -312,7 +326,11 @@ fn record_boot(git_dir: &Path, boot: &str) -> Option<()> {
 ///
 /// Never: could-not-look is exit 3 on stderr, and a store that cannot be
 /// written is exit 0 for [`run_note`]'s reason.
-pub fn run_record_boot(boot: Option<&str>, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_record_boot(
+    cache: &crate::config::ParseCache,
+    boot: Option<&str>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let Ok(boot) = boot_time_in(boot) else {
         writeln!(
             err,
@@ -327,7 +345,7 @@ pub fn run_record_boot(boot: Option<&str>, err: &mut dyn Write) -> Result<ExitCo
         )?;
         return Ok(ExitCode::Internal);
     };
-    let _ = record_boot(&git_dir, &boot);
+    let _ = record_boot(cache, &git_dir, &boot);
     Ok(ExitCode::Success)
 }
 
@@ -339,7 +357,7 @@ enum Reading {
     CannotLook(String),
 }
 
-fn read_boundary(boot: Option<&str>) -> Reading {
+fn read_boundary(cache: &crate::config::ParseCache, boot: Option<&str>) -> Reading {
     let Ok(boot) = boot_time_in(boot) else {
         return Reading::CannotLook(String::from(
             "cannot read this container's boot time — cannot say what the last replacement \
@@ -351,7 +369,8 @@ fn read_boundary(boot: Option<&str>) -> Reading {
             "not a git repository — cannot say what the last replacement interrupted",
         ));
     };
-    let (Some(boots), Some(beats)) = (fold(&git_dir, BOOTS), fold(&git_dir, BEATS)) else {
+    let (Some(boots), Some(beats)) = (fold(cache, &git_dir, BOOTS), fold(cache, &git_dir, BEATS))
+    else {
         return Reading::CannotLook(String::from("the census store cannot be read"));
     };
     let Some(prev) = previous(&boots, &boot) else {
@@ -400,15 +419,16 @@ fn in_flight(epoch: &str, prev: &str, boot: &str) -> String {
 ///
 /// When stdout or stderr cannot be written.
 pub fn run_report(
+    cache: &crate::config::ParseCache,
     boot: Option<&str>,
     once: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     if once {
-        return run_report_once(boot, out);
+        return run_report_once(cache, boot, out);
     }
-    match read_boundary(boot) {
+    match read_boundary(cache, boot) {
         Reading::Judged(Verdict::Active(epoch), prev, boot) => {
             writeln!(out, "{}", in_flight(&epoch, &prev, &boot))?;
             Ok(ExitCode::combine(1, 0))
@@ -445,11 +465,15 @@ fn marked_for(mark: &Path, boot: &str) -> bool {
     seen.trim_end() == boot
 }
 
-fn run_report_once(boot: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_report_once(
+    cache: &crate::config::ParseCache,
+    boot: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     if let (Ok(boot), Some(git_dir)) = (boot_time_in(boot), git_dir()) {
-        let _ = record_boot(&git_dir, &boot);
+        let _ = record_boot(cache, &git_dir, &boot);
     }
-    let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary(boot) else {
+    let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary(cache, boot) else {
         return Ok(ExitCode::Success);
     };
     let mark = git_dir().map(|git_dir| store(&git_dir, BEATS).join(MARK));
@@ -478,7 +502,11 @@ fn run_report_once(boot: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> 
 /// # Errors
 ///
 /// When stdout or stderr cannot be written.
-pub fn run_tally(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_tally(
+    cache: &crate::config::ParseCache,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let Some(git_dir) = git_dir() else {
         writeln!(
             err,
@@ -486,7 +514,8 @@ pub fn run_tally(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
         )?;
         return Ok(ExitCode::Internal);
     };
-    let (Some(boots), Some(beats)) = (fold(&git_dir, BOOTS), fold(&git_dir, BEATS)) else {
+    let (Some(boots), Some(beats)) = (fold(cache, &git_dir, BOOTS), fold(cache, &git_dir, BEATS))
+    else {
         writeln!(
             err,
             "batten: record census: the census store cannot be read"
@@ -509,6 +538,7 @@ pub fn run_tally(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
 ///
 /// As the chosen arm.
 pub fn run(
+    cache: &crate::config::ParseCache,
     command: crate::cli::RecordCensusCommand,
     boot: Option<&str>,
     out: &mut dyn Write,
@@ -516,11 +546,11 @@ pub fn run(
 ) -> Result<ExitCode> {
     match command {
         crate::cli::RecordCensusCommand::Note { kind, reason } => {
-            run_note_in(boot, &kind, reason.as_deref())
+            run_note_in(cache, boot, &kind, reason.as_deref())
         }
-        crate::cli::RecordCensusCommand::RecordBoot => run_record_boot(boot, err),
-        crate::cli::RecordCensusCommand::Report { once } => run_report(boot, once, out, err),
-        crate::cli::RecordCensusCommand::Tally => run_tally(out, err),
+        crate::cli::RecordCensusCommand::RecordBoot => run_record_boot(cache, boot, err),
+        crate::cli::RecordCensusCommand::Report { once } => run_report(cache, boot, once, out, err),
+        crate::cli::RecordCensusCommand::Tally => run_tally(cache, out, err),
     }
 }
 
@@ -666,12 +696,27 @@ mod tests {
             .join(format!("batten-reclaim-boots-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&git_dir);
         std::fs::create_dir_all(&git_dir).unwrap();
-        assert_eq!(fold(&git_dir, BOOTS), Some(Vec::new()));
-        assert_eq!(record_boot(&git_dir, "100"), Some(()));
-        assert_eq!(record_boot(&git_dir, "100"), Some(()));
-        assert_eq!(fold(&git_dir, BOOTS), Some(lines(&["100"])));
-        record_boot(&git_dir, "200").unwrap();
-        assert_eq!(fold(&git_dir, BOOTS), Some(lines(&["100", "200"])));
+        assert_eq!(
+            fold(&crate::config::ParseCache::off(), &git_dir, BOOTS),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            record_boot(&crate::config::ParseCache::off(), &git_dir, "100"),
+            Some(())
+        );
+        assert_eq!(
+            record_boot(&crate::config::ParseCache::off(), &git_dir, "100"),
+            Some(())
+        );
+        assert_eq!(
+            fold(&crate::config::ParseCache::off(), &git_dir, BOOTS),
+            Some(lines(&["100"]))
+        );
+        record_boot(&crate::config::ParseCache::off(), &git_dir, "200").unwrap();
+        assert_eq!(
+            fold(&crate::config::ParseCache::off(), &git_dir, BOOTS),
+            Some(lines(&["100", "200"]))
+        );
         assert!(store(&git_dir, BOOTS).starts_with(&git_dir));
         let _ = std::fs::remove_dir_all(&git_dir);
     }
@@ -689,8 +734,8 @@ mod tests {
     /// rather than refused. Each refusal returns before anything is written.
     #[test]
     fn a_malformed_note_is_refused_before_it_is_written() {
-        assert!(run_note("q", None).is_err());
-        assert!(run_note("h", Some("two words")).is_err());
+        assert!(run_note(&crate::config::ParseCache::off(), "q", None).is_err());
+        assert!(run_note(&crate::config::ParseCache::off(), "h", Some("two words")).is_err());
     }
 
     #[test]

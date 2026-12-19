@@ -64,7 +64,7 @@ crates/batten/src/hk.rs 3
 crates/batten/src/hook.rs 26
 crates/batten/src/init.rs 1
 crates/batten/src/install.rs 3
-crates/batten/src/journal.rs 21
+crates/batten/src/journal.rs 3
 crates/batten/src/land.rs 13
 crates/batten/src/land/receipts.rs 41
 crates/batten/src/lap_corpus.rs 7

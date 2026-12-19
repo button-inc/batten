@@ -808,7 +808,11 @@ pub const GAP_FAMILY: &str = "counted-refusal";
 /// the refusal does not carry. Silent on every failure, as every recorder on
 /// the hook boundary is: a record that cannot be written must not become the
 /// reason a call is decided differently.
-pub fn record_gap(root: &Path, refusal: &crate::refusal::Refusal) {
+pub fn record_gap(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    refusal: &crate::refusal::Refusal,
+) {
     if !refusal.is_counted() {
         return;
     }
@@ -822,7 +826,7 @@ pub fn record_gap(root: &Path, refusal: &crate::refusal::Refusal) {
     })
     .to_string();
     let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
-    let _ = crate::journal::append_line(&store, &crate::journal::shard_id(root), &line);
+    let _ = crate::journal::append_line(cache, &store, &crate::journal::shard_id(root), &line);
 }
 
 /// Record one permission event the host sent about a call (CLOUD-2768): the
@@ -831,7 +835,12 @@ pub fn record_gap(root: &Path, refusal: &crate::refusal::Refusal) {
 /// gaps` folds these with the refusals. POINTER-ONLY (rule 4): the caller hands
 /// in a name, never an argument or the host's `reason`. Silent on every
 /// failure, as [`record_gap`] is.
-pub fn record_permission_event(root: &Path, event: &str, subject: &str) {
+pub fn record_permission_event(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    event: &str,
+    subject: &str,
+) {
     let (Ok(git_dir), Ok(today)) = (crate::git::store_git_dir(root), crate::waiver::today()) else {
         return;
     };
@@ -842,7 +851,7 @@ pub fn record_permission_event(root: &Path, event: &str, subject: &str) {
     })
     .to_string();
     let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
-    let _ = crate::journal::append_line(&store, &crate::journal::shard_id(root), &line);
+    let _ = crate::journal::append_line(cache, &store, &crate::journal::shard_id(root), &line);
 }
 
 /// One counted record, as [`record_gap`] writes it. `Cow`, because a string
@@ -874,10 +883,14 @@ struct GapRecord<'a> {
 ///
 /// When the git directory cannot be resolved, the store cannot be read (exit
 /// `3`, could-not-look, never an empty list), or a line cannot be written.
-pub fn run_gaps(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_gaps(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let git_dir = crate::git::store_git_dir(root)?;
     let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
-    let records = match crate::journal::fold_lines(&store) {
+    let records = match crate::journal::fold_lines(cache, &store) {
         crate::journal::Fold::Nothing => Vec::new(),
         crate::journal::Fold::Records(records) => records,
         crate::journal::Fold::Unreadable(path) => {
@@ -4988,7 +5001,7 @@ mod probe_tests {
 
     fn gaps(root: &Path) -> String {
         let mut out = Vec::new();
-        run_gaps(root, &mut out).expect("the gaps render");
+        run_gaps(&crate::config::ParseCache::off(), root, &mut out).expect("the gaps render");
         String::from_utf8(out).expect("utf-8")
     }
 
@@ -5020,9 +5033,17 @@ mod probe_tests {
             &finding_subjects("config", "config-missing", &[]),
             crate::refusal::Fix::None,
         );
-        record_gap(&root, &refusal.clone().counted(false));
+        record_gap(
+            &crate::config::ParseCache::off(),
+            &root,
+            &refusal.clone().counted(false),
+        );
         assert_eq!(gaps(&root), "");
-        record_gap(&root, &refusal.counted(true));
+        record_gap(
+            &crate::config::ParseCache::off(),
+            &root,
+            &refusal.counted(true),
+        );
         let today = crate::waiver::today().expect("a clock").text();
         let rendered = gaps(&root);
         assert!(
@@ -5044,7 +5065,13 @@ mod probe_tests {
             ("r", "s", "2026-10-02"),
         ] {
             let line = batten_facts::json::json!({"rule": rule, "subject": subject, "date": date});
-            crate::journal::append_line(&store, &shard, &line.to_string()).expect("appended");
+            crate::journal::append_line(
+                &crate::config::ParseCache::off(),
+                &store,
+                &shard,
+                &line.to_string(),
+            )
+            .expect("appended");
         }
         assert_eq!(
             gaps(&root),

@@ -1,0 +1,9 @@
+requires = "^1.3"
+summary = "Ring journal-ring-2 of the config readers in drain.rs (AU26, AU31): each function calling a reader that now takes the run's parse cache takes it too and hands it down; other modules' readers are named qualified; cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/drain.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "journal_suppressions",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

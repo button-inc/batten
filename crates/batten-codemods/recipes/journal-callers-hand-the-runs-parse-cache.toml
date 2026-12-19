@@ -1,0 +1,26 @@
+requires = "^1.3"
+summary = "Every caller of the journal hands it the run's parse cache (AU31), so the journal reads and writes through the run's filesystem"
+edition = "2024"
+roots = [
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/drain.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/reclaim.rs",
+  "crates/batten/src/record.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::journal::append",
+    "crate::journal::append_line",
+    "crate::journal::append_line_healing",
+    "crate::journal::fold_lines",
+    "crate::journal::all",
+    "crate::journal::gc_shards",
+    "journal::append",
+    "journal::append_line",
+    "journal::append_line_healing",
+    "journal::fold_lines",
+    "journal::all",
+    "journal::gc_shards",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

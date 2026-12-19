@@ -25,6 +25,22 @@ pub struct Meta {
     pub is_dir: bool,
 }
 
+/// A lock [`Files::try_lock`] took, released when this is dropped.
+///
+/// The lock is OURS, not `vfs`'s (it offers none): the disk's is `std`'s
+/// advisory `File::try_lock`, which the kernel releases when its holder dies
+/// (`rules/rust/concurrency.md`); the in-memory one a table of held paths.
+#[must_use = "the lock is released when this is dropped"]
+pub struct Held {
+    _release: Box<dyn std::any::Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Held")
+    }
+}
+
 /// The filesystem a run reads and writes. Every method takes an absolute path.
 pub trait Files: Send + Sync + std::fmt::Debug {
     /// The file at `path`, streamed.
@@ -49,6 +65,15 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     ///
     /// `NotFound` when the directory is missing; any other write error.
     fn append(&self, path: &Path, text: &str) -> io::Result<()>;
+
+    /// [`Files::append`] for a file with ONE sequential writer, a torn last
+    /// line dropped first: what follows the last newline is truncated, so a
+    /// fragment a dead writer left is never joined to the next line.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn append_whole_lines(&self, path: &Path, text: &str) -> io::Result<()>;
 
     /// Create `path` holding `contents` unless something is already there:
     /// `true` when this call created it, `false` when it existed.
@@ -136,6 +161,16 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// `NotFound` when nothing is there; `InvalidInput` when it is no link.
     fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
 
+    /// Take the advisory lock on the file `path` without waiting, creating
+    /// the file when absent: `Some` holds the lock until it is dropped,
+    /// `None` when another holder has it. Its directory must exist.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other error taking it —
+    /// never another holder's, which is `None`.
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Held>>;
+
     /// Whether anything is at `path`.
     fn exists(&self, path: &Path) -> bool {
         self.meta(path).is_ok()
@@ -181,12 +216,31 @@ impl Files for Disk {
         crate::durable::append(path, text)
     }
 
+    fn append_whole_lines(&self, path: &Path, text: &str) -> io::Result<()> {
+        crate::durable::append_whole_lines(path, text)
+    }
+
     fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool> {
         crate::durable::create_exclusive(path, contents)
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         std::fs::create_dir_all(path)
+    }
+
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Held>> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Held {
+                _release: Box::new(file),
+            })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
     }
 
     fn list(&self, path: &Path) -> io::Result<Vec<String>> {
@@ -302,6 +356,26 @@ mod memory {
     #[derive(Debug, Clone)]
     pub struct Memory {
         root: vfs::VfsPath,
+        /// The paths whose lock is held: sharing IS the subject here, so a
+        /// mutex, shared by every clone as the files are.
+        held: Locks,
+    }
+
+    /// The held-lock table a filesystem and its clones share.
+    type Locks = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<Vec<String>>>>;
+
+    /// A held lock's release: its path leaves the table when it drops.
+    struct Release {
+        held: Locks,
+        path: Vec<String>,
+    }
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if let Ok(mut held) = self.held.lock() {
+                held.remove(&self.path);
+            }
+        }
     }
 
     impl Default for Memory {
@@ -316,6 +390,7 @@ mod memory {
         pub fn new() -> Self {
             Self {
                 root: vfs::VfsPath::new(vfs::MemoryFS::new()),
+                held: Locks::default(),
             }
         }
 
@@ -332,6 +407,7 @@ mod memory {
             let lower = vfs::VfsPath::new(vfs::PhysicalFS::new(recorded));
             Self {
                 root: vfs::VfsPath::new(vfs::OverlayFS::new(&[upper, lower])),
+                held: Locks::default(),
             }
         }
 
@@ -435,6 +511,23 @@ mod memory {
             file.flush()
         }
 
+        fn append_whole_lines(&self, path: &Path, text: &str) -> io::Result<()> {
+            let at = self.at(path)?;
+            parent_must_exist(&at)?;
+            if at.exists().map_err(io_error)? {
+                let mut bytes = Vec::new();
+                io::Read::read_to_end(&mut self.open(path)?, &mut bytes)?;
+                if bytes.last().is_some_and(|last| *last != b'\n') {
+                    let whole = bytes
+                        .iter()
+                        .rposition(|byte| *byte == b'\n')
+                        .map_or(0, |at| at + 1);
+                    self.replace(path, &bytes[..whole])?;
+                }
+            }
+            self.append(path, text)
+        }
+
         fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool> {
             let at = self.at(path)?;
             parent_must_exist(&at)?;
@@ -443,6 +536,26 @@ mod memory {
             }
             self.replace(path, contents)?;
             Ok(true)
+        }
+
+        fn try_lock(&self, path: &Path) -> io::Result<Option<super::Held>> {
+            // The lock file is created as the disk creates it: its directory
+            // must exist, and a file already there is kept.
+            self.create_exclusive(path, b"")?;
+            let key = Self::parts(path);
+            let mut held = self
+                .held
+                .lock()
+                .map_err(|_| io::Error::other("the held-lock table is poisoned"))?;
+            if !held.insert(key.clone()) {
+                return Ok(None);
+            }
+            Ok(Some(super::Held {
+                _release: Box::new(Release {
+                    held: self.held.clone(),
+                    path: key,
+                }),
+            }))
         }
 
         fn create_dir_all(&self, path: &Path) -> io::Result<()> {
@@ -583,7 +696,40 @@ mod memory {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Disk, Files, Memory};
+    use super::{Disk, Files, Held, Memory};
+
+    /// THE LOCK: taken once, refused to a second taker while held (on disk a
+    /// second open file, as another process would hold), taken again once
+    /// released, and a missing directory an error.
+    fn lock_answers(files: &dyn Files, lock: &Path, missing: &Path) -> String {
+        let held = |answer: &std::io::Result<Option<Held>>| matches!(answer, Ok(Some(_)));
+        let first = files.try_lock(lock);
+        let second = files.try_lock(lock);
+        let (first_held, second_held) = (held(&first), held(&second));
+        drop((first, second));
+        let again = held(&files.try_lock(lock));
+        format!(
+            "lock {first_held} {second_held} {again} missing {:?}",
+            files
+                .try_lock(missing)
+                .map(|answer| answer.is_some())
+                .map_err(|error| error.kind())
+        )
+    }
+
+    /// A DIRECTORY REMOVED AS A FILE: refused, and never as absence — a caller
+    /// reading "not found" as "already gone" reports a removal that did not
+    /// happen. The kind is the platform's own (Linux `IsADirectory`, macOS
+    /// `PermissionDenied`), so only that it is refused and not `NotFound` is
+    /// compared.
+    fn directory_removed_as_file(files: &dyn Files, directory: &Path) -> String {
+        let answer = files.remove_file(directory);
+        format!(
+            "directory as file: refused {} absent {}",
+            answer.is_err(),
+            answer.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        )
+    }
 
     /// One script of operations, every answer written down, so two
     /// filesystems are compared by what they said, not by how.
@@ -612,6 +758,7 @@ mod tests {
             kind(files.replace(&at("missing/f"), b"x")),
             kind(files.append(&at("missing/log"), "x")),
             kind(files.create_dir_all(&at("a/b"))),
+            lock_answers(files, &at("a/lock"), &at("missing/lock")),
             // A directory read as a file: an error, and never "not found" — a
             // loader that took it for absence would answer with defaults.
             read(&at("a/b")),
@@ -638,6 +785,15 @@ mod tests {
             kind(files.append(&at("a/log"), "x")),
             kind(files.append(&at("a/log"), "y\n")),
             read(&at("a/log")),
+            // A TORN TAIL DROPPED: the fragment after the last newline is
+            // gone before the line lands; a whole file, and an absent one,
+            // are only appended to.
+            kind(files.replace(&at("a/torn"), b"one\ntw")),
+            kind(files.append_whole_lines(&at("a/torn"), "three")),
+            read(&at("a/torn")),
+            kind(files.append_whole_lines(&at("a/torn"), "four\n")),
+            kind(files.append_whole_lines(&at("a/new"), "first")),
+            format!("{} {}", read(&at("a/torn")), read(&at("a/new"))),
             format!("{:?}", files.create_exclusive(&at("a/e"), b"1").ok()),
             format!("{:?}", files.create_exclusive(&at("a/e"), b"2").ok()),
             read(&at("a/e")),
@@ -679,19 +835,7 @@ mod tests {
                 "{:?}",
                 files.read_link(&at("a/nowhere")).map_err(|e| e.kind())
             ),
-            // A DIRECTORY REMOVED AS A FILE: refused, and never as absence —
-            // a caller reading "not found" as "already gone" reports a removal
-            // that did not happen. The kind is the platform's own (Linux
-            // `IsADirectory`, macOS `PermissionDenied`), so only that it is
-            // refused and not `NotFound` is compared.
-            {
-                let answer = files.remove_file(&at("a/b"));
-                format!(
-                    "directory as file: refused {} absent {}",
-                    answer.is_err(),
-                    answer.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-                )
-            },
+            directory_removed_as_file(files, &at("a/b")),
             kind(files.remove_dir(&at("a"))),
             kind(files.remove_dir(&at("a/b"))),
             kind(files.remove_dir(&at("a/b"))),

@@ -1,0 +1,13 @@
+requires = "^1.10"
+summary = "A journal generation is minted from the store's path and a clock reading, never the disk, so its mint takes no parse cache"
+edition = "2024"
+roots = ["crates/batten/src/journal.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "mint_generation",
+  ], only = [
+    "cache: &crate::config::ParseCache",
+    "cache",
+    "&crate::config::ParseCache::off()",
+  ] },
+]

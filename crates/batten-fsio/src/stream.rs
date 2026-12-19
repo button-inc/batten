@@ -315,7 +315,35 @@ pub fn fold_lines<T>(
     init: T,
     step: impl FnMut(T, &str) -> ControlFlow<T, T>,
 ) -> io::Result<T> {
-    fold(path, init, step, Lines::All)
+    fold(open(path)?, init, step, Lines::All)
+}
+
+/// [`fold_lines`] over any byte source: the one line fold, so a reader of
+/// lines is handed a run's file ([`crate::files::Files::open`]) or bytes in
+/// memory, and the disk is only opened in front of it.
+///
+/// # Errors
+///
+/// The source cannot be read, or a line is not UTF-8.
+pub fn fold_lines_of<T>(
+    source: impl io::Read,
+    init: T,
+    step: impl FnMut(T, &str) -> ControlFlow<T, T>,
+) -> io::Result<T> {
+    fold(source, init, step, Lines::All)
+}
+
+/// [`fold_terminated_lines`] over any byte source, as [`fold_lines_of`].
+///
+/// # Errors
+///
+/// As [`fold_lines_of`].
+pub fn fold_terminated_lines_of<T>(
+    source: impl io::Read,
+    init: T,
+    step: impl FnMut(T, &str) -> ControlFlow<T, T>,
+) -> io::Result<T> {
+    fold(source, init, step, Lines::Terminated)
 }
 
 /// [`fold_lines`] over only the lines a newline TERMINATES, each with only its
@@ -331,7 +359,7 @@ pub fn fold_terminated_lines<T>(
     init: T,
     step: impl FnMut(T, &str) -> ControlFlow<T, T>,
 ) -> io::Result<T> {
-    fold(path, init, step, Lines::Terminated)
+    fold(open(path)?, init, step, Lines::Terminated)
 }
 
 /// Which lines a fold hands on.
@@ -344,13 +372,13 @@ enum Lines {
 }
 
 fn fold<T>(
-    path: impl AsRef<Path>,
+    source: impl io::Read,
     init: T,
     mut step: impl FnMut(T, &str) -> ControlFlow<T, T>,
     lines: Lines,
 ) -> io::Result<T> {
     use std::io::BufRead as _;
-    let mut reader = io::BufReader::with_capacity(CHUNK, open(path)?);
+    let mut reader = io::BufReader::with_capacity(CHUNK, source);
     let mut line = String::new();
     let mut acc = init;
     loop {

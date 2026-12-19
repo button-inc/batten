@@ -923,13 +923,13 @@ pub fn run(
             run_keyed(Path::new("."), input, &family, &key)
         }
         crate::cli::RecordCommand::Journal { family } => {
-            run_journal(Path::new("."), input, &family)
+            run_journal(cache, Path::new("."), input, &family)
         }
         crate::cli::RecordCommand::Show { family, key } => {
             run_keyed_show(Path::new("."), &family, &key, out)
         }
         crate::cli::RecordCommand::Fold { family } => {
-            run_journal_show(Path::new("."), &family, out)
+            run_journal_show(cache, Path::new("."), &family, out)
         }
         crate::cli::RecordCommand::Query { id, inputs } => {
             crate::forge_query::run(cache, fixture, &id, &inputs, overrides, err)
@@ -2833,7 +2833,12 @@ pub fn run_keyed(
 /// is blank — an empty append is a caller with nothing to say, and recording it
 /// would put a record in the log that no fold can distinguish from a torn one.
 /// An internal error when the shard cannot be written or synced.
-pub fn run_journal(root: &Path, input: &mut crate::input::Input, family: &str) -> Result<ExitCode> {
+pub fn run_journal(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    input: &mut crate::input::Input,
+    family: &str,
+) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
     let record = verdict_lines(input)?;
     let record = record.trim();
@@ -2850,7 +2855,7 @@ pub fn run_journal(root: &Path, input: &mut crate::input::Input, family: &str) -
     let git_dir = crate::git::store_git_dir(root)?;
     let store_dir = journal_store(&git_dir, &family);
     let shard = crate::journal::shard_id(root);
-    crate::journal::append_line(&store_dir, &shard, record)?;
+    crate::journal::append_line(cache, &store_dir, &shard, record)?;
     Ok(ExitCode::Success)
 }
 
@@ -2894,6 +2899,7 @@ pub fn run_keyed_show(
 /// A [`UsageError`] when the family is not a single path component; an internal
 /// error when the git directory cannot be resolved.
 pub fn run_journal_show(
+    cache: &crate::config::ParseCache,
     root: &Path,
     family: &str,
     out: &mut dyn std::io::Write,
@@ -2901,7 +2907,7 @@ pub fn run_journal_show(
     let family = safe_component("family", family)?;
     let git_dir = crate::git::store_git_dir(root)?;
     let store_dir = journal_store(&git_dir, &family);
-    match crate::journal::fold_lines(&store_dir) {
+    match crate::journal::fold_lines(cache, &store_dir) {
         crate::journal::Fold::Nothing => writeln!(out, "nothing")?,
         crate::journal::Fold::Records(records) => {
             for record in records {

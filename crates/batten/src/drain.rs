@@ -994,6 +994,7 @@ pub fn save_wake(store_dir: &Path, session: &str, state: &WakeState) -> Result<(
 ///
 /// Returns an error when a shard cannot be appended to.
 pub fn record_suppressions(
+    cache: &crate::config::ParseCache,
     store_dir: &Path,
     shard: &str,
     withheld: &[FindingRecord],
@@ -1005,6 +1006,7 @@ pub fn record_suppressions(
             continue;
         }
         journal::append(
+            cache,
             store_dir,
             shard,
             &journal::Entry {
@@ -1044,20 +1046,28 @@ pub fn record_suppressions(
 /// # Errors
 ///
 /// Returns an error when a shard cannot be appended to.
-pub fn journal_suppressions(store_dir: &Path, shard: &str, cycle: &Drained) -> Result<usize> {
+pub fn journal_suppressions(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    shard: &str,
+    cycle: &Drained,
+) -> Result<usize> {
     let scoped = record_suppressions(
+        cache,
         store_dir,
         shard,
         &cycle.scope_filtered,
         NotShown::DrainSuppressed,
     )?;
     let cut = record_suppressions(
+        cache,
         store_dir,
         shard,
         &cycle.budget_withheld,
         NotShown::OverTokenBudget,
     )?;
     let elided = record_suppressions(
+        cache,
         store_dir,
         shard,
         &cycle.cap_elided,
@@ -1088,6 +1098,7 @@ pub fn journal_suppressions(store_dir: &Path, shard: &str, cycle: &Drained) -> R
 ///
 /// Returns an error when a shard cannot be appended to.
 pub fn record_emissions(
+    cache: &crate::config::ParseCache,
     store_dir: &Path,
     shard: &str,
     records: &[FindingRecord],
@@ -1099,6 +1110,7 @@ pub fn record_emissions(
         .filter(|record| emitted.contains_key(&record.identity.fingerprint.to_hex()))
     {
         journal::append(
+            cache,
             store_dir,
             shard,
             &journal::Entry {
@@ -1550,6 +1562,7 @@ mod tests {
         let fresh = record(FindingKind::Code, "r", "src/a.rs", "TODO");
         assert_eq!(
             record_suppressions(
+                &crate::config::ParseCache::off(),
                 &dir,
                 "shard",
                 std::slice::from_ref(&fresh),
@@ -1564,7 +1577,14 @@ mod tests {
             ..fresh.clone()
         };
         assert_eq!(
-            record_suppressions(&dir, "shard", &[already], NotShown::DrainSuppressed).unwrap(),
+            record_suppressions(
+                &crate::config::ParseCache::off(),
+                &dir,
+                "shard",
+                &[already],
+                NotShown::DrainSuppressed
+            )
+            .unwrap(),
             0,
             "saying it again is not"
         );
@@ -1575,7 +1595,14 @@ mod tests {
             ..fresh
         };
         assert_eq!(
-            record_suppressions(&dir, "shard", &[capped], NotShown::DrainSuppressed).unwrap(),
+            record_suppressions(
+                &crate::config::ParseCache::off(),
+                &dir,
+                "shard",
+                &[capped],
+                NotShown::DrainSuppressed
+            )
+            .unwrap(),
             1
         );
 
@@ -2148,7 +2175,8 @@ mod tests {
             "every in-scope identity was listed, elided or cut, never lost"
         );
         assert_eq!(
-            journal_suppressions(&dir, "shard", &drained).unwrap(),
+            journal_suppressions(&crate::config::ParseCache::off(), &dir, "shard", &drained)
+                .unwrap(),
             1 + drained.cap_elided.len() + drained.budget_withheld.len(),
             "the scoped one, every elided one and every cut one are journalled"
         );
@@ -2491,14 +2519,22 @@ mod tests {
             .map(|one| (one.identity.fingerprint.to_hex(), 1))
             .collect();
         assert_eq!(
-            record_emissions(&dir, "shard", &records, &emitted).unwrap(),
+            record_emissions(
+                &crate::config::ParseCache::off(),
+                &dir,
+                "shard",
+                &records,
+                &emitted
+            )
+            .unwrap(),
             2
         );
         journal::merge(&crate::config::ParseCache::off(), &dir).unwrap();
-        let mut journalled: Vec<(String, Presentation)> = journal::all(&dir)
-            .into_iter()
-            .map(|entry| (entry.identity, entry.presentation))
-            .collect();
+        let mut journalled: Vec<(String, Presentation)> =
+            journal::all(&crate::config::ParseCache::off(), &dir)
+                .into_iter()
+                .map(|entry| (entry.identity, entry.presentation))
+                .collect();
         journalled.sort_by(|a, b| a.0.cmp(&b.0));
         let want: Vec<(String, Presentation)> = emitted
             .keys()
