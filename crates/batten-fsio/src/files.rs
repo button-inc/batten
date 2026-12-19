@@ -14,7 +14,7 @@
 //! per case, so no two cases share a file and none touches the disk.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What a path is and, for a file, how long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +100,42 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// `NotFound` when nothing is there.
     fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
 
+    /// Remove the EMPTY directory `path`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there; `DirectoryNotEmpty` when it holds
+    /// anything.
+    fn remove_dir(&self, path: &Path) -> io::Result<()>;
+
+    /// Copy the file `from` to `to`, replacing a file at `to`: the bytes copied.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when `from` or `to`'s directory is missing.
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<u64>;
+
+    /// `path` with every `.` and `..` resolved and every link followed.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+
+    /// What is at `path` itself, a link not followed.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn symlink_meta(&self, path: &Path) -> io::Result<Meta>;
+
+    /// Where the link at `path` points.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there; `InvalidInput` when it is no link.
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
+
     /// Whether anything is at `path`.
     fn exists(&self, path: &Path) -> bool {
         self.meta(path).is_ok()
@@ -158,6 +194,30 @@ impl Files for Disk {
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_dir_all(path)
     }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_dir(path)
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
+        std::fs::copy(from, to)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        std::fs::canonicalize(path)
+    }
+
+    fn symlink_meta(&self, path: &Path) -> io::Result<Meta> {
+        let meta = std::fs::symlink_metadata(path)?;
+        Ok(Meta {
+            len: if meta.is_dir() { 0 } else { meta.len() },
+            is_dir: meta.is_dir(),
+        })
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        std::fs::read_link(path)
+    }
 }
 
 #[cfg(feature = "memory")]
@@ -166,7 +226,7 @@ pub use memory::Memory;
 #[cfg(feature = "memory")]
 mod memory {
     use std::io::{self, Write as _};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::{Files, Meta};
 
@@ -193,15 +253,27 @@ mod memory {
             }
         }
 
+        /// The names along the absolute `path`, `.` dropped and `..` taking
+        /// its parent away, as the kernel resolves them where no link is.
+        fn parts(path: &Path) -> Vec<String> {
+            let mut parts = Vec::new();
+            for part in path.components() {
+                match part {
+                    std::path::Component::Normal(name) => {
+                        parts.push(name.to_string_lossy().into_owned());
+                    }
+                    std::path::Component::ParentDir => {
+                        parts.pop();
+                    }
+                    _ => {}
+                }
+            }
+            parts
+        }
+
         /// The `vfs` path for the absolute `path`.
         fn at(&self, path: &Path) -> io::Result<vfs::VfsPath> {
-            let relative: Vec<String> = path
-                .components()
-                .filter_map(|part| match part {
-                    std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
-                    _ => None,
-                })
-                .collect();
+            let relative = Self::parts(path);
             if relative.is_empty() {
                 return Ok(self.root.clone());
             }
@@ -338,6 +410,43 @@ mod memory {
             }
             at.remove_dir_all().map_err(io_error)
         }
+
+        fn remove_dir(&self, path: &Path) -> io::Result<()> {
+            let at = self.at(path)?;
+            if !at.is_dir().map_err(io_error)? {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+            }
+            if at.read_dir().map_err(io_error)?.next().is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::DirectoryNotEmpty,
+                    "directory not empty",
+                ));
+            }
+            at.remove_dir().map_err(io_error)
+        }
+
+        fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut self.open(from)?, &mut bytes)?;
+            self.replace(to, &bytes)?;
+            Ok(bytes.len() as u64)
+        }
+
+        fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+            // NO LINKS LIVE HERE: `MemoryFS` holds files and directories
+            // only, so resolving `.` and `..` is the whole of it.
+            self.meta(path)?;
+            Ok(Path::new("/").join(Self::parts(path).join("/")))
+        }
+
+        fn symlink_meta(&self, path: &Path) -> io::Result<Meta> {
+            self.meta(path)
+        }
+
+        fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+            self.meta(path)?;
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "not a link"))
+        }
     }
 }
 
@@ -396,6 +505,35 @@ mod tests {
             format!("{}", files.exists(&at("a/g"))),
             kind(files.rename(&at("a/gone"), &at("a/h"))),
             read(&at("a/nowhere")),
+            format!("{:?}", files.copy(&at("a/h"), &at("a/c")).ok()),
+            read(&at("a/c")),
+            format!(
+                "{:?}",
+                files.copy(&at("a/gone"), &at("a/c")).map_err(|e| e.kind())
+            ),
+            // RELATIVE TO EACH SIDE'S OWN CANONICAL ROOT: the disk's temp
+            // directory may itself sit behind a link.
+            format!(
+                "{:?}",
+                files
+                    .canonicalize(&at("a/b/../c"))
+                    .ok()
+                    .zip(files.canonicalize(root).ok())
+                    .map(|(path, base)| path.strip_prefix(base).map(Path::to_path_buf).ok())
+            ),
+            format!(
+                "{:?}",
+                files.canonicalize(&at("a/nowhere")).map_err(|e| e.kind())
+            ),
+            format!("{:?}", files.symlink_meta(&at("a/c")).ok()),
+            format!("{:?}", files.read_link(&at("a/c")).map_err(|e| e.kind())),
+            format!(
+                "{:?}",
+                files.read_link(&at("a/nowhere")).map_err(|e| e.kind())
+            ),
+            kind(files.remove_dir(&at("a"))),
+            kind(files.remove_dir(&at("a/b"))),
+            kind(files.remove_dir(&at("a/b"))),
             kind(files.remove_file(&at("a/h"))),
             kind(files.remove_file(&at("a/h"))),
             kind(files.remove_dir_all(&at("a"))),
