@@ -19,11 +19,43 @@ These load when you touch Rust; they do not need to be in context otherwise.
   Dodds, "The Testing Trophy and Testing Classifications"; The Rust Book
   ch. 11.3 "Test Organization"):
 
-  1. **Static — the base.** The type system first: newtypes and enums that make
-     an illegal state unrepresentable remove whole classes of case before any
-     test is written. Then the workspace lints, clippy's `disallowed-methods`
-     gates and rustfmt, all deny-level. A rule a type or a lint can hold is
-     never left to a test.
+  1. **Static — the base, built from Rust's proven idioms.** A rule a type or a
+     lint can hold is never left to a test; a value that cannot be constructed
+     needs no case. The idioms, each a default, never an option:
+     - **Parse, don't validate:** untrusted input (config, argv, a recording, a
+       forge reply) is parsed ONCE at its boundary into a type that carries the
+       proof — `FromStr`/`TryFrom`, private fields — so nothing downstream
+       re-checks or meets an unchecked value.
+     - **Newtypes** for every domain value carried as a string or number (a
+       digest, a branch, a pin, a repo-relative path): two cannot be swapped at
+       a call site (API Guidelines C-NEWTYPE, C-NEWTYPE-HIDE).
+     - **Illegal states unrepresentable:** enums over `bool`/`Option`
+       combinations; the TYPESTATE pattern for lifecycles (a step that must be
+       committed before pushed is two types); builders whose required fields
+       are enforced by type (C-BUILDER).
+     - **Exhaustive matching:** no `_` arm over our own enums, so a new variant
+       breaks every site that must handle it (`clippy::wildcard_enum_match_arm`,
+       owed); `#[non_exhaustive]` only at a public boundary.
+     - **Encapsulation:** sealed traits for a seam (C-SEALED) so its only
+       implementers are the real one and its double; private fields
+       (C-STRUCT-PRIVATE); `pub(crate)` by default.
+     - **RAII:** `Drop` owns cleanup (scratch directories, locks, scopes); a
+       result or guard that must be used is `#[must_use]`.
+     - **Errors are typed enums in `Result`** (C-GOOD-ERR), never a panic on a
+       reachable path (`unwrap_used`, `expect_used`, `panic` denied).
+     - **Concurrency facts are types:** `Send`/`Sync` bounds state what may
+       cross a task; a compile-time fact is `const _: () = assert!(..)` (owed).
+     - **Lints and tools:** `unsafe_code = "forbid"`, clippy `pedantic` with
+       `-D warnings` in the lap, `disallowed-methods`/`disallowed-types` gates,
+       rustfmt, `cargo-deny` (advisories, bans, licences, duplicates),
+       `cargo-semver-checks` for the public API.
+     - **The static gates are themselves proven:** a `trybuild` compile-fail
+       case shows the illegal form does not compile (owed) — the static
+       counterpart of showing a runtime gate red with a planted defect.
+
+     Sources: the Rust API Guidelines checklist; Alexis King, "Parse, don't
+     validate"; Cliffle, "The Typestate Pattern in Rust".
+
   2. **Unit — `#[cfg(test)] mod tests` beside the code.** Private decision
      functions tested directly, without the I/O around them (`markers::scannable`
      above). Invariants over an input space are `proptest` properties, not a

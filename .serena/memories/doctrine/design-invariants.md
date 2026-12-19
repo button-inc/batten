@@ -32,8 +32,15 @@ owed one; say so on the row, never in a comment.
    `crate-allow-batten-ambient` (reaches no internal crate).
 6. **The testing trophy, built from recordings, one boundary slice at a time.**
    The portfolio is the full trophy on Rust's layers (`rules/rust.md` "The test
-   portfolio"): static (types that make illegal states unrepresentable, deny
-   lints) as the base; unit cases in `#[cfg(test)]` over private decisions,
+   portfolio"): the static base built from Rust's proven idioms — parse,
+   don't validate (parse once at the boundary into a proof-carrying type);
+   newtypes; illegal states unrepresentable (enums, typestate, typed
+   builders); exhaustive matching (no `_` over our enums); sealed traits and
+   private fields; RAII and `#[must_use]`; typed errors in `Result`;
+   `Send`/`Sync` and `const` assertions; forbid `unsafe`, clippy pedantic,
+   `cargo-deny`, `cargo-semver-checks`; the static gates proven by `trybuild`
+   compile-fail cases (owed, with `wildcard_enum_match_arm` and `const`
+   assertions); unit cases in `#[cfg(test)]` over private decisions,
    `proptest` properties, doc tests; the integration middle, largest, in
    process over the public API, data-driven; a thin e2e top; cargo-mutants and
    fuzzing as adequacy. TEST VALUES ARE TYPED: a recording is parsed by
