@@ -37,12 +37,13 @@ fn a_content_block_envelope_unwraps_to_the_payload_a_bare_one_carries() {
 use batten::facts::{
     AGENT_SOURCED, BASE, BASE_DELTA, BUDGETED, CAPTURED, COMMIT_META, COUPLING, Class, Cost,
     DISPATCH_ARCHIVE, DISPATCH_BRIEF, DISPATCH_REVISION, DISPATCH_ROW, DOCUMENT, EXTERNAL,
-    EXTRACTED, FORGE, Fact, GIT_CONFIG, GIT_HEAD, GIT_HISTORY, GIT_INDEX, GIT_RANGE, GIT_REF,
-    GIT_REMOTE, GIT_STATUS, GIT_TAGS, GIT_WORKTREES, INSTALL_PENDING, INSTANT, INVOCATIONS, KEYS,
-    LAND_LIVE, LANDING, LINES, Look, MINTED, OWNER_QUOTE, PATHSPEC_STATUS, PINNED, PLAN, PRODUCED,
-    PROSPECTIVE, RECEIPTS, RECORDS, RECORDS_BLOCKED, RED_HEAD, REVIEW, ROW_RULINGS, SESSION_PARENT,
-    SESSION_READS, SHELL, SHELL_INTRODUCED, SPILLS, STAGED, STATE, STATE_REPO, STOP, SYMBOLS,
-    Surface, TASKS, TOOL_VERDICT, TRACKED, TRAVERSALS, UNITS, USES, WRITTEN,
+    EXTRACTED, FORGE, FRONTMATTER, Fact, GIT_CONFIG, GIT_HEAD, GIT_HISTORY, GIT_INDEX, GIT_RANGE,
+    GIT_REF, GIT_REMOTE, GIT_STATUS, GIT_TAGS, GIT_WORKTREES, INSTALL_PENDING, INSTANT,
+    INVOCATIONS, KEYS, LAND_LIVE, LANDING, LINES, Look, MINTED, OWNER_QUOTE, PATHSPEC_STATUS,
+    PINNED, PLAN, PRODUCED, PROSPECTIVE, RECEIPTS, RECORDS, RECORDS_BLOCKED, RED_HEAD, REVIEW,
+    ROW_RULINGS, SESSION_PARENT, SESSION_READS, SHELL, SHELL_INTRODUCED, SPILLS, STAGED, STATE,
+    STATE_REPO, STOP, SYMBOLS, Surface, TASKS, TOOL_VERDICT, TRACKED, TRAVERSALS, UNITS, USES,
+    WRITTEN,
 };
 
 #[test]
@@ -128,6 +129,7 @@ fn every_fact_returns_its_stated_const() {
             Fact::Prospective => PROSPECTIVE,
             Fact::Written => WRITTEN,
             Fact::SessionReads => SESSION_READS,
+            Fact::Frontmatter => FRONTMATTER,
             Fact::Produced => PRODUCED,
             Fact::GitHead => GIT_HEAD,
             Fact::GitStatus => GIT_STATUS,
@@ -196,10 +198,11 @@ fn every_fact_returns_its_stated_const() {
     // nothing, and the count is pinned so a DROPPED variant fails here too
     // rather than quietly shrinking the census.
     // 58 with dispatch-revision (CLOUD-2949); 59 with dispatch-archive (CLOUD-3140);
-    // 60 with written (task #49); 61 with spills; 62 with session-reads.
+    // 60 with written (task #49); 61 with spills; 62 with session-reads;
+    // 63 with frontmatter.
     assert_eq!(
         Fact::ALL.len(),
-        62,
+        63,
         "the census covers every fact; update this count deliberately when the \
          model gains or loses one"
     );

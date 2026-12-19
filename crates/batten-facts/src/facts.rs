@@ -476,6 +476,10 @@ pub enum Fact {
     /// whether it changed since (task #49): reported, never judged — which file
     /// must be read before which write is the module's decision.
     SessionReads,
+    /// The leading frontmatter of each document a row names in its
+    /// `frontmatter` column (task #49): the block only, never the body, so it
+    /// is bounded where a whole document is not.
+    Frontmatter,
     /// What EARLIER runs produced, keyed (CLOUD-851) — the read half of
     /// [`Production::Baseline`] and of [`Production::Marker`]'s presence test.
     Produced,
@@ -1180,6 +1184,15 @@ pub const WRITTEN: Class = Class::new(Cost::Read, Surface::Hook);
 /// module that reads it.
 pub const SESSION_READS: Class = Class::new(Cost::Read, Surface::Hook);
 
+/// [`Fact::Frontmatter`] — each named document's leading frontmatter
+/// (task #49).
+///
+/// `Read`, and on the hook surface where [`Fact::Document`] is not
+/// (CLOUD-856): a document is unbounded in its size, and its frontmatter is
+/// read up to the fence that closes it and no further, under a fixed cap, from
+/// paths the row lists by name — no glob, no walk.
+pub const FRONTMATTER: Class = Class::new(Cost::Read, Surface::Hook);
+
 /// [`Fact::Produced`] — the keyed records earlier runs asked the boundary to
 /// write (CLOUD-851).
 ///
@@ -1758,6 +1771,7 @@ impl Fact {
         Fact::Prospective,
         Fact::Written,
         Fact::SessionReads,
+        Fact::Frontmatter,
         Fact::Produced,
         Fact::GitHead,
         Fact::GitStatus,
@@ -1826,6 +1840,7 @@ impl Fact {
             Fact::Prospective => "prospective",
             Fact::Written => "written",
             Fact::SessionReads => "session-reads",
+            Fact::Frontmatter => "frontmatter",
             Fact::Produced => "produced",
             Fact::GitHead => "git-head",
             Fact::GitStatus => "git-status",
@@ -1902,6 +1917,7 @@ impl Fact {
             Fact::Prospective => PROSPECTIVE,
             Fact::Written => WRITTEN,
             Fact::SessionReads => SESSION_READS,
+            Fact::Frontmatter => FRONTMATTER,
             Fact::Produced => PRODUCED,
             Fact::GitHead => GIT_HEAD,
             Fact::GitStatus => GIT_STATUS,
@@ -2011,6 +2027,7 @@ impl Fact {
             | Fact::Prospective
             | Fact::Written
             | Fact::SessionReads
+            | Fact::Frontmatter
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -2203,7 +2220,7 @@ impl Fact {
             // there rather than being one the tree declines to answer.
             | Fact::Extracted
             | Fact::Prospective
-            | Fact::Written | Fact::SessionReads
+            | Fact::Written | Fact::SessionReads | Fact::Frontmatter
             // CLOUD-1170, AND ITS `None` IS THE WHOLE OF THE DESIGN rather than
             // a surface it happens to miss. Every other fact here is absent
             // because the question does not arise on the tree; this one is
@@ -2292,6 +2309,7 @@ impl Fact {
             | Fact::Prospective
             | Fact::Written
             | Fact::SessionReads
+            | Fact::Frontmatter
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -2453,6 +2471,7 @@ impl Fact {
             | Fact::Tasks
             | Fact::Extracted => Self::described_schema_fragment(self),
             Fact::SessionReads => Self::session_reads_schema_fragment(),
+            Fact::Frontmatter => Self::frontmatter_schema_fragment(),
             Fact::Pinned => Self::pinned_schema_fragment(),
             Fact::RedHead => Self::red_head_schema_fragment(),
             Fact::PathspecStatus => Self::pathspec_status_schema_fragment(),
@@ -2825,6 +2844,13 @@ impl Fact {
     /// `Fact::OwnerQuote`'s fragment, out of [`Fact::scalar_schema_fragment`]
     /// the way `worktree_schema_fragment` is, so that match stays a routing
     /// table under clippy's `too_many_lines` (CLOUD-2980).
+    fn instant_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
+            "type": ["integer", "null"],
+            "description": "Fact::Instant (CLOUD-1170). The epoch second the CALLER supplied, as data -- never a clock the engine read. A module compares a recorded stamp against it and a fixture pins both, so the same instant yields byte-identical output, which is what a clock READ can never do. NULL when the caller supplied none: that is could-not-look, NOT the epoch, and a predicate over it must not hold.",
+        })
+    }
+
     fn owner_quote_schema_fragment() -> batten_facts::json::Value {
         batten_facts::json::json!({
             "type": ["object", "null"],
@@ -2970,10 +2996,7 @@ impl Fact {
                     "repository": {"type": "string"},
                 },
             }),
-            Fact::Instant => batten_facts::json::json!({
-                "type": ["integer", "null"],
-                "description": "Fact::Instant (CLOUD-1170). The epoch second the CALLER supplied, as data -- never a clock the engine read. A module compares a recorded stamp against it and a fixture pins both, so the same instant yields byte-identical output, which is what a clock READ can never do. NULL when the caller supplied none: that is could-not-look, NOT the epoch, and a predicate over it must not hold.",
-            }),
+            Fact::Instant => Self::instant_schema_fragment(),
             // NOT THIS FAMILY, AND NAMED RATHER THAN WILDCARDED, for the reason
             // the other delegates' tails state: `no_axis_match_carries_a_wildcard_arm`
             // refuses a `_ =>`, and a wildcard would let a fact added later
@@ -2991,6 +3014,7 @@ impl Fact {
             | Fact::Prospective
             | Fact::Written
             | Fact::SessionReads
+            | Fact::Frontmatter
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -3088,7 +3112,7 @@ impl Fact {
             // because its shape is certain. Named here rather than dropped for
             // the reason the tail arm states — a wildcard would let a later fact
             // classify itself instead of failing to compile.
-            Fact::Pinned | Fact::SessionReads => batten_facts::json::json!({
+            Fact::Pinned | Fact::SessionReads | Fact::Frontmatter => batten_facts::json::json!({
                 "description": "unrouted fact -- schema_fragment does not delegate this one",
             }),
             // NOT THIS FAMILY, AND NAMED RATHER THAN WILDCARDED, for the reason
@@ -3177,6 +3201,14 @@ impl Fact {
                     "changed": {"type": "boolean"},
                 },
             },
+        })
+    }
+
+    fn frontmatter_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::Frontmatter (task #49) -- each document a policy row names in its `frontmatter` column, by that repository-relative path, mapped to its leading frontmatter block parsed (a YAML, TOML or JSON fence), or null where the document opens no fence, cannot be read, does not parse, or does not close its fence within the read cap. Only the block is read, never the body, so the cost is bounded where a whole document's is not (CLOUD-856). A path no row names is ABSENT. NULL for the whole fact: no row names any document.",
+            "additionalProperties": true,
         })
     }
 
@@ -3356,6 +3388,7 @@ impl Fact {
             | Fact::Prospective
             | Fact::Written
             | Fact::SessionReads
+            | Fact::Frontmatter
             | Fact::Invocations
             | Fact::Units
             | Fact::Base
@@ -3638,6 +3671,7 @@ impl Fact {
             | Fact::Prospective
             | Fact::Written
             | Fact::SessionReads
+            | Fact::Frontmatter
             | Fact::Produced
             | Fact::Invocations
             | Fact::Units
@@ -3714,6 +3748,7 @@ impl Fact {
             | Fact::Prospective
             | Fact::Written
             | Fact::SessionReads
+            | Fact::Frontmatter
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus

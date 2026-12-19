@@ -5059,6 +5059,12 @@ pub struct Rule {
     /// column. An extractor no row declares yields nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extract: Vec<crate::facts::ExtractQuery>,
+    /// The documents whose leading frontmatter this row reads (task #49), by
+    /// repository-relative path: no glob and no walk, so the read is bounded by
+    /// the list. Each becomes an entry of `input.facts.frontmatter` holding its
+    /// parsed block; the body is never read (CLOUD-856).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frontmatter: Vec<String>,
     /// The landing targets this policy row asks about, **declared** (CLOUD-880).
     ///
     /// Each becomes an entry of `input.tree.landing` answering whether THIS

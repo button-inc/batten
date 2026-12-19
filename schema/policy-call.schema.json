@@ -699,6 +699,14 @@
             "null"
           ]
         },
+        "frontmatter": {
+          "additionalProperties": true,
+          "description": "Fact::Frontmatter (task #49) -- each document a policy row names in its `frontmatter` column, by that repository-relative path, mapped to its leading frontmatter block parsed (a YAML, TOML or JSON fence), or null where the document opens no fence, cannot be read, does not parse, or does not close its fence within the read cap. Only the block is read, never the body, so the cost is bounded where a whole document's is not (CLOUD-856). A path no row names is ABSENT. NULL for the whole fact: no row names any document.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "install-pending": {
           "description": "Fact::InstallPending (CLOUD-2840). The session's setup task, read from the task registry: `state` is `undispatched` (SessionStart prepared setup and the agent has not dispatched it: no record, `pid` null), `running`, `ok`, `failed` or `crashed` (the task's own last phase, or a pid gone without one), `task` its registry name and `pid` its pid. `pending` lists this call's command-position programs that resolve to nothing on PATH, resolve under the environment manager's install root, or are the manager itself -- what the task may still be installing -- and is empty once the task's install phase said `ok`, when nothing is resolved at all; before dispatch it is resolved too, so a read naming a shim is not admitted. `dispatch` is the one command the agent runs to start the task, `dispatching` whether this call is exactly that command, and `background` whether this host can run it as a background task (where it cannot, the inline dispatch is the one it can make). NULL when SessionStart prepared no setup or the registry could not be read.",
           "properties": {

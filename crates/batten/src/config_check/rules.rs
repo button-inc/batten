@@ -2963,6 +2963,15 @@ pub const COLUMN_CENSUS: &[ColumnCensus] = &[
         }),
     },
     ColumnCensus {
+        field: "frontmatter",
+        // Hook-surface (task #49): only each named document's leading block,
+        // under a cap, from paths the row lists by name — the bound CLOUD-856
+        // asked of anything read on the mediated path.
+        declares: Declares::Fact(crate::facts::Fact::Frontmatter, |rule| {
+            !rule.frontmatter.is_empty()
+        }),
+    },
+    ColumnCensus {
         field: "landing",
         declares: Declares::Fact(crate::facts::Fact::Landing, |rule| !rule.landing.is_empty()),
     },

@@ -1,0 +1,41 @@
+requires = "^1.15"
+summary = "every or-pattern that decides `Fact::SessionReads` decides `Fact::Frontmatter` the same way: both are hook-surface facts a row's own column names, absent from the tree (task #49)"
+edition = "2024"
+roots = ["crates/batten-facts/src/facts.rs", "crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "add-pattern-alternative", after = "Fact::SessionReads", add = "Fact::Frontmatter" },
+  { primitive = "add-pattern-alternative", after = "crate::facts::Fact::SessionReads", add = "crate::facts::Fact::Frontmatter" },
+]
+fixtures = [
+  { before = """
+// Fact::Written | Fact::SessionReads
+fn f(fact: Fact) -> bool {
+    let s = "Fact::Written | Fact::SessionReads";
+    match fact {
+        Fact::SessionReads => true,
+        Fact::Written
+        | Fact::SessionReads
+        | Fact::Produced => false,
+        crate::facts::Fact::Stop
+        | crate::facts::Fact::SessionReads => false,
+        Fact::SessionReadsish | Fact::Keys => true,
+        Fact::Pinned | Fact::SessionReads | Fact::Frontmatter => false,
+    }
+}
+""", after = """
+// Fact::Written | Fact::SessionReads
+fn f(fact: Fact) -> bool {
+    let s = "Fact::Written | Fact::SessionReads";
+    match fact {
+        Fact::SessionReads => true,
+        Fact::Written
+        | Fact::SessionReads | Fact::Frontmatter
+        | Fact::Produced => false,
+        crate::facts::Fact::Stop
+        | crate::facts::Fact::SessionReads | crate::facts::Fact::Frontmatter => false,
+        Fact::SessionReadsish | Fact::Keys => true,
+        Fact::Pinned | Fact::SessionReads | Fact::Frontmatter => false,
+    }
+}
+""" },
+]

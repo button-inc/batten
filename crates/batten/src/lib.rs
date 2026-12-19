@@ -25334,6 +25334,7 @@ struct CallFacts {
     prospective: hook::ProspectiveFacts,
     budgeted: hook::BudgetFacts,
     ratcheted: hook::RatchetFacts,
+    frontmatter: facts::Look<std::collections::BTreeMap<String, Option<batten_facts::json::Value>>>,
 }
 
 fn call_facts(
@@ -25371,6 +25372,7 @@ fn call_facts(
         prospective: prospective_for(policy, envelope),
         budgeted: budgeted_for(policy, envelope),
         ratcheted: ratcheted_for(policy, envelope),
+        frontmatter: frontmatter_facts(policy, envelope, hook_authority_root()),
     }
 }
 
@@ -26026,11 +26028,10 @@ fn dispatch_envelope(
         };
     // BORROWED FROM THE CALL'S ONE LOAD, never cloned out of it: the memo
     // holds the same `Rc` its table readers share.
-    let (policy, pruning) = (&loaded.0, &loaded.1);
+    let (policy, pruning): (&hook::Policy, _) = (&loaded.0, &loaded.1);
     // THE DISK COLLECTOR, BEFORE THE VERDICT (CLOUD-2197): one free-space read
     // above the declared minimum; below it, a bounded collection, then admit.
     collect_before_admitting(&envelope, pruning.as_ref(), &mut advice, err);
-    let policy: &hook::Policy = policy;
     // THE PERMISSION EVENTS ANSWER AND RETURN HERE (CLOUD-2768): the host sends
     // them only for a call batten allowed at pre-tool, so the answer is the
     // grant that call already had, and nothing below runs again (owner ruling,
@@ -26130,6 +26131,7 @@ fn dispatch_envelope(
         tasks: &tasks,
         task_bodies: &task_bodies,
         extracted: &extracted,
+        frontmatter: &call.frontmatter,
         dispatch: &call.dispatch,
         owner_quote: &call.owner_quote,
         dispatch_row: &call.dispatch_row,
@@ -30162,6 +30164,61 @@ fn session_facts(
         task_facts(policy, envelope),
         extracted_facts(policy, envelope),
     )
+}
+
+/// The leading frontmatter of each document a policy row names in its
+/// `frontmatter` column (task #49), parsed, keyed by the path the row named.
+///
+/// BOUNDED BY CONSTRUCTION, which is what lets it run on the mediated path
+/// CLOUD-856 kept whole-document parses off: the paths are the rows' own list
+/// (no glob, no walk), and each file is read only up to [`FRONTMATTER_CAP`]
+/// bytes. A block not closed inside the cap answers `None`, as does a file
+/// that opens no fence, will not parse, or cannot be read: the body is never
+/// read, so it can never decide anything. No row naming any document is
+/// could-not-look, the same as an undeclared extractor.
+fn frontmatter_facts(
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+    root: &Path,
+) -> facts::Look<std::collections::BTreeMap<String, Option<batten_facts::json::Value>>> {
+    let named = policy.declared_frontmatter(envelope);
+    if named.is_empty() {
+        return facts::Look::CouldNotLook;
+    }
+    let blocks = named
+        .into_iter()
+        .map(|path| {
+            let block = leading_frontmatter(&root.join(&path));
+            (path, block)
+        })
+        .collect();
+    facts::Look::Is(blocks)
+}
+
+/// How far into a named document [`frontmatter_facts`] reads for its block.
+const FRONTMATTER_CAP: u64 = 16 * 1024;
+
+/// `path`'s leading frontmatter block, parsed, read no further than
+/// [`FRONTMATTER_CAP`] bytes; `None` where there is no closed, parsing block
+/// inside that prefix.
+fn leading_frontmatter(path: &Path) -> Option<batten_facts::json::Value> {
+    use std::io::Read as _;
+    let file = crate::fsio::stream::open(path).ok()?;
+    let mut prefix = Vec::new();
+    file.take(FRONTMATTER_CAP).read_to_end(&mut prefix).ok()?;
+    // A cut inside a multi-byte character is past any block that closed
+    // before it, so the valid prefix is all a closed block can need.
+    let text = match std::str::from_utf8(&prefix) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(prefix.get(..error.valid_up_to())?).ok()?,
+    };
+    // THE FENCE MUST CLOSE INSIDE THE PREFIX: `split_frontmatter` answers
+    // `None` for an unclosed one, so a block cut by the cap never parses.
+    facts::split_frontmatter(text)?;
+    match facts::Format::Markdown.read(text) {
+        facts::Look::Is(node) => Some(node.to_json()),
+        facts::Look::IsNot | facts::Look::CouldNotLook => None,
+    }
 }
 
 /// Count what a declared extractor asks for in this session's transcript

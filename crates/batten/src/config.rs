@@ -4391,6 +4391,7 @@ fn default_rules() -> Vec<Rule> {
         captured: Vec::new(),
         tasks: Vec::new(),
         extract: Vec::new(),
+        frontmatter: Vec::new(),
         landing: Vec::new(),
         symbols: false,
         review: Vec::new(),

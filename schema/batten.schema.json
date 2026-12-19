@@ -5439,6 +5439,14 @@
             }
           ]
         },
+        "frontmatter": {
+          "description": "The documents whose leading frontmatter this row reads (task #49), by\nrepository-relative path: no glob and no walk, so the read is bounded by\nthe list. Each becomes an entry of `input.facts.frontmatter` holding its\nparsed block; the body is never read (CLOUD-856).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1536
+          }
+        },
         "gate": {
           "description": "Which compiled gate a [`RuleKind::Native`] row enables (CLOUD-2291).",
           "anyOf": [

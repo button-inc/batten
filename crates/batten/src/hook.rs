@@ -4960,6 +4960,21 @@ impl Policy {
             .collect()
     }
 
+    /// Every document whose frontmatter this policy's rows name (task #49),
+    /// sorted and once each, from the rows whose selectors admit `envelope`:
+    /// a call no such row selects reads no document, as [`Policy::reads_tasks`]
+    /// narrows.
+    #[must_use]
+    pub fn declared_frontmatter(&self, envelope: &Envelope) -> Vec<String> {
+        let named: std::collections::BTreeSet<String> = self
+            .shapes
+            .iter()
+            .filter(|rule| rule.kind == RuleKind::Policy && modifier_admits(rule, envelope))
+            .flat_map(|rule| rule.frontmatter.iter().cloned())
+            .collect();
+        named.into_iter().collect()
+    }
+
     /// Every task manifest this policy declares, for the session-start mint.
     ///
     /// Not narrowed by an envelope, and that asymmetry with [`Policy::reads_tasks`]
@@ -6640,6 +6655,11 @@ pub struct Facts<'a> {
     /// is the COMMON case (CLOUD-388) and allows: a session with no transcript
     /// has not established that nothing was stranded.
     pub extracted: &'a crate::facts::Look<std::collections::BTreeMap<String, usize>>,
+    /// Each named document's parsed leading frontmatter (task #49), keyed by
+    /// the path its row named: `None` where the document opens no fence, will
+    /// not parse or does not close it within the cap. Could-not-look where no
+    /// row names any document.
+    pub frontmatter: &'a crate::facts::Look<std::collections::BTreeMap<String, Option<Value>>>,
     /// The brief lint's report on this call's session-management message
     /// (CLOUD-2858): `IsNot` for any other call, and could-not-look, like
     /// `IsNot`, raises nothing.
@@ -6790,6 +6810,7 @@ impl<'a> Facts<'a> {
             // Could-not-look, never an empty count set: a caller that resolved
             // nothing has not established that this session did nothing.
             extracted: &crate::facts::Look::CouldNotLook,
+            frontmatter: &crate::facts::Look::CouldNotLook,
             // Could-not-look, never `false`: a caller that resolved nothing has
             // not established that a prompt is uncleared.
             dispatch: &crate::facts::Look::CouldNotLook,
@@ -10430,6 +10451,12 @@ fn call_document_wanting(
                     batten_facts::json::Value::Null
                 }
                 crate::facts::Look::Is(counts) => batten_facts::json::json!(counts),
+            }),
+            crate::facts::Fact::Frontmatter => Some(match facts.frontmatter {
+                crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+                    batten_facts::json::Value::Null
+                }
+                crate::facts::Look::Is(blocks) => batten_facts::json::json!(blocks),
             }),
             crate::facts::Fact::Tasks => Some(match facts.tasks {
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
@@ -16184,6 +16211,7 @@ mod tests {
                 tasks: &crate::facts::Look::CouldNotLook,
                 task_bodies: &crate::facts::Look::CouldNotLook,
                 extracted: &crate::facts::Look::CouldNotLook,
+                frontmatter: &crate::facts::Look::CouldNotLook,
                 pinned: &crate::facts::Look::CouldNotLook,
                 dispatch: &crate::facts::Look::CouldNotLook,
                 owner_quote: &crate::facts::Look::CouldNotLook,
