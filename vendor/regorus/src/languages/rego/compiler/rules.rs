@@ -277,9 +277,20 @@ impl<'a> Compiler<'a> {
             .max()
             .unwrap_or_default();
 
+        // BATTEN-CHANGES.md 4: every entry point is a call and a return, so one
+        // result register serves them all; one register each overflowed the
+        // 255-register window once a program had more entry points than that.
+        let mut shared_result = None;
         for &entry_point_name in entry_points {
             let instruction_index = compiler.program.instructions.len();
-            let result_reg = compiler.alloc_register()?;
+            let result_reg = match shared_result {
+                Some(register) => register,
+                None => {
+                    let register = compiler.alloc_register()?;
+                    shared_result = Some(register);
+                    register
+                }
+            };
             let rule_path = if policy.inner.rule_paths.contains(entry_point_name) {
                 entry_point_name.to_string()
             } else {
@@ -797,5 +808,42 @@ impl<'a> Compiler<'a> {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod batten_tests {
+    use super::Compiler;
+    use crate::rvm::vm::RegoVM;
+    use crate::{Engine, Value};
+    use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    // BATTEN-CHANGES.md 4: a program with more entry points than the
+    // 255-register window compiles, and each entry answers its own rule.
+    #[test]
+    fn more_entry_points_than_registers_each_answer_their_own_rule() {
+        const RULES: usize = 300;
+        let mut rego = String::from("package many\n");
+        for i in 0..RULES {
+            rego.push_str(&format!("r{i} := {i}\n"));
+        }
+        let mut engine = Engine::new();
+        engine
+            .add_policy(String::from("many.rego"), rego)
+            .expect("the policy parses");
+        let policy = engine
+            .compile_with_entrypoint(&"data.many.r0".into())
+            .expect("the policy compiles");
+        let names: Vec<String> = (0..RULES).map(|i| format!("data.many.r{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let program = Compiler::compile_from_policy(&policy, &refs).expect("300 entry points compile");
+        let mut vm = RegoVM::new();
+        vm.load_program(program);
+        for (i, name) in names.iter().enumerate() {
+            let answer = vm.execute_entry_point_by_name(name).expect("the entry runs");
+            assert_eq!(answer, Value::from(i as u64), "{name}");
+        }
     }
 }

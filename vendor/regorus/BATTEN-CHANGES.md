@@ -44,3 +44,15 @@ of them inside the regorus VM.
    832.2M instructions (−9.5%).
 
 All three: 1,393.7M → 832.2M instructions (−40.3%).
+
+## Compiler changes
+
+4. **Entry points share one result register.** `compile_from_policy_with_host_await`
+   (`src/languages/rego/compiler/rules.rs`) allocated a fresh result register
+   for every entry point in the top-level window and never reused it, though
+   each entry is only a call and a return. A program with more than 255 entry
+   points failed with `RegisterOverflow`, with no span to say why; batten's
+   suite program reaches that once a bundle holds that many cases. The first
+   entry allocates the register and every later one reuses it. Case:
+   `languages::rego::compiler::rules::batten_tests::more_entry_points_than_registers_each_answer_their_own_rule`
+   (300 entry points, each answering its own rule).

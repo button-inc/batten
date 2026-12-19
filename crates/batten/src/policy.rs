@@ -7782,6 +7782,19 @@ fn with_terms(
 /// The desugared sources, `(path, text)`, and each case's plan.
 type Planned = (Vec<(String, String)>, Vec<PlannedTest>);
 
+/// `" (rule <name> refuses alone)"` for the first of `names` that `refuses`
+/// on its own, or `""` where none does: the compiler's errors can carry no
+/// span, so a refused program would otherwise not say which rule refused.
+fn refusing_rule<'a>(
+    names: impl IntoIterator<Item = &'a String>,
+    refuses: impl Fn(&str) -> bool,
+) -> String {
+    names
+        .into_iter()
+        .find(|name| refuses(name))
+        .map_or_else(String::new, |name| format!(" (rule {name} refuses alone)"))
+}
+
 /// Every module's text with its cases desugared, and each case's plan
 /// ([`SuiteProgram`]). `None` where the AST will not serialise.
 fn plan_suite(ast: &Ast) -> Option<Planned> {
@@ -8003,7 +8016,10 @@ impl SuiteProgram {
             .filter(|entry| rules.contains_key(entry.as_str()))
             .map(String::as_str)
             .collect();
-        let program = Compiler::compile_from_policy(&policy, &names).map_err(|e| refused(&e))?;
+        let program = Compiler::compile_from_policy(&policy, &names).map_err(|e| {
+            let alone = |name: &str| Compiler::compile_from_policy(&policy, &[name]).is_err();
+            refused(&format!("{e:?}{}", refusing_rule(rules.keys(), alone)))
+        })?;
         Ok(Self {
             program,
             data,
