@@ -807,8 +807,18 @@ pub fn run(
     // verb reaches take the default until task 58's carrier reaches them.
     // Named `cache`, as the threaded loaders name their parameter, so a
     // re-run of the recipe that threaded them reads this call as threaded.
+    // A run handed a filesystem and no cache reads its authority through that
+    // filesystem (AU31): a fresh cache of its own over it, never the binary's
+    // process-wide one, which reads the disk.
+    let over_files = match (&parse_cache, &files) {
+        (None, Some(files)) => {
+            Some(config::ParseCache::off().with_files(std::sync::Arc::clone(files)))
+        }
+        _ => None,
+    };
     let cache: &config::ParseCache = parse_cache
         .as_deref()
+        .or(over_files.as_ref())
         .unwrap_or_else(|| config::ParseCache::process());
     let mut input = input::Input::new(stdin, boot_time, disk);
     // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED

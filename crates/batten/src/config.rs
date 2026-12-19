@@ -161,7 +161,7 @@ pub fn declared_forge(cache: &ParseCache, dir: &Path) -> Option<crate::rest::For
     // 24.4M instructions. And AHEAD of the warm parse: where that entry exists
     // it decodes the whole `Config` to read one table, 6.1M of the 14.2M left.
     // A verb that needs the rest decodes it itself, at the cost it always paid.
-    let named = canonical_source(&path.to_string_lossy());
+    let named = canonical_source(cache, &path.to_string_lossy());
     if let Some(slice) = cached_forge_slice(cache, &path, &named) {
         return forge_of_slice(&slice);
     }
@@ -840,8 +840,12 @@ pub fn parse_override(text: &str, source: &str) -> Result<OverrideConfig> {
         // `toml::Table` parse of the authority AND a whole schemars
         // derivation on EVERY invocation — measured at 1.77x on
         // `passthrough`, the path that does the least work of any.
-        let pruned =
-            prune_unresolvable::<OverrideConfig>(text, binary_is_behind_the_config(source, text));
+        // The disk, named: the override layer is read through `resolve`,
+        // which carries no run filesystem yet (AU31's resolve slice).
+        let pruned = prune_unresolvable::<OverrideConfig>(
+            text,
+            binary_is_behind_the_config(&crate::fsio::files::Disk, source, text),
+        );
         let config = match pruned.config {
             Some(config) => config,
             None => toml::from_str(&pruned.text)
@@ -2294,13 +2298,23 @@ fn is_unknown_key(err: &toml::de::Error) -> bool {
 /// **Absent or unreadable is `false`**: could-not-look must not buy the lenient
 /// arm. Only a measured disagreement does. Reached only on a load that already
 /// failed, so the clean path pays nothing.
-fn binary_is_behind_the_config(source: &str, text: &str) -> bool {
-    behind_by(&PROCESS_SCHEMA, source, text)
+fn binary_is_behind_the_config(
+    files: &dyn crate::fsio::files::Files,
+    source: &str,
+    text: &str,
+) -> bool {
+    behind_by(files, &PROCESS_SCHEMA, source, text)
 }
 
 /// [`binary_is_behind_the_config`] over `derivation`, so a case can count what
-/// the check derived.
-fn behind_by(derivation: &SchemaDerivation, source: &str, text: &str) -> bool {
+/// the check derived. The committed schema is read through `files`, the run's
+/// filesystem (AU31).
+fn behind_by(
+    files: &dyn crate::fsio::files::Files,
+    derivation: &SchemaDerivation,
+    source: &str,
+    text: &str,
+) -> bool {
     if floor_is_above_this_build(text) {
         return true;
     }
@@ -2318,7 +2332,7 @@ fn behind_by(derivation: &SchemaDerivation, source: &str, text: &str) -> bool {
     // READ, THEN DERIVE (CLOUD-1876). A tuple evaluates both arms, so this paid
     // a whole-schema derivation to answer `false` for every source with no
     // sibling artifact — which is every consumer tree, every time.
-    let Ok(committed) = crate::fsio::stream::source_text(&at) else {
+    let Ok(committed) = files.source_text(&at) else {
         return false;
     };
     let Ok(derived) = derivation.schema() else {
@@ -3464,7 +3478,7 @@ type LastParse = Option<(String, [u8; 32], std::sync::Arc<Config>)>;
 /// What the memo and the parse cache key `text` from `source` by: the
 /// canonical source and the text's digest.
 fn text_key(cache: &ParseCache, text: &str, source: &str) -> (String, [u8; 32]) {
-    let named = canonical_source(source);
+    let named = canonical_source(cache, source);
     let digest = held_digest(cache, text, &named)
         .unwrap_or_else(|| *blake3::hash(text.as_bytes()).as_bytes());
     (named, digest)
@@ -3533,7 +3547,7 @@ fn warm_config(cache: &ParseCache, path: &Path, source: &str) -> Option<std::syn
     if !cfg!(unix) || !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    let named = canonical_source(source);
+    let named = canonical_source(cache, source);
     let stamp = crate::cache::stamp(path)?;
     let digest = recorded_digest(cache, &named, &stamp.fields)?;
     if let Some(config) = remembered_as(cache, &named, &digest) {
@@ -3556,7 +3570,11 @@ fn warm_parse(
 ) -> Option<Result<std::sync::Arc<Config>>> {
     let config = warm_config(cache, path, source)?;
     let gated = || -> Result<std::sync::Arc<Config>> {
-        crate::engine::check(&read_head(path)?, source, crate::engine::running_stamp)?;
+        crate::engine::check(
+            &read_head_in(cache.files(), path)?,
+            source,
+            crate::engine::running_stamp,
+        )?;
         check_min_version(&config, source)?;
         Ok(std::sync::Arc::clone(&config))
     };
@@ -3570,8 +3588,18 @@ fn warm_parse(
 ///
 /// As [`fs::read_to_string`].
 pub fn read_head(path: &Path) -> io::Result<String> {
+    read_head_in(&crate::fsio::files::Disk, path)
+}
+
+/// [`read_head`] through the run's filesystem: the head of the authority the
+/// run's [`ParseCache`] reads, streamed, so an in-memory tree serves it too.
+///
+/// # Errors
+///
+/// As [`read_head`].
+pub fn read_head_in(files: &dyn crate::fsio::files::Files, path: &Path) -> io::Result<String> {
     use std::io::BufRead as _;
-    let mut reader = io::BufReader::new(std::fs::File::open(path)?);
+    let mut reader = io::BufReader::new(files.open(path)?);
     let mut head = String::new();
     loop {
         let at = head.len();
@@ -3639,7 +3667,15 @@ pub struct ParseCache {
     /// AU31): the run's, so a case hands it a fresh in-memory one; `None` is
     /// the disk.
     files: Option<std::sync::Arc<dyn crate::fsio::files::Files>>,
+    /// The last spelling [`canonical_source`] resolved, and its answer: held on
+    /// this value (AU26), so two readers in one process never answer from each
+    /// other's working directory or filesystem.
+    last_canonical: std::sync::Mutex<Option<(Asked, String)>>,
 }
+
+/// What [`canonical_source`] was asked: the spelling, and the working directory
+/// when the spelling is relative, since the answer is a function of both.
+type Asked = (String, Option<std::path::PathBuf>);
 
 impl ParseCache {
     /// A parse cache that is off, filing under the state root once switched on.
@@ -3658,6 +3694,7 @@ impl ParseCache {
             last_digest: std::sync::Mutex::new(None),
             last_text: std::sync::Mutex::new(None),
             files: None,
+            last_canonical: std::sync::Mutex::new(None),
         }
     }
 
@@ -3785,7 +3822,7 @@ fn parse_cache_name(cache: &ParseCache, source: &str) -> String {
     if cache.shares && !sibling {
         return String::from("no-schema");
     }
-    canonical_source(source)
+    canonical_source(cache, source)
 }
 
 /// The entry for the authority canonically `named`, with `extension`.
@@ -3988,7 +4025,7 @@ pub fn read_text(cache: &ParseCache, path: &Path) -> io::Result<std::sync::Arc<S
     // the hook re-hashed this 956 KB text on every call to key its parse entry.
     // Off the cache, nothing here touches a cache directory.
     if cache.on.load(std::sync::atomic::Ordering::Relaxed) {
-        let named = canonical_source(&path.to_string_lossy());
+        let named = canonical_source(cache, &path.to_string_lossy());
         let digest = text_digest(cache, path, &named, (&stamp, at), &text);
         if let Ok(mut last) = cache.last_digest.lock() {
             *last = Some((named, digest, std::sync::Arc::clone(&text)));
@@ -4014,11 +4051,9 @@ fn unchanged_since(held: &str, at: std::time::Duration, now: &crate::cache::Stam
 /// times (the memo, the entry path, the key, the memo again), and each was a
 /// `realpath` walk. Only the spelling is remembered, never a file's contents,
 /// so a symlink retargeted mid-process is the one thing it can miss.
-fn canonical_source(source: &str) -> String {
+fn canonical_source(cache: &ParseCache, source: &str) -> String {
     // A relative spelling is a function of the working directory too, so the
     // directory is part of what was asked.
-    type Asked = (String, Option<std::path::PathBuf>);
-    static ANSWERED: std::sync::Mutex<Option<(Asked, String)>> = std::sync::Mutex::new(None);
     let asked: Asked = (
         source.to_owned(),
         Path::new(source)
@@ -4026,17 +4061,17 @@ fn canonical_source(source: &str) -> String {
             .then(|| std::env::current_dir().ok())
             .flatten(),
     );
-    if let Ok(last) = ANSWERED.lock()
+    if let Ok(last) = cache.last_canonical.lock()
         && let Some((held, answered)) = last.as_ref()
         && *held == asked
     {
         return answered.clone();
     }
-    let answered = std::fs::canonicalize(source).map_or_else(
+    let answered = cache.files().canonicalize(Path::new(source)).map_or_else(
         |_| source.to_owned(),
         |path| path.to_string_lossy().into_owned(),
     );
-    if let Ok(mut last) = ANSWERED.lock() {
+    if let Ok(mut last) = cache.last_canonical.lock() {
         *last = Some((asked, answered.clone()));
     }
     answered
@@ -4111,7 +4146,10 @@ fn parse_ungated_with(
         // Lazy for the reason the override arm above records: the clean
         // path pays nothing, which is what this function's own doc claims
         // and what binding it eagerly made false.
-        let pruned = prune_unresolvable::<Config>(text, binary_is_behind_the_config(source, text));
+        let pruned = prune_unresolvable::<Config>(
+            text,
+            binary_is_behind_the_config(cache.files(), source, text),
+        );
         let config = match pruned.config {
             Some(config) => config,
             None => toml::from_str(&pruned.text)
@@ -4742,6 +4780,7 @@ mod tests {
     fn a_failing_load_with_no_committed_schema_derives_nothing() {
         let derivation = SchemaDerivation::new();
         let behind = behind_by(
+            &crate::fsio::files::Memory::new(),
             &derivation,
             "/batten-case-no-such-tree/batten.toml",
             "version = 1\nnot_a_key = true\n",
@@ -5343,7 +5382,7 @@ mod tests {
         let dir = crate::scratch::scratch(name);
         let path = dir.join(CONFIG_FILE);
         fs::write(&path, "version = 1\n").unwrap();
-        let named = canonical_source(&path.to_string_lossy());
+        let named = canonical_source(&ParseCache::off(), &path.to_string_lossy());
         let later = std::time::SystemTime::now() + std::time::Duration::from_hours(1);
         (path, named, later)
     }
@@ -5677,17 +5716,25 @@ mod tests {
 
     #[test]
     fn a_binary_is_behind_a_tree_whose_committed_schema_it_does_not_derive() {
-        let root = crate::scratch::scratch("config-schema-skew");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = Path::new("/batten-memory-repo");
         let source = root.join(CONFIG_FILE);
         let source = source.to_str().unwrap();
-        let behind = || binary_is_behind_the_config(source, "version = 1\n");
+        let behind = || binary_is_behind_the_config(&files, source, "version = 1\n");
         assert!(!behind(), "absent");
         let at = root.join(SCHEMA_PATH);
-        fs::create_dir_all(at.parent().unwrap()).unwrap();
-        fs::write(&at, format!("{}\n", schema().unwrap())).unwrap();
+        files.create_dir_all(at.parent().unwrap()).unwrap();
+        files
+            .replace(&at, format!("{}\n", schema().unwrap()).as_bytes())
+            .unwrap();
         assert!(!behind(), "the same schema");
-        fs::write(&at, "{}\n").unwrap();
+        files.replace(&at, b"{}\n").unwrap();
         assert!(behind(), "another schema");
+        assert!(
+            !binary_is_behind_the_config(&crate::fsio::files::Disk, source, "version = 1\n"),
+            "the disk holds no such tree, so not behind"
+        );
     }
 
     const SCANNED: &str = "top = 1\n\
@@ -7146,6 +7193,41 @@ mod tests {
         assert!(
             read_text(&ParseCache::off(), &path).is_err(),
             "the disk holds no such tree"
+        );
+    }
+
+    /// The pin's head and the authority's canonical name are read through the
+    /// run's filesystem too (AU31), and the name's memo is the cache's own: a
+    /// second cache in the same process asks its own filesystem (AU26).
+    #[test]
+    fn the_head_and_the_canonical_name_are_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let root = Path::new("/batten-memory-head");
+        files.create_dir_all(root).expect("a directory in memory");
+        let path = root.join("batten.toml");
+        files
+            .replace(&path, b"version = 1\nengine = \"x\"\n[step]\nid = \"a\"\n")
+            .expect("a file in memory");
+        assert_eq!(
+            read_head_in(files.as_ref(), &path).expect("a head"),
+            "version = 1\nengine = \"x\"\n"
+        );
+        assert!(read_head(&path).is_err(), "the disk holds no such tree");
+        let cache = ParseCache::off().with_files(files.clone());
+        let spelled = path.to_string_lossy().into_owned();
+        assert_eq!(
+            canonical_source(&cache, &spelled),
+            files
+                .canonicalize(&path)
+                .expect("memory canonicalizes")
+                .to_string_lossy()
+        );
+        let other = ParseCache::off();
+        assert_eq!(
+            canonical_source(&other, "/batten-memory-head/absent.toml"),
+            "/batten-memory-head/absent.toml",
+            "the disk cannot resolve it, so the spelling stands; never the other cache's memo"
         );
     }
 
