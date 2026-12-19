@@ -2845,7 +2845,7 @@ pub struct AnswerScope;
 
 impl Drop for AnswerScope {
     fn drop(&mut self) {
-        // Closed, not freed, for `HookLoadScope`'s reason: the call's answers
+        // Closed, not freed, for `HookLoads`' reason: the call's answers
         // are returned to the system whole when the process exits behind it.
         with_answers(|cell| std::mem::forget(cell.take()));
     }

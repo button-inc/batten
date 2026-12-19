@@ -1523,7 +1523,8 @@ fn run_forge_intake(
     mode: Mode,
     (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
-    let _memos = hook_call_memos(crate::config_model::Harness::ExitCode);
+    let memos = hook_call_memos(crate::config_model::Harness::ExitCode);
+    let loads = &memos.0;
     let wake = match from {
         None => false,
         Some("wake") => true,
@@ -1579,7 +1580,7 @@ fn run_forge_intake(
     let ring = forge_event::ring_path(Path::new(&common));
     let document = body.to_string();
     let rendered = match intake_one(
-        fixture,
+        (loads, fixture),
         &root,
         &ring,
         envelope,
@@ -1624,7 +1625,7 @@ enum Intake {
 /// findings store (CLOUD-2690): the step `forge intake` and `forge poll`
 /// share, so a pushed and a polled copy of one change fire once.
 fn intake_one(
-    fixture: &crate::rest::Fixture,
+    (loads, fixture): (&HookLoads, &crate::rest::Fixture),
     root: &Path,
     ring: &Path,
     envelope: hook::Envelope,
@@ -1651,7 +1652,7 @@ fn intake_one(
     };
     let harness = crate::config_model::Harness::ExitCode;
     let dispatched = dispatch_envelope(
-        fixture,
+        (loads, fixture),
         harness,
         instant,
         mode,
@@ -1683,7 +1684,8 @@ fn run_forge_poll(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let _memos = hook_call_memos(crate::config_model::Harness::ExitCode);
+    let memos = hook_call_memos(crate::config_model::Harness::ExitCode);
+    let loads = &memos.0;
     // ZERO IS REFUSED BY THE TYPE, NOT BY A GUARD: a `seconds > 0` guard's
     // mutants admitted `--every 0`, whose loop then spun forever and timed
     // the whole mutation sweep out three times over (1253s each).
@@ -1701,7 +1703,7 @@ fn run_forge_poll(
         return Ok(ExitCode::Internal);
     };
     let Some(seconds) = every else {
-        return forge_round(fixture, &root, mode, overrides, out, err);
+        return forge_round(loads, fixture, &root, mode, overrides, out, err);
     };
     let git_dir = crate::git::store_git_dir(&root)?;
     let pid = std::process::id().to_string();
@@ -1712,7 +1714,9 @@ fn run_forge_poll(
     let stop = std::sync::atomic::AtomicBool::new(false);
     let mut round: u64 = 0;
     loop {
-        if let Ok(ExitCode::Internal) = forge_round(fixture, &root, mode, overrides, out, err) {
+        if let Ok(ExitCode::Internal) =
+            forge_round(loads, fixture, &root, mode, overrides, out, err)
+        {
             writeln!(err, "forge poll: round {round} could not look")?;
         }
         round += 1;
@@ -1729,6 +1733,7 @@ fn run_forge_poll(
 
 /// One poll round: read, dispatch each event, save the cursor.
 fn forge_round(
+    loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     root: &Path,
     mode: Mode,
@@ -1770,7 +1775,7 @@ fn forge_round(
         // tokens (`input.call.forge`'s shape), never a payload (rule 4).
         let document = batten_facts::json::to_string(&envelope.forge).unwrap_or_default();
         match intake_one(
-            fixture,
+            (loads, fixture),
             root,
             &ring,
             envelope,
@@ -6331,7 +6336,8 @@ fn dispatch_session_endings(
     (mode, overrides): (Mode, &Overrides),
     err: &mut dyn Write,
 ) -> Result<()> {
-    let _memos = hook_call_memos(crate::config_model::Harness::ExitCode);
+    let memos = hook_call_memos(crate::config_model::Harness::ExitCode);
+    let loads = &memos.0;
     for report in reports.iter().filter(|report| watch.ended(report)) {
         let key = session_watch::ending_key(report);
         match forge_event::unseen(ring, &key) {
@@ -6357,7 +6363,7 @@ fn dispatch_session_endings(
         // pointer output, so stdout here is discarded.
         let mut handler_out = std::io::sink();
         let dispatched = dispatch_envelope(
-            fixture,
+            (loads, fixture),
             crate::config_model::Harness::ExitCode,
             std::time::SystemTime::now(),
             mode,
@@ -25366,6 +25372,44 @@ struct CallFacts {
     frontmatter: facts::Look<std::collections::BTreeMap<String, Option<batten_facts::json::Value>>>,
 }
 
+impl CallFacts {
+    /// What this call resolved, as policy facts, over
+    /// [`hook::Facts::none`]: the base a dispatch overrides with the evidence
+    /// it resolves itself (receipts, keys, tasks), so `dispatch_envelope`
+    /// names only those.
+    fn facts<'a>(&'a self, policy: &'a hook::Policy, stop: &'a stop::StopFacts) -> hook::Facts<'a> {
+        hook::Facts {
+            singleton: &self.singleton,
+            land_live: &self.land_live,
+            install_pending: &self.install_pending,
+            session_parent: &self.session_parent,
+            state_repo: &self.state_repo,
+            host: policy.forced_host(),
+            lap_held: &self.lap_held,
+            commit_stamp: &self.commit_stamp,
+            discards: &self.discards,
+            unread_history: &self.unread_history,
+            commit_subject: &self.commit_subject,
+            reach: hook_reach(),
+            prospective: &self.prospective,
+            budgeted: &self.budgeted,
+            ratcheted: &self.ratcheted,
+            pinned: &self.pinned,
+            frontmatter: &self.frontmatter,
+            dispatch: &self.dispatch,
+            owner_quote: &self.owner_quote,
+            dispatch_row: &self.dispatch_row,
+            dispatch_revision: &self.dispatch_revision,
+            dispatch_archive: &self.dispatch_archive,
+            row_rulings: &self.row_rulings,
+            red_head: &self.red_head,
+            pathspec_status: &self.pathspec_status,
+            shell_introduced: &self.shell_introduced,
+            ..hook::Facts::none(stop)
+        }
+    }
+}
+
 fn call_facts(
     fixture: &crate::rest::Fixture,
     policy: &hook::Policy,
@@ -25585,7 +25629,7 @@ fn destructive_call_facts(
 /// because the `[forge]` prologue reads it before this function is reached.
 fn hook_call_memos(
     harness: crate::config_model::Harness,
-) -> (HookLoadScope, policy::AnswerScope, git::OpenScope) {
+) -> (HookLoads, policy::AnswerScope, git::OpenScope) {
     (
         HookLoads::scope_for(harness),
         policy::answer_scope(),
@@ -25606,7 +25650,8 @@ fn run_hook(
     pinned: Option<&FollowTarget>,
     (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
-    let _memos = hook_call_memos(harness);
+    let memos = hook_call_memos(harness);
+    let loads = &memos.0;
     // THE HARNESS, BOUND FOR THE FACTS THAT DIFFER PER HOST (CLOUD-2709).
     hook::bind_harness(harness);
     let Some(payload) = read_payload(input, mode, err)? else {
@@ -25633,7 +25678,7 @@ fn run_hook(
     // Seeded from this session's authority first (CLOUD-2204), and every record
     // a backgrounded call owes is written before anything below reads one.
     dispatch_envelope(
-        fixture,
+        (loads, fixture),
         harness,
         instant,
         mode,
@@ -25691,7 +25736,8 @@ pub fn adjudicate_payload_promoted(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let _memos = hook_call_memos(harness);
+    let memos = hook_call_memos(harness);
+    let loads = &memos.0;
     hook::bind_harness(harness);
     let mode = Mode::default();
     let spool = std::env::temp_dir().join(format!(
@@ -25719,7 +25765,7 @@ pub fn adjudicate_payload_promoted(
         ..Overrides::default()
     };
     dispatch_envelope(
-        fixture,
+        (loads, fixture),
         harness,
         instant,
         mode,
@@ -25881,12 +25927,25 @@ fn subagent_report_boundary(
     }))
 }
 
+/// The key evidence (CLOUD-446), resolved on the same terms and for the same
+/// reason as the receipts: two git queries a pure `adjudicate` cannot make,
+/// spent only when a `requires_key` row has already selected this command. A
+/// repository declaring none — and a call matching none, which is nearly every
+/// call — does no git work here at all. `IsNot` where no `requires_key` row
+/// selected this command: the boundary looked and there is no key question.
+/// `key_facts` answers the other two.
+fn call_keys(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::KeyFacts {
+    policy
+        .key_base_for(envelope)
+        .map_or(facts::Look::IsNot, |base| key_facts(Path::new("."), base))
+}
+
 /// `run_hook`'s tail, extracted (CLOUD-2690): everything from settling the
 /// envelope to rendering the decision, so `forge intake` dispatches through
 /// exactly the Facts, config load, handlers, actions and `adjudicate` a
 /// harness hook gets. Nothing is rebuilt; there is no second dispatcher.
 fn dispatch_envelope(
-    fixture: &crate::rest::Fixture,
+    (loads, fixture): (&HookLoads, &crate::rest::Fixture),
     harness: crate::config_model::Harness,
     instant: std::time::SystemTime,
     mode: Mode,
@@ -25900,7 +25959,7 @@ fn dispatch_envelope(
         spilled,
         ran,
     } = input;
-    settle_envelope(fixture, overrides, &mut envelope);
+    settle_envelope(loads, fixture, overrides, &mut envelope);
     // The capability table, consulted before anything keys on the event
     // (CLOUD-45). A host that does not declare this event fires nothing and
     // allows — never an error, never a deny: an absent capability is a statement
@@ -25974,7 +26033,7 @@ fn dispatch_envelope(
     // become the reason work stops; the retry will simply deny again with the
     // same `Fix::Run`, which is the safe direction and a visible one.
     let call = (harness, &envelope, spilled, overrides);
-    if let Some(escaped) = post_tool(fixture, call, (out, err), &mut advice)? {
+    if let Some(escaped) = post_tool(loads, fixture, call, (out, err), &mut advice)? {
         return Ok(escaped);
     }
     // THE SAME CORRECTION AGAIN, ONE SELECTOR LATER (CLOUD-924). The paragraph
@@ -26051,7 +26110,7 @@ fn dispatch_envelope(
     // pass and why every other one still refuses.
     let handoff = adjudicable.then(|| Handoff::new(raw, ran));
     let (loaded, floored) =
-        match config_for_dispatch(handoff, overrides, harness, &envelope, out, err)? {
+        match config_for_dispatch(loads, handoff, overrides, harness, &envelope, out, err)? {
             Ok(loaded) => loaded,
             Err(code) => return Ok(HookDispatch::undenied(code)),
         };
@@ -26085,16 +26144,7 @@ fn dispatch_envelope(
     // `check-ignore` behind it runs only when a write-triggered row actually
     // selected, so a repository declaring none pays nothing for it.
     let (receipts, agent_sourced) = receipt_evidence(policy, &envelope, instant);
-    // The key evidence (CLOUD-446), resolved on the same terms and for the same
-    // reason: two git queries a pure `adjudicate` cannot make, spent only when a
-    // `requires_key` row has already selected this command. A repository
-    // declaring none — and a call matching none, which is nearly every call —
-    // does no git work here at all.
-    // `IsNot` where no `requires_key` row selected this command: the boundary
-    // looked and there is no key question. `key_facts` answers the other two.
-    let keys: hook::KeyFacts = policy
-        .key_base_for(&envelope)
-        .map_or(facts::Look::IsNot, |base| key_facts(Path::new("."), base));
+    let keys = call_keys(policy, &envelope);
     // The declared side effects (CLOUD-91), fired BEFORE the decision is written
     // and structurally unable to reach it: `action::fire` returns nothing, so
     // there is no value here to branch on even by mistake.
@@ -26104,7 +26154,7 @@ fn dispatch_envelope(
     // parsing. And after the capability check above, which is what makes "a host
     // lacking the capability fires nothing" structural rather than a second
     // check this call site could get wrong.
-    fire_actions(&envelope, overrides, err);
+    fire_actions(loads, &envelope, overrides, err);
     // The end-of-turn facts (CLOUD-85) are NOT resolved, because nothing reads
     // them (CLOUD-906). They used to be, on the stop event only, for `receipts`'
     // reason: `adjudicate` is contractually pure and this reads git and the
@@ -26134,42 +26184,17 @@ fn dispatch_envelope(
     // git and opens nothing. `None` is could-not-look and allows.
     let ((tasks, task_bodies), extracted) = session_facts(policy, &envelope);
     let call = call_facts(fixture, policy, &envelope, harness);
+    let stop = stop::StopFacts::default();
     let facts = hook::Facts {
-        singleton: &call.singleton,
-        land_live: &call.land_live,
-        install_pending: &call.install_pending,
-        session_parent: &call.session_parent,
-        state_repo: &call.state_repo,
-        host: policy.forced_host(),
-        lap_held: &call.lap_held,
-        commit_stamp: &call.commit_stamp,
-        discards: &call.discards,
-        unread_history: &call.unread_history,
-        commit_subject: &call.commit_subject,
-        reach: hook_reach(),
         receipts: &receipts,
         keys: &keys,
-        stop: &stop::StopFacts::default(),
         sourced: &agent_sourced,
-        prospective: &call.prospective,
-        spill_bound: result_bound(),
-        budgeted: &call.budgeted,
-        ratcheted: &call.ratcheted,
+        spill_bound: result_bound(loads),
         manifest: manifest_for(policy, &envelope),
-        pinned: &call.pinned,
         tasks: &tasks,
         task_bodies: &task_bodies,
         extracted: &extracted,
-        frontmatter: &call.frontmatter,
-        dispatch: &call.dispatch,
-        owner_quote: &call.owner_quote,
-        dispatch_row: &call.dispatch_row,
-        dispatch_revision: &call.dispatch_revision,
-        dispatch_archive: &call.dispatch_archive,
-        row_rulings: &call.row_rulings,
-        red_head: &call.red_head,
-        pathspec_status: &call.pathspec_status,
-        shell_introduced: &call.shell_introduced,
+        ..call.facts(policy, &stop)
     };
     // THE DOOR (CLOUD-898). Declared handlers run here, under the contract in
     // `crate::handler`: bounded by the parent, fail-open on anything they break,
@@ -26182,7 +26207,14 @@ fn dispatch_envelope(
     // handler can — running the ones that cannot first keeps the ordering a
     // reader would guess. Before, because `decide` owns stdout and a handler's
     // refusal has to reach the same rendering the engine's own does.
-    let handled = handle_unless_floored(floored, harness, &envelope, raw, overrides, &mut advice);
+    let handled = handle_unless_floored(
+        (loads, floored),
+        harness,
+        &envelope,
+        raw,
+        overrides,
+        &mut advice,
+    );
     // THE END-OF-TURN NUDGE (CLOUD-1051), and it is a SEPARATE call from
     // `adjudicate` rather than a widening of it. `adjudicate` returns `Allow` at
     // `Stop` before any rule is read — CLOUD-889's runaway removed by
@@ -26198,7 +26230,7 @@ fn dispatch_envelope(
     // buffer.
     let mut found = Vec::new();
     let block = fill_turn_advice(
-        policy,
+        (loads, policy),
         &envelope,
         &facts,
         overrides,
@@ -26953,14 +26985,14 @@ fn recoverable_without_rules(envelope: &hook::Envelope) -> bool {
 /// handler or action table nobody could read declares no handler and no action
 /// this build can honour. Refusing the whole call over that is the same collapse
 /// `run_hook`'s arm exists to stop, reached through a different function.
-fn hook_table(overrides: &Overrides) -> Option<crate::config_model::HookConfig> {
+fn hook_table(loads: &HookLoads, overrides: &Overrides) -> Option<crate::config_model::HookConfig> {
     let here = hook_authority_root();
     if !here.join(crate::config_model::CONFIG_FILE).exists() {
         return None;
     }
     // Through the call's one resolve (CLOUD-2315): this was a second full
     // resolve of the authority beside `load_hook_config`'s.
-    match HookLoads::resolve(here, overrides) {
+    match HookLoads::resolve(loads, here, overrides) {
         Ok(resolved) => resolved.hook.clone(),
         // EVERY LOAD FAULT, for `run_hook`'s reason (CLOUD-1917): that arm has
         // already refused every call the floor does not exempt, so what reaches
@@ -27045,6 +27077,7 @@ type HookConfig = (hook::Policy, Option<crate::config_model::Prune>);
 /// envelope is adjudicable, which is exactly when a [`Handoff`] was built — the
 /// handoff is the load's input, and a non-adjudicable envelope loads nothing.
 fn config_for_dispatch(
+    loads: &HookLoads,
     handoff: Option<Handoff<'_>>,
     overrides: &Overrides,
     harness: crate::config_model::Harness,
@@ -27053,7 +27086,9 @@ fn config_for_dispatch(
     err: &mut dyn Write,
 ) -> Result<Result<(std::sync::Arc<HookConfig>, bool), ExitCode>> {
     match handoff {
-        Some(handoff) => hook_config_or_floor(overrides, harness, envelope, handoff, out, err),
+        Some(handoff) => {
+            hook_config_or_floor(loads, overrides, harness, envelope, handoff, out, err)
+        }
         None => Ok(Ok((std::sync::Arc::new(nothing_to_judge(harness)), false))),
     }
 }
@@ -27069,6 +27104,7 @@ fn config_for_dispatch(
 /// declaration that could not be enforced cannot be half-enforced by its
 /// handlers either.
 fn hook_config_or_floor(
+    loads: &HookLoads,
     overrides: &Overrides,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -27076,7 +27112,7 @@ fn hook_config_or_floor(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Result<(std::sync::Arc<HookConfig>, bool), ExitCode>> {
-    match load_hook_config(overrides, harness) {
+    match load_hook_config(loads, overrides, harness) {
         Ok(loaded) => Ok(Ok((loaded, false))),
         // EVERY LOAD FAULT, NOT ONLY A PARSE FAILURE (CLOUD-1917). This arm
         // was guarded to a parse failure alone, and every other fault — a
@@ -27120,7 +27156,7 @@ fn nothing_to_judge(harness: crate::config_model::Harness) -> HookConfig {
 /// [`hook_config_or_floor`] for why a floored call consults no handler, and a
 /// floored call has no loaded config a next text could be judged against.
 fn handle_unless_floored(
-    floored: bool,
+    (loads, floored): (&HookLoads, bool),
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     raw: &str,
@@ -27131,7 +27167,7 @@ fn handle_unless_floored(
         return None;
     }
     config_write_breaks(envelope, overrides, harness)
-        .or_else(|| dispatch_handlers(envelope, raw, overrides, advice))
+        .or_else(|| dispatch_handlers(loads, envelope, raw, overrides, advice))
 }
 
 /// The id a write that would leave the config unloadable is refused under.
@@ -28234,7 +28270,7 @@ fn record_ripcord(root: &Path, envelope: &hook::Envelope, err: &mut dyn Write) {
 ///
 /// Returns the Stop refusal [`stop_nudges`] decided, if any (CLOUD-2441).
 fn fill_turn_advice(
-    policy: &hook::Policy,
+    (loads, policy): (&HookLoads, &hook::Policy),
     envelope: &hook::Envelope,
     facts: &hook::Facts<'_>,
     overrides: &Overrides,
@@ -28254,7 +28290,7 @@ fn fill_turn_advice(
             refusal.read_through(&policy.redirects),
         );
     }
-    for nudge in stop_nudges(policy, overrides, envelope, raw, &mut block) {
+    for nudge in stop_nudges(loads, policy, overrides, envelope, raw, &mut block) {
         push_finding(advice, severity::AdvisoryTier::Caution, nudge);
     }
     // EVERY NONBLOCKING FINDING IS RECORDED, AND `advise` IS ALSO SPOKEN
@@ -28809,6 +28845,7 @@ fn runs_engine(command: &str) -> bool {
 /// What the model reads of a post-tool result: the seen-finding collapse and
 /// the result bound (CLOUD-2223), emitted as ONE document.
 fn rewrite_post_tool(
+    loads: &HookLoads,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     spilled: &[stream_input::Spilled],
@@ -28837,13 +28874,13 @@ fn rewrite_post_tool(
     let bounded = if reads_a_view(envelope) {
         None
     } else if !spilled.is_empty() {
-        if spills_within_bound(current, spilled) {
+        if spills_within_bound(loads, current, spilled) {
             None
         } else {
             point_at_spills(harness, envelope, current, spilled)
         }
     } else {
-        bound_result(harness, envelope, current)
+        bound_result(loads, harness, envelope, current)
     };
     let rewritten = bounded
         .as_ref()
@@ -28946,6 +28983,7 @@ fn annotate_peer_messages(
 /// spilled leaf is put back for them, up to the cap, while [`rewrite_post_tool`]
 /// still points the model at it.
 fn post_tool(
+    loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     (harness, envelope, spilled, overrides): (
         crate::config_model::Harness,
@@ -28965,18 +29003,18 @@ fn post_tool(
     if let Some(escaped) = protected_escape(harness, envelope, out, err)? {
         return Ok(Some(escaped));
     }
-    note_session_read(envelope);
+    note_session_read(loads, envelope);
     if spilled.is_empty() {
-        record_post_tool(fixture, overrides, envelope, harness, advice);
+        record_post_tool(loads, fixture, overrides, envelope, harness, advice);
     } else {
         let mut recorded = envelope.clone();
         recorded.result = stream_input::restore(&envelope.result, spilled);
-        record_post_tool(fixture, overrides, &recorded, harness, advice);
+        record_post_tool(loads, fixture, overrides, &recorded, harness, advice);
     }
     // RECORD BEFORE REWRITE: eviction runs in `record_post_tool`, so the
     // captures the rewrite stores and points at land after it and need no
     // `keep` of their own (CLOUD-2302). Evicting later would.
-    rewrite_post_tool(harness, envelope, spilled, out, advice)?;
+    rewrite_post_tool(loads, harness, envelope, spilled, out, advice)?;
     Ok(None)
 }
 
@@ -29043,10 +29081,11 @@ fn point_at_spills(
 /// bytes alone prove it over (an `o200k` token is at most 128 bytes) is never
 /// read. At or under the default, nothing spilled can be within it.
 fn spills_within_bound(
+    loads: &HookLoads,
     result: &batten_facts::json::Value,
     spilled: &[stream_input::Spilled],
 ) -> bool {
-    spills_admitted(result, spilled, result_bound())
+    spills_admitted(result, spilled, result_bound(loads))
 }
 
 /// [`spills_within_bound`] under an explicit `configured` bound: only a bound
@@ -29218,6 +29257,7 @@ fn collapse_seen_output(envelope: &hook::Envelope) -> Option<batten_facts::json:
 /// CHEAP WHEN SMALL: the size is read before config, and only a result over the
 /// inline threshold pays for reading the declared bound.
 fn bound_result(
+    loads: &HookLoads,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     result: &batten_facts::json::Value,
@@ -29267,7 +29307,7 @@ fn bound_result(
     if bytes <= capture::DEFAULT_INLINE_MAX_BYTES {
         return None;
     }
-    let bound = result_bound();
+    let bound = result_bound(loads);
     if bytes <= bound {
         return None;
     }
@@ -29532,6 +29572,7 @@ impl session_setup::Steps for SessionSteps<'_> {
 /// engine's own travel the identical per-host channel — the point of the door
 /// being that a dispatched program cannot invent a second one.
 fn dispatch_handlers(
+    loads: &HookLoads,
     envelope: &hook::Envelope,
     raw: &str,
     overrides: &Overrides,
@@ -29558,7 +29599,7 @@ fn dispatch_handlers(
         prepare_session_setup(raw, envelope, advice);
         return None;
     }
-    let hook_config = hook_table(overrides)?;
+    let hook_config = hook_table(loads, overrides)?;
     // CLOUD-460's narrowing, and the reason `pre-tool` is affordable at all: a
     // repository declaring no handler for this event pays one slice scan and
     // never reaches a spawn.
@@ -29819,7 +29860,12 @@ fn stop_facts_at(here: &Path, overrides: &Overrides) -> Result<stop::StopFacts> 
 /// The hot path is preserved all the same, and structurally: `crate::config_check::action::validate`
 /// refuses an action on `pre-tool`, so this returns before touching config for
 /// the one event that runs on every mediated tool call.
-fn fire_actions(envelope: &hook::Envelope, overrides: &Overrides, err: &mut dyn Write) {
+fn fire_actions(
+    loads: &HookLoads,
+    envelope: &hook::Envelope,
+    overrides: &Overrides,
+    err: &mut dyn Write,
+) {
     // NOT AT `SessionStart` EITHER (CLOUD-2840): the hook spawns nothing there,
     // so a session-start action runs in the setup task the agent dispatches.
     if matches!(
@@ -29834,7 +29880,7 @@ fn fire_actions(envelope: &hook::Envelope, overrides: &Overrides, err: &mut dyn 
     // checkout would fire a different set depending on which ref that worktree
     // sits on. Resolved after the two refusals above, so a bypassed or pre-tool
     // call still pays nothing.
-    let Some(hook_config) = hook_table(overrides) else {
+    let Some(hook_config) = hook_table(loads, overrides) else {
         return;
     };
     action::fire(
@@ -30825,8 +30871,8 @@ fn drain_advisories(
 /// Every failure is silent. A hook that cannot record a fact must not become the
 /// reason work stops: the next attempt denies again with the same `Fix::Run`,
 /// which is the safe direction and one the agent can see.
-fn record_agent_fact(overrides: &Overrides, envelope: &hook::Envelope) {
-    let Ok(policy) = load_policy_tables(overrides) else {
+fn record_agent_fact(loads: &HookLoads, overrides: &Overrides, envelope: &hook::Envelope) {
+    let Ok(policy) = load_policy_tables(loads, overrides) else {
         return;
     };
     // EVERY MATCHING ROW, not the first (CLOUD-690). `find` was correct while a
@@ -31238,6 +31284,7 @@ fn dispatch_row_state(store: &Path, key: &str) -> &'static str {
 /// the authoritative record and the row count a derived view of it, so projecting
 /// first would permit a build where the count survived and the bytes did not.
 fn record_post_tool(
+    loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     envelope: &hook::Envelope,
@@ -31261,9 +31308,9 @@ fn record_post_tool(
         // which is the two-outcomes-into-one collapse the empty case is careful
         // about at the other end. Only on `PostTool`, so the pre-tool path — which
         // is nearly every call — still does no work here.
-        record_absent_response(envelope, harness, advice);
+        record_absent_response(loads, envelope, harness, advice);
     } else {
-        capture_response(envelope, harness, advice);
+        capture_response(loads, envelope, harness, advice);
     }
     // CLOUD-776's gate was `!envelope.command.is_empty()`, on the premise that a
     // fact is keyed to a command that ran. **CLOUD-690 retired that premise and
@@ -31286,12 +31333,12 @@ fn record_post_tool(
     // path `perf-assert` budgets — all of which are pre-tool or `check`. A shared
     // load across the three recorders is the right shape and is not this change.
     if !envelope.result.is_null() {
-        record_agent_fact(overrides, envelope);
+        record_agent_fact(loads, overrides, envelope);
     }
     // CLOUD-1024's, on the other selector. Keyed to the TOOL rather than to a
     // command, so it fires on exactly the calls the conjunct above excludes: an
     // MCP call carries no command and is the whole point here.
-    record_mints(overrides, envelope);
+    record_mints(loads, overrides, envelope);
     // CLOUD-1078's: the host's question tool, and nothing configured. What it
     // records is the only thing `config lint` accepts as admitting a weakening,
     // so it is keyed to a HOST fact rather than to a row a branch could edit.
@@ -31303,7 +31350,7 @@ fn record_post_tool(
     // what it decided, which is what a board write's refinement column IS.
     // Ordered after so a recorder can never be the reason a receipt goes
     // unwritten — the two are independent, and the cheaper one goes first.
-    write_records(fixture, overrides, envelope);
+    write_records(loads, fixture, overrides, envelope);
 }
 
 /// Record this context's read of each row a `--history` call named (CLOUD-2144).
@@ -31381,6 +31428,7 @@ fn record_history_reads(envelope: &hook::Envelope) {
 /// a draft is what survives a container reclaim. So every unreadable path,
 /// missing program and unresolvable branch yields `None`.
 fn stop_nudges(
+    loads: &HookLoads,
     policy: &hook::Policy,
     overrides: &Overrides,
     envelope: &hook::Envelope,
@@ -31397,7 +31445,7 @@ fn stop_nudges(
     // plan mode and, most often, the unlanded rung, so on the common Stop a
     // declared handler was never spawned and whatever it does was dropped. The
     // run is unconditional; only WHICH ONE THING IS SAID stays the ladder's call.
-    let handler_said = stop_handler_advice(overrides, raw);
+    let handler_said = stop_handler_advice(loads, overrides, raw);
     // A CONTINUED STOP IS REFUSED BY NOTHING BUT A RUNG BOUNDED BY ITS OWN
     // RECEIPTS (CLOUD-3003). The earlier rungs, the handler advice and the
     // `issue file same` rung still run only on a Stop that is not continued;
@@ -32274,7 +32322,7 @@ fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<ad
 /// counted: the model saw the pointer, not the lines. A host whose response
 /// names no span counts only a read that asked for no range, as the whole
 /// file; one that asked for a range it does not report is not counted.
-fn note_session_read(envelope: &hook::Envelope) {
+fn note_session_read(loads: &HookLoads, envelope: &hook::Envelope) {
     let Some(asked) = envelope.reads.as_deref() else {
         return;
     };
@@ -32287,7 +32335,7 @@ fn note_session_read(envelope: &hook::Envelope) {
     };
     let file = &envelope.result["file"];
     if let Some(content) = file["content"].as_str()
-        && crate::capture::exceeds_o200k(&[content], result_bound())
+        && crate::capture::exceeds_o200k(&[content], result_bound(loads))
     {
         return;
     }
@@ -34135,10 +34183,14 @@ const BOARD_RECORD: &str = "board-writes";
 /// carries no verdict (`Event::carries_a_verdict`), so a refusal is demoted to
 /// the channel the dispatch door demotes it to on every such moment. A broken
 /// contract says nothing — this runs where silence is the failure mode.
-fn stop_handler_advice(overrides: &Overrides, raw: &str) -> Vec<refusal::Refusal> {
+fn stop_handler_advice(
+    loads: &HookLoads,
+    overrides: &Overrides,
+    raw: &str,
+) -> Vec<refusal::Refusal> {
     // The same reader dispatch uses, so an unreadable declaration is silence
     // here too rather than a fault on the path that must stay free.
-    let Some(table) = hook_table(overrides) else {
+    let Some(table) = hook_table(loads, overrides) else {
         return Vec::new();
     };
     let dispatched = handler::dispatch(
@@ -34176,7 +34228,12 @@ fn stop_handler_advice(overrides: &Overrides, raw: &str) -> Vec<refusal::Refusal
 /// differs is that a recorder may SPAWN — see [`crate::recorder::run_program`]'s
 /// inventory row — so the tool match is load-bearing rather than an economy, and
 /// it is checked inside `append_all` before any program is reached.
-fn write_records(fixture: &crate::rest::Fixture, overrides: &Overrides, envelope: &hook::Envelope) {
+fn write_records(
+    loads: &HookLoads,
+    fixture: &crate::rest::Fixture,
+    overrides: &Overrides,
+    envelope: &hook::Envelope,
+) {
     // The cheap question first, for `record_mints`' reason: a post-tool event for
     // a tool no row names is nearly every call, and `perf-gate` holds the
     // mediated path to a ratio.
@@ -34184,6 +34241,7 @@ fn write_records(fixture: &crate::rest::Fixture, overrides: &Overrides, envelope
         return;
     }
     write_records_for(
+        loads,
         fixture,
         overrides,
         &envelope.raw_tool,
@@ -34197,12 +34255,13 @@ fn write_records(fixture: &crate::rest::Fixture, overrides: &Overrides, envelope
 /// relativised against this session's authority (CLOUD-1133, CLOUD-2204), and
 /// the records owed by backgrounded calls that have since exited (CLOUD-2214).
 fn settle_envelope(
+    loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     envelope: &mut hook::Envelope,
 ) {
     envelope.relativise_writes(seed_hook_authority(envelope));
-    resolve_backgrounded(fixture, overrides, envelope);
+    resolve_backgrounded(loads, fixture, overrides, envelope);
 }
 
 /// Replay every backgrounded call whose task has since exited (CLOUD-2214).
@@ -34212,6 +34271,7 @@ fn settle_envelope(
 /// second. One `read_dir` of a directory that is nearly always absent is the
 /// whole cost when nothing is pending.
 fn resolve_backgrounded(
+    loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     envelope: &hook::Envelope,
@@ -34230,6 +34290,7 @@ fn resolve_backgrounded(
             .and_then(batten_facts::json::Value::as_str)
             .and_then(hook::mediated_mcp_call);
         write_records_for(
+            loads,
             fixture,
             overrides,
             &pending.tool,
@@ -34237,7 +34298,7 @@ fn resolve_backgrounded(
             mediated.as_ref(),
             &result,
         );
-        replay_mints(overrides, &pending, &result);
+        replay_mints(loads, overrides, &pending, &result);
     }
 }
 
@@ -34263,6 +34324,7 @@ fn whole_stdout(mut result: batten_facts::json::Value) -> batten_facts::json::Va
 /// [`write_records`] over a tool, input and result, so a deferred call replays
 /// through the same rows a foreground one is recorded by.
 fn write_records_for(
+    loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     raw_tool: &str,
@@ -34281,7 +34343,7 @@ fn write_records_for(
     let Some(result) = facts::payload_in(raw).map(whole_stdout) else {
         return;
     };
-    let Ok(policy) = load_policy_tables(overrides) else {
+    let Ok(policy) = load_policy_tables(loads, overrides) else {
         return;
     };
     let recorders = policy.declared_recorders();
@@ -34846,7 +34908,7 @@ pub fn record_asked_for_test(
     record_asked_at(harness, raw_tool, result, root, 0)
 }
 
-fn record_mints(overrides: &Overrides, envelope: &hook::Envelope) {
+fn record_mints(loads: &HookLoads, overrides: &Overrides, envelope: &hook::Envelope) {
     // THERE IS NO CHEAP GATE HERE, AND THE TWO THAT WERE TRIED WERE BOTH WRONG
     // (CLOUD-1484).
     //
@@ -34890,7 +34952,7 @@ fn record_mints(overrides: &Overrides, envelope: &hook::Envelope) {
     let result = facts::payload_in(&envelope.result)
         .or_else(|| recover_spilled(&envelope.result))
         .unwrap_or(batten_facts::json::Value::Null);
-    let Ok(policy) = load_policy_tables(overrides) else {
+    let Ok(policy) = load_policy_tables(loads, overrides) else {
         return;
     };
     // A BACKGROUNDED CALL HAS NOT RUN YET (CLOUD-2677). Its result names a task,
@@ -35008,6 +35070,7 @@ fn pending_for(
 /// commit it launched on: a moved HEAD means the task checked other bytes, and
 /// the gate asks again (CLOUD-2677).
 fn replay_mints(
+    loads: &HookLoads,
     overrides: &Overrides,
     pending: &background::Pending,
     raw: &batten_facts::json::Value,
@@ -35019,7 +35082,7 @@ fn replay_mints(
         return;
     }
     let result = facts::payload_in(raw).unwrap_or(batten_facts::json::Value::Null);
-    let Ok(policy) = load_policy_tables(overrides) else {
+    let Ok(policy) = load_policy_tables(loads, overrides) else {
         return;
     };
     mint_with_policy(&policy, &pending.tool, &pending.input, &result);
@@ -35053,6 +35116,7 @@ fn replay_mints(
 /// what tells the first two apart — one carries a digest, the other a reason id,
 /// and they differ in which keys exist rather than in a count.
 fn capture_response(
+    loads: &HookLoads,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
     advice: &mut Vec<advisory::Advice>,
@@ -35114,7 +35178,11 @@ fn capture_response(
     // wrong remedy, which is the whole point of a reason id. The response just
     // stored is kept (CLOUD-2302): this call's pointer names it.
     let evicted = capture::captures_dir(&root).and_then(|dir| {
-        capture::evict_to_budget_in_keeping(&dir, capture_budget().as_ref(), row.digest.as_deref())
+        capture::evict_to_budget_in_keeping(
+            &dir,
+            capture_budget(loads).as_ref(),
+            row.digest.as_deref(),
+        )
     });
     if evicted.is_err() {
         note(capture::STORE_UNWRITABLE);
@@ -35193,6 +35261,7 @@ fn record_stored(
 /// **No repo root, no row**, for `capture_response`'s reason: resolving to the
 /// cwd would mint a state root wherever the agent happens to be standing.
 fn record_absent_response(
+    loads: &HookLoads,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
     advice: &mut Vec<advisory::Advice>,
@@ -35205,7 +35274,7 @@ fn record_absent_response(
     // one does: a host that sends no response appends a row per post-tool call
     // and mints no blob, so nothing else would ever bring the log inside its
     // record bound — and `next_order` scans that log on every later call.
-    if capture::evict_to_budget(&root, capture_budget().as_ref()).is_err() {
+    if capture::evict_to_budget(&root, capture_budget(loads).as_ref()).is_err() {
         push_capture_notice(advice, capture::STORE_UNWRITABLE);
     }
 }
@@ -35355,19 +35424,17 @@ fn collect_before_admitting(
 /// read parsed the whole authority: on this repository's 962 KB `batten.toml`
 /// that was a third of the call (2026-11-15). The answer is kept in the call's
 /// [`HookLoads`] scope, so it dies with the call like every other memo there.
-fn capture_budget() -> Option<crate::config_model::CaptureConfig> {
-    if let CaptureRead::Read(kept) = HookLoads::capture() {
+fn capture_budget(loads: &HookLoads) -> Option<crate::config_model::CaptureConfig> {
+    if let CaptureRead::Read(kept) = HookLoads::capture(loads) {
         return kept;
     }
     let answer = capture_budget_at(hook_session_home());
-    HookLoads::keep_capture(answer.clone());
-    CAPTURE_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    loads.keep_capture(answer.clone());
+    loads
+        .capture_parses
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     answer
 }
-
-/// How many times this process parsed the authority for the capture bound:
-/// what a case reads to hold the parse to once per call.
-static CAPTURE_PARSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The `[capture]` table the authority at `root` declares, read as
 /// [`capture_budget`] reads the home's.
@@ -35397,9 +35464,9 @@ fn capture_budget_at(root: &Path) -> Option<crate::config_model::CaptureConfig> 
 /// rewritten: one result, two answers, decided by where the session began.
 /// Taking the minimum makes the rewrite uniform, and a visit can only tighten
 /// it, never widen it (house-style §8's raise-only direction, for the window).
-fn result_bound() -> u64 {
+fn result_bound(loads: &HookLoads) -> u64 {
     let home = hook_session_home();
-    let at_home = capture::result_max_tokens(capture_budget().as_ref());
+    let at_home = capture::result_max_tokens(capture_budget(loads).as_ref());
     let judging = hook_authority_root();
     if git::canonical(judging) == git::canonical(home) {
         return at_home;
@@ -35688,15 +35755,15 @@ fn reach_of(start: &Path, placed: Option<&[PathBuf]>, home: Option<&Path>) -> ho
 /// the call had loaded for its own harness, and the memo is keyed by harness,
 /// so every `PostToolUse` built the whole policy a second time — 19 modules
 /// and all — to read tables it already held.
-fn load_policy_tables(overrides: &Overrides) -> Result<SharedPolicy> {
-    if let Some(held) = HookLoads::recall_any(hook_authority_root(), overrides) {
+fn load_policy_tables(loads: &HookLoads, overrides: &Overrides) -> Result<SharedPolicy> {
+    if let Some(held) = HookLoads::recall_any(loads, hook_authority_root(), overrides) {
         return Ok(SharedPolicy(held));
     }
     // UNDER THE CALL'S OWN HARNESS where the scope knows it: the post-tool
     // readers run before the call's own load, so loading for `ExitCode` here
     // built one policy and the call then built a second for its harness.
-    let harness = HookLoads::harness().unwrap_or(crate::config_model::Harness::ExitCode);
-    load_hook_config(overrides, harness).map(SharedPolicy)
+    let harness = HookLoads::harness(loads).unwrap_or(crate::config_model::Harness::ExitCode);
+    load_hook_config(loads, overrides, harness).map(SharedPolicy)
 }
 
 /// A policy a hook call already loaded, shared rather than cloned: what a
@@ -35716,6 +35783,7 @@ impl std::ops::Deref for SharedPolicy {
 /// beyond the load it already pays (CLOUD-2197). Shared behind an `Rc` with the
 /// call's other readers, never cloned per reader.
 fn load_hook_config(
+    loads: &HookLoads,
     overrides: &Overrides,
     harness: crate::config_model::Harness,
 ) -> Result<std::sync::Arc<HookConfig>> {
@@ -35743,10 +35811,10 @@ fn load_hook_config(
             None,
         )));
     }
-    if let Some(loaded) = HookLoads::recall(here, overrides, harness) {
+    if let Some(loaded) = HookLoads::recall(loads, here, overrides, harness) {
         return Ok(loaded);
     }
-    let resolved = HookLoads::resolve(here, overrides)?;
+    let resolved = HookLoads::resolve(loads, here, overrides)?;
     let policy = hook::Policy::from_resolved(
         &resolved,
         harness,
@@ -35755,7 +35823,7 @@ fn load_hook_config(
         &|server| mcp_answers(&resolved, here, server),
     )?;
     let loaded = std::sync::Arc::new((policy, resolved.prune.clone()));
-    HookLoads::keep(here, overrides, harness, &loaded);
+    HookLoads::keep(loads, here, overrides, harness, &loaded);
     Ok(loaded)
 }
 
@@ -35768,10 +35836,10 @@ fn load_hook_config(
 /// `record_post_tool` took. The recorders' own comment had already named the
 /// fix: "a shared load across the three recorders is the right shape".
 ///
-/// **SCOPED TO ONE `run_hook`, never the process.** The memo exists only while a
-/// [`HookLoads::scope`] guard is alive, and `run_hook` holds the only one, so a
-/// library caller or a unit test that rewrites a fixture's authority between two
-/// loads always reads the file again. Within one hook call the authority cannot
+/// **SCOPED TO ONE CALL, never the process.** The memo is the [`HookLoads`]
+/// value the call opened and handed down; a caller handed [`HookLoads::off`]
+/// keeps none, so a library caller or a unit test that rewrites a fixture's
+/// authority between two loads always reads the file again. Within one hook call the authority cannot
 /// change underneath it: nothing on that path writes `batten.toml` or a module.
 ///
 /// Keyed on everything `load_hook_config` reads besides the tree — the authority
@@ -35782,7 +35850,7 @@ fn load_hook_config(
 /// used to deep-clone it — every rule row, every declared verdict — and with
 /// [`hook_table`] reading it too that was most of the heap a warm call
 /// allocated (dhat, CLOUD-2315).
-struct HookLoads {
+struct HookMemo {
     resolved: Vec<((PathBuf, Overrides), std::sync::Arc<resolve::Resolved>)>,
     /// Behind an `Rc` for the resolve's reason: a recall deep-cloned the whole
     /// policy, and a `PostToolUse` recalled it three times.
@@ -35807,146 +35875,156 @@ enum CaptureRead {
     Read(Option<crate::config_model::CaptureConfig>),
 }
 
-/// The open hook call's memo: one hook call runs in a process, so the memo is
-/// the process's, and a thread the call hands work to reads the same one.
-static HOOK_LOADS: std::sync::Mutex<Option<HookLoads>> = std::sync::Mutex::new(None);
-
-/// Run `body` over the hook call's memo, held for that call alone.
-fn with_loads<T>(body: impl FnOnce(&mut Option<HookLoads>) -> T) -> T {
-    let mut held = HOOK_LOADS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    body(&mut held)
+/// One hook call's memo, owned by the call and handed down by reference
+/// (AU26): two calls in one process — the in-process cases — each hold their
+/// own, so neither reads the other's loads. Behind a lock because a thread the
+/// call hands work to reads the same one. [`HookLoads::off`] keeps nothing,
+/// for a dispatch made outside a hook call.
+struct HookLoads {
+    memo: Option<std::sync::Mutex<HookMemo>>,
+    /// How many times this call parsed the authority for the capture bound
+    /// ([`capture_budget`]): what a case reads to hold the parse to once.
+    capture_parses: std::sync::atomic::AtomicUsize,
 }
 
-/// The guard [`HookLoads::scope`] returns: the memo dies with it.
-struct HookLoadScope;
-
-impl Drop for HookLoadScope {
+impl Drop for HookLoads {
     fn drop(&mut self) {
-        // CLOSED, NOT FREED. The scope ends as the hook call returns and the
+        // CLOSED, NOT FREED. The memo ends as the hook call returns and the
         // process exits behind it, and walking the call's policy, resolve and
         // config to free them element by element was ~2% of a warm call's
         // instructions (callgrind, 2026-11-16) spent on memory the exit returns
         // whole. The memo is still gone: nothing can read it after this.
-        with_loads(|cell| std::mem::forget(cell.take()));
+        if let Some(memo) = self.memo.take() {
+            std::mem::forget(memo);
+        }
     }
 }
 
 impl HookLoads {
-    /// Open the memo for the life of the returned guard, for a call made by
-    /// `harness`. A case opens one for no harness with [`HookLoads::open`].
-    fn scope_for(harness: crate::config_model::Harness) -> HookLoadScope {
+    /// A memo for one call made by `harness`. A case opens one for no
+    /// harness with [`HookLoads::open`].
+    fn scope_for(harness: crate::config_model::Harness) -> Self {
         Self::open(Some(harness))
     }
 
-    fn open(harness: Option<crate::config_model::Harness>) -> HookLoadScope {
-        with_loads(|cell| {
-            *cell = Some(Self {
+    fn open(harness: Option<crate::config_model::Harness>) -> Self {
+        Self {
+            memo: Some(std::sync::Mutex::new(HookMemo {
                 resolved: Vec::new(),
                 loaded: Vec::new(),
                 capture: CaptureRead::Unread,
                 harness,
-            });
-        });
-        HookLoadScope
+            })),
+            capture_parses: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
-    /// The harness the open scope is for, if it was opened for one.
-    fn harness() -> Option<crate::config_model::Harness> {
-        with_loads(|cell| cell.as_ref().and_then(|loads| loads.harness))
+    /// A memo that keeps nothing: every read loads afresh, for a case calling
+    /// one reader outside a hook call.
+    #[cfg(test)]
+    fn off() -> Self {
+        Self {
+            memo: None,
+            capture_parses: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
-    /// The capture bound as this scope holds it; [`CaptureRead::Unread`]
-    /// outside a scope.
-    fn capture() -> CaptureRead {
-        with_loads(|cell| {
-            cell.as_ref()
-                .map_or(CaptureRead::Unread, |loads| loads.capture.clone())
+    /// `body` over the memo, where this call keeps one.
+    fn with_memo<T>(&self, body: impl FnOnce(&mut HookMemo) -> T) -> Option<T> {
+        self.memo.as_ref().map(|memo| {
+            let mut held = memo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            body(&mut held)
         })
     }
 
-    /// Keep the capture bound for the rest of the scope; outside one, nothing.
-    fn keep_capture(answer: Option<crate::config_model::CaptureConfig>) {
-        with_loads(|cell| {
-            if let Some(loads) = cell.as_mut() {
-                loads.capture = CaptureRead::Read(answer);
-            }
-        });
+    /// The harness the call is for, if it was opened for one.
+    fn harness(&self) -> Option<crate::config_model::Harness> {
+        self.with_memo(|memo| memo.harness).flatten()
+    }
+
+    /// The capture bound as this call holds it; [`CaptureRead::Unread`]
+    /// where it keeps no memo.
+    fn capture(&self) -> CaptureRead {
+        self.with_memo(|memo| memo.capture.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keep the capture bound for the rest of the call; with no memo, nothing.
+    fn keep_capture(&self, answer: Option<crate::config_model::CaptureConfig>) {
+        self.with_memo(|memo| memo.capture = CaptureRead::Read(answer));
     }
 
     fn recall(
+        &self,
         here: &Path,
         overrides: &Overrides,
         harness: crate::config_model::Harness,
     ) -> Option<std::sync::Arc<HookConfig>> {
-        with_loads(|cell| {
-            cell.as_ref().and_then(|loads| {
-                loads
-                    .loaded
-                    .iter()
-                    .find(|((root, held, host), _)| {
-                        root == here && held == overrides && *host == harness
-                    })
-                    .map(|(_, loaded)| std::sync::Arc::clone(loaded))
-            })
+        self.with_memo(|memo| {
+            memo.loaded
+                .iter()
+                .find(|((root, held, host), _)| {
+                    root == here && held == overrides && *host == harness
+                })
+                .map(|(_, loaded)| std::sync::Arc::clone(loaded))
         })
+        .flatten()
     }
 
-    /// Any policy this scope loaded for `here` under `overrides`, whichever
+    /// Any policy this call loaded for `here` under `overrides`, whichever
     /// harness it was loaded for: [`load_policy_tables`]'s reading.
-    fn recall_any(here: &Path, overrides: &Overrides) -> Option<std::sync::Arc<HookConfig>> {
-        with_loads(|cell| {
-            cell.as_ref().and_then(|loads| {
-                loads
-                    .loaded
-                    .iter()
-                    .find(|((root, held, _), _)| root == here && held == overrides)
-                    .map(|(_, loaded)| std::sync::Arc::clone(loaded))
-            })
+    fn recall_any(&self, here: &Path, overrides: &Overrides) -> Option<std::sync::Arc<HookConfig>> {
+        self.with_memo(|memo| {
+            memo.loaded
+                .iter()
+                .find(|((root, held, _), _)| root == here && held == overrides)
+                .map(|(_, loaded)| std::sync::Arc::clone(loaded))
         })
+        .flatten()
     }
 
-    /// The resolve of `here` under `overrides`: the one this scope already
-    /// holds, else a fresh one, kept for the rest of the scope.
-    fn resolve(here: &Path, overrides: &Overrides) -> Result<std::sync::Arc<resolve::Resolved>> {
-        let held = with_loads(|cell| {
-            cell.as_ref().and_then(|loads| {
-                loads
-                    .resolved
+    /// The resolve of `here` under `overrides`: the one this call already
+    /// holds, else a fresh one, kept for the rest of the call.
+    fn resolve(
+        &self,
+        here: &Path,
+        overrides: &Overrides,
+    ) -> Result<std::sync::Arc<resolve::Resolved>> {
+        let held = self
+            .with_memo(|memo| {
+                memo.resolved
                     .iter()
                     .find(|((root, held), _)| root == here && held == overrides)
                     .map(|(_, resolved)| std::sync::Arc::clone(resolved))
             })
-        });
+            .flatten();
         if let Some(resolved) = held {
             return Ok(resolved);
         }
         let resolved = std::sync::Arc::new(resolve::resolve(here, overrides)?);
-        with_loads(|cell| {
-            if let Some(loads) = cell.as_mut() {
-                loads.resolved.push((
-                    (here.to_path_buf(), overrides.clone()),
-                    std::sync::Arc::clone(&resolved),
-                ));
-            }
+        self.with_memo(|memo| {
+            memo.resolved.push((
+                (here.to_path_buf(), overrides.clone()),
+                std::sync::Arc::clone(&resolved),
+            ));
         });
         Ok(resolved)
     }
 
     fn keep(
+        &self,
         here: &Path,
         overrides: &Overrides,
         harness: crate::config_model::Harness,
         loaded: &std::sync::Arc<HookConfig>,
     ) {
-        with_loads(|cell| {
-            if let Some(loads) = cell.as_mut() {
-                loads.loaded.push((
-                    (here.to_path_buf(), overrides.clone(), harness),
-                    std::sync::Arc::clone(loaded),
-                ));
-            }
+        self.with_memo(|memo| {
+            memo.loaded.push((
+                (here.to_path_buf(), overrides.clone(), harness),
+                std::sync::Arc::clone(loaded),
+            ));
         });
     }
 }
@@ -43557,13 +43635,13 @@ mod tests {
     /// second time because the call loaded it for another harness.
     #[test]
     fn a_tables_reader_takes_the_load_the_call_already_made() {
-        let _scope = HookLoads::open(None);
+        let loads = HookLoads::open(None);
         let overrides = Overrides::default();
         // THE REPOSITORY CARRIES ITS AUTHORITY, so a load that fails is a
         // failure, never a skip (CLOUD-2991).
-        load_hook_config(&overrides, crate::config_model::Harness::ClaudeCode)
+        load_hook_config(&loads, &overrides, crate::config_model::Harness::ClaudeCode)
             .expect("the repository's authority loads");
-        let tables = load_policy_tables(&overrides).expect("the tables load");
+        let tables = load_policy_tables(&loads, &overrides).expect("the tables load");
         assert_eq!(
             tables.harness(),
             crate::config_model::Harness::ClaudeCode,
@@ -43576,17 +43654,19 @@ mod tests {
     /// second policy for its own harness.
     #[test]
     fn a_tables_reader_first_in_a_call_loads_for_the_calls_harness() {
-        let _scope = HookLoads::scope_for(crate::config_model::Harness::ClaudeCode);
+        let loads = HookLoads::scope_for(crate::config_model::Harness::ClaudeCode);
         let overrides = Overrides::default();
-        let tables = load_policy_tables(&overrides).expect("the repository's authority loads");
+        let tables =
+            load_policy_tables(&loads, &overrides).expect("the repository's authority loads");
         assert_eq!(tables.harness(), crate::config_model::Harness::ClaudeCode);
         assert!(
-            HookLoads::recall(
-                hook_authority_root(),
-                &overrides,
-                crate::config_model::Harness::ClaudeCode
-            )
-            .is_some(),
+            loads
+                .recall(
+                    hook_authority_root(),
+                    &overrides,
+                    crate::config_model::Harness::ClaudeCode
+                )
+                .is_some(),
             "the call's own load is now a memo hit"
         );
     }
@@ -43595,13 +43675,37 @@ mod tests {
     /// parsing the whole authority again — a third of the call on a large one.
     #[test]
     fn a_post_tool_call_reads_the_capture_bound_once() {
-        let parses = || CAPTURE_PARSES.load(std::sync::atomic::Ordering::Relaxed);
-        let _scope = HookLoads::open(None);
-        let before = parses();
-        let first = capture_budget();
-        assert_eq!(capture_budget(), first);
-        assert_eq!(capture_budget(), first);
-        assert_eq!(parses() - before, 1, "one parse for the call");
+        let loads = HookLoads::open(None);
+        let first = capture_budget(&loads);
+        assert_eq!(capture_budget(&loads), first);
+        assert_eq!(capture_budget(&loads), first);
+        assert_eq!(
+            loads
+                .capture_parses
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "one parse for the call"
+        );
+    }
+
+    /// Fails by: the memo living on the process, so a second call in the same
+    /// process — an in-process case beside another — reads the first call's
+    /// capture bound and parses nothing of its own.
+    #[test]
+    fn two_calls_in_one_process_each_parse_their_own_capture_bound() {
+        let (one, two) = (HookLoads::open(None), HookLoads::open(None));
+        let (first, second) = (capture_budget(&one), capture_budget(&two));
+        assert_eq!(first, second, "the same authority answers alike");
+        let parsed = |loads: &HookLoads| {
+            loads
+                .capture_parses
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        assert_eq!(
+            (parsed(&one), parsed(&two)),
+            (1, 1),
+            "each call parses once"
+        );
     }
 
     /// CLOUD-2372: the next landing's reap, not a reader, forgets a dead
@@ -44636,8 +44740,8 @@ mod tests {
         let harness = crate::config_model::Harness::ClaudeCode;
         let envelope =
             crate::hook::decode(harness, &payload.to_string()).expect("the envelope decodes");
-        let (bounded, _) =
-            super::bound_result(harness, &envelope, &result).expect("the result is over its bound");
+        let (bounded, _) = super::bound_result(&HookLoads::off(), harness, &envelope, &result)
+            .expect("the result is over its bound");
         assert_ne!(bounded["stdout"], result["stdout"], "the bulk is replaced");
         assert_eq!(bounded["kept"], result["kept"]);
         assert_eq!(bounded["short"], result["short"]);
