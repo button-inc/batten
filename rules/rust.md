@@ -4,159 +4,324 @@ These load when you touch Rust; they do not need to be in context otherwise.
 
 ## Proudly found elsewhere: evidence before code
 
-Before writing a pattern, double, fixture or helper, find what the ecosystem
-already proved, and decide on evidence, never recall. This section keeps
-breadcrumbs (concept and source) and THIS repository's decisions; the
-evidence, numbers and quotations live on CLOUD-2904, in the two documents
-"Rust testing doctrine — evidence and literature" (19 Dec 2026). A concept
-already well known is named, not explained.
+Decide on evidence, never recall: before a pattern, double, fixture or helper,
+find what the ecosystem already proved. This file is complete for deciding —
+what a reader of the Rust literature already knows is named in a line; what
+only this repository measured or read is stated here in full, because a rule
+whose reason lives elsewhere is one the next session argues itself out of.
 
 **Method.**
 
-1. Read in this order: the dependency at its pinned version
-   (`~/.cargo/registry/src`, docs.rs) and its companion crates; the Rust
-   Project's books and the API Guidelines; maintained guideline sets
-   (Microsoft Pragmatic Rust Guidelines, Comprehensive Rust, Effective Rust);
-   recognised practitioners in their own canon (Fowler, Beck, Meszaros,
-   Feathers, Freeman and Pryce, Winters; Gjengset, matklad, Tolnay,
-   Palmieri); measured communities (Hacker News points and its threads as the
-   practitioners' review of a source, the Rust forums' likes, r/rust scores,
-   lobste.rs, This Week in Rust, blessed.rs, OpenAlex citations with
-   `is_retracted: false`); published agent skills last, as leads.
-2. A claim enters from tier 1–2 alone, or from two independent lower sources
-   with at least one measured signal; conflicts are recorded both ways and
-   settled by the higher tier or a measurement here.
-3. Judge a crate on maintenance, relative adoption, licence (`deny.toml`),
-   transitive cost (no tokio shipped), compio fit, and no unsafe mechanism.
-4. A source that will not load is recovered, never dropped: the ladder, in order: a copy already held; public recordings (Internet Archive, Common Crawl); the origin; a browser; a reader service; the organisation's connectors; the owner; purchase last, counted as a failure. A paper is fetched by its DOI. A
-   denial is temporary; absence from this agent's search is not absence. A
-   rung this session cannot run is an open row on the ticket.
-5. Licensed text supplied for reading stays in the scratchpad; only claims in
-   our words are committed.
-6. Owed (AU33): a `research:crate` task, and a gate that fails when a version
-   below no longer matches `Cargo.lock`.
+1. **Source tiers, the higher settling a conflict:** (1) the dependency at its
+   pinned version — `~/.cargo/registry/src/*/<crate>-<ver>/`, docs.rs, and its
+   companion crates (gix → `gix-testtools`, rustls → `rcgen`, serde →
+   `serde_test`); (2) the Rust Project's books and the API Guidelines; (3)
+   maintained guideline sets (Microsoft Pragmatic Rust Guidelines
+   `agents/all.txt`; Comprehensive Rust; Effective Rust); (4) measured
+   communities and literature, each counted only with its signal recorded —
+   recognised practitioners read in their own canon (Fowler, Beck, Meszaros,
+   Feathers, Freeman and Pryce, Winters; Gjengset, matklad, Tolnay, Palmieri),
+   OpenAlex citations with `is_retracted: false`, books by publisher and
+   independent review, Hacker News, the Rust forums' likes, r/rust scores,
+   lobste.rs, This Week in Rust picks, blessed.rs, RFC acceptance, conference
+   acceptance; (5) published agent skills — leads; (6) unmeasured posts — leads.
+2. **Hacker News has two roles:** a signal (Algolia,
+   `numericFilters=points>100`), and the practitioners' review of every tier
+   2–5 source relied on — looked up by its URL (`restrictSearchableAttributes=url`)
+   and title, its threads read, what was confirmed, disputed and pointed to
+   recorded. A disputed point becomes a conflict row. A Rust question starts at
+   the Rust venues `rust-lang.org/community` names, then general ones.
+3. **Corroboration:** tier 1–2 alone; otherwise two independent tier 3–5
+   sources, one with a tier 3–4 signal. One skill, one post, or recall is a
+   hypothesis.
+4. **A crate is judged on:** a release in the last 12 months; 90-day downloads
+   RELATIVE to its alternatives (crates.io API, one request a second, generic
+   User-Agent); licence (`deny.toml`); `cargo tree -e normal` (no tokio shipped;
+   a test-only dependency stated as one); compio fit (async without a runtime);
+   no unsafe mechanism (the workspace forbids `unsafe`). A candidate failing one
+   is recorded with the criterion.
+5. **A source that will not load is recovered, never dropped.** A denial is
+   temporary; agents run on least privilege; absence from this agent's search is
+   not absence — the organisation holds licences, connectors and assets no
+   session sees. The ladder, in order: a copy already held; public recordings (Internet Archive, Common Crawl); the origin; a browser; a reader service; the organisation's connectors; the owner; purchase last, counted as a failure. A paper is fetched by its DOI. A rung this session cannot run is an open row on the ticket.
+   Routes from this container: Reddit through the Pullpush archive or old-site
+   RSS (its JSON API and the fetch agent are refused); the Rust Discourse
+   through `/search.json?q=… order:likes`; repositories outside the session
+   through the git proxy; lib.rs refuses.
+6. **Licensed text supplied for reading stays in the scratchpad**; only claims
+   in our words are committed.
+7. **Keeping current:** a tabled crate whose version moves in `Cargo.lock` is
+   re-read; a guideline set when its changelog moves; each boundary slice opens
+   with this search and extends the tables. Owed (AU33): a `research:crate`
+   task and a gate comparing tabled versions with `Cargo.lock`.
 
-**Read at the pinned versions (19 Dec 2026).** `compio` 0.19.2 ships
+**Read at the pinned versions:** `compio` 0.19.2 ships
 `#[compio::test]` behind `macros` — not enabled, owed. `redb` 5.0.0
-`InMemoryBackend` — used. `vfs` 0.13.0 `MemoryFS`/`OverlayFS` — used; its
-`test_vfs!` suite is not re-run (vfs runs it on both; our contract is our
-wrapper's). `hyper` 1.13.0 ships nothing for tests — hence httpmock. `gix` →
-`gix-testtools`, `rustls` → `rcgen` — used. `serde_test`, `snapbox`/`trycmd`,
-`futures-test` — candidates for the slice that needs them. Not yet read:
-`regorus`, `toml`/`toml_edit`, `jsonschema`, `schemars`, `json5`,
-`yaml-rust2`, `struson`, `ignore`/`globset`, `tar`/`zip`, `sysinfo`, `nix`,
-`rustix`, `signal-hook`, `etcetera`, `ra_ap_syntax`, `syn`, `object`, the rest
-of `compio-*`.
+`InMemoryBackend` — used by the in-memory unit store. `vfs` 0.13.0
+`MemoryFS`/`OverlayFS` — used; its `test_vfs!` (feature `export-test-macros`)
+is NOT re-run: vfs runs it on both itself (`impls/memory.rs:353`,
+`impls/overlay.rs:204`/`381`) and it checks `vfs::FileSystem`, not our
+`files::Files` — our contract case is our wrapper's conformance. `hyper` 1.13.0
+ships nothing public for tests (its `mod mock` is private) — hence httpmock.
+`gix-testtools`, `rcgen` — used. `serde_test` 1.0.177, `snapbox`/`trycmd` 1.2,
+`futures-test` (companion of `futures-util` 0.3.34, already built) —
+candidates for the slice that needs them. Not yet read: `regorus`,
+`toml`/`toml_edit`, `jsonschema`, `schemars`, `json5`, `yaml-rust2`, `struson`,
+`ignore`/`globset`, `tar`/`zip`, `sysinfo`, `nix`, `rustix`, `signal-hook`,
+`etcetera`, `ra_ap_syntax`, `syn`, `object`, the other `compio-*`.
 
-**Decisions by pattern** (a crate named elsewhere in this file and not here is
-a candidate):
+**Decisions by pattern** (version and 90-day downloads as read from crates.io).
+A crate named elsewhere in this file and not here is a candidate:
 
-| Pattern                       | Here                                                                                                                                                                                               |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Double over a seam            | the seam's own in-memory implementation, recording what it was asked, proven by contract; `mockall` only where none is feasible or the interaction is the behaviour (`autospy` rejected: adoption) |
-| Async case                    | `#[compio::test]` (owed)                                                                                                                                                                           |
-| Fixtures, parameterised cases | `rstest` — candidate until its slice                                                                                                                                                               |
-| Snapshot                      | `insta`, only where rendered output IS the specification; `INSTA_UPDATE=no` in CI                                                                                                                  |
-| Property, state machine       | `proptest`; `proptest-state-machine` candidate                                                                                                                                                     |
-| Fuzzing                       | `libfuzzer-sys` + `arbitrary` (`fuzz/`)                                                                                                                                                            |
-| Compile-fail gate             | `trybuild` (owed, AU32)                                                                                                                                                                            |
-| HTTP record and replay        | `httpmock`, admitted test-only with its tokio; not revisited                                                                                                                                       |
-| Filesystem                    | `vfs` for the seam; `tempfile` where real disk is the subject                                                                                                                                      |
-| Process boundary              | `assert_cmd` + `predicates`, judged in that slice                                                                                                                                                  |
-| Clock, environment            | values on the run; `mock_instant` judged in the clock slice                                                                                                                                        |
-| Mutation adequacy             | cargo-mutants (coverage is a pointer, never a target)                                                                                                                                              |
+| Pattern                       | Here                                                                                                                                                                                                                                                                                                                                                                                   | Rejected, and why                                                                                                                                                                                                               |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Double over a seam            | FIRST the seam's own in-memory implementation, recording what it was asked, proven by contract. Only where none is feasible, or the interaction IS the behaviour: `mockall` 0.15.0 (39.5M; no runtime; native `async fn` in traits per its docs — a skill claiming it needs `#[async_trait]` is wrong). A spy = an expectation whose `returning`/`withf` closure records its arguments | `autospy` 1.6.1 (838 — adoption); `unimock` 0.6.8 (54k, optional tokio); `faux` (its docs: "liberal use of unsafe"); `mry` 0.17 (13k, "still being developed"); `mocktopus` (nightly, 2022); `double`, `mockers` (unmaintained) |
+| Async case                    | `#[compio::test]` (`compio-macros` 0.2.2, 219k) — owed                                                                                                                                                                                                                                                                                                                                 | any tokio or async-std attribute                                                                                                                                                                                                |
+| Fixtures, parameterised cases | `rstest` 0.29.1 (48.3M; runtime-agnostic: an attribute whose path ends in `test` is the test attribute; `#[once]` is never dropped and not async — no per-case state in it) — candidate until its slice                                                                                                                                                                                | `test-case` 3.4.1 (15.3M, no fixtures); `test-strategy` 0.4.5                                                                                                                                                                   |
+| Snapshot                      | `insta` 1.49.0 (50.7M), only where rendered output IS the specification or for a recording; `INSTA_UPDATE=no` in the lap                                                                                                                                                                                                                                                               | pinning whatever the code emits; `expect-test` 1.5.1 (11.5M); `snapbox` 1.2.2                                                                                                                                                   |
+| Property, state machine       | `proptest` 1.12.0 (104M), regressions committed; `proptest-state-machine` candidate for the step graph and the store                                                                                                                                                                                                                                                                   | `quickcheck` 1.1.0; `bolero` 0.13.7                                                                                                                                                                                             |
+| Fuzzing                       | `libfuzzer-sys` 0.4.13 + `arbitrary` 1.5.0 (`fuzz/`)                                                                                                                                                                                                                                                                                                                                   | `afl` 0.19.2 (0.6M)                                                                                                                                                                                                             |
+| Compile-fail gate             | `trybuild` 1.0.128 (23.8M) — owed (AU32)                                                                                                                                                                                                                                                                                                                                               | `compile_fail` doctests (pass on any error — Gjengset); `ui_test` 0.30.7                                                                                                                                                        |
+| HTTP record and replay        | `httpmock` 0.9.0 (6.9M), admitted test-only with its tokio; not revisited without new evidence                                                                                                                                                                                                                                                                                         | `wiremock` 0.6.5 (46.1M, last release 2025-08), `mockito` 1.7.2 — all three tokio; no compio-native recorder exists (~250 compio crates searched; `cyper`, `easyhttpmock-vetis-compio` are not recorders)                       |
+| Filesystem                    | `vfs` `MemoryFS`/`OverlayFS` (1.5M, runtimes off) for the seam; `tempfile` 3.27.0 (323M) where real disk is the subject                                                                                                                                                                                                                                                                | a hand-rolled tree copy; `assert_fs` 1.1.4 — judged in its slice                                                                                                                                                                |
+| Process boundary              | `assert_cmd` 2.2.2 + `predicates` 3.1.4 — judged in that slice                                                                                                                                                                                                                                                                                                                         | `trycmd` 1.2.1                                                                                                                                                                                                                  |
+| Environment                   | a value on the run                                                                                                                                                                                                                                                                                                                                                                     | `temp-env` 0.3.6 (last release 2023-09; mutates the process environment); `serial_test` (isolation by locking — refused)                                                                                                        |
+| Clock                         | a value on the run; `mock_instant` 0.6.1 (5.7M) judged in the clock slice                                                                                                                                                                                                                                                                                                              | `fake-clock` 0.3.1 (2020)                                                                                                                                                                                                       |
+| Concurrency model checking    | only where a primitive of our own is the subject                                                                                                                                                                                                                                                                                                                                       | `loom` models `std` threads, not compio tasks; `shuttle`                                                                                                                                                                        |
+| Adequacy                      | cargo-mutants; coverage is a pointer, never a target                                                                                                                                                                                                                                                                                                                                   | coverage-percentage gates                                                                                                                                                                                                       |
 
-**Settled here, against a source:** the pyramid's ratios (Google 80/15/5,
-Cohn, Vocke) bring no Rust evidence, so the trophy stands; Fowler's flaky-test
-quarantine — never, a flake is a defect; wall-clock bounds on deadlock tests
-(Async Rust ch. 11) — time is an event the case controls; relying on nextest's
-process per test for isolation (r/rust, its author) — a case passes under
-nextest AND `cargo test` threads, since batten runs verbs in process; doc tests
-— this repository refuses runnable doctests (CLOUD-813), a local decision;
-coverage gates — not adopted.
+**One IO stack, compio.** The network is hyper's `client::conn` over
+`cyper-core`'s adapter with rustls through `compio::tls`; tokio is never in the
+shipped closure (`tests/ambient_authority.rs`). `cyper`'s own client is out: its
+`rustls` feature forces `rustls-platform-verifier`, which brings
+`security-framework` on macOS (CLOUD-745). A fake is proven against the real
+system's own recorded answer, never against another fake. httpmock's upstream
+client cannot chain through the agent proxy (0.9 `server/builder.rs:311`), so
+batten's live client records through it, authenticated (every GitHub request
+is), and httpmock replays to the unchanged client. Recordings live per harness
+and route: `tests/fixtures/forge/<harness>/<route>/<status>.yaml`.
+
+**Settled here, against a source** (both sides kept so the next reader does not
+reopen them):
+
+- **The trophy stands.** The pyramid sources (Google's ~80/15/5, Vocke's
+  Practical Test Pyramid, Cohn) are language-neutral and count by unit size;
+  none brings Rust evidence. The Rust sources keep our code running together
+  through the public API: matklad (one `tests/it/` binary; rust-analyzer's
+  goto-definition test mocks nothing and runs in 4 ms), Palmieri (one
+  integration binary), the Rust Book (`tests/` = the public API), Gjengset
+  (doubles only at the boundary). Google's "unit" is sociable and
+  single-process — its SIZE is small — which is what our in-process integration
+  cases are. Overturning the trophy needs Rust evidence.
+- **Flaky-test quarantine (Fowler):** never — a flake is a defect, fixed by its
+  fixture; `suite retry refused` forbids retries.
+- **Contract tests off the pipeline (Fowler):** ours replay committed recordings
+  every lap; the live comparison is the recorder, run on purpose, whose diff is
+  the periodic check.
+- **Randomised tests are not regression tests (Fowler):** `proptest` replays
+  committed failing seeds, and a property's find becomes a named case too.
+- **Wall-clock deadlock bounds (Async Rust ch. 11, 5 s timeouts):** time is an
+  event the case controls; a deadlock is a future polled by hand and still
+  pending.
+- **Mock time via thread-local runtime state (Ditto):** banned here; time is a
+  stated value at the seam.
+- **Process per test as the isolation (nextest's author: "the shared resource
+  issue is moot"):** a process per test HIDES shared state, and batten runs
+  verbs in process, two runs at once. A case passes under nextest and under
+  `cargo test` threads.
+- **Doc tests (Effective Rust, five skills):** this repository refuses runnable
+  doctests (CLOUD-813) — nextest does not run them, so an unrun doctest reads as
+  coverage.
+- **Coverage gates (ECC 80%):** not adopted; cargo-mutants is the measure (Just
+  2014, 802 citations: mutant detection correlates with real-fault detection
+  independently of coverage; Petrović 2021, Google, ~15M mutants: developers
+  shown mutants write better tests).
+- **Slow tests opted out by a variable (matklad):** never; removed by fakes and
+  flagged by nextest at the 10 ms target.
+- **`#[cfg(test)]` banned from `src/` (one skill):** the higher tiers keep it.
+- **Hand-written state machines everywhere (sans-IO):** adopted for logic over
+  byte streams only; async already writes the sequential ones.
+- **Parse, don't validate / typestate:** at boundaries and for SETTLED
+  lifecycles only — contextual checks ("not yet in the store") stay runtime;
+  typestate's own advocate (Biffle) warns against over-investing when states
+  multiply.
+- **Microsoft's guidelines:** unreviewed by practitioners (HN 3 points, no
+  forum thread, no TWIR pick) — a claim of theirs enters only with a second
+  source. Effective Rust's panic-vs-`Result` advice is disputed on HN — not
+  adopted alone. Agent skills generally: selection by blurb, skipped steps —
+  tier 5.
 
 ## Testing: the trophy, on Rust's layers
 
-Breadcrumbs: Dodds, "The Testing Trophy"; Rust Book ch. 11.3; Meszaros's
-double names (dummy, stub, spy, mock, fake); verified fakes and contract
-tests (Fowler, Hynek "Don't mock what you don't own"); fresh fixture;
-parse-don't-validate (King); typestate (Cliffle); sans-IO (Firezone); time
-passed in; instance-held test bookkeeping (Gjengset ch. 6); arrange-act-assert.
+Breadcrumbs (known): Dodds's trophy; Rust Book 11.3; Meszaros's double names;
+Fowler's sociable/solitary, narrow integration, self-initializing fake,
+contract tests, non-determinism; Hynek's "don't mock what you don't own";
+Rainsberger's "integrated tests are a scam"; Google SWE ch. 11–14 (size vs
+scope, fidelity, fakes over mocks); King's parse-don't-validate; typestate;
+sans-IO; arrange-act-assert; differential testing against a naive model.
 
-- **Static base:** a rule a type or lint can hold is never a test (Rust API
-  Guidelines type-safety and future-proofing items; newtypes, sealed traits,
-  private fields). In force: `unsafe_code = "forbid"`, clippy pedantic under
-  `-D warnings`, `disallowed-methods`/`-types`, `cargo-deny`,
-  `cargo-semver-checks`. Owed (AU32): `trybuild`, `wildcard_enum_match_arm`,
-  `const` assertions — each read before relied on.
-- **Unit:** `#[cfg(test)]` beside the code for private decisions without
-  their I/O (`markers::scannable`); invariants as `proptest` properties.
-- **Integration, the largest layer:** `tests/it/`, one binary, the PUBLIC
-  interface in process. Our own code runs for real together; every external
-  boundary is its verified double, never the real system — a middle case that
-  reaches a real boundary is a defect.
+What the sources said that this repository rests on, and is easy to lose:
+
+- **Agents over-mock** (Hora et al., MSR 2026, 23 citations: agents add mocks
+  in 36% of commits against 26% for others; mocked tests validate real
+  interactions worse) — this section is the guidance that paper calls for.
+- **Keeping a mock compatible with the real class is the hard part** (Spadini
+  et al., MSR 2017, 102 citations) — hence a contract case per double.
+- **The owner of the real implementation writes the fake, and the fake has its
+  own conformance tests** (Google ch. 13); a stub cannot hold state (a save is
+  not read back), so a fake beats a stub; interaction checks only for
+  STATE-CHANGING calls (publish, push), never queries.
+- **Fresh Fixture, or an Immutable Shared Fixture with a fresh one on top**
+  (Meszaros) — never a mutable shared fixture: it yields Interacting and
+  Unrepeatable Tests; statics, singletons and registries are named causes.
+  Here: the recorded base read-only beneath a per-case `OverlayFS` layer.
+- **Bookkeeping lives on the instance** (Gjengset ch. 6: a writer counting its
+  own write-throughs in a field); `cfg(test)` items are invisible to
+  integration tests, so shared test utilities sit behind ONE `test-util`
+  feature (Gjengset; MS M-TEST-UTIL) — `batten-fsio`'s `memory` feature is
+  misnamed, owed (AU34). Every feature combination built and tested (Effective
+  Rust 30/32, `cargo-hack`) — owed (AU35).
+- **`cargo test` runs a crate's tests on threads by default** (Programming
+  Rust ch. 8) — a case passing only serialised has shared state; serialising
+  is never the fix.
+- **Concurrency defects hide on one thread** and surface where tasks really
+  interleave (Async Rust ch. 11); interleavings a live system cannot produce
+  are tested by polling futures by hand (`futures-test`, candidate).
+- **Never point cases at one shared local server** (Async Rust ch. 11): cases
+  race on its state — each case owns its answerer (AU27).
+- **I/O failure is driven at the seam**, not by OS tricks (users.rust-lang.org
+  140017: EISDIR via a directory as stdin, EBADF, EPIPE, `LD_PRELOAD`, FUSE —
+  brittle, and permission bits never bite a root CI runner).
+- **One integration binary** (matklad: about 3x compile and 5x artefact size
+  otherwise); one test per data case, never a loop hiding which case failed
+  (epage).
+
+The layers, here:
+
+- **Static base:** a rule a type or lint can hold is never a test. Adopted
+  from the API Guidelines (read): C-NEWTYPE, C-CUSTOM-TYPE, C-BUILDER,
+  C-VALIDATE, C-DTOR-FAIL, C-SEALED (a seam's implementers are its real one and
+  its double), C-STRUCT-PRIVATE, C-NEWTYPE-HIDE; parse-don't-validate and
+  typestate within the limits above. In force: `unsafe_code = "forbid"`, clippy
+  pedantic under `-D warnings`, `disallowed-methods`/`-types`, `cargo-deny`,
+  `cargo-semver-checks`, `#[expect]` over `#[allow]`. Owed (AU32): `trybuild`,
+  `wildcard_enum_match_arm`, `const` assertions, the audit of validators
+  returning `()`.
+- **Unit:** `#[cfg(test)]` beside the code for private decisions without their
+  I/O (`markers::scannable`); invariants as `proptest` properties.
+- **Integration, the largest:** `tests/it/`, the PUBLIC interface in process.
+  Our own code runs for real together — a double between two of our own types
+  tests the double. Every external boundary (filesystem, processes and their
+  bytes, clock, environment, network and forge, suite tools, MCP) is its
+  contract-verified double, ALWAYS: a middle case reaching a real boundary is a
+  defect, whatever it would prove.
 - **End-to-end, thin:** the binary only where the process boundary is the
-  subject (`// PROCESS-BOUNDARY: <reason>`, counted by
-  `binary_spawn_ratchet`); the real external system only in a recorder.
+  subject (`// PROCESS-BOUNDARY: <reason>`, counted by `binary_spawn_ratchet`,
+  baseline 0); the real external system only in a recorder.
 - **Test values are typed:** a recording is parsed by production's own parser
-  into the interface's type, and a case varies it in the type system (struct
-  update, builder, `proptest` strategy) — never a hand-edited copy of bytes.
-- **Each case owns a fresh fixture**, and its bookkeeping lives on the value it
-  owns (`ParseCache`, `Bundle::descriptions`), never in a process static; a
-  recording on disk is shared only read-only.
+  (`schema::listing`, the forge decoder, the config loader) into the
+  interface's type; a case varies it in the type system (struct update,
+  builder, `proptest` strategy) — never a hand-edited copy of bytes.
+- **Which double:** a fake for behaviour, a stub for a canned answer, a spy for
+  a state-changing call, a mock only where the interaction is the behaviour.
+- **Each case owns a fresh fixture** from a factory, and its counts live on the
+  values it owns (`ParseCache`, `Bundle::descriptions`, `Bundle::engines`).
 - **A slow or red case is fixed by its fixture:** name its subject, route
-  everything else through the seams, keep a real process only where the
-  process is the subject. Never cache a real run, write a shell fixture
-  script, match argv strings or raise a timeout. 10 ms is the target nextest
-  flags (`.config/nextest.toml`), not a per-case rule.
+  everything else through the seams, keep a process only where it is the
+  subject. Never cache a real run, write a shell fixture script, match argv
+  strings or raise a timeout. 10 ms is the TARGET nextest flags
+  (`.config/nextest.toml`); the ceilings are 10 s per case and 100 ms p95 per
+  hook path.
 
 **Each external boundary is one thin vertical slice**, finished — cases moved —
 before the next starts:
 
 1. **Seam** — a trait whose one real implementation the RUN carries
    (`Entry::with_suite`, `with_forge`, `with_files`, `with_parse_cache`);
-   never a process slot or `thread_local!`.
+   never a process slot or `thread_local!` (a compio task resumes on another
+   thread).
 2. **Recorded base** — an `#[ignore]` recorder captures the real system once
-   under `tests/fixtures/<boundary>/`; re-recorded when the dependency moves.
-3. **Factory** — each case gets the recording parsed to its type, plus typed
-   overrides for the shapes e2e never reaches.
-4. **Double** — what the dependency or its ecosystem ships, written here only
-   with the reason at the code; the slice's task note records that search.
+   under `tests/fixtures/<boundary>/`, stripping credentials and addresses;
+   re-recorded when the dependency moves, its diff naming what moved.
+3. **Factory** — the recording parsed to its type, plus typed overrides for
+   the shapes e2e never reaches (the error, the empty listing, the huge file,
+   the refusal, the clock past a deadline).
+4. **Double** — what the dependency or its ecosystem ships; written here only
+   with the reason at the code. The slice's task note records that search
+   BEFORE any code. Hand-rolling what the ecosystem ships is the failure this
+   step exists to stop; shared, real-disk fixtures follow from it.
 5. **Contract** — real and double over the recorded base, compared; shown red
    with a planted defect; listed in `binary_spawn_ratchet.rs` `FAKES`, with
    `RECORDINGS`, and `UNRECORDED` only shrinking.
-6. **Gates, one per way it can regress** — the type system, clippy bans, the
-   hook's rego refusal, a standing `[[codemod]]` recipe, the ratchets,
-   cargo-mutants on seam and double, both runners, the case-shape gates
-   (`wall_clock`, `silent_skip`, `cfg-gated-test`, `ambient_authority`), hk
-   and `verify`.
+6. **Gates, one per way it can regress** — the type system (only the real
+   implementation and the double implement the seam), clippy bans of the direct
+   form, the hook's rego refusal of the edit, a standing `[[codemod]]` recipe,
+   the ratchets, cargo-mutants on seam and double, both runners, the case-shape
+   gates (`wall_clock`, `silent_skip`, `cfg-gated-test`, `ambient_authority`),
+   hk and `verify`.
 
-Real examples in the tree, not invented ones:
-`files::tests::the_memory_files_answer_what_the_disk_answers` (seam, double,
-contract); `rest_contract::the_rest_fixture_answers_what_the_recorded_forge_answers`
-(recording replayed through httpmock); `two_runs_at_once_each_drive_their_own_suite`
-(per-run value); `ParseCache::at` and `Bundle::descriptions` (counts on the
-instance).
+The seam table:
 
-The seam table (the "never" column is this repository's, measured on CLOUD-2904):
-
-| Boundary                 | Seam on the run                                                                   | Recorded base                             | Double                                                              | Real only where                               | Never                                                        |
-| ------------------------ | --------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------ |
-| filesystem               | `fsio::files::Files` (`Entry::with_files`)                                        | owed                                      | `vfs` `MemoryFS`; `Memory::seeded` = `OverlayFS` over the recording | git through gix, durability, spawned children | `std::fs` or `temp_dir()` in a case; a hand-rolled tree copy |
-| engine                   | the library in process (`common::run_in`)                                         | —                                         | —                                                                   | the process boundary is the subject           | `common::batten()` for a lap the case does not kill          |
-| host environment         | `host::with_env`, `lap_env` — owed onto the run                                   | per harness, owed                         | a stated `HostEnv`                                                  | —                                             | `std::env::set_var`; a process-wide slot                     |
-| git                      | gix in process                                                                    | `gix-testtools` scripts, built once       | `git_cli`, `smart_http`                                             | the git CLI is the subject                    | `git add` + `git commit` per case                            |
-| HTTP, forge              | `rest::Fixture` + `fetch::Answering`                                              | httpmock recordings per harness and route | httpmock playback                                                   | the recorder                                  | a hand-typed body; a hand-built TLS server                   |
-| byte streams             | `exec` child output                                                               | owed                                      | compio's in-memory types                                            | the pipe is the subject                       | a pipe or file standing in for bytes                         |
-| suite tools              | `Suite` / `LapSuite`                                                              | `tests/fixtures/suite/units-list.json`    | the recording, through production's parser                          | the contract                                  | a fixture crate built per case; an argv-matched answer       |
-| clock                    | `clock` slot — owed onto the run (process-wide, `batten-ambient/src/clock.rs:95`) | —                                         | `clock_fake`, or an event the case controls                         | —                                             | `sleep N`; a process-wide clock slot                         |
-| config and policy counts | `ParseCache`, `Bundle` (AU26)                                                     | the committed config                      | the value's own counts                                              | —                                             | a process counter read as a delta                            |
-| MCP servers              | `mcp::dispatch`                                                                   | owed                                      | stand-ins, owed a contract                                          | —                                             | hand-typed JSON-RPC                                          |
+| Boundary                 | Seam on the run                                                     | Recorded base                             | Double                                                              | Real only where                               | Never                                                        |
+| ------------------------ | ------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------ |
+| filesystem               | `fsio::files::Files` (`Entry::with_files`)                          | owed                                      | `vfs` `MemoryFS`; `Memory::seeded` = `OverlayFS` over the recording | git through gix, durability, spawned children | `std::fs` or `temp_dir()` in a case; a hand-rolled tree copy |
+| engine                   | the library in process (`common::run_in`)                           | —                                         | —                                                                   | the process boundary is the subject           | `common::batten()` for a lap the case does not kill          |
+| host environment         | `host::with_env`, `lap_env` — owed onto the run                     | per harness, owed                         | a stated `HostEnv`                                                  | —                                             | `std::env::set_var`; a process-wide slot                     |
+| git                      | gix in process                                                      | `gix-testtools` scripts, built once       | `git_cli`, `smart_http`                                             | the git CLI is the subject                    | `git add` + `git commit` per case                            |
+| HTTP, forge              | `rest::Fixture` + `fetch::Answering`                                | httpmock recordings per harness and route | httpmock playback                                                   | the recorder                                  | a hand-typed body; a hand-built TLS server                   |
+| byte streams             | `exec` child output                                                 | owed                                      | compio's `&[u8]`, `Cursor<Vec<u8>>`, `null`, `repeat`               | the pipe is the subject                       | a pipe or file standing in for bytes                         |
+| suite tools              | `Suite` / `LapSuite`                                                | `tests/fixtures/suite/units-list.json`    | the recording, through production's parser                          | the contract                                  | a fixture crate built per case; an argv-matched answer       |
+| clock                    | `clock` slot — owed onto the run (`batten-ambient/src/clock.rs:95`) | —                                         | `clock_fake`, or an event the case controls                         | —                                             | `sleep N`; a process-wide clock slot                         |
+| config and policy counts | `ParseCache`, `Bundle` (AU26)                                       | the committed config                      | the value's own counts                                              | —                                             | a process counter read as a delta                            |
+| MCP servers              | `mcp::dispatch`                                                     | owed                                      | stand-ins, owed a contract                                          | —                                             | hand-typed JSON-RPC                                          |
 
 **The engine side holds the seam, so the case can use it:** a host read goes
-through `host::var` (clippy bans `std::env::var`/`var_os`), and a child's
-environment takes the stated scope (`exec::spawn_child`,
-`capture::on_runtime`), so what a case states reaches what the engine spawns.
+through `host::var` (clippy bans `std::env::var`/`var_os`; a direct read
+skips the case's stated scope), and a child's environment takes the stated
+scope (`exec::spawn_child`, `capture::on_runtime`). A sealed scope removes each
+host variable BY NAME: after `env_clear()`, std's `env_remove` deletes from the
+builder's map instead of recording a removal, so `get_envs` loses the scrub and
+a re-applied override puts the variable back.
+
+**Worked examples, ours** (illustrations of the rules above, in this
+repository's idiom; none copied from a source):
+
+```rust
+// 1. Seam, in-memory double beside the real one, one contract case.
+pub trait Store: Send + Sync {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError>;
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), StoreError>;
+}
+pub struct OnDisk { root: PathBuf }                 // carried by the run
+#[cfg(any(test, feature = "test-util"))]
+#[derive(Default)]
+pub struct InMemory { cells: Mutex<BTreeMap<String, Vec<u8>>> }
+#[test]
+fn the_memory_store_answers_what_the_disk_store_answers() {
+    fn script(s: &dyn Store) -> Vec<String> {
+        vec![format!("{:?}", s.get("absent")), format!("{:?}", s.put("k", b"v")),
+             format!("{:?}", s.get("k")), format!("{:?}", s.put("k", b"w")),
+             format!("{:?}", s.get("k"))]
+    }
+    assert_eq!(script(&OnDisk::under(&scratch::fresh())), script(&InMemory::default()));
+}   // planted defect: InMemory::put keeps the first value -> red
+
+// 2. A count on the value the case owns, never `static PARSES: AtomicU32`.
+pub struct Loader<'a> { files: &'a dyn Files, parses: Cell<u32> }
+
+// 3. A fresh fixture over the recorded base, varied as a typed value.
+let repo = RepoState { default_protected: true, ..recorded_repo() }; // parsed, never hand-typed
+let files = Memory::seeded(&repo);    // read-only base below, writable layer above
+
+// 4. A spy only on a state-changing call; queries go to a fake.
+struct Publishes(Mutex<Vec<(Ref, Sha)>>); // records publish(), answers Ok
+
+// 5. A property against a naive model: the same generated `Op`s to the real
+//    cache and a BTreeMap; any divergence fails, shrunk to the shortest run.
+
+// 6. A static gate proven by a compile failure (trybuild, expected stderr
+//    committed): `impl batten_fsio::Files for Mine {}` -> E0277, `Mine: Sealed`.
+```
 
 - Keep `main` thin: logic in the library (`lib.rs` + modules) so it's testable.
   The binary only parses args, calls `run`, and maps the result to an exit status.
