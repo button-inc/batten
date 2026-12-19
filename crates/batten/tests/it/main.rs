@@ -516,6 +516,7 @@ mod step_receipt;
 mod stop_posture;
 mod stop_watchdog;
 mod store_lifecycle;
+mod stringly_state_ratchet;
 mod stub_portability;
 mod submodule;
 mod suite_cost_corpus;
