@@ -937,7 +937,18 @@ struct ChildSink {
     /// The unterminated tail of the last chunk, held for [`Self::echo`] so a
     /// progress line split across reads is matched whole.
     pending: Vec<u8>,
+    /// The run's own reader of every chunk ([`OnWrite`]), where it has one.
+    hook: Option<OnWrite>,
 }
+
+/// A reader every chunk a run's children write is shown to: the run's own,
+/// handed down with the run (CLOUD-2904, AU24), never set for the process. It
+/// runs on the child's stream, so it must be cheap.
+pub(crate) type OnWrite = std::sync::Arc<dyn Fn(&[u8]) + Send + Sync>;
+
+/// What a run hands its children: the names it publishes to them and the
+/// reader of what they write, if the run has one.
+pub(crate) type Published<'run> = (&'run [(String, String)], Option<&'run OnWrite>);
 
 /// Whether `line` reports progress: a step's `stage <name> ran|hit <seconds>`,
 /// a graph node's verdict `step graph: ok|red <group> <id> <exit> <secs>
@@ -993,7 +1004,14 @@ impl ChildSink {
             discard: !showing || style.style_only() == OutputStyle::KeepOrder,
             echo: settings.progress == Progress::Echo && stream.is_stderr(),
             pending: Vec::new(),
+            hook: None,
         }
+    }
+
+    /// This sink, its chunks shown to `hook` as well.
+    fn with_hook(mut self, hook: Option<&OnWrite>) -> Self {
+        self.hook = hook.cloned();
+        self
     }
 
     /// Write `buf` to `target`, inserting the prefix at each line start.
@@ -1173,19 +1191,9 @@ fn offered(buf: Option<&[u8]>, stderr: bool) -> bool {
     }
 }
 
-/// A function every chunk a tee'd child writes is shown to, set once per
-/// process ([`on_child_write`]).
-static WRITE_HOOK: std::sync::OnceLock<fn(&[u8])> = std::sync::OnceLock::new();
-
-/// Show every chunk a tee'd child writes to `hook`, from now on. The first
-/// call wins; the hook must be cheap, since it runs on the child's stream.
-pub fn on_child_write(hook: fn(&[u8])) {
-    let _ = WRITE_HOOK.set(hook);
-}
-
 impl Write for ChildSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if let Some(hook) = WRITE_HOOK.get() {
+        if let Some(hook) = &self.hook {
             hook(buf);
         }
         if self.discard {
@@ -2466,8 +2474,15 @@ pub(crate) async fn run_in_with_env_on(
 ) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
     let decided = Decided::observed(settings, PIPE_DRAIN_TIMEOUT);
-    let outcomes =
-        dispatch_on(repo_root, &bundle, settings, published, next_run(), decided).await?;
+    let outcomes = dispatch_on(
+        repo_root,
+        &bundle,
+        settings,
+        (published, None),
+        next_run(),
+        decided,
+    )
+    .await?;
     report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
 }
 
@@ -2571,7 +2586,7 @@ pub(crate) async fn run_owned_on(
     repo_root: &Path,
     (command, beside): (&[String], Option<Beside>),
     settings: &ExecConfig,
-    published: &[(String, String)],
+    (published, hook): (&[(String, String)], Option<&OnWrite>),
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
@@ -2581,8 +2596,15 @@ pub(crate) async fn run_owned_on(
         grace: GROUP_GRACE,
     };
     let _beside = beside.map(|start| compio::runtime::spawn(start()));
-    let outcomes =
-        dispatch_on(repo_root, &bundle, settings, published, next_run(), decided).await?;
+    let outcomes = dispatch_on(
+        repo_root,
+        &bundle,
+        settings,
+        (published, hook),
+        next_run(),
+        decided,
+    )
+    .await?;
     report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
 }
 
@@ -4250,7 +4272,7 @@ fn dispatch_decided(
     let runtime = batten_ambient::runtime::shared().context("exec: build the runtime")?;
     runtime.block_on(async move {
         let _beside = beside.map(|start| compio::runtime::spawn(start()));
-        dispatch_on(repo_root, bundle, settings, published, run, decided).await
+        dispatch_on(repo_root, bundle, settings, (published, None), run, decided).await
     })
 }
 
@@ -4261,7 +4283,7 @@ async fn dispatch_on(
     repo_root: &Path,
     bundle: &[&[String]],
     settings: &ExecConfig,
-    published: &[(String, String)],
+    (published, hook): (&[(String, String)], Option<&OnWrite>),
     run: u64,
     decided: Decided,
 ) -> Result<Vec<Outcome>> {
@@ -4280,7 +4302,7 @@ async fn dispatch_on(
                         first + offset,
                         command,
                         settings,
-                        published,
+                        (published, hook),
                         decided,
                     ))
                         as std::pin::Pin<
@@ -4485,7 +4507,7 @@ async fn run_one(
     index: usize,
     command: &[String],
     settings: &ExecConfig,
-    published: &[(String, String)],
+    (published, hook): (&[(String, String)], Option<&OnWrite>),
     decided: Decided,
 ) -> Result<Outcome> {
     let decision = decided.group;
@@ -4576,12 +4598,12 @@ async fn run_one(
     // deadlocks as soon as a child fills the one not being read.
     let out_drain = Drain::spawn(
         out_pipe,
-        ChildSink::of(settings, program, capture::LiveStream::STDOUT),
+        ChildSink::of(settings, program, capture::LiveStream::STDOUT).with_hook(hook),
         capture::Spool::open(repo_root, capture::LiveStream::STDOUT, &key)?,
     );
     let err_drain = Drain::spawn(
         err_pipe,
-        ChildSink::of(settings, program, capture::LiveStream::STDERR),
+        ChildSink::of(settings, program, capture::LiveStream::STDERR).with_hook(hook),
         capture::Spool::open(repo_root, capture::LiveStream::STDERR, &key)?,
     );
 

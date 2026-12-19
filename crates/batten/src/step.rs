@@ -3279,7 +3279,7 @@ async fn run_step_once(
     )
     .await;
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Ran, 1);
-    after_miss(root, archive, journaled.as_ref().map(|(_, root)| root));
+    after_miss(root, archive, journaled.as_ref());
     let elapsed = started.elapsed();
     // EVERY JOURNALED RUN SEEDS ITS PASSED CASES (CLOUD-2842, CLOUD-2961); the
     // verdict is `ran`'s, save that a run whose own key moved under it fails.
@@ -3825,7 +3825,7 @@ pub fn run_selected(
         (&settings, &published, &mut report, held.as_ref()),
         err,
     );
-    crate::mutate::resume::join_promoter();
+    journaled.0.run.promoter.join();
     let _ = crate::mutate::resume::promote(&root);
     crate::mutate::resume::settle(step, &root, err).map_or(ran, Ok)
 }
@@ -4122,7 +4122,7 @@ async fn archive_suite(
                 Path::new("."),
                 (&archiving, None),
                 settings,
-                published,
+                (published, None),
                 report,
             )
             .await
@@ -4336,7 +4336,11 @@ type MissIo<'run> = (
 /// How a miss runs: the journaled argv and its checkout, the suite's archive,
 /// and the shard count.
 /// What a miss leaves behind, settled once its command exits.
-fn after_miss(root: &Path, archive: Option<&Path>, journaled: Option<&crate::git::WorktreeRoot>) {
+fn after_miss(
+    root: &Path,
+    archive: Option<&Path>,
+    journaled: Option<&(crate::mutate::resume::Wrapped, crate::git::WorktreeRoot)>,
+) {
     // THE EXTRACTION ENDS WITH ITS RUN (15 Dec): every run re-extracts with
     // `--extract-overwrite`, so a kept copy is never read again, and fourteen
     // suites' 2.7 GB copies left the lap volume under its 2 GB floor.
@@ -4345,8 +4349,8 @@ fn after_miss(root: &Path, archive: Option<&Path>, journaled: Option<&crate::git
     }
     // THE RUN'S DEPENDENCY PASSES OUTLIVE IT only over a tree that stood for
     // the whole of it; an economy either way, so its failure is swallowed.
-    if let Some(root) = journaled {
-        crate::mutate::resume::join_promoter();
+    if let Some((wrapped, root)) = journaled {
+        wrapped.run.promoter.join();
         let _ = crate::mutate::resume::promote(root);
     }
 }
@@ -4513,6 +4517,11 @@ async fn run_unwatched(
     // the command, so a run whose `step run` was killed still holds it while
     // any of its processes lives, and no second body starts beside it.
     let _inherited = held.map(|held| Inherited::open(held.file()));
+    // THIS RUN'S CHILDREN FEED THIS RUN'S READER (CLOUD-2904, AU24): the pass
+    // lines leave pending under this run's own state and wake its promoter and
+    // the drainer, never a reader set once for the whole process.
+    let hook = crate::step_output_hook(journaled.map(|(wrapped, _)| &wrapped.run));
+    let published = (published, Some(&hook));
     // A JOURNALED RUN THROUGH AN INSTALLED SUITE (CLOUD-3135): the fake runs
     // the lap from what `wrap` decided, held, expected and wrapped, with each
     // wrapped case kept by the real journal.
@@ -4586,7 +4595,7 @@ async fn run_published(
     root: &Path,
     (argv, beside): (&[String], Option<crate::exec::Beside>),
     settings: &crate::config_model::ExecConfig,
-    published: &[(String, String)],
+    published: crate::exec::Published<'_>,
     report: &mut Vec<u8>,
 ) -> Result<ExitCode> {
     let root = crate::git::repo_root(root)?;
@@ -4608,7 +4617,7 @@ async fn run_sharded(
     traced: Option<&(String, std::path::PathBuf)>,
     (settings, published, report): (
         &crate::config_model::ExecConfig,
-        &[(String, String)],
+        crate::exec::Published<'_>,
         &mut Vec<u8>,
     ),
     err: &mut dyn Write,

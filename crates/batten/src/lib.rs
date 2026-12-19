@@ -18228,8 +18228,8 @@ fn run_step_watched(
     // keeps each passing case's row in the checkout's store, a process with no
     // drainer of its own, so this step wakes its drainer whenever the suite
     // reports a pass. A container killed mid-suite has pushed every pass
-    // already drained, not none of them.
-    exec::on_child_write(wake_on_pass);
+    // already drained, not none of them. The reader is the run's own
+    // (`step_output_hook`), handed to its spawn.
     let (ran, lines) = disk_watch::around(watch, || {
         crate::step::run_step(run_suite, step, args, command, watched, &mut *err)
     });
@@ -18257,7 +18257,6 @@ async fn run_step_watched_on(
         .filter(|root| crate::step::watched_by_an_outer_step(root));
     if let Some(root) = covered {
         crate::exec::end_with_starter();
-        exec::on_child_write(wake_on_pass);
         return crate::step::run_step_on(run_suite, step, args, command, Some(&root), err).await;
     }
     let (step, shards) = (step.to_owned(), args.1);
@@ -22932,22 +22931,32 @@ fn names_a_pass(chunk: &[u8]) -> bool {
     chunk.windows(5).any(|window| window == b" PASS")
 }
 
-/// [`exec::on_child_write`]'s hook for a step: wake the receipt drainer on a
-/// chunk holding a nextest pass line. One push runs at a time and a wake
-/// during it is drained by its next pass, so a burst costs no extra push.
-fn wake_on_pass(chunk: &[u8]) {
-    // NO TRAILING SPACE IN THE MATCH (F6): nextest colours its status, so the
-    // word ends in an escape (`PASS\x1b[0m [`) and ` PASS ` never matched: no
-    // pass ever woke the drainer or the promoter.
-    // EVERY CHUNK IS READ for a bare case's pass (CLOUD-2904, promise 2): a
-    // pass line split across two chunks ends in one that names no pass.
-    let left = mutate::resume::pending_from_output(chunk);
-    if left > 0 || names_a_pass(chunk) {
-        // THE PASS IS PROMOTED HERE, in the step's process (F6): a case's
-        // wrapper reading the tree to check it stood was a read of the step's.
-        mutate::resume::wake_promoter();
-        land::receipts::wake();
-    }
+/// A step run's reader of its children's output ([`exec::OnWrite`]): wake the
+/// receipt drainer on a chunk holding a nextest pass line, and where the run
+/// is journaled leave each pass pending under ITS state and wake ITS promoter
+/// (CLOUD-2904, AU24: once one reader for the process, over a process-wide
+/// run state). One push runs at a time and a wake during it is drained by its
+/// next pass, so a burst costs no extra push.
+pub(crate) fn step_output_hook(run: Option<&mutate::resume::JournaledRun>) -> exec::OnWrite {
+    let promoter = run.map(|run| std::sync::Arc::clone(&run.promoter));
+    std::sync::Arc::new(move |chunk: &[u8]| {
+        // NO TRAILING SPACE IN THE MATCH (F6): nextest colours its status, so the
+        // word ends in an escape (`PASS\x1b[0m [`) and ` PASS ` never matched: no
+        // pass ever woke the drainer or the promoter.
+        // EVERY CHUNK IS READ for a bare case's pass (CLOUD-2904, promise 2): a
+        // pass line split across two chunks ends in one that names no pass.
+        let left = promoter
+            .as_ref()
+            .map_or(0, |promoter| promoter.pending_from_output(chunk));
+        if left > 0 || names_a_pass(chunk) {
+            // THE PASS IS PROMOTED HERE, in the step's process (F6): a case's
+            // wrapper reading the tree to check it stood was a read of the step's.
+            if let Some(promoter) = &promoter {
+                promoter.wake();
+            }
+            land::receipts::wake();
+        }
+    })
 }
 
 /// The step id `mutate cargo` records its passing range under (CLOUD-2973).

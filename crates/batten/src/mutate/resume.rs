@@ -135,17 +135,6 @@ fn pass_home(state: &Path) -> &Path {
     }
 }
 
-/// The run state of the journaled step this process runs, for its promote
-/// driver ([`promote_passed`]).
-/// THE LATEST RUN'S, NEVER THE FIRST'S (#1276): a library caller that runs two
-/// steps in one process promoted the second's passes into the first's state.
-static RUN_STATE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
-
-/// The run state [`RUN_STATE`] holds now.
-fn current_run_state() -> Option<PathBuf> {
-    RUN_STATE.lock().ok().and_then(|held| held.clone())
-}
-
 /// The duration dependency key `key`'s pass was sealed with, in
 /// microseconds, where a run under `state` passed it and timed it. `None` both
 /// where it is not held and where its row predates the timing (CLOUD-2904): a
@@ -340,9 +329,6 @@ pub fn journaled(
     let root = tree.path();
     enable_shared_store();
     let state = step_state(root, step_id)?;
-    if let Ok(mut held) = RUN_STATE.lock() {
-        *held = Some(state.clone());
-    }
     let resources = schema::resource_ids(tree)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
     // ([`case_target`]), so the journal's key leaves the Rust files out: a
@@ -824,7 +810,7 @@ pub fn wrap(
     Ok(Wrapped {
         argv: with_config(command, &config.to_string_lossy()),
         run: JournaledRun {
-            state: state.to_path_buf(),
+            promoter: Promoter::new(config_root, state),
             journal,
             skip: skip.to_vec(),
             unwrapped: unwrapped.to_vec(),
@@ -864,8 +850,9 @@ impl std::ops::DerefMut for Wrapped {
 /// never from the argv and config text nextest would parse.
 #[derive(Debug, Clone)]
 pub struct JournaledRun {
-    /// The run state the journal lives under ([`journaled`]'s step state).
-    pub state: PathBuf,
+    /// The run's own promoter, holding the state its journal lives under
+    /// ([`journaled`]'s step state).
+    pub promoter: std::sync::Arc<Promoter>,
     /// The journal every wrapped case keeps its answer in.
     pub journal: PathBuf,
     /// The cases held, so left out of the run.
@@ -2411,12 +2398,8 @@ fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
 /// # Errors
 ///
 /// The state cannot be read or written.
-pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
+pub fn promote_passed(tree: &crate::git::WorktreeRoot, state: &Path) -> Result<usize> {
     enable_shared_store();
-    let Some(state) = current_run_state() else {
-        return Ok(0);
-    };
-    let state = &state;
     let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
     let now = stood_digest(tree);
     if !stood(started.as_deref(), now.as_deref()) {
@@ -2497,15 +2480,12 @@ pub fn pass_of_line(line: &str) -> Option<(String, String, u64)> {
 /// runs, the pass of every expected case `chunk`'s nextest lines report
 /// ([`pass_of_line`]), keyed as the wrapper keys it ([`dependency_key`]).
 /// Returns how many it left. A case with no expectation leaves none.
-pub fn pending_from_output(chunk: &[u8]) -> usize {
-    let Some(state) = current_run_state() else {
-        return 0;
-    };
-    let state = &state;
+pub fn pending_from_output(tail: &std::sync::Mutex<Vec<u8>>, state: &Path, chunk: &[u8]) -> usize {
     // A LINE SPLIT ACROSS TWO CHUNKS IS READ WHOLE: its head is kept until
     // the chunk holding its end arrives. Read per chunk, 9 of 29 passes a
-    // killed lap had earned were lost (conformance N2).
-    let Ok(mut tail) = OUTPUT_TAIL.lock() else {
+    // killed lap had earned were lost (conformance N2). The head is the
+    // RUN's (`tail`), never the process's: two runs' output never splices.
+    let Ok(mut tail) = tail.lock() else {
         return 0;
     };
     tail.extend_from_slice(chunk);
@@ -2515,9 +2495,6 @@ pub fn pending_from_output(chunk: &[u8]) -> usize {
     let whole: Vec<u8> = tail.drain(..=end).collect();
     pending_from_lines(state, &String::from_utf8_lossy(&whole))
 }
-
-/// The unfinished last line of the output [`pending_from_output`] has read.
-static OUTPUT_TAIL: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
 
 /// [`pending_from_output`] over the run state `state` and `text`.
 fn pending_from_lines(state: &Path, text: &str) -> usize {
@@ -2546,42 +2523,93 @@ fn pending_from_lines(state: &Path, text: &str) -> usize {
     left
 }
 
-/// A pass line was seen since the promoter last read the pending passes.
-static PASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The one promoter, while it runs.
-static PROMOTER: crate::exec::Coalesced = crate::exec::Coalesced::new();
-
-/// A case passed: run [`promote_passed`] over the checkout this process runs
-/// in, once per pass of the promoter however many lines arrive during it.
-pub fn wake_promoter() {
-    PASSED.store(true, std::sync::atomic::Ordering::SeqCst);
-    PROMOTER.wake(promote_while_passing);
+/// ONE JOURNALED RUN'S PROMOTER (CLOUD-2904, AU24): the tree it runs in, the
+/// state its passes leave pending under, and its own coalesced worker. Once
+/// one per process, reading a process-wide run state and the working
+/// directory, so two journaled steps in one process promoted into whichever
+/// state was set last.
+pub struct Promoter {
+    /// The checkout the run's tree stands in.
+    tree: PathBuf,
+    /// The run state its passes leave pending under.
+    state: PathBuf,
+    /// A pass line was seen since the worker last read the pending passes.
+    passed: std::sync::atomic::AtomicBool,
+    /// The one pass in flight, while it runs.
+    worker: crate::exec::Coalesced,
+    /// The unfinished last line of this run's output read so far.
+    tail: std::sync::Mutex<Vec<u8>>,
 }
 
-/// The promoter's run: [`promote_passed`] until no pass arrived during one.
-fn promote_while_passing() {
-    while PASSED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        if let Ok(tree) = crate::git::WorktreeRoot::at(Path::new(".")) {
-            // EACH PASS LEAVES AS ITS CASE PASSED (conformance F6): a
-            // lap killed mid-suite must leave its passes in the shared
-            // store, so a fresh container runs only what was open.
-            // Inside a lap only the graph exported (6d8a4c8), at a node's
-            // end, which a killed long node never reaches. This driver
-            // arms one drainer for the step; its wakes coalesce, so the
-            // pushes follow the push round trip, never one per case.
-            if promote_passed(&tree).is_ok_and(|promoted| promoted > 0)
-                && in_this_lap()
-                && let Some(calls) = LAP_CALLS.get()
-            {
-                (calls.export_soon)(tree.path());
-            }
-        }
+impl std::fmt::Debug for Promoter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Promoter")
+            .field("tree", &self.tree)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
     }
 }
 
-/// Wait for the promoter's last pass, so the run's own end reads what it left.
-pub fn join_promoter() {
-    PROMOTER.join();
+impl Promoter {
+    /// The promoter of the run under `state` in the checkout at `tree`.
+    #[must_use]
+    pub fn new(tree: &Path, state: &Path) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            tree: tree.to_path_buf(),
+            state: state.to_path_buf(),
+            passed: std::sync::atomic::AtomicBool::new(false),
+            worker: crate::exec::Coalesced::new(),
+            tail: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    /// The passes `chunk` of this run's output leaves pending (see
+    /// [`pending_from_output`]), its split line kept for this run alone.
+    pub fn pending_from_output(&self, chunk: &[u8]) -> usize {
+        pending_from_output(&self.tail, &self.state, chunk)
+    }
+
+    /// The run state its passes leave pending under.
+    #[must_use]
+    pub fn state(&self) -> &Path {
+        &self.state
+    }
+
+    /// A case passed: run [`promote_passed`] for this run, once per pass of
+    /// its worker however many lines arrive during it.
+    pub fn wake(self: &std::sync::Arc<Self>) {
+        self.passed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let promoter = std::sync::Arc::clone(self);
+        self.worker.wake(move || promoter.promote_while_passing());
+    }
+
+    /// The worker's pass: [`promote_passed`] until no pass arrived during one.
+    fn promote_while_passing(&self) {
+        while self.passed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            if let Ok(tree) = crate::git::WorktreeRoot::at(&self.tree) {
+                // EACH PASS LEAVES AS ITS CASE PASSED (conformance F6): a
+                // lap killed mid-suite must leave its passes in the shared
+                // store, so a fresh container runs only what was open.
+                // Inside a lap only the graph exported (6d8a4c8), at a node's
+                // end, which a killed long node never reaches. This driver
+                // arms one drainer for the step; its wakes coalesce, so the
+                // pushes follow the push round trip, never one per case.
+                if promote_passed(&tree, &self.state).is_ok_and(|promoted| promoted > 0)
+                    && in_this_lap()
+                    && let Some(calls) = LAP_CALLS.get()
+                {
+                    (calls.export_soon)(tree.path());
+                }
+            }
+        }
+    }
+
+    /// Wait for the worker's last pass, so the run's own end reads what it
+    /// left.
+    pub fn join(&self) {
+        self.worker.join();
+    }
 }
 
 /// [`promote`]'s move, `stood` saying whether the run's tree still stands.
@@ -4360,6 +4388,45 @@ mod tests {
                 1,
             ),
             "two passes parsed; the expected one left pending under the wrapper's key"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fails by: a split pass line's head kept for the whole process, so a
+    /// second journaled run's chunk completes the first run's line and the
+    /// pass is left pending in the wrong run's state (CLOUD-2904 AU24).
+    /// Counted: run A reads the head of a pass line, run B a chunk that would
+    /// complete it, then A its own end: A holds one pending pass, B none.
+    #[test]
+    fn two_journaled_runs_each_promote_into_their_own_state() {
+        let dir = std::env::temp_dir().join(format!("two-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::durable::unsynced_in_this_process();
+        let runs = ["a", "b"].map(|run| {
+            let state = dir.join(run);
+            std::fs::create_dir_all(state.join(super::EXPECT)).unwrap();
+            std::fs::write(
+                state
+                    .join(super::EXPECT)
+                    .join(super::expect_name("u1", "units::u")),
+                "k-u1",
+            )
+            .unwrap();
+            super::Promoter::new(&dir, &state)
+        });
+        let [a, b] = &runs;
+        let read = [
+            a.pending_from_output(b"        PASS [   0.004s] uni"),
+            b.pending_from_output(b"ts::u u1\n"),
+            a.pending_from_output(b"ts::u u1\n"),
+        ];
+        let pending = |run: &str| {
+            std::fs::read_dir(dir.join(run).join(super::PENDING)).map_or(0, Iterator::count)
+        };
+        assert_eq!(
+            (read, pending("a"), pending("b")),
+            ([0, 0, 1], 1, 0),
+            "each run completes only its own split line"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
