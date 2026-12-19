@@ -336,7 +336,7 @@ pub fn journaled(
     command: &[String],
     artifacts: Option<&std::collections::BTreeMap<String, String>>,
     whole_tree: &[String],
-) -> Result<Vec<String>> {
+) -> Result<Wrapped> {
     let root = tree.path();
     enable_shared_store();
     let state = step_state(root, step_id)?;
@@ -805,7 +805,7 @@ pub fn wrap(
     key: &str,
     command: &[String],
     (skip, unwrapped): (CaseList<'_>, CaseList<'_>),
-) -> Result<Vec<String>> {
+) -> Result<Wrapped> {
     let bins = state.join(BIN);
     let journal = bins.join(key.get(..16).unwrap_or(key));
     prune_others(&bins, &journal)?;
@@ -818,15 +818,43 @@ pub fn wrap(
         &config,
         config_text(config_root, &wrapper, &journal, (skip, unwrapped))?,
     )?;
-    if let Ok(mut last) = LAST_WRAP.lock() {
-        *last = Some(JournaledRun {
+    // WHAT IT CONFIGURED IS RETURNED WITH THE ARGV (CLOUD-2904, AU24): a
+    // process-wide "last wrap" let a second journaled step in one process hand
+    // the first's fake run the second's journal.
+    Ok(Wrapped {
+        argv: with_config(command, &config.to_string_lossy()),
+        run: JournaledRun {
+            state: state.to_path_buf(),
             journal,
             skip: skip.to_vec(),
             unwrapped: unwrapped.to_vec(),
             report: report_path(config_root),
-        });
+        },
+    })
+}
+
+/// A command under the journaling wrapper ([`wrap`]): the argv to run, and the
+/// run it configured. Reads as the argv, which every caller runs.
+#[derive(Debug, Clone)]
+pub struct Wrapped {
+    /// The command to run, its config named ahead of any `--`.
+    pub argv: Vec<String>,
+    /// What [`wrap`] configured for that run.
+    pub run: JournaledRun,
+}
+
+impl std::ops::Deref for Wrapped {
+    type Target = Vec<String>;
+
+    fn deref(&self) -> &Vec<String> {
+        &self.argv
     }
-    Ok(with_config(command, &config.to_string_lossy()))
+}
+
+impl std::ops::DerefMut for Wrapped {
+    fn deref_mut(&mut self) -> &mut Vec<String> {
+        &mut self.argv
+    }
 }
 
 /// What [`wrap`] configured for the run it wrapped, as data (CLOUD-3135): the
@@ -836,6 +864,8 @@ pub fn wrap(
 /// never from the argv and config text nextest would parse.
 #[derive(Debug, Clone)]
 pub struct JournaledRun {
+    /// The run state the journal lives under ([`journaled`]'s step state).
+    pub state: PathBuf,
     /// The journal every wrapped case keeps its answer in.
     pub journal: PathBuf,
     /// The cases held, so left out of the run.
@@ -845,15 +875,6 @@ pub struct JournaledRun {
     pub unwrapped: Vec<(String, String)>,
     /// Where the run's `JUnit` report is read from.
     pub report: Option<PathBuf>,
-}
-
-/// The run this process last wrapped ([`wrap`]).
-static LAST_WRAP: std::sync::Mutex<Option<JournaledRun>> = std::sync::Mutex::new(None);
-
-/// The run this process last wrapped, if any.
-#[must_use]
-pub fn last_wrap() -> Option<JournaledRun> {
-    LAST_WRAP.lock().ok().and_then(|last| last.clone())
 }
 
 /// One case of `run`, kept as its wrapper keeps it ([`case_with`]): the

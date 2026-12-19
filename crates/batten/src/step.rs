@@ -3849,7 +3849,7 @@ pub(crate) fn journal_for(
     command: &[String],
     (artifacts, ci): (Option<&Artifacts>, bool),
     err: &mut dyn Write,
-) -> Option<(Vec<String>, crate::git::WorktreeRoot)> {
+) -> Option<(crate::mutate::resume::Wrapped, crate::git::WorktreeRoot)> {
     // EVERY OUTCOME IS SAID ON THE STEP'S OWN CHANNEL (9 Dec, plan Phase A):
     // the lap's `test:cargo` ran unjournaled with no line saying why, and a
     // note on the raw process stderr reached no capture a lap shows.
@@ -4352,7 +4352,7 @@ fn after_miss(root: &Path, archive: Option<&Path>, journaled: Option<&crate::git
 }
 
 type MissPlan<'run> = (
-    Option<&'run (Vec<String>, crate::git::WorktreeRoot)>,
+    Option<&'run (crate::mutate::resume::Wrapped, crate::git::WorktreeRoot)>,
     Option<&'run Path>,
     Option<u32>,
 );
@@ -4516,18 +4516,16 @@ async fn run_unwatched(
     // A JOURNALED RUN THROUGH AN INSTALLED SUITE (CLOUD-3135): the fake runs
     // the lap from what `wrap` decided, held, expected and wrapped, with each
     // wrapped case kept by the real journal.
-    if let (Some(suite), Some((_, root)), Some(run)) = (
-        run_suite.lap_fake(),
-        journaled,
-        crate::mutate::resume::last_wrap(),
-    ) {
-        let ran = suite.run_journaled(root.path(), &run).map(|passed| {
-            if passed {
-                ExitCode::Success
-            } else {
-                ExitCode::Violation
-            }
-        });
+    if let (Some(suite), Some((wrapped, root))) = (run_suite.lap_fake(), journaled) {
+        let ran = suite
+            .run_journaled(root.path(), &wrapped.run)
+            .map(|passed| {
+                if passed {
+                    ExitCode::Success
+                } else {
+                    ExitCode::Violation
+                }
+            });
         return (ran, Vec::new());
     }
     let sharded = shards
