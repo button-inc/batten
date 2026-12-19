@@ -51,7 +51,6 @@ crates/batten/src/defects.rs 1
 crates/batten/src/directive_journal.rs 1
 crates/batten/src/dist.rs 9
 crates/batten/src/doctor.rs 31
-crates/batten/src/drain.rs 3
 crates/batten/src/engine.rs 18
 crates/batten/src/epoch.rs 7
 crates/batten/src/exec.rs 41
@@ -102,7 +101,6 @@ crates/batten/src/rules.rs 16
 crates/batten/src/sbom.rs 27
 crates/batten/src/secrets.rs 12
 crates/batten/src/semver.rs 9
-crates/batten/src/session.rs 3
 crates/batten/src/session_reads.rs 6
 crates/batten/src/session_setup.rs 23
 crates/batten/src/session_watch.rs 2

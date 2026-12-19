@@ -939,8 +939,8 @@ fn wake_path(store_dir: &Path, session: &str) -> PathBuf {
 /// being wrong is one extra drain, where refusing would make a garbled bookkeeping
 /// file the reason findings stop being surfaced.
 #[must_use]
-pub fn load_wake(store_dir: &Path, session: &str) -> WakeState {
-    let Ok(text) = crate::fsio::stream::source_text(wake_path(store_dir, session)) else {
+pub fn load_wake(cache: &crate::config::ParseCache, store_dir: &Path, session: &str) -> WakeState {
+    let Ok(text) = cache.files().source_text(&wake_path(store_dir, session)) else {
         return WakeState::default();
     };
     batten_facts::json::from_str::<WakeState>(&text)
@@ -955,18 +955,27 @@ pub fn load_wake(store_dir: &Path, session: &str) -> WakeState {
 /// # Errors
 ///
 /// Returns an error when the state cannot be written or published.
-pub fn save_wake(store_dir: &Path, session: &str, state: &WakeState) -> Result<()> {
+pub fn save_wake(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    session: &str,
+    state: &WakeState,
+) -> Result<()> {
+    let files = cache.files();
     let dir = drain_dir(store_dir);
-    std::fs::create_dir_all(&dir)
+    files
+        .create_dir_all(&dir)
         .with_context(|| format!("create the drain state directory {}", dir.display()))?;
     let path = wake_path(store_dir, session);
     let temp = dir.join(format!("{}.tmp", std::process::id()));
-    crate::durable::replace(
-        &temp,
-        format!("{}\n", batten_facts::json::to_string_pretty(state)?),
-    )
-    .with_context(|| format!("write the drain state {}", temp.display()))?;
-    std::fs::rename(&temp, &path)
+    files
+        .replace(
+            &temp,
+            format!("{}\n", batten_facts::json::to_string_pretty(state)?).as_bytes(),
+        )
+        .with_context(|| format!("write the drain state {}", temp.display()))?;
+    files
+        .rename(&temp, &path)
         .with_context(|| format!("publish the drain state {}", path.display()))?;
     Ok(())
 }
@@ -1150,6 +1159,39 @@ mod tests {
     use crate::findings::{Check, FINDINGS_SCHEMA, Instance, Remediation};
     use crate::identity::{SpanNormalization, StoredIdentity, code_fingerprint};
     use crate::severity::{AdvisoryTier, RuleSeverity};
+
+    /// The store's path on the case's own in-memory filesystem.
+    fn store(name: &str) -> PathBuf {
+        PathBuf::from(format!("/batten-drain-case/{name}"))
+    }
+
+    /// The case's parse cache, over a fresh in-memory filesystem (AU31).
+    fn held_cache() -> crate::config::ParseCache {
+        crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    }
+
+    /// `path` holding `bytes`, written through the case's filesystem.
+    fn write_in(
+        cache: &crate::config::ParseCache,
+        path: impl AsRef<Path>,
+        bytes: impl AsRef<[u8]>,
+    ) -> std::io::Result<()> {
+        cache.files().replace(path.as_ref(), bytes.as_ref())
+    }
+
+    /// The text at `path`, read through the case's filesystem.
+    fn text_in(
+        cache: &crate::config::ParseCache,
+        path: impl AsRef<Path>,
+    ) -> std::io::Result<String> {
+        cache.files().source_text(path.as_ref())
+    }
+
+    /// `path` and its parents made, through the case's filesystem.
+    fn dir_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+        cache.files().create_dir_all(path.as_ref())
+    }
 
     fn record(kind: FindingKind, rule: &str, path: &str, span: &str) -> FindingRecord {
         FindingRecord {
@@ -1550,19 +1592,19 @@ mod tests {
 
     #[test]
     fn a_suppression_already_recorded_is_not_journalled_again() {
+        let cache = held_cache();
         // A finding outside the changed scope stays outside it for as long as
         // the agent works elsewhere, so an unconditional append writes one entry
         // per identity per drain — and shards are replayed whole into the merged
         // log, so that is not disk, it is every cursor delta from then on. An
         // entry saying what the record already says carries no information.
-        let dir = std::env::temp_dir().join(format!("batten-suppress-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = store("suppress");
+        dir_in(&cache, &dir).unwrap();
 
         let fresh = record(FindingKind::Code, "r", "src/a.rs", "TODO");
         assert_eq!(
             record_suppressions(
-                &crate::config::ParseCache::off(),
+                &cache,
                 &dir,
                 "shard",
                 std::slice::from_ref(&fresh),
@@ -1577,14 +1619,8 @@ mod tests {
             ..fresh.clone()
         };
         assert_eq!(
-            record_suppressions(
-                &crate::config::ParseCache::off(),
-                &dir,
-                "shard",
-                &[already],
-                NotShown::DrainSuppressed
-            )
-            .unwrap(),
+            record_suppressions(&cache, &dir, "shard", &[already], NotShown::DrainSuppressed)
+                .unwrap(),
             0,
             "saying it again is not"
         );
@@ -1595,18 +1631,10 @@ mod tests {
             ..fresh
         };
         assert_eq!(
-            record_suppressions(
-                &crate::config::ParseCache::off(),
-                &dir,
-                "shard",
-                &[capped],
-                NotShown::DrainSuppressed
-            )
-            .unwrap(),
+            record_suppressions(&cache, &dir, "shard", &[capped], NotShown::DrainSuppressed)
+                .unwrap(),
             1
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2144,13 +2172,13 @@ mod tests {
 
     #[test]
     fn each_withholding_is_journalled_under_its_own_reason() {
+        let cache = held_cache();
         // The cap reports and withholds nothing; the scope filter and the token
         // budget's cut (CLOUD-2175) each withhold, and each is journalled under
         // its own `NotShown` reason — so every in-scope identity is either
         // shown or journalled as cut, and none is lost.
-        let dir = std::env::temp_dir().join(format!("batten-reasons-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = store("reasons");
+        dir_in(&cache, &dir).unwrap();
 
         let mut records = spread("noisy", 4);
         records.extend(spread("quiet", 2));
@@ -2175,13 +2203,10 @@ mod tests {
             "every in-scope identity was listed, elided or cut, never lost"
         );
         assert_eq!(
-            journal_suppressions(&crate::config::ParseCache::off(), &dir, "shard", &drained)
-                .unwrap(),
+            journal_suppressions(&cache, &dir, "shard", &drained).unwrap(),
             1 + drained.cap_elided.len() + drained.budget_withheld.len(),
             "the scoped one, every elided one and every cut one are journalled"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- (g) CLOUD-166: the resultId is a report id, not a set hash ---------
@@ -2274,34 +2299,31 @@ mod tests {
 
     #[test]
     fn wake_state_round_trips_and_a_foreign_schema_reads_as_fresh() {
+        let cache = held_cache();
         // A corrupt or future bookkeeping file must not be able to stop findings
         // being surfaced: unreadable resolves to a state that drains.
-        let dir = std::env::temp_dir().join(format!("batten-drain-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = store("wake");
+        dir_in(&cache, &dir).unwrap();
 
         let mut state = WakeState::default();
         state.drained(1_234, 7, &folded("abc"), true);
-        save_wake(&dir, "session-1", &state).unwrap();
-        assert_eq!(load_wake(&dir, "session-1"), state);
+        save_wake(&cache, &dir, "session-1", &state).unwrap();
+        assert_eq!(load_wake(&cache, &dir, "session-1"), state);
 
         // A different session shares nothing.
-        assert_eq!(load_wake(&dir, "session-2"), WakeState::default());
+        assert_eq!(load_wake(&cache, &dir, "session-2"), WakeState::default());
 
         // A future schema reads as fresh rather than as an error.
         let path = wake_path(&dir, "session-1");
         let mut future: batten_facts::json::Value =
-            batten_facts::json::from_str(&crate::fsio::stream::source_text(&path).unwrap())
-                .unwrap();
+            batten_facts::json::from_str(&text_in(&cache, &path).unwrap()).unwrap();
         future["schema"] = batten_facts::json::json!(WAKE_SCHEMA + 1);
-        std::fs::write(&path, future.to_string()).unwrap();
-        assert_eq!(load_wake(&dir, "session-1"), WakeState::default());
+        write_in(&cache, &path, future.to_string()).unwrap();
+        assert_eq!(load_wake(&cache, &dir, "session-1"), WakeState::default());
 
         // So does a torn one.
-        std::fs::write(&path, "{not json").unwrap();
-        assert_eq!(load_wake(&dir, "session-1"), WakeState::default());
-
-        let _ = std::fs::remove_dir_all(&dir);
+        write_in(&cache, &path, "{not json").unwrap();
+        assert_eq!(load_wake(&cache, &dir, "session-1"), WakeState::default());
     }
 
     #[test]
@@ -2511,30 +2533,22 @@ mod tests {
     /// journalling an identity the payload never emitted.
     #[test]
     fn record_emissions_journals_exactly_the_emitted_identities() {
-        let dir = crate::scratch::scratch("drain-emitted");
-        assert!(dir.is_dir(), "scratch");
+        let cache = held_cache();
+        let dir = store("emitted");
         let records = spread("r", 3);
         let emitted: BTreeMap<String, u64> = records[..2]
             .iter()
             .map(|one| (one.identity.fingerprint.to_hex(), 1))
             .collect();
         assert_eq!(
-            record_emissions(
-                &crate::config::ParseCache::off(),
-                &dir,
-                "shard",
-                &records,
-                &emitted
-            )
-            .unwrap(),
+            record_emissions(&cache, &dir, "shard", &records, &emitted).unwrap(),
             2
         );
-        journal::merge(&crate::config::ParseCache::off(), &dir).unwrap();
-        let mut journalled: Vec<(String, Presentation)> =
-            journal::all(&crate::config::ParseCache::off(), &dir)
-                .into_iter()
-                .map(|entry| (entry.identity, entry.presentation))
-                .collect();
+        journal::merge(&cache, &dir).unwrap();
+        let mut journalled: Vec<(String, Presentation)> = journal::all(&cache, &dir)
+            .into_iter()
+            .map(|entry| (entry.identity, entry.presentation))
+            .collect();
         journalled.sort_by(|a, b| a.0.cmp(&b.0));
         let want: Vec<(String, Presentation)> = emitted
             .keys()

@@ -1140,16 +1140,21 @@ fn the_crate_bakes_in_no_consumer_vocabulary() {
 // sequence kind's session must follow a fork, and the other three kinds must
 // carry no session at all.
 
-/// A scratch store directory, wiped so a crashed prior run cannot mask anything.
-fn session_store(name: &str) -> PathBuf {
-    common::scratch(name)
+/// A session store the case owns: a parse cache over a fresh in-memory
+/// filesystem and the store's path on it (AU31), so no case touches the disk
+/// or shares a store.
+fn session_store(name: &str) -> (batten::loader::config::ParseCache, PathBuf) {
+    let cache = batten::loader::config::ParseCache::off()
+        .with_files(std::sync::Arc::new(batten::fsio::files::Memory::new()));
+    (cache, PathBuf::from(format!("/session-store-case/{name}")))
 }
 
 /// Record a chain `keys[0]` <- `keys[1]` <- …, each declaring the one before it
 /// as its parent, the way a run of separate forked processes would.
-fn fork_chain(dir: &Path, keys: &[&str]) {
+fn fork_chain(cache: &batten::loader::config::ParseCache, dir: &Path, keys: &[&str]) {
     for pair in keys.windows(2) {
         batten::session::observe(
+            cache,
             dir,
             &batten::session::Declared {
                 key: pair[1].to_owned(),
@@ -1167,13 +1172,13 @@ fn a_sequence_finding_open_at_fork_time_follows_the_fork() {
     // the parent opened keeps its identity in the trajectory that inherited the
     // working state. Asserted over `sequence_fingerprint` itself, because the
     // claim is about the identity and not about any rendering of it.
-    let dir = session_store("fork-identity");
-    fork_chain(&dir, &["alpha", "beta", "gamma"]);
+    let (cache, dir) = session_store("fork-identity");
+    fork_chain(&cache, &dir, &["alpha", "beta", "gamma"]);
 
     let opened = batten::identity::sequence_fingerprint("deny-then-bypass", "p", Some("alpha"));
     for descendant in ["beta", "gamma"] {
-        let resolved =
-            batten::session::sequence_session(&dir, descendant).expect("resolve the lineage");
+        let resolved = batten::session::sequence_session(&cache, &dir, descendant)
+            .expect("resolve the lineage");
         assert_eq!(
             batten::identity::sequence_fingerprint("deny-then-bypass", "p", Some(&resolved)),
             opened,
@@ -1184,8 +1189,8 @@ fn a_sequence_finding_open_at_fork_time_follows_the_fork() {
     // The other direction is what makes it a fork rule rather than
     // session-blindness: an unrelated session mints its OWN identity, which is
     // the entire reason the session is in the tuple.
-    let stranger =
-        batten::session::sequence_session(&dir, "stranger").expect("resolve an unforked session");
+    let stranger = batten::session::sequence_session(&cache, &dir, "stranger")
+        .expect("resolve an unforked session");
     assert_ne!(
         batten::identity::sequence_fingerprint("deny-then-bypass", "p", Some(&stranger)),
         opened,
@@ -1204,7 +1209,7 @@ fn no_session_scoped_field_enters_a_code_log_or_scope_identity() {
     // Asserted twice. First behaviourally: the three functions take no session,
     // so a caller cannot vary one, and a store with a lineage recorded in it
     // changes none of the three values.
-    let dir = session_store("fork-identity-audit");
+    let (cache, dir) = session_store("fork-identity-audit");
     let code = batten::identity::code_fingerprint(
         "r",
         "src/a.rs",
@@ -1215,7 +1220,7 @@ fn no_session_scoped_field_enters_a_code_log_or_scope_identity() {
     let log = batten::identity::log_fingerprint("r", "stdout", "template");
     let scope = batten::identity::scope_fingerprint("r", "src/a.rs");
 
-    fork_chain(&dir, &["alpha", "beta"]);
+    fork_chain(&cache, &dir, &["alpha", "beta"]);
     assert_eq!(
         batten::identity::code_fingerprint(
             "r",

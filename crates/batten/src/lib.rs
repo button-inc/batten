@@ -5854,9 +5854,9 @@ fn record_session_position(
     let Some(declared) = session::declared() else {
         return Ok(());
     };
-    let observed = session::observe(store_dir, &declared)?;
-    let root = session::root(store_dir, &declared.key)?;
-    let held = session::load_cursor(store_dir, &root, session::HOLDER_RECORD)?;
+    let observed = session::observe(cache, store_dir, &declared)?;
+    let root = session::root(cache, store_dir, &declared.key)?;
+    let held = session::load_cursor(cache, store_dir, &root, session::HOLDER_RECORD)?;
     // The same `since` every reader uses, so a rotated generation forces the
     // resync here exactly as it would anywhere else — this verb gets no private
     // reading of a cursor's validity.
@@ -5865,7 +5865,13 @@ fn record_session_position(
         journal::Drain::Delta { entries, .. } => format!("resumed, {} new", entries.len()),
         journal::Drain::FullResync { reason, .. } => format!("full resync ({reason})"),
     };
-    session::save_cursor(store_dir, &root, session::HOLDER_RECORD, drained.cursor())?;
+    session::save_cursor(
+        cache,
+        store_dir,
+        &root,
+        session::HOLDER_RECORD,
+        drained.cursor(),
+    )?;
 
     // Pointer-only (rule 4): the lineage root as a fingerprint prefix and the
     // walk's depth, never the host's session id and never an entry.
@@ -29152,7 +29158,7 @@ fn collect_batch_advice(
     // process, in this order, the record describing what this session LOADED is
     // dropped before a repair can write one describing what it FIXED.
     expire_wiring_record(envelope);
-    expire_sightings(envelope);
+    expire_sightings(cache, envelope);
     expire_history_reads(envelope);
     expire_session_reads(envelope);
     report_directives(Path::new("."), envelope, advice);
@@ -29310,11 +29316,11 @@ pub fn expire_wiring_record_at(envelope: &hook::Envelope, home: &Path) {
 /// and no single `additionalContext` carries the whole cycle's prose. **`resume`
 /// and `fork` keep**: the host replays the transcript, so what it delivered is
 /// still in the window. Other contexts in the clone are never touched.
-fn expire_sightings(envelope: &hook::Envelope) {
+fn expire_sightings(cache: &crate::config::ParseCache, envelope: &hook::Envelope) {
     if envelope.event != crate::config_model::Event::SessionStart {
         return;
     }
-    forget_drain_result(envelope);
+    forget_drain_result(cache, envelope);
     let Some(context) = envelope.context() else {
         return;
     };
@@ -29868,7 +29874,7 @@ fn bound_result(
 /// Clear the drain's `unchanged` watermark for this session's lineage, so the
 /// first drain of a new cycle lists in full (CLOUD-2075). Silent on every
 /// failure: a missed clear costs one `unchanged` marker, never a verdict.
-fn forget_drain_result(envelope: &hook::Envelope) {
+fn forget_drain_result(cache: &crate::config::ParseCache, envelope: &hook::Envelope) {
     let Some(session) = envelope.session.as_deref() else {
         return;
     };
@@ -29881,16 +29887,16 @@ fn forget_drain_result(envelope: &hook::Envelope) {
     let Some(dir) = store::bound_dir(&resolved) else {
         return;
     };
-    if let Ok(root) = session::root(&dir, session) {
-        let _ = session::forget_result(&dir, &root);
+    if let Ok(root) = session::root(cache, &dir, session) {
+        let _ = session::forget_result(cache, &dir, &root);
     }
     // AND WHAT IT WAS TOLD (CLOUD-2175): the delta holds back what the context
     // already holds, and a new epoch's context holds none of it, so the next
     // drain lists in full.
-    let mut wake = drain::load_wake(&dir, session);
+    let mut wake = drain::load_wake(cache, &dir, session);
     if !wake.counts.is_empty() {
         wake.counts.clear();
-        let _ = drain::save_wake(&dir, session, &wake);
+        let _ = drain::save_wake(cache, &dir, session, &wake);
     }
 }
 
@@ -31201,16 +31207,17 @@ fn push_drained(advice: &mut Vec<advisory::Advice>, refusal: refusal::Refusal) {
 /// This session's wake state when the drain is due, or `None` when the wake
 /// coalesces (recorded here) or has given up.
 fn drain_woken(
+    cache: &crate::config::ParseCache,
     dir: &Path,
     session: &str,
     config: &crate::config_model::DrainConfig,
     (now_ms, seqno): (u64, u64),
 ) -> Result<Option<drain::WakeState>> {
-    let mut state = drain::load_wake(dir, session);
+    let mut state = drain::load_wake(cache, dir, session);
     match drain::decide_wake(&state, config, now_ms, seqno) {
         drain::Wake::Coalesced => {
             state.coalesce();
-            drain::save_wake(dir, session, &state)?;
+            drain::save_wake(cache, dir, session, &state)?;
             Ok(None)
         }
         // Nothing is read, which is the whole saving: the give-up is measured
@@ -31260,7 +31267,7 @@ fn drain_advisories(
     let access = journal::open(cache, &dir)?;
     let seqno = access.format().seqno;
     let now_ms = unix_millis();
-    let Some(mut state) = drain_woken(&dir, session, &config, (now_ms, seqno))? else {
+    let Some(mut state) = drain_woken(cache, &dir, session, &config, (now_ms, seqno))? else {
         return Ok(());
     };
 
@@ -31307,8 +31314,8 @@ fn drain_advisories(
     // The `resultId` cheap path (CLOUD-166), measured against the LINEAGE's
     // watermark rather than this session's own bookkeeping, so a warm fork does
     // not re-list the set its parent had just shown.
-    let root = session::root(&dir, session)?;
-    let previous = session::load_watermark(&dir, &root)?;
+    let root = session::root(cache, &dir, session)?;
+    let previous = session::load_watermark(cache, &dir, &root)?;
     // NOTHING FRESH IS THE REPEAT (CLOUD-2175): what was told is not news again.
     let repeat = drained.fresh == 0
         || previous
@@ -31321,6 +31328,7 @@ fn drain_advisories(
     // flap rate that divides by it stays honest. Written before the emit, for the
     // same reason the suppressions above are.
     session::save_watermark(
+        cache,
         &dir,
         &root,
         &session::Watermark::next(previous.as_ref(), shown_id(previous.as_ref(), &drained)),
@@ -31394,7 +31402,7 @@ fn drain_advisories(
     )?;
 
     state.drained(now_ms, seqno, &drained, emitted);
-    drain::save_wake(&dir, session, &state)?;
+    drain::save_wake(cache, &dir, session, &state)?;
     Ok(())
 }
 

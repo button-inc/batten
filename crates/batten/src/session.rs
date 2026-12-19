@@ -263,16 +263,22 @@ impl SessionRecord {
 /// future-schema record is not partially trusted. Absent routes to "this session
 /// is its own root, with no cursor", which re-syncs — the safe direction, since a
 /// half-read cursor would skip findings.
-fn read_record(path: &Path) -> Option<SessionRecord> {
-    let text = crate::fsio::stream::source_text(path).ok()?;
+fn read_record(cache: &crate::config::ParseCache, path: &Path) -> Option<SessionRecord> {
+    let text = cache.files().source_text(path).ok()?;
     let record: SessionRecord = batten_facts::json::from_str(&text).ok()?;
     (record.schema == SESSION_SCHEMA).then_some(record)
 }
 
 /// Write one record atomically, so a concurrent worktree never reads a torn file.
-fn write_record(store_dir: &Path, record: &SessionRecord) -> Result<()> {
+fn write_record(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    record: &SessionRecord,
+) -> Result<()> {
+    let files = cache.files();
     let dir = sessions_dir(store_dir);
-    std::fs::create_dir_all(&dir)
+    files
+        .create_dir_all(&dir)
         .with_context(|| format!("create the sessions directory {}", dir.display()))?;
     let path = record_path(store_dir, &record.session);
     let json = batten_facts::json::to_string_pretty(record)?;
@@ -283,9 +289,11 @@ fn write_record(store_dir: &Path, record: &SessionRecord) -> Result<()> {
             .unwrap_or("session"),
         std::process::id()
     ));
-    crate::durable::replace(&temp, format!("{json}\n"))
+    files
+        .replace(&temp, format!("{json}\n").as_bytes())
         .with_context(|| format!("write the session record {}", temp.display()))?;
-    std::fs::rename(&temp, &path)
+    files
+        .rename(&temp, &path)
         .with_context(|| format!("publish the session record in {}", dir.display()))?;
     Ok(())
 }
@@ -296,8 +304,12 @@ fn write_record(store_dir: &Path, record: &SessionRecord) -> Result<()> {
 ///
 /// Infallible today; the signature matches the rest of the store's readers so a
 /// caller handles them the same way.
-pub fn load(store_dir: &Path, session: &str) -> Result<Option<SessionRecord>> {
-    Ok(read_record(&record_path(store_dir, session)))
+pub fn load(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    session: &str,
+) -> Result<Option<SessionRecord>> {
+    Ok(read_record(cache, &record_path(store_dir, session)))
 }
 
 /// What [`observe`] did, as a pointer-only outcome.
@@ -328,11 +340,19 @@ pub enum Observed {
 /// # Errors
 ///
 /// Returns an error when the record cannot be written or published.
-pub fn observe(store_dir: &Path, declared: &Declared) -> Result<Observed> {
-    let existing = read_record(&record_path(store_dir, &declared.key));
+pub fn observe(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    declared: &Declared,
+) -> Result<Observed> {
+    let existing = read_record(cache, &record_path(store_dir, &declared.key));
     match (existing, declared.parent.as_deref()) {
         (None, parent) => {
-            write_record(store_dir, &SessionRecord::fresh(&declared.key, parent))?;
+            write_record(
+                cache,
+                store_dir,
+                &SessionRecord::fresh(&declared.key, parent),
+            )?;
             Ok(Observed::Minted)
         }
         (Some(record), None) => {
@@ -347,7 +367,7 @@ pub fn observe(store_dir: &Path, declared: &Declared) -> Result<Observed> {
                     parent: Some(parent.to_owned()),
                     ..record
                 };
-                write_record(store_dir, &linked)?;
+                write_record(cache, store_dir, &linked)?;
                 Ok(Observed::Linked)
             }
         },
@@ -392,10 +412,10 @@ impl Root {
 /// # Errors
 ///
 /// Infallible today; the signature matches the rest of the store's readers.
-pub fn root(store_dir: &Path, session: &str) -> Result<Root> {
+pub fn root(cache: &crate::config::ParseCache, store_dir: &Path, session: &str) -> Result<Root> {
     let mut key = session.to_owned();
     for depth in 0..MAX_LINEAGE {
-        let Some(record) = read_record(&record_path(store_dir, &key)) else {
+        let Some(record) = read_record(cache, &record_path(store_dir, &key)) else {
             return Ok(Root {
                 key,
                 depth,
@@ -436,8 +456,12 @@ pub fn root(store_dir: &Path, session: &str) -> Result<Root> {
 /// # Errors
 ///
 /// Propagates [`root`]'s.
-pub fn sequence_session(store_dir: &Path, session: &str) -> Result<String> {
-    Ok(root(store_dir, session)?.key)
+pub fn sequence_session(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    session: &str,
+) -> Result<String> {
+    Ok(root(cache, store_dir, session)?.key)
 }
 
 /// Where `holder` has read to in `root`'s lineage, if it has read at all.
@@ -449,8 +473,13 @@ pub fn sequence_session(store_dir: &Path, session: &str) -> Result<String> {
 /// # Errors
 ///
 /// Infallible today; the signature matches the rest of the store's readers.
-pub fn load_cursor(store_dir: &Path, root: &Root, holder: &str) -> Result<Option<Cursor>> {
-    Ok(read_record(&record_path(store_dir, &root.key))
+pub fn load_cursor(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    root: &Root,
+    holder: &str,
+) -> Result<Option<Cursor>> {
+    Ok(read_record(cache, &record_path(store_dir, &root.key))
         .and_then(|record| record.cursors.get(holder).cloned()))
 }
 
@@ -465,11 +494,17 @@ pub fn load_cursor(store_dir: &Path, root: &Root, holder: &str) -> Result<Option
 /// # Errors
 ///
 /// Returns an error when the record cannot be written or published.
-pub fn save_cursor(store_dir: &Path, root: &Root, holder: &str, cursor: &Cursor) -> Result<()> {
-    let mut record = read_record(&record_path(store_dir, &root.key))
+pub fn save_cursor(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    root: &Root,
+    holder: &str,
+    cursor: &Cursor,
+) -> Result<()> {
+    let mut record = read_record(cache, &record_path(store_dir, &root.key))
         .unwrap_or_else(|| SessionRecord::fresh(&root.key, None));
     record.cursors.insert(holder.to_owned(), cursor.clone());
-    write_record(store_dir, &record)
+    write_record(cache, store_dir, &record)
 }
 
 /// What the drain last told `root`'s lineage, if it has spoken at all.
@@ -481,8 +516,12 @@ pub fn save_cursor(store_dir: &Path, root: &Root, holder: &str, cursor: &Cursor)
 /// # Errors
 ///
 /// Infallible today; the signature matches the rest of the store's readers.
-pub fn load_watermark(store_dir: &Path, root: &Root) -> Result<Option<Watermark>> {
-    Ok(read_record(&record_path(store_dir, &root.key)).and_then(|record| record.watermark))
+pub fn load_watermark(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    root: &Root,
+) -> Result<Option<Watermark>> {
+    Ok(read_record(cache, &record_path(store_dir, &root.key)).and_then(|record| record.watermark))
 }
 
 /// Record what the drain said this cycle, on `root`'s record.
@@ -495,11 +534,16 @@ pub fn load_watermark(store_dir: &Path, root: &Root) -> Result<Option<Watermark>
 /// # Errors
 ///
 /// Returns an error when the record cannot be written or published.
-pub fn save_watermark(store_dir: &Path, root: &Root, watermark: &Watermark) -> Result<()> {
-    let mut record = read_record(&record_path(store_dir, &root.key))
+pub fn save_watermark(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    root: &Root,
+    watermark: &Watermark,
+) -> Result<()> {
+    let mut record = read_record(cache, &record_path(store_dir, &root.key))
         .unwrap_or_else(|| SessionRecord::fresh(&root.key, None));
     record.watermark = Some(watermark.clone());
-    write_record(store_dir, &record)
+    write_record(cache, store_dir, &record)
 }
 
 /// Clear what the drain last told `root`'s lineage, keeping its cycle ordinal
@@ -509,31 +553,49 @@ pub fn save_watermark(store_dir: &Path, root: &Root, watermark: &Watermark) -> R
 /// # Errors
 ///
 /// Returns an error when the record cannot be written or published.
-pub fn forget_result(store_dir: &Path, root: &Root) -> Result<()> {
-    let Some(mut record) = read_record(&record_path(store_dir, &root.key)) else {
+pub fn forget_result(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    root: &Root,
+) -> Result<()> {
+    let Some(mut record) = read_record(cache, &record_path(store_dir, &root.key)) else {
         return Ok(());
     };
     let Some(mark) = record.watermark.as_mut() else {
         return Ok(());
     };
     mark.result_id.clear();
-    write_record(store_dir, &record)
+    write_record(cache, store_dir, &record)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    #[cfg(test)]
+    /// The store's path on the case's own in-memory filesystem: nothing on
+    /// disk, so no two cases share it and none needs removing.
     fn store(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "batten-session-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        PathBuf::from(format!("/batten-session-case/{name}"))
+    }
+
+    /// The case's parse cache, over a fresh in-memory filesystem (AU31).
+    fn held_cache() -> crate::config::ParseCache {
+        crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    }
+
+    /// `path` holding `bytes`, written through the case's filesystem.
+    fn write_in(
+        cache: &crate::config::ParseCache,
+        path: impl AsRef<Path>,
+        bytes: impl AsRef<[u8]>,
+    ) -> std::io::Result<()> {
+        cache.files().replace(path.as_ref(), bytes.as_ref())
+    }
+
+    /// `path` and its parents made, through the case's filesystem.
+    fn dir_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+        cache.files().create_dir_all(path.as_ref())
     }
 
     fn declared_of(key: &str, parent: Option<&str>) -> Declared {
@@ -545,9 +607,9 @@ mod tests {
 
     /// Record a chain `keys[0]` <- `keys[1]` <- … , each forked from the one
     /// before it, as separate `observe` calls the way separate processes would.
-    fn chain(dir: &Path, keys: &[&str]) {
+    fn chain(cache: &crate::config::ParseCache, dir: &Path, keys: &[&str]) {
         for pair in keys.windows(2) {
-            observe(dir, &declared_of(pair[1], Some(pair[0]))).unwrap();
+            observe(cache, dir, &declared_of(pair[1], Some(pair[0]))).unwrap();
         }
     }
 
@@ -581,97 +643,101 @@ mod tests {
 
     #[test]
     fn an_unforked_session_is_its_own_root_with_no_record_at_all() {
+        let cache = held_cache();
         // The ordinary case, and it must not require a write: `root` is a read
         // path, so resolving a session the store has never seen answers rather
         // than minting.
         let dir = store("own-root");
-        let resolved = root(&dir, "alpha").unwrap();
+        let resolved = root(&cache, &dir, "alpha").unwrap();
         assert_eq!(resolved.key, "alpha");
         assert_eq!(resolved.depth, 0);
         assert!(!resolved.truncated);
         assert!(
-            !sessions_dir(&dir).exists(),
+            !cache.files().exists(&sessions_dir(&dir)),
             "a read must not create the sessions directory"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_fork_chain_resolves_to_the_key_the_parent_minted() {
+        let cache = held_cache();
         // CLOUD-83's fork-continuity rule: every descendant hashes the root's
         // key, so a sequence finding opened by the parent keeps its identity.
         let dir = store("chain");
-        chain(&dir, &["alpha", "beta", "gamma"]);
-        assert_eq!(sequence_session(&dir, "gamma").unwrap(), "alpha");
-        assert_eq!(sequence_session(&dir, "beta").unwrap(), "alpha");
-        assert_eq!(root(&dir, "gamma").unwrap().depth, 2);
+        chain(&cache, &dir, &["alpha", "beta", "gamma"]);
+        assert_eq!(sequence_session(&cache, &dir, "gamma").unwrap(), "alpha");
+        assert_eq!(sequence_session(&cache, &dir, "beta").unwrap(), "alpha");
+        assert_eq!(root(&cache, &dir, "gamma").unwrap().depth, 2);
 
         // And an unrelated session is NOT folded in — the whole reason the
         // session is in the sequence tuple at all.
-        assert_eq!(sequence_session(&dir, "stranger").unwrap(), "stranger");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            sequence_session(&cache, &dir, "stranger").unwrap(),
+            "stranger"
+        );
     }
 
     #[test]
     fn a_cycle_stops_at_the_bound_and_says_so_rather_than_hanging() {
+        let cache = held_cache();
         // Written by hand, because `observe`'s write-once parent refuses the
         // second edge — which is itself the guard that makes this unreachable
         // through the ordinary path. The walk must still terminate.
         let dir = store("cycle");
-        write_record(&dir, &SessionRecord::fresh("a", Some("b"))).unwrap();
-        write_record(&dir, &SessionRecord::fresh("b", Some("a"))).unwrap();
-        let resolved = root(&dir, "a").unwrap();
+        write_record(&cache, &dir, &SessionRecord::fresh("a", Some("b"))).unwrap();
+        write_record(&cache, &dir, &SessionRecord::fresh("b", Some("a"))).unwrap();
+        let resolved = root(&cache, &dir, "a").unwrap();
         assert!(resolved.truncated, "a cycle must report, never spin");
         assert_eq!(resolved.depth, MAX_LINEAGE);
         assert!(
             resolved.key == "a" || resolved.key == "b",
             "the deepest key reached is still a usable answer"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_recorded_parent_is_never_rewritten() {
+        let cache = held_cache();
         // Ancestry is a fact about a fork that happened. Relinking it would move
         // every already-resolved identity and cursor under readers holding the
         // old root, after the fact.
         let dir = store("write-once");
         assert_eq!(
-            observe(&dir, &declared_of("beta", Some("alpha"))).unwrap(),
+            observe(&cache, &dir, &declared_of("beta", Some("alpha"))).unwrap(),
             Observed::Minted
         );
         assert_eq!(
-            observe(&dir, &declared_of("beta", Some("alpha"))).unwrap(),
+            observe(&cache, &dir, &declared_of("beta", Some("alpha"))).unwrap(),
             Observed::Unchanged,
             "re-declaring the same parent writes nothing"
         );
         assert_eq!(
-            observe(&dir, &declared_of("beta", Some("other"))).unwrap(),
+            observe(&cache, &dir, &declared_of("beta", Some("other"))).unwrap(),
             Observed::ParentConflict
         );
-        assert_eq!(sequence_session(&dir, "beta").unwrap(), "alpha");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(sequence_session(&cache, &dir, "beta").unwrap(), "alpha");
     }
 
     #[test]
     fn a_parent_declared_later_links_a_session_that_had_none() {
+        let cache = held_cache();
         // The ordinary ordering: the parent runs first with no parent of its own,
         // then the fork declares the edge.
         let dir = store("link-later");
         assert_eq!(
-            observe(&dir, &declared_of("alpha", None)).unwrap(),
+            observe(&cache, &dir, &declared_of("alpha", None)).unwrap(),
             Observed::Minted
         );
         assert_eq!(
-            observe(&dir, &declared_of("alpha", Some("older"))).unwrap(),
+            observe(&cache, &dir, &declared_of("alpha", Some("older"))).unwrap(),
             Observed::Linked
         );
-        assert_eq!(sequence_session(&dir, "alpha").unwrap(), "older");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(sequence_session(&cache, &dir, "alpha").unwrap(), "older");
     }
 
     #[test]
     fn a_fork_reads_the_cursor_its_parent_saved() {
+        let cache = held_cache();
         // The resume point, which is the other half of the fork inheriting the
         // trajectory: the position is stored on the ROOT, so a descendant finds
         // it without knowing it was forked.
@@ -680,53 +746,64 @@ mod tests {
             generation: "g".repeat(64),
             seqno: 7,
         };
-        save_cursor(&dir, &root(&dir, "alpha").unwrap(), HOLDER_RECORD, &cursor).unwrap();
+        save_cursor(
+            &cache,
+            &dir,
+            &root(&cache, &dir, "alpha").unwrap(),
+            HOLDER_RECORD,
+            &cursor,
+        )
+        .unwrap();
 
-        chain(&dir, &["alpha", "beta"]);
-        let forked = root(&dir, "beta").unwrap();
+        chain(&cache, &dir, &["alpha", "beta"]);
+        let forked = root(&cache, &dir, "beta").unwrap();
         assert_eq!(forked.key, "alpha");
         assert_eq!(
-            load_cursor(&dir, &forked, HOLDER_RECORD).unwrap(),
+            load_cursor(&cache, &dir, &forked, HOLDER_RECORD).unwrap(),
             Some(cursor),
             "the fork resumes where its parent stopped"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn two_holders_of_one_lineage_keep_separate_positions() {
+        let cache = held_cache();
         // Load-bearing, not defensive: a shared cursor would let `state record`
         // mark entries seen that never reached an agent, and the drain would skip
         // exactly the findings it exists to emit.
         let dir = store("holders");
-        let resolved = root(&dir, "alpha").unwrap();
+        let resolved = root(&cache, &dir, "alpha").unwrap();
         let at = |seqno| Cursor {
             generation: "g".repeat(64),
             seqno,
         };
-        save_cursor(&dir, &resolved, HOLDER_RECORD, &at(9)).unwrap();
-        save_cursor(&dir, &resolved, "drain", &at(2)).unwrap();
+        save_cursor(&cache, &dir, &resolved, HOLDER_RECORD, &at(9)).unwrap();
+        save_cursor(&cache, &dir, &resolved, "drain", &at(2)).unwrap();
         assert_eq!(
-            load_cursor(&dir, &resolved, HOLDER_RECORD).unwrap(),
+            load_cursor(&cache, &dir, &resolved, HOLDER_RECORD).unwrap(),
             Some(at(9))
         );
-        assert_eq!(load_cursor(&dir, &resolved, "drain").unwrap(), Some(at(2)));
         assert_eq!(
-            load_cursor(&dir, &resolved, "never-read").unwrap(),
+            load_cursor(&cache, &dir, &resolved, "drain").unwrap(),
+            Some(at(2))
+        );
+        assert_eq!(
+            load_cursor(&cache, &dir, &resolved, "never-read").unwrap(),
             None,
             "a holder that has not read has no position, which resyncs"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn saving_a_cursor_does_not_disturb_the_lineage() {
+        let cache = held_cache();
         // The two halves share a file, so a cursor write must not drop the edge
         // that decides which file it is.
         let dir = store("cursor-keeps-lineage");
-        chain(&dir, &["alpha", "beta"]);
-        let resolved = root(&dir, "beta").unwrap();
+        chain(&cache, &dir, &["alpha", "beta"]);
+        let resolved = root(&cache, &dir, "beta").unwrap();
         save_cursor(
+            &cache,
             &dir,
             &resolved,
             HOLDER_RECORD,
@@ -736,27 +813,32 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(sequence_session(&dir, "beta").unwrap(), "alpha");
+        assert_eq!(sequence_session(&cache, &dir, "beta").unwrap(), "alpha");
         assert_eq!(
-            load(&dir, "beta").unwrap().unwrap().parent.as_deref(),
+            load(&cache, &dir, "beta")
+                .unwrap()
+                .unwrap()
+                .parent
+                .as_deref(),
             Some("alpha")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_unreadable_record_reads_as_absent_rather_than_half_trusted() {
+        let cache = held_cache();
         // Fail-closed, matching `findings` and `store`. Absent means "own root,
         // no cursor", which resyncs — a half-read cursor would skip findings.
         let dir = store("unreadable");
-        std::fs::create_dir_all(sessions_dir(&dir)).unwrap();
-        std::fs::write(record_path(&dir, "alpha"), "{ not json").unwrap();
-        assert_eq!(load(&dir, "alpha").unwrap(), None);
-        assert_eq!(root(&dir, "alpha").unwrap().key, "alpha");
+        dir_in(&cache, sessions_dir(&dir)).unwrap();
+        write_in(&cache, record_path(&dir, "alpha"), "{ not json").unwrap();
+        assert_eq!(load(&cache, &dir, "alpha").unwrap(), None);
+        assert_eq!(root(&cache, &dir, "alpha").unwrap().key, "alpha");
 
         // A record from a future schema is absent too: a field this binary
         // cannot see is one it would drop on the next write.
-        std::fs::write(
+        write_in(
+            &cache,
             record_path(&dir, "beta"),
             batten_facts::json::json!({
                 "schema": SESSION_SCHEMA + 1,
@@ -766,17 +848,17 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        assert_eq!(load(&dir, "beta").unwrap(), None);
+        assert_eq!(load(&cache, &dir, "beta").unwrap(), None);
         assert_eq!(
-            root(&dir, "beta").unwrap().key,
+            root(&cache, &dir, "beta").unwrap().key,
             "beta",
             "an unreadable edge is not followed"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_record_round_trips_and_is_keyed_by_a_fingerprint_not_the_key() {
+        let cache = held_cache();
         // A host session id is somebody else's string; letting it name a file
         // would hand a host this crate's path layout.
         let dir = store("round-trip");
@@ -792,9 +874,9 @@ mod tests {
             .collect(),
             ..SessionRecord::fresh("sess/../../etc: weird", Some("alpha"))
         };
-        write_record(&dir, &record).unwrap();
+        write_record(&cache, &dir, &record).unwrap();
         assert_eq!(
-            load(&dir, "sess/../../etc: weird").unwrap(),
+            load(&cache, &dir, "sess/../../etc: weird").unwrap(),
             Some(record.clone())
         );
         let name = record_path(&dir, &record.session);
@@ -802,7 +884,6 @@ mod tests {
         assert_eq!(stem.len(), 64, "the filename is a fingerprint");
         assert!(stem.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(name.parent(), Some(sessions_dir(&dir).as_path()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -861,25 +942,25 @@ mod tests {
     /// cleared, so a drain after a restart points at a payload the context lost.
     #[test]
     fn a_saved_watermark_is_read_back_and_forgetting_keeps_its_ordinal() {
+        let cache = held_cache();
         let dir = store("watermark");
         let root = Root {
             key: String::from("lineage"),
             depth: 0,
             truncated: false,
         };
-        assert_eq!(load_watermark(&dir, &root).unwrap(), None);
+        assert_eq!(load_watermark(&cache, &dir, &root).unwrap(), None);
         let mark = Watermark::next(None, String::from("abc"));
-        save_watermark(&dir, &root, &mark).unwrap();
-        assert_eq!(load_watermark(&dir, &root).unwrap(), Some(mark));
-        forget_result(&dir, &root).unwrap();
+        save_watermark(&cache, &dir, &root, &mark).unwrap();
+        assert_eq!(load_watermark(&cache, &dir, &root).unwrap(), Some(mark));
+        forget_result(&cache, &dir, &root).unwrap();
         assert_eq!(
-            load_watermark(&dir, &root).unwrap(),
+            load_watermark(&cache, &dir, &root).unwrap(),
             Some(Watermark {
                 scan: 1,
                 result_id: String::new(),
             })
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

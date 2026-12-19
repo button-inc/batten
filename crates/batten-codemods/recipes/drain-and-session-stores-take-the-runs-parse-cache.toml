@@ -1,0 +1,12 @@
+requires = "^1.13"
+summary = "The drain's wake state and the session store read and write through the run's filesystem (AU31): their four store functions take the run's parse cache, and every caller in their own modules hands it on"
+edition = "2024"
+roots = ["crates/batten/src/drain.rs", "crates/batten/src/session.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load_wake",
+    "save_wake",
+    "read_record",
+    "write_record",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
