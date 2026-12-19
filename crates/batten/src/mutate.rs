@@ -1295,6 +1295,7 @@ fn subject_name(root: &Path, path: &str) -> String {
 /// does in `ci suites`.
 #[must_use]
 pub fn touched(
+    cache: &crate::config::ParseCache,
     root: &Path,
     names: &[String],
     changed: &std::collections::BTreeSet<String>,
@@ -1304,7 +1305,7 @@ pub fn touched(
         .iter()
         .filter(|name| {
             resolve(root, name)
-                .is_none_or(|gate| changed_by(root, &gate, name, changed, code_changed))
+                .is_none_or(|gate| changed_by(cache, root, &gate, name, changed, code_changed))
         })
         .cloned()
         .collect()
@@ -1315,6 +1316,7 @@ pub fn touched(
 /// file one of its rows' cases lives in ([`case_files`], #1276) whose code
 /// changed ([`touched`]'s arms).
 fn changed_by(
+    cache: &crate::config::ParseCache,
     root: &Path,
     gate: &Gate,
     name: &str,
@@ -1331,7 +1333,7 @@ fn changed_by(
             .iter()
             .filter(|row| gate.suite_for(row) == Some(suite))
             .peekable();
-        judged.peek().is_some() && judged.all(|row| judged_by_module(root, row))
+        judged.peek().is_some() && judged.all(|row| judged_by_module(cache, root, row))
     };
     let by_suite = || {
         gate.suites()
@@ -3481,6 +3483,7 @@ fn spawn_arm(
 /// program used to end the whole sweep with an error naming nothing about the
 /// gates it never reached.
 fn run_suite(
+    cache: &crate::config::ParseCache,
     staged: &Staged,
     root: &Path,
     suite: &Suite,
@@ -3498,7 +3501,7 @@ fn run_suite(
         let copy = row_overlay(root, row, prebuilt).and_then(|o| o.path_of(&row.source));
         let mutated = copy.as_deref().map(|copy| (row.source.as_str(), copy));
         return policy_selection(&crate::policy::policy_rule_verdict(
-            dir, path, want, mutated,
+            cache, dir, path, want, mutated,
         ));
     }
     let cargo = matches!(suite, Suite::Cargo { .. });
@@ -4508,13 +4511,16 @@ const fn owes_build(cargo: bool, reused: bool, dirty: bool) -> bool {
 /// the committed config registers as a policy row. Such a row never runs its
 /// suite, so its key and its touch set leave the suite out (#1276). A config
 /// that does not resolve registers nothing, and the suite stays in both.
-fn judged_by_module(root: &Path, row: &Row) -> bool {
-    declares_own_case(root, row) && registered_modules(root).contains(&row.source)
+fn judged_by_module(cache: &crate::config::ParseCache, root: &Path, row: &Row) -> bool {
+    declares_own_case(root, row) && registered_modules(cache, root).contains(&row.source)
 }
 
 /// The modules the committed config registers as policy rows, read once per
 /// process per root: every row of a sweep asks.
-fn registered_modules(root: &Path) -> std::collections::BTreeSet<String> {
+fn registered_modules(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> std::collections::BTreeSet<String> {
     type Index = std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>;
     static INDEX: std::sync::OnceLock<std::sync::Mutex<Index>> = std::sync::OnceLock::new();
     let index = INDEX.get_or_init(Default::default);
@@ -4524,19 +4530,17 @@ fn registered_modules(root: &Path) -> std::collections::BTreeSet<String> {
     if let Some(found) = index.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return found;
     }
-    let modules: std::collections::BTreeSet<String> = crate::resolve::resolve(
-        crate::config::ParseCache::process(),
-        root,
-        &crate::resolve::Overrides::default(),
-    )
-    .map_or_default(|config| {
-        config
-            .rules
-            .iter()
-            .filter(|rule| rule.kind == crate::config_model::RuleKind::Policy)
-            .filter_map(|rule| rule.module.clone())
-            .collect()
-    });
+    let modules: std::collections::BTreeSet<String> =
+        crate::resolve::resolve(cache, root, &crate::resolve::Overrides::default()).map_or_default(
+            |config| {
+                config
+                    .rules
+                    .iter()
+                    .filter(|rule| rule.kind == crate::config_model::RuleKind::Policy)
+                    .filter_map(|rule| rule.module.clone())
+                    .collect()
+            },
+        );
     if let Ok(mut held) = index.lock() {
         held.insert(key, modules.clone());
     }
@@ -4545,6 +4549,7 @@ fn registered_modules(root: &Path) -> std::collections::BTreeSet<String> {
 
 /// Judge one row.
 fn judge_row(
+    cache: &crate::config::ParseCache,
     root: &Path,
     staged: &mut Staged,
     gate: &Gate,
@@ -4572,7 +4577,7 @@ fn judge_row(
     // its source past the overlay ([`row_overlay`]).
     let overlay = row_overlay(root, row, prebuilt);
     if declares_own_case(root, row)
-        && let Some(verdict) = judge_by_module(root, staged, row)?
+        && let Some(verdict) = judge_by_module(cache, root, staged, row)?
     {
         return Ok(verdict);
     }
@@ -4602,7 +4607,7 @@ fn judge_row(
     let clean = if let Some(held) = staged.controls.get(&control) {
         *held
     } else {
-        let ran = run_suite(staged, root, suite, row, prebuilt);
+        let ran = run_suite(cache, staged, root, suite, row, prebuilt);
         if kept(&ran) {
             staged.controls.insert(control, ran);
         }
@@ -4659,7 +4664,7 @@ fn judge_row(
         return Ok(Verdict::SelfMutatingRow);
     }
 
-    let mutated = run_suite(staged, root, suite, row, prebuilt);
+    let mutated = run_suite(cache, staged, root, suite, row, prebuilt);
     // THE SAME GUARD, AND HERE IT IS THE DANGEROUS DIRECTION. The clean run's
     // timeout costs a could-not-look reported under the wrong name; this one
     // would be read as evidence. A killed run exits non-zero, so without this
@@ -4746,9 +4751,14 @@ fn declares_own_case(root: &Path, row: &Row) -> bool {
 /// `None` when the module is no registered row's (a preset's module is loaded
 /// another way), so the row falls to its declared suite rather than reading as
 /// naming no case.
-fn judge_by_module(root: &Path, staged: &mut Staged, row: &Row) -> Result<Option<Verdict>> {
+fn judge_by_module(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    staged: &mut Staged,
+    row: &Row,
+) -> Result<Option<Verdict>> {
     let want = row.want.clone();
-    match crate::policy::case(staged.dir(), root, &row.source, &row.want) {
+    match crate::policy::case(cache, staged.dir(), root, &row.source, &row.want) {
         Ok(Some(true)) => {}
         Ok(Some(false)) => return Ok(Some(Verdict::CaseAlreadyRed { want })),
         Ok(None) => return Ok(None),
@@ -4771,7 +4781,7 @@ fn judge_by_module(root: &Path, staged: &mut Staged, row: &Row) -> Result<Option
         return Ok(Some(Verdict::SelfMutatingRow));
     }
     Ok(Some(
-        match crate::policy::case(staged.dir(), root, &row.source, &row.want) {
+        match crate::policy::case(cache, staged.dir(), root, &row.source, &row.want) {
             Ok(Some(false)) => Verdict::Caught,
             Ok(Some(true)) => Verdict::Survived { want },
             Ok(None) => Verdict::NamesNoCase { want },
@@ -4842,7 +4852,7 @@ fn record_dir(root: &Path) -> PathBuf {
 /// non-comment remainder [`crate::git::without_comments`] reads, so a comment
 /// edit to the suite keeps the row it already saw caught. The source is keyed
 /// whole: its rows are comments in it.
-fn row_key(root: &Path, gate: &Gate, row: &Row) -> String {
+fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Row) -> String {
     use sha2::Digest as _;
     /// The hasher as a pump sink.
     struct Fed<'h>(&'h mut sha2::Sha256);
@@ -4873,7 +4883,10 @@ fn row_key(root: &Path, gate: &Gate, row: &Row) -> String {
     // record can narrow it; a digest that cannot be taken keys nothing reused.
     material.update(engine_source(root).as_bytes());
     material.update([0]);
-    if let Some(suite) = gate.suite_for(row).filter(|_| !judged_by_module(root, row)) {
+    if let Some(suite) = gate
+        .suite_for(row)
+        .filter(|_| !judged_by_module(cache, root, row))
+    {
         let path = suite.path();
         let text = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
         material.update(crate::git::without_comments(path, &text).into_bytes());
@@ -5217,6 +5230,7 @@ impl ChangePass {
     /// cached `target/`) would otherwise answer a confirmation from a record.
     #[must_use]
     pub fn of(
+        cache: &crate::config::ParseCache,
         root: &Path,
         change: Option<&(String, std::collections::BTreeSet<String>)>,
         names: &[String],
@@ -5233,7 +5247,7 @@ impl ChangePass {
             names: names.to_vec(),
             command: command.to_vec(),
         };
-        let key = inputs.key()?;
+        let key = inputs.key(cache)?;
         Some(Self { inputs, key })
     }
 
@@ -5247,8 +5261,8 @@ impl ChangePass {
     /// IT DID WHEN THE SWEEP BEGAN: an edit made while it ran (a backgrounded
     /// lap is half an hour) was never judged, so its key is not this one. Best
     /// effort, as [`record_caught`] is: a key not recorded is a change run again.
-    pub fn record(&self) {
-        if self.inputs.key().as_deref() != Some(self.key.as_str()) {
+    pub fn record(&self, cache: &crate::config::ParseCache) {
+        if self.inputs.key(cache).as_deref() != Some(self.key.as_str()) {
             return;
         }
         record_caught(&self.inputs.record_path(), &self.key);
@@ -5283,7 +5297,7 @@ impl ChangeInputs {
     ///
     /// So a base that moved a suite's code under an unchanged patch is a key
     /// that moved.
-    fn key(&self) -> Option<String> {
+    fn key(&self, cache: &crate::config::ParseCache) -> Option<String> {
         let Self {
             root,
             base,
@@ -5332,7 +5346,7 @@ impl ChangeInputs {
             put(name.as_bytes());
             if let Some(gate) = resolve(root, name) {
                 for row in &gate.rows {
-                    put(row_key(root, &gate, row).as_bytes());
+                    put(row_key(cache, root, &gate, row).as_bytes());
                 }
             }
         }
@@ -5748,6 +5762,7 @@ fn record_document(
 /// row the registry declares, not recorded caught, that runs under a cargo
 /// suite.
 fn build_owed(
+    cache: &crate::config::ParseCache,
     root: &Path,
     names: &[String],
     registry: &Registry,
@@ -5759,7 +5774,7 @@ fn build_owed(
         .any(|gate| {
             gate.rows.iter().any(|row| {
                 registry.declares(row)
-                    && !caught.contains(&row_key(root, &gate, row))
+                    && !caught.contains(&row_key(cache, root, &gate, row))
                     && matches!(gate.suite_for(row), Some(Suite::Cargo { .. }))
             })
         })
@@ -5774,6 +5789,7 @@ fn build_owed(
 /// SAID ON `progress` WHEN IT BUILDS: the build is minutes, so a sweep that
 /// paid it says so, and a sweep that skipped it is told apart by its silence.
 fn build_if_owed(
+    cache: &crate::config::ParseCache,
     root: &Path,
     names: &[String],
     registry: &Registry,
@@ -5781,7 +5797,7 @@ fn build_if_owed(
     staged: &Staged,
     progress: &mut dyn std::io::Write,
 ) -> Option<Prebuilt> {
-    let owed = build_owed(root, names, registry, caught);
+    let owed = build_owed(cache, root, names, registry, caught);
     // A record from an earlier sweep describes binaries this one may not have.
     let dir = prebuilt_dir(root);
     let _ = fs::remove_dir_all(&dir);
@@ -5843,8 +5859,14 @@ fn with_embedded(prebuilt: Prebuilt, target: &Path, staged: &Path) -> Prebuilt {
 /// # Errors
 ///
 /// A tree that cannot be staged is could-not-look (→ exit `3`).
-pub fn sweep(root: &Path, names: &[String], work: PathBuf) -> Result<Sweep> {
+pub fn sweep(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    names: &[String],
+    work: PathBuf,
+) -> Result<Sweep> {
     sweep_owned(
+        cache,
         root,
         names,
         work,
@@ -5864,13 +5886,14 @@ pub fn sweep(root: &Path, names: &[String], work: PathBuf) -> Result<Sweep> {
 ///
 /// [`sweep`]'s.
 pub fn sweep_owned(
+    cache: &crate::config::ParseCache,
     root: &Path,
     names: &[String],
     work: PathBuf,
     registry: &Registry,
     progress: &mut dyn std::io::Write,
 ) -> Result<Sweep> {
-    sweep_shard(root, names, work, registry, None, progress)
+    sweep_shard(cache, root, names, work, registry, None, progress)
 }
 
 /// The gate-level finding that stops every row of `gate` before any runs, if
@@ -6040,6 +6063,7 @@ fn gates_of_shard<'a>(
 ///
 /// [`sweep`]'s.
 pub fn sweep_shard(
+    cache: &crate::config::ParseCache,
     root: &Path,
     names: &[String],
     work: PathBuf,
@@ -6091,12 +6115,12 @@ pub fn sweep_shard(
     let record = record_dir(root).join(CAUGHT_RECORD);
     let (recorded, caught) = recorded_and_caught(&record, &work, bypassed);
     let mut staged = Staged::new(root, work)?;
-    let prebuilt = build_if_owed(root, &holding, registry, &caught, &staged, progress);
+    let prebuilt = build_if_owed(cache, root, &holding, registry, &caught, &staged, progress);
     let mut declared = 0;
     let mut replayed = 0;
     for (name, gate, row) in mine {
         declared += 1;
-        let key = row_key(root, gate, row);
+        let key = row_key(cache, root, gate, row);
         if let Some(verdict) = recorded.get(&key) {
             replayed += 1;
             let _ = crate::mutate::progress!(
@@ -6108,7 +6132,7 @@ pub fn sweep_shard(
             continue;
         }
         let started = std::time::Instant::now();
-        let verdict = judge_row(root, &mut staged, gate, row, prebuilt.as_ref())?;
+        let verdict = judge_row(cache, root, &mut staged, gate, row, prebuilt.as_ref())?;
         if !bypassed {
             record_row(&record, &key, &verdict);
         }
@@ -7320,7 +7344,11 @@ mod tests {
         let module = format!("{}fixture/a.rego", crate::policy::PRESET_ROOT);
         let verdict = |rule, mutated| {
             policy_selection(&crate::policy::policy_rule_verdict(
-                &root, &module, rule, mutated,
+                &crate::config::ParseCache::off(),
+                &root,
+                &module,
+                rule,
+                mutated,
             ))
         };
         // ONE COMPILE, under the trophy's 10 ms: the staged module is clean, so
@@ -9836,19 +9864,37 @@ mod tests {
         let caught: std::collections::HashSet<String> = gate
             .rows
             .iter()
-            .map(|row| row_key(&root, &gate, row))
+            .map(|row| row_key(&crate::config::ParseCache::off(), &root, &gate, row))
             .collect();
         // THE DECISION, NEVER THE BUILD (CLOUD-2904): asked through
         // `build_if_owed`, the owed case built the cargo suites, 74 ms.
         assert!(
-            !build_owed(&root, &names, &elsewhere, &none),
+            !build_owed(
+                &crate::config::ParseCache::off(),
+                &root,
+                &names,
+                &elsewhere,
+                &none
+            ),
             "a row the registered runner owns"
         );
         assert!(
-            !build_owed(&root, &names, &Registry::default(), &caught),
+            !build_owed(
+                &crate::config::ParseCache::off(),
+                &root,
+                &names,
+                &Registry::default(),
+                &caught
+            ),
             "every row recorded caught"
         );
-        assert!(build_owed(&root, &names, &Registry::default(), &none));
+        assert!(build_owed(
+            &crate::config::ParseCache::off(),
+            &root,
+            &names,
+            &Registry::default(),
+            &none
+        ));
     }
 
     /// Fails by: a row's caught key answered as a constant (`row_key` read as
@@ -9865,7 +9911,7 @@ mod tests {
             };
             gate.rows
                 .iter()
-                .map(|row| row_key(root, &gate, row))
+                .map(|row| row_key(&crate::config::ParseCache::off(), root, &gate, row))
                 .collect()
         };
         let before = keys(&root);
@@ -9921,7 +9967,7 @@ mod tests {
         let keys: Vec<String> = gate
             .rows
             .iter()
-            .map(|row| row_key(&root, &gate, row))
+            .map(|row| row_key(&crate::config::ParseCache::off(), &root, &gate, row))
             .collect();
         fs::write(work.join(CAUGHT_RECORD), keys.join("\n")).expect("record every row caught");
         let names = [
@@ -9938,6 +9984,7 @@ mod tests {
         for k in 0..2 {
             let mut progress = Vec::new();
             let sweep = sweep_shard(
+                &crate::config::ParseCache::off(),
                 &root,
                 &names,
                 work.clone(),
@@ -9988,6 +10035,7 @@ mod tests {
         let root = fixture("sweep-empty-shard");
         let work = fixture("sweep-empty-shard-work");
         let sweep = sweep_shard(
+            &crate::config::ParseCache::off(),
             &root,
             &[String::from("aa-missing")],
             work.clone(),
@@ -10738,7 +10786,8 @@ mod tests {
         assert!(declares_own_case(&root, row), "the row names its own case");
         let mut staged = Staged::new(&root, fixture("own-module-work")).expect("stage");
         assert_eq!(
-            judge_by_module(&root, &mut staged, row).expect("the module judges"),
+            judge_by_module(&crate::config::ParseCache::off(), &root, &mut staged, row)
+                .expect("the module judges"),
             Some(Verdict::Caught)
         );
     }
@@ -10793,7 +10842,8 @@ mod tests {
         let mut staged = Staged::new(&root, fixture("own-module-why-work")).expect("stage");
         put(&root, "batten.toml", "version = [\n");
         let Some(Verdict::SuiteDidNotRun { cause, .. }) =
-            judge_by_module(&root, &mut staged, row).expect("the module judges")
+            judge_by_module(&crate::config::ParseCache::off(), &root, &mut staged, row)
+                .expect("the module judges")
         else {
             panic!("a config that does not resolve is could-not-look");
         };
@@ -10887,16 +10937,27 @@ mod tests {
             Some(suite),
             "the row declares the suite this case is about"
         );
-        let key = row_key(&root, &gate, row);
+        let key = row_key(&crate::config::ParseCache::off(), &root, &gate, row);
         put(
             &root,
             suite,
             "package batten\n\ntest_other if {\n\tfalse\n}\n",
         );
-        assert_eq!(row_key(&root, &gate, row), key, "the suite is not keyed");
+        assert_eq!(
+            row_key(&crate::config::ParseCache::off(), &root, &gate, row),
+            key,
+            "the suite is not keyed"
+        );
         let code_changed = std::collections::BTreeSet::from([String::from(suite)]);
         assert!(
-            !changed_by(&root, &gate, "limit", &code_changed, &code_changed),
+            !changed_by(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "limit",
+                &code_changed,
+                &code_changed
+            ),
             "the suite does not touch the gate"
         );
     }
@@ -10945,7 +11006,11 @@ mod tests {
             declares_own_case(&root, row),
             "premise: the case is its own"
         );
-        assert!(!judged_by_module(&root, row));
+        assert!(!judged_by_module(
+            &crate::config::ParseCache::off(),
+            &root,
+            row
+        ));
     }
     /// Fails by: no target answered for a suite the recorded metadata
     /// compiles, which runs every mutant's filter unscoped over the workspace.

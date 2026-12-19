@@ -8914,7 +8914,13 @@ pub(crate) fn suite_input_of(
 ///
 /// When the config under `root` does not resolve or a bundle does not load:
 /// could-not-look, never a pass.
-pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result<Option<bool>> {
+pub fn case(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    config_root: &Path,
+    module: &str,
+    case: &str,
+) -> Result<Option<bool>> {
     // THE AUTHORITY IS THE CHECKOUT'S, THE MODULES THE STAGED TREE'S (CLOUD-2986).
     // The engine pin admits a tree's own build only when the running binary lives
     // inside the tree holding the `batten.toml`; a sweep's staged copy holds none,
@@ -8930,7 +8936,7 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
     } else {
         crate::resolve::Overrides::default()
     };
-    let config = crate::resolve::resolve(crate::config::ParseCache::process(), root, &overrides)?;
+    let config = crate::resolve::resolve(cache, root, &overrides)?;
     let Some(rule) = config.rules.iter().find(|rule| {
         rule.kind == crate::config_model::RuleKind::Policy && rule.module.as_deref() == Some(module)
     }) else {
@@ -9013,6 +9019,7 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
 ///
 /// The config's or a module's load fault.
 pub(crate) fn policy_rule_verdict(
+    cache: &crate::config::ParseCache,
     root: &Path,
     module: &str,
     rule: &str,
@@ -9063,11 +9070,7 @@ pub(crate) fn policy_rule_verdict(
         let bundle = compile(module, &sources, &batten_facts::json::json!({}))?;
         return Ok(test_rule(&bundle, "{}", module, rule));
     }
-    let config = crate::resolve::resolve(
-        crate::config::ParseCache::process(),
-        root,
-        &crate::resolve::Overrides::default(),
-    )?;
+    let config = crate::resolve::resolve(cache, root, &crate::resolve::Overrides::default())?;
     let bundles = load(
         root,
         &config.rules,

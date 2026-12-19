@@ -577,6 +577,7 @@ fn a_modules_own_test_is_run_in_process() {
     let root = common::at_root("");
     assert_eq!(
         batten::policy_case(
+            &batten::loader::config::ParseCache::off(),
             &root,
             &root,
             "policy/run-shape.rego",
@@ -587,8 +588,14 @@ fn a_modules_own_test_is_run_in_process() {
         "a committed module test passes"
     );
     assert_eq!(
-        batten::policy_case(&root, &root, "policy/run-shape.rego", "no_such_case")
-            .expect("the committed config resolves"),
+        batten::policy_case(
+            &batten::loader::config::ParseCache::off(),
+            &root,
+            &root,
+            "policy/run-shape.rego",
+            "no_such_case"
+        )
+        .expect("the committed config resolves"),
         None,
         "a name the module does not declare is no case"
     );

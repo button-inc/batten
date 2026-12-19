@@ -1,0 +1,11 @@
+requires = "^1.3"
+summary = "Ring policy-ring-3 of the config readers in mutate.rs (AU26, AU31): each function calling a reader that now takes the run's parse cache takes it too and hands it down; other modules' readers are named qualified; cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "changed_by",
+    "judge_row",
+    "row_key",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

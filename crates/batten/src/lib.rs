@@ -22665,7 +22665,7 @@ fn narrow_to_change(
         delta.code_changed.iter().cloned().collect();
     // A GATE THE CHANGE ENROLLED IS ONE IT MOVED (#1276), though nothing of its
     // own changed: kept in the set's own order.
-    let touched = mutate::touched(root, &names, &changed, &code_changed);
+    let touched = mutate::touched(cache, root, &names, &changed, &code_changed);
     let enrolled = mutate::enrolled_since(root, &base, &names, &changed);
     let names = names
         .into_iter()
@@ -23577,7 +23577,13 @@ fn run_mutate_sweep(
     // ONE PASS RECORD OVER BOTH HALVES (CLOUD-2588): a change that already
     // passed whole under the same patch and rows is answered before either
     // half builds or provisions anything, and recorded only once both pass.
-    let pass = mutate::ChangePass::of(root, narrowed.change.as_ref(), &narrowed.names, command);
+    let pass = mutate::ChangePass::of(
+        cache,
+        root,
+        narrowed.change.as_ref(),
+        &narrowed.names,
+        command,
+    );
     if pass.as_ref().is_some_and(mutate::ChangePass::passed) {
         writeln!(
             out,
@@ -23598,7 +23604,7 @@ fn run_mutate_sweep(
     let (swept, lines) = disk_watch::around(
         disk_watcher(root, prune_rules.as_ref()),
         || -> Result<ExitCode> {
-            let declared = run_declared_sweep(root, narrowed, &registry, parsed, out, err)?;
+            let declared = run_declared_sweep(cache, root, narrowed, &registry, parsed, out, err)?;
             let Some(id) = runner else {
                 return Ok(declared);
             };
@@ -23616,7 +23622,7 @@ fn run_mutate_sweep(
         writeln!(err, "mutate sweep: {line}")?;
     }
     if let (Ok(ExitCode::Success), Some(pass)) = (&swept, &pass) {
-        pass.record();
+        pass.record(cache);
     }
     if matches!(swept, Ok(ExitCode::Success)) && whole_range {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
@@ -23756,6 +23762,7 @@ fn foreign_singleton(root: &Path) -> Option<String> {
 
 /// The declared runner over the narrowed (and possibly sharded) gates.
 fn run_declared_sweep(
+    cache: &crate::config::ParseCache,
     root: &Path,
     narrowed: Narrowed,
     registry: &mutate::Registry,
@@ -23806,7 +23813,7 @@ fn run_declared_sweep(
     // still carries exactly the tracked bytes.
     let work = mutate::work_dir(root);
     std::fs::create_dir_all(&work)?;
-    let sweep = match mutate::sweep_shard(root, &names, work, registry, shard, err) {
+    let sweep = match mutate::sweep_shard(cache, root, &names, work, registry, shard, err) {
         Ok(sweep) => sweep,
         Err(reason) => {
             writeln!(err, "::error:: mutate: {reason}")?;
