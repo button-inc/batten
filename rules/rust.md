@@ -25,9 +25,24 @@ choice is about to be made.
       scale:** Microsoft's Pragmatic Rust Guidelines (versioned, with an
       agent-readable `agents/all.txt` and a changelog), Google's Comprehensive
       Rust, Effective Rust (Drysdale).
-   4. **Published agent skills** (`SKILL.md` repositories and skill
-      marketplaces): a lead to claims, adopted only when tier 1–3 corroborates.
-   5. **Community posts and answers:** leads only, never a source.
+   4. **Measured-quality communities and literature** — a source here counts
+      only with its quality signal recorded:
+      - peer-reviewed research: citation count and `is_retracted: false` from
+        OpenAlex (`https://api.openalex.org/works?search=…`);
+      - critically acclaimed books: publisher, edition and independent
+        reviews named, not the book's own description;
+      - Hacker News: the thread's points and comment count from the Algolia
+        API (`https://hn.algolia.com/api/v1/search?query=…&tags=story&numericFilters=points>100`),
+        the claim taken from the article or a highly ranked comment, never a
+        low-scored one;
+      - r/rust and other subreddits: the post's score and the comment's
+        score, read from the fetched page (the JSON API refuses this
+        container, measured 19 Dec 2026).
+   5. **Published agent skills** (`SKILL.md` repositories and skill
+      marketplaces): a lead to claims, adopted only when tiers 1–4
+      corroborate; licence and last commit recorded.
+   6. **Unmeasured posts and answers** (blogs, gists, low-scored threads):
+      leads only, never a source.
 2. **Discovery — the concrete steps:**
    - the pinned source: read the crate directory above; `cargo info <crate>`
      for features, licence and repository;
@@ -40,6 +55,10 @@ choice is about to be made.
      candidates' own docs give (e.g. `expect-test` names insta and k9);
    - the skill marketplace and a web search for published `SKILL.md` files
      and guideline sets on the topic;
+   - the measured communities for the pattern: Hacker News threads above a
+     points threshold, top r/rust posts, OpenAlex for research on the
+     technique (e.g. mutation testing, property testing), each with its
+     signal recorded;
    - every lead read in full (a fetched page, not a search snippet) before a
      claim is taken from it.
 3. **Evaluation — the criteria, written per candidate:** maintenance (release
@@ -51,8 +70,11 @@ choice is about to be made.
    workspace forbids it, so a crate whose mechanism is unsafe patching is
    out). A candidate that fails one is recorded with the failing criterion.
 4. **Corroboration — what may enter doctrine:** a claim from tier 1 or 2
-   alone; otherwise two independent sources from tiers 3–4 that agree. A
-   single skill's claim, a post, or recall stays a hypothesis.
+   alone; otherwise two independent sources from tiers 3–5 that agree, at
+   least one of them from tier 3 or 4 with its quality signal recorded. A
+   single skill's claim, an unmeasured post, or recall stays a hypothesis.
+   Sources that conflict are recorded with both sides and settled by the
+   higher tier or by a measurement in this repository.
 5. **Recording:** the evidence tables below (each row: crate and version,
    date read, numbers, source, decision, rejected alternatives with the
    reason); the research note on the tracker row (AGENTS.md rule 7). The
