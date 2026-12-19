@@ -11302,28 +11302,35 @@ fn program_writes(argv: &[&str]) -> Vec<String> {
     let Some(at) = effective_program(argv) else {
         return Vec::new();
     };
-    let name = program_name(program_token(argv[at]));
-    if name == "sed" {
-        return sed_in_place(argv[at + 1..].iter().map(|word| program_token(word)));
+    let Some(program) = Writer::named(program_name(program_token(argv[at]))) else {
+        return Vec::new();
+    };
+    let words = argv[at + 1..].iter().map(|word| program_token(word));
+    if program == Writer::Sed {
+        return sed_in_place(words);
     }
     let mut operands = Vec::new();
     let mut target = None;
-    let mut options_done = false;
-    let mut words = argv[at + 1..].iter().map(|word| program_token(word));
+    let mut words = ShellWords::new(words);
     while let Some(word) = words.next() {
-        if options_done || !word.starts_with('-') || word == "-" {
-            operands.push(word);
-        } else if word == "--" {
-            options_done = true;
-        } else if word == "-t" || word == "--target-directory" {
-            target = words.next();
-        } else if let Some(value) = word.strip_prefix("--target-directory=") {
-            target = Some(value);
+        match word {
+            ShellWord::Operand(word) => operands.push(word),
+            ShellWord::Shorts("t")
+            | ShellWord::Long {
+                name: "target-directory",
+                value: None,
+            } => target = words.value(),
+            ShellWord::Long {
+                name: "target-directory",
+                value: Some(value),
+            } => target = Some(value),
+            ShellWord::EndOfOptions | ShellWord::Shorts(_) | ShellWord::Long { .. } => {}
         }
     }
-    match name {
-        "tee" => operands.into_iter().map(str::to_owned).collect(),
-        "cp" | "mv" | "install" | "ln" => {
+    match program {
+        Writer::Sed => Vec::new(),
+        Writer::Tee => operands.into_iter().map(str::to_owned).collect(),
+        Writer::Copy => {
             let (directory, sources) = match target {
                 Some(directory) => (directory, operands.as_slice()),
                 None => match operands.split_last() {
@@ -11344,7 +11351,103 @@ fn program_writes(argv: &[&str]) -> Vec<String> {
             }
             found
         }
-        _ => Vec::new(),
+    }
+}
+
+/// A program whose operands [`program_writes`] reads as files it writes,
+/// parsed once from its name (`rust/types.md`: strings never as state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writer {
+    /// `sed`: its file operands, under `-i`.
+    Sed,
+    /// `tee`: every operand.
+    Tee,
+    /// `cp`, `mv`, `install`, `ln`: the destination, and each source's name
+    /// under it.
+    Copy,
+}
+
+impl Writer {
+    /// The writer `name` is, or `None` for a program that writes no operand.
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "sed" => Some(Self::Sed),
+            "tee" => Some(Self::Tee),
+            "cp" | "mv" | "install" | "ln" => Some(Self::Copy),
+            _ => None,
+        }
+    }
+}
+
+/// One shell word as a getopt-style program reads it, parsed once at the
+/// edge so the readers match on its shape and never compare its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellWord<'a> {
+    /// Not an option: a file, a script, or `-` (standard input). Every word
+    /// after `--` is one.
+    Operand(&'a str),
+    /// `--`, which ends the options.
+    EndOfOptions,
+    /// `--name` or `--name=value`.
+    Long {
+        /// The option's name, without its dashes.
+        name: &'a str,
+        /// What followed `=`, where it was attached.
+        value: Option<&'a str>,
+    },
+    /// A cluster of short options after one dash (`-ni`, `-i.bak`, `-t`).
+    Shorts(&'a str),
+}
+
+/// The words of one invocation as [`ShellWord`]s, `--` honoured: after it,
+/// every word is an operand.
+struct ShellWords<'a, I: Iterator<Item = &'a str>> {
+    words: I,
+    options_done: bool,
+}
+
+impl<'a, I: Iterator<Item = &'a str>> ShellWords<'a, I> {
+    fn new(words: I) -> Self {
+        Self {
+            words,
+            options_done: false,
+        }
+    }
+
+    /// The next word raw, as an option's detached value (`-t dir`).
+    fn value(&mut self) -> Option<&'a str> {
+        self.words.next()
+    }
+}
+
+impl<'a, I: Iterator<Item = &'a str>> Iterator for ShellWords<'a, I> {
+    type Item = ShellWord<'a>;
+
+    fn next(&mut self) -> Option<ShellWord<'a>> {
+        let word = self.words.next()?;
+        if self.options_done {
+            return Some(ShellWord::Operand(word));
+        }
+        Some(match word.strip_prefix('-') {
+            None | Some("") => ShellWord::Operand(word),
+            Some("-") => {
+                self.options_done = true;
+                ShellWord::EndOfOptions
+            }
+            Some(rest) => match rest.strip_prefix('-') {
+                Some(long) => match long.split_once('=') {
+                    Some((name, value)) => ShellWord::Long {
+                        name,
+                        value: Some(value),
+                    },
+                    None => ShellWord::Long {
+                        name: long,
+                        value: None,
+                    },
+                },
+                None => ShellWord::Shorts(rest),
+            },
+        })
     }
 }
 
@@ -11361,39 +11464,41 @@ fn sed_in_place<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut in_place = false;
     let mut scripted = false;
     let mut operands = Vec::new();
-    let mut options_done = false;
-    let mut words = words.peekable();
+    let mut words = ShellWords::new(words);
     while let Some(word) = words.next() {
-        if options_done || !word.starts_with('-') || word == "-" {
-            operands.push(word);
-        } else if word == "--" {
-            options_done = true;
-        } else if let Some(long) = word.strip_prefix("--") {
-            if long == "in-place" || long.starts_with("in-place=") {
-                in_place = true;
-            } else if long == "expression" || long == "file" {
+        match word {
+            ShellWord::Operand(word) => operands.push(word),
+            ShellWord::Long {
+                name: "in-place", ..
+            } => in_place = true,
+            ShellWord::Long {
+                name: "expression" | "file",
+                value,
+            } => {
                 scripted = true;
-                words.next();
-            } else if long.starts_with("expression=") || long.starts_with("file=") {
-                scripted = true;
+                if value.is_none() {
+                    words.value();
+                }
             }
-        } else {
-            // A cluster of short options: `i` may close it with a suffix,
-            // `e`/`f` take the rest of the word or the next one.
-            for (index, flag) in word[1..].char_indices() {
-                match flag {
-                    'i' => {
-                        in_place = true;
-                        break;
-                    }
-                    'e' | 'f' => {
-                        scripted = true;
-                        if index + 1 == word.len() - 1 {
-                            words.next();
+            ShellWord::EndOfOptions | ShellWord::Long { .. } => {}
+            ShellWord::Shorts(flags) => {
+                // A cluster of short options: `i` may close it with a suffix,
+                // `e`/`f` take the rest of the word or the next one.
+                for (index, flag) in flags.char_indices() {
+                    match flag {
+                        'i' => {
+                            in_place = true;
+                            break;
                         }
-                        break;
+                        'e' | 'f' => {
+                            scripted = true;
+                            if index + 1 == flags.len() {
+                                words.value();
+                            }
+                            break;
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
