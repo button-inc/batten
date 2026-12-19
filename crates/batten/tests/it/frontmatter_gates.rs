@@ -87,6 +87,7 @@ fn scratch_for(name: &str, module: &str) -> PathBuf {
 fn findings_for(root: &Path, row: Rule, vocabulary_root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(vocabulary_root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row],
         &[],
         batten::policy::Vocabulary {

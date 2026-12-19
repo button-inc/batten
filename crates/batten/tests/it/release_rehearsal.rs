@@ -222,6 +222,7 @@ fn clean_one_release_ahead(slot: usize) {
     let (scratch, next) = rehearsed_for(&row);
     let selected = [row];
     let scan = rules::run_static_over(
+        &batten::loader::config::ParseCache::off(),
         &selected,
         config.provisions(),
         batten::policy::Vocabulary::from(&config),

@@ -2494,7 +2494,7 @@ mod tests {
             record_emissions(&dir, "shard", &records, &emitted).unwrap(),
             2
         );
-        journal::merge(&dir).unwrap();
+        journal::merge(&crate::config::ParseCache::off(), &dir).unwrap();
         let mut journalled: Vec<(String, Presentation)> = journal::all(&dir)
             .into_iter()
             .map(|entry| (entry.identity, entry.presentation))

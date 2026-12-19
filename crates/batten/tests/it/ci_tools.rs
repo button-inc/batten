@@ -163,6 +163,7 @@ fn check(dir: &Path) -> Checked {
     )
     .expect("the fixture's config resolves");
     let scan = batten::rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &resolved.rules,
         &[],
         crate::policy_rows::vocabulary(&resolved),

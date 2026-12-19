@@ -47,8 +47,14 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn scan(root: &Path, rows: &[Rule]) -> rules::Scan {
-    rules::run_static(rows, &[], vocabulary(root), root)
-        .expect("the read surface runs a policy row")
+    rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        rows,
+        &[],
+        vocabulary(root),
+        root,
+    )
+    .expect("the read surface runs a policy row")
 }
 
 /// Refuses any function that can panic, by its unit's counts.

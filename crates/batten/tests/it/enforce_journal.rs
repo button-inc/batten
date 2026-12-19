@@ -473,7 +473,13 @@ fn the_stop_reader_stops_calling_an_answered_finding_pending() {
         .to_owned();
 
     let store = env.segment();
-    let before = batten::stop::facts(None, None, Some(&store)).expect("stop facts");
+    let before = batten::stop::facts(
+        &batten::loader::config::ParseCache::off(),
+        None,
+        None,
+        Some(&store),
+    )
+    .expect("stop facts");
     assert!(
         before.pending.iter().any(|entry| entry.rule == "no-todo"),
         "the reader calls an unanswered finding pending: {:?}",
@@ -489,7 +495,13 @@ fn the_stop_reader_stops_calling_an_answered_finding_pending() {
     );
     env.run(&["enforce"]);
 
-    let after = batten::stop::facts(None, None, Some(&store)).expect("stop facts");
+    let after = batten::stop::facts(
+        &batten::loader::config::ParseCache::off(),
+        None,
+        None,
+        Some(&store),
+    )
+    .expect("stop facts");
     assert!(
         !after.pending.iter().any(|entry| entry.rule == "no-todo"),
         "and stops once it is answered: {:?}",

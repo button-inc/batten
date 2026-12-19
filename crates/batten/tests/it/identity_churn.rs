@@ -85,6 +85,7 @@ impl Scan {
     fn of(root: &Path, rules: &[Rule]) -> Self {
         let verdicts = common::verdicts_in(root);
         let findings = rules::run_static(
+            &batten::loader::config::ParseCache::off(),
             rules,
             &[],
             batten::policy::Vocabulary {

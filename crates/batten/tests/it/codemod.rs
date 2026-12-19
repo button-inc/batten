@@ -742,6 +742,63 @@ fn a_call_statement_binds_its_value() {
     assert_eq!(bound(&once), once);
 }
 
+/// A case's clean-up of a disk it no longer touches goes, line and all: each
+/// statement `std::fs::remove_dir_all(..);`, and each discarded
+/// `let _ = std::fs::remove_dir_all(..);`, inside a named function is removed.
+/// A bound call, one used as a value, a method of the name, another path's
+/// call, a call in a macro's tokens or a string, a statement sharing its line,
+/// and the same statement in a function not named are left; a re-run removes
+/// nothing (AU31).
+///
+/// Fails by: a call whose value is used dropped (the case loses its answer), a
+/// lookalike dropped, a function outside `within` touched, a blank line left
+/// behind, or a second run removing more.
+#[test]
+fn a_clean_up_statement_is_dropped_with_its_line() {
+    const SOURCE: &str = "fn a_case() {\n    \
+                          let _ = std::fs::remove_dir_all(&dir);\n    \
+                          std::fs::remove_dir_all(&other).unwrap();\n    \
+                          std::fs::remove_dir_all(&gone);\n    \
+                          let kept = std::fs::remove_dir_all(&x);\n    \
+                          f(std::fs::remove_dir_all(&y));\n    \
+                          x.remove_dir_all(&z);\n    \
+                          other::remove_dir_all(&w);\n    \
+                          m!(std::fs::remove_dir_all(&v));\n    \
+                          let s = \"std::fs::remove_dir_all(&u);\";\n    \
+                          a(); std::fs::remove_dir_all(&t);\n\
+                          }\n\
+                          fn not_named() {\n    \
+                          let _ = std::fs::remove_dir_all(&dir);\n\
+                          }\n";
+    let dropped = |text: &str| {
+        codemod::drop_call_statements(
+            text,
+            Edition::E2024,
+            &["std::fs::remove_dir_all"],
+            &["a_case"],
+        )
+        .expect("parses")
+    };
+    let once = dropped(SOURCE);
+    assert_eq!(
+        once,
+        "fn a_case() {\n    \
+         std::fs::remove_dir_all(&other).unwrap();\n    \
+         let kept = std::fs::remove_dir_all(&x);\n    \
+         f(std::fs::remove_dir_all(&y));\n    \
+         x.remove_dir_all(&z);\n    \
+         other::remove_dir_all(&w);\n    \
+         m!(std::fs::remove_dir_all(&v));\n    \
+         let s = \"std::fs::remove_dir_all(&u);\";\n    \
+         a(); \n\
+         }\n\
+         fn not_named() {\n    \
+         let _ = std::fs::remove_dir_all(&dir);\n\
+         }\n"
+    );
+    assert_eq!(dropped(&once), once);
+}
+
 /// A case's own value is bound at its entry, named for it: each named
 /// function gains the statement as its first line, at its body's indentation,
 /// `$FN` respelled as its name; a function not named, a method of the name in

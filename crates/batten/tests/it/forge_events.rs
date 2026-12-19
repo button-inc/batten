@@ -146,7 +146,8 @@ fn a_wake_refusal_exits_zero_and_lands_in_the_findings_store() {
         .ok()
         .and_then(|opened| batten::store::bound_dir(&opened))
         .expect("a bound store");
-    let records = batten::findings::load_all(&store).unwrap();
+    let records =
+        batten::findings::load_all(&batten::loader::config::ParseCache::off(), &store).unwrap();
     let forge: Vec<_> = records
         .iter()
         .filter(|record| record.rule == "forge-intake")

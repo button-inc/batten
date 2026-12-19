@@ -117,6 +117,7 @@ fn rows_declaring_one_path_read_it_once() {
 
     let before = rules::documents_acquired();
     let scan = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[
             row("first", &["config.toml"]),
             row("second", &["config.toml"]),
@@ -147,6 +148,7 @@ fn rows_declaring_one_path_read_it_once() {
     fs::write(root.join("other.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["fourth"]);
     let _ = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row("fourth", &["other.toml"])],
         &[],
         fixtures(&root),
@@ -215,8 +217,14 @@ fn one_row_declaring_n_paths_acquires_n_documents() {
     write_bundles(&root, &["sweep"]);
 
     let before = rules::documents_acquired();
-    let scan = rules::run_static(&[row("sweep", &path_refs)], &[], fixtures(&root), &root)
-        .expect("the read surface runs the row");
+    let scan = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[row("sweep", &path_refs)],
+        &[],
+        fixtures(&root),
+        &root,
+    )
+    .expect("the read surface runs the row");
     let delta = rules::documents_acquired() - before;
 
     assert_eq!(
@@ -255,8 +263,14 @@ fn a_glob_source_resolves_against_the_walk_rather_than_being_read_literally() {
     }))
     .expect("a row declaring a selector");
 
-    let scan =
-        rules::run_static(&[globbed], &[], fixtures(&root), &root).expect("the selector resolves");
+    let scan = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[globbed],
+        &[],
+        fixtures(&root),
+        &root,
+    )
+    .expect("the selector resolves");
     assert_eq!(
         scan.findings.len(),
         1,

@@ -1782,6 +1782,7 @@ pub const SPAWNING_VERB: &str = "batten enforce";
 /// processes, naming [`SPAWNING_VERB`] as the verb that runs it, and for a
 /// malformed rule. An I/O failure propagates as an internal error (→ exit `3`).
 pub fn run_static(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     // The declared pattern table (CLOUD-885), riding beside `provisions` for the
@@ -1790,6 +1791,7 @@ pub fn run_static(
     root: &Path,
 ) -> anyhow::Result<Scan> {
     run_over(
+        cache,
         rules,
         provisions,
         vocabulary,
@@ -1824,13 +1826,22 @@ pub fn run_static(
 /// As [`run_static`]: a config fault at load, or a declared row this surface
 /// cannot honestly run.
 pub fn run_static_over(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     opts: RunOptions<'_>,
 ) -> anyhow::Result<Scan> {
-    run_over(rules, provisions, vocabulary, root, opts, RunKind::Static)
+    run_over(
+        cache,
+        rules,
+        provisions,
+        vocabulary,
+        root,
+        opts,
+        RunKind::Static,
+    )
 }
 
 /// [`run_all`] with the config-fault checks the caller is entitled to make.
@@ -1839,13 +1850,22 @@ pub fn run_static_over(
 ///
 /// As [`run_all`]: a config fault at load, or a rule whose command fails to run.
 pub fn run_all_over(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     opts: RunOptions<'_>,
 ) -> anyhow::Result<Scan> {
-    run_over(rules, provisions, vocabulary, root, opts, RunKind::All)
+    run_over(
+        cache,
+        rules,
+        provisions,
+        vocabulary,
+        root,
+        opts,
+        RunKind::All,
+    )
 }
 
 /// What a caller asked a run to narrow (CLOUD-519).
@@ -1980,6 +2000,7 @@ enum RunKind {
 }
 
 fn run_over(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -1988,12 +2009,13 @@ fn run_over(
     kind: RunKind,
 ) -> anyhow::Result<Scan> {
     match kind {
-        RunKind::Static => run_static_inner(rules, provisions, vocabulary, root, opts),
-        RunKind::All => run_all_inner(rules, provisions, vocabulary, root, opts),
+        RunKind::Static => run_static_inner(cache, rules, provisions, vocabulary, root, opts),
+        RunKind::All => run_all_inner(cache, rules, provisions, vocabulary, root, opts),
     }
 }
 
 fn run_static_inner(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     _provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2039,7 +2061,7 @@ fn run_static_inner(
         }
     }
     let bundles = crate::policy::load(root, rules, vocabulary, checks, None)?;
-    run(rules, &[], root, &bundles, vocabulary, opts)
+    run(cache, rules, &[], root, &bundles, vocabulary, opts)
 }
 
 /// Run only the rules that cannot spawn a process, and report the ones that can
@@ -2094,6 +2116,7 @@ fn run_static_inner(
 /// As [`run`]: a [`UsageError`] (→ exit `1`) for a malformed rule, and an I/O
 /// failure while walking the tree as an internal error (→ exit `3`).
 pub fn run_recorded(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2118,6 +2141,7 @@ pub fn run_recorded(
     let evaluable: Vec<Rule> = evaluable.into_iter().cloned().collect();
     let bundles = crate::policy::load(root, &evaluable, vocabulary, checks, None)?;
     let mut scan = run(
+        cache,
         &evaluable,
         provisions,
         root,
@@ -2163,12 +2187,14 @@ pub fn run_recorded(
 /// `1`): a config naming a capability the binary lacks is the config-or-usage
 /// class (§7), never a policy verdict about the repository.
 pub fn run_all(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
 ) -> anyhow::Result<Scan> {
     run_over(
+        cache,
         rules,
         provisions,
         vocabulary,
@@ -2191,6 +2217,7 @@ pub fn run_all(
 }
 
 fn run_all_inner(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2226,10 +2253,10 @@ fn run_all_inner(
     }
     let bundles = crate::policy::load(root, rules, vocabulary, checks, None)?;
     let Some(half) = opts.half else {
-        return run(rules, provisions, root, &bundles, vocabulary, opts);
+        return run(cache, rules, provisions, root, &bundles, vocabulary, opts);
     };
     let (kept, bundles) = partition_half(rules, bundles, half, opts.keyed_bases, checks)?;
-    let mut scan = run(&kept, provisions, root, &bundles, vocabulary, opts)?;
+    let mut scan = run(cache, &kept, provisions, root, &bundles, vocabulary, opts)?;
     scan.other_half = rules
         .iter()
         .filter(|rule| !kept.iter().any(|judged| judged.id == rule.id))
@@ -2353,6 +2380,7 @@ fn workers_for(surface: crate::facts::Surface) -> usize {
 /// `glob`). An I/O failure while walking the tree propagates as an internal
 /// error (→ exit `3`).
 fn run(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     root: &Path,
@@ -2504,7 +2532,7 @@ fn run(
         crate::store::resolve(root)
             .ok()
             .and_then(|opened| crate::store::bound_dir(&opened))
-            .and_then(|dir| crate::findings::load_all(&dir).ok())
+            .and_then(|dir| crate::findings::load_all(cache, &dir).ok())
             .map(|records| crate::findings::pointer_lines_for(&records, &declared_state))
     };
 
@@ -11900,12 +11928,25 @@ mod tests {
     /// found; [`Scan::not_evaluated`] has its own tests, so shadowing keeps the
     /// suite reading as it did before that half existed.
     fn run_static(rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
-        super::run_static(rules, &[], crate::policy::Vocabulary::EMPTY, root)
-            .map(|scan| scan.findings)
+        super::run_static(
+            &crate::config::ParseCache::off(),
+            rules,
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            root,
+        )
+        .map(|scan| scan.findings)
     }
 
     fn run_all(rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
-        super::run_all(rules, &[], crate::policy::Vocabulary::EMPTY, root).map(|scan| scan.findings)
+        super::run_all(
+            &crate::config::ParseCache::off(),
+            rules,
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            root,
+        )
+        .map(|scan| scan.findings)
     }
 
     fn forbid(id: &str, glob: &str, pattern: &str) -> Rule {
@@ -12375,6 +12416,7 @@ mod tests {
         write(&dir, "src/a.rs", "fine\n");
 
         let clean = super::run_static(
+            &crate::config::ParseCache::off(),
             &[forbid("looked", "**/*.rs", "TODO")],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -12388,6 +12430,7 @@ mod tests {
         );
 
         let skipped = super::run_static(
+            &crate::config::ParseCache::off(),
             &[forbid("never-looked", "**/*.md", "TODO")],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -12404,6 +12447,7 @@ mod tests {
         // An `allow` row is configured off, which is also not an evaluation: it
         // must not clear the findings it covered while it was on.
         let off = super::run_static(
+            &crate::config::ParseCache::off(),
             &[Rule {
                 severity: Some(RuleSeverity::Allow),
                 ..forbid("switched-off", "**/*.rs", "TODO")
@@ -16108,6 +16152,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let tree = Scope::Tree;
         assert_eq!(
             found(run_static_over(
+                &crate::config::ParseCache::off(),
                 &rows,
                 &[],
                 crate::policy::Vocabulary::EMPTY,
@@ -16118,6 +16163,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert_eq!(
             found(run_all_over(
+                &crate::config::ParseCache::off(),
                 &rows,
                 &[],
                 crate::policy::Vocabulary::EMPTY,
@@ -16128,6 +16174,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         let recorded = [rows[0].clone(), command("spawns", "**/*.rs", "false")];
         let scan = run_recorded(
+            &crate::config::ParseCache::off(),
             &recorded,
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -16746,8 +16793,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             producing("c", "c.rs", crate::facts::Production::Marker),
             forbid("d", "c.rs", "TODO"),
         ];
-        let scan =
-            super::run_static(&rules, &[], crate::policy::Vocabulary::EMPTY, &dir).expect("runs");
+        let scan = super::run_static(
+            &crate::config::ParseCache::off(),
+            &rules,
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            &dir,
+        )
+        .expect("runs");
         let subject: String = scan
             .findings
             .iter()
@@ -17391,6 +17444,7 @@ violation contains {
         };
         let tree = Scope::Tree;
         let scan = run_static_over(
+            &crate::config::ParseCache::off(),
             &[row],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -17526,8 +17580,14 @@ violation contains {
     /// What a run of `rule` over `dir` found, by path, and the rows it did not
     /// evaluate.
     fn ratchet_run(rule: Rule, dir: &Path) -> (Vec<String>, Vec<String>) {
-        let scan =
-            super::run_static(&[rule], &[], crate::policy::Vocabulary::EMPTY, dir).expect("runs");
+        let scan = super::run_static(
+            &crate::config::ParseCache::off(),
+            &[rule],
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            dir,
+        )
+        .expect("runs");
         (
             scan.findings
                 .into_iter()
@@ -18725,6 +18785,7 @@ mod half_tests {
                 Fact::Tracked,
                 Fact::Traversals,
                 Fact::Lines,
+                Fact::Spills,
                 Fact::GitIndex,
                 Fact::Staged,
                 Fact::Invocations,

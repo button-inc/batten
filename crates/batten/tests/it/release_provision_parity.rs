@@ -122,6 +122,7 @@ fn findings(root: &Path) -> Vec<String> {
 fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(vocabulary_root);
     rules::run_static_over(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -177,6 +178,7 @@ fn this_repository_is_clean_today() {
     // config fault, which the cached path does not re-derive.
     let verdicts = common::verdicts_in(&only);
     let found: Vec<String> = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

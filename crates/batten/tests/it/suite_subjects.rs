@@ -79,6 +79,7 @@ fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
 fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Option<usize>)> {
     let verdicts = common::verdicts_in(vocabulary_root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

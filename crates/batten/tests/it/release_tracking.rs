@@ -311,6 +311,7 @@ fn pointers(root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     let patterns = patterns();
     let scan = rules::run_static_over(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

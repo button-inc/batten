@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 15, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 16, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -278,6 +278,16 @@ pub enum Step {
         functions: Vec<String>,
         /// The binding each call's value takes.
         bind: String,
+    },
+    /// Each statement that only calls one of `functions` (`f(ARGS);`, or
+    /// `let _ = f(ARGS);`) removed with its line (schema 1.16): a case's
+    /// clean-up of a disk it no longer touches.
+    DropCallStatements {
+        /// The functions, by path as called (`std::fs::remove_dir_all`).
+        functions: Vec<String>,
+        /// Only inside functions of these names; every function when empty.
+        #[serde(default)]
+        within: Vec<String>,
     },
     /// Each function of these names gains `statement` as its body's first
     /// line, `$FN` respelled as its name (schema 1.14): a value each case
@@ -629,6 +639,26 @@ fn strs(list: &[String]) -> Vec<&str> {
     list.iter().map(String::as_str).collect()
 }
 
+/// `pair-arguments` applied to each named function in turn.
+fn pair_each(
+    text: &str,
+    edition: crate::codemod::Edition,
+    functions: &[String],
+    (pair, at): (&[String; 2], Option<[usize; 2]>),
+) -> Result<String, crate::codemod::CouldNotLook> {
+    functions
+        .iter()
+        .try_fold(text.to_owned(), |text, function| {
+            crate::codemod::pair_arguments(
+                &text,
+                edition,
+                function,
+                (pair[0].as_str(), pair[1].as_str()),
+                at.map(|[first, second]| (first, second)),
+            )
+        })
+}
+
 fn door_step(
     step: &Step,
     text: &str,
@@ -662,6 +692,9 @@ fn door_step(
         }
         Step::BindCalls { functions, bind } => {
             crate::codemod::bind_calls(text, edition, &strs(functions), bind)
+        }
+        Step::DropCallStatements { functions, within } => {
+            crate::codemod::drop_call_statements(text, edition, &strs(functions), &strs(within))
         }
         Step::BindAtEntry { within, statement } => {
             crate::codemod::bind_at_entry(text, edition, &strs(within), statement)
@@ -714,19 +747,7 @@ fn door_step(
             functions,
             pair,
             at,
-        } => {
-            let mut text = text.to_owned();
-            for function in functions {
-                text = crate::codemod::pair_arguments(
-                    &text,
-                    edition,
-                    function,
-                    (pair[0].as_str(), pair[1].as_str()),
-                    at.map(|[first, second]| (first, second)),
-                )?;
-            }
-            Ok(text)
-        }
+        } => pair_each(text, edition, functions, (pair, *at)),
         Step::HereToParam { param, here } => {
             let here: Vec<&str> = here.iter().map(String::as_str).collect();
             crate::codemod::here_to_param(text, edition, param, &here)
@@ -831,6 +852,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::RespellLeadingArgument { .. }
             | Step::RemoveConstItems { .. }
             | Step::BindCalls { .. }
+            | Step::DropCallStatements { .. }
             | Step::BindAtEntry { .. }
             | Step::AddStructField { .. }) => door_step(door, &text, edition)?,
         };
@@ -920,7 +942,10 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             | Step::DropLintWaivers { lint } => vec![last(lint)],
             Step::RedirectCalls { from, .. }
             | Step::KeepLeadingArguments { from, .. }
-            | Step::InlineScopeCalls { from, .. } => from.iter().map(|path| last(path)).collect(),
+            | Step::InlineScopeCalls { from, .. }
+            | Step::DropCallStatements {
+                functions: from, ..
+            } => from.iter().map(|path| last(path)).collect(),
             Step::DropLeadingArgument { functions, .. }
             | Step::RespellLeadingArgument { functions, .. }
             | Step::BindCalls { functions, .. }
@@ -989,6 +1014,17 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
     }
 }
 
+/// Constructor rules with `{base}` in each target spelled as `base`.
+fn based_rules(rules: &[ConstructorRule], base: &str) -> Vec<ConstructorRule> {
+    rules
+        .iter()
+        .map(|rule| ConstructorRule {
+            arg: rule.arg.clone(),
+            to: rule.to.replace("{base}", base),
+        })
+        .collect()
+}
+
 /// One step of [`based`]'s recipe, `{base}` spelled as `base`.
 fn based_step(step: &Step, base: &str) -> Step {
     let spell = |text: &String| text.replace("{base}", base);
@@ -1011,13 +1047,7 @@ fn based_step(step: &Step, base: &str) -> Step {
             to: spell(to),
         },
         Step::RespellConstructors { rules } => Step::RespellConstructors {
-            rules: rules
-                .iter()
-                .map(|rule| ConstructorRule {
-                    arg: rule.arg.clone(),
-                    to: spell(&rule.to),
-                })
-                .collect(),
+            rules: based_rules(rules, base),
         },
         Step::RedirectCalls { from, to, within } => Step::RedirectCalls {
             from: from.iter().map(spell).collect(),
@@ -1081,6 +1111,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::RenameMethodCalls { .. }
         | Step::RemoveConstItems { .. }
         | Step::BindCalls { .. }
+        | Step::DropCallStatements { .. }
         | Step::BindAtEntry { .. }
         | Step::AddStructField { .. }
         | Step::RemoveStructField { .. }

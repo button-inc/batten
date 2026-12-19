@@ -373,6 +373,36 @@
           ]
         },
         {
+          "description": "Each statement that only calls one of `functions` (`f(ARGS);`, or\n`let _ = f(ARGS);`) removed with its line (schema 1.16): a case's\nclean-up of a disk it no longer touches.",
+          "type": "object",
+          "properties": {
+            "functions": {
+              "description": "The functions, by path as called (`std::fs::remove_dir_all`).",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-call-statements"
+            },
+            "within": {
+              "description": "Only inside functions of these names; every function when empty.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions"
+          ]
+        },
+        {
           "description": "Each function of these names gains `statement` as its body's first\nline, `$FN` respelled as its name (schema 1.14): a value each case\nbinds for itself.",
           "type": "object",
           "properties": {

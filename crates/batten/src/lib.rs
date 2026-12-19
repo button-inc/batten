@@ -1205,17 +1205,17 @@ pub fn run(
                 // caller is a human or the drain, neither on a per-call budget.
                 true,
             ),
-            StateCommand::Migrate => run_state_migrate(Path::new("."), err),
+            StateCommand::Migrate => run_state_migrate(cache, Path::new("."), err),
             StateCommand::Settle {
                 identity,
                 disposition,
-            } => run_state_settle(Path::new("."), &identity, &disposition, err),
+            } => run_state_settle(cache, Path::new("."), &identity, &disposition, err),
             StateCommand::List { rule, path, json } => {
                 let only = StateFilter {
                     rule: rule.as_deref(),
                     path: path.as_deref(),
                 };
-                run_state_list(Path::new("."), only, json, mode, out, err)
+                run_state_list(cache, Path::new("."), only, json, mode, out, err)
             }
         },
         // The §8 config chain DOES apply, and only to the tool half: `record tool`
@@ -1757,7 +1757,7 @@ fn intake_one(
         writeln!(err, "forge intake: the seen ring could not be written")?;
     }
     if let Some(deny) = dispatched.deny.as_deref() {
-        record_forge_refusal(root, &recorded, deny, err);
+        record_forge_refusal(cache, root, &recorded, deny, err);
     }
     Ok(Intake::Dispatched(dispatched.rendered))
 }
@@ -1899,7 +1899,13 @@ fn forge_round(
 /// at the next batch boundary of any session in this checkout (CLOUD-2690).
 /// `record_ripcord`'s shape and contract: a record that cannot be written is a
 /// stderr pointer and never changes the exit.
-fn record_forge_refusal(root: &Path, envelope: &hook::Envelope, deny: &str, err: &mut dyn Write) {
+fn record_forge_refusal(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    envelope: &hook::Envelope,
+    deny: &str,
+    err: &mut dyn Write,
+) {
     let key = envelope.forge.as_ref().map(|forge| forge.key.as_str());
     // BOUND HERE, unlike the ripcord's read: `forge intake` is a write verb,
     // and a refusal no store holds is one the drain can never deliver.
@@ -1924,7 +1930,7 @@ fn record_forge_refusal(root: &Path, envelope: &hook::Envelope, deny: &str, err:
                 )),
             };
             findings::record_sequence(
-                &dir,
+                (cache, &dir),
                 &findings::Context::new(format!("forge/{}", envelope.raw_tool)),
                 &head,
                 None,
@@ -5065,6 +5071,7 @@ fn run_baseline(
     // against epoch 0 would record a baseline over findings `check` does not
     // produce.
     let scan = rules::run_static_over(
+        cache,
         &config.rules,
         &config.provisions,
         policy::Vocabulary::from(&config),
@@ -5538,14 +5545,18 @@ fn report_withheld(scan: &rules::Scan, mode: Mode, err: &mut dyn Write) -> Resul
 /// # Errors
 ///
 /// Propagates a failure to read the repository's refs or to write the store.
-fn collect_dead_refs(repo: &Path, store_dir: &Path) -> Result<usize> {
+fn collect_dead_refs(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    store_dir: &Path,
+) -> Result<usize> {
     let live = git::refs(repo)?
         .into_iter()
         .map(findings::Context::new)
         .collect();
-    let dropped = findings::gc(store_dir, &live)?;
+    let dropped = findings::gc(cache, store_dir, &live)?;
     if dropped > 0 {
-        journal::new_generation(store_dir)?;
+        journal::new_generation(cache, store_dir)?;
     }
     Ok(dropped)
 }
@@ -5559,6 +5570,31 @@ fn take_drain_scan_lock(git_dir: &Path) -> std::io::Result<Option<std::fs::File>
         // skips the scan, or a filesystem without `flock` would never record.
         Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(Some(scan_lock)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+    }
+}
+
+/// The scan of a surface that did not look: every configured rule
+/// `NotObserved`.
+///
+/// NOT `Scan::default()`. An empty `not_evaluated` is read one call down as
+/// "every rule ran and saw nothing", so the zero-observation pass in
+/// `findings::record` resolves every rule-produced finding on this context — at
+/// every end of turn, on the one path that runs at every end of turn. That is
+/// CLOUD-81's fail-open exactly, reintroduced by deferring the scan rather than
+/// by skipping a rule.
+///
+/// The honest answer is that this surface did not look, so every configured
+/// rule is `NotObserved` and the pass HOLDS. The drain re-mints the real
+/// observations when it finishes; until then a finding stays held rather than
+/// being resolved by a scan that never ran.
+fn unscanned(config: &resolve::Resolved) -> rules::Scan {
+    rules::Scan {
+        not_evaluated: config
+            .rules
+            .iter()
+            .map(|rule| (rule.id.clone(), findings::NotObserved::RuleSkipped))
+            .collect(),
+        ..rules::Scan::default()
     }
 }
 
@@ -5652,6 +5688,7 @@ fn run_state_record(
     // when they land, not in whether.
     let scan = if scan_tree {
         rules::run_recorded(
+            cache,
             &config.rules,
             &config.provisions,
             policy::Vocabulary::from(&config),
@@ -5660,25 +5697,7 @@ fn run_state_record(
             surface,
         )?
     } else {
-        // NOT `Scan::default()`. An empty `not_evaluated` is read one call down
-        // as "every rule ran and saw nothing", so the zero-observation pass in
-        // `findings::record` resolves every rule-produced finding on this
-        // context — at every end of turn, on the one path that runs at every end
-        // of turn. That is CLOUD-81's fail-open exactly, reintroduced by
-        // deferring the scan rather than by skipping a rule.
-        //
-        // The honest answer is that this surface did not look, so every
-        // configured rule is `NotObserved` and the pass HOLDS. The drain re-mints
-        // the real observations when it finishes; until then a finding stays
-        // held rather than being resolved by a scan that never ran.
-        rules::Scan {
-            not_evaluated: config
-                .rules
-                .iter()
-                .map(|rule| (rule.id.clone(), findings::NotObserved::RuleSkipped))
-                .collect(),
-            ..rules::Scan::default()
-        }
+        unscanned(&config)
     };
     report_withheld(&scan, mode, err)?;
 
@@ -5710,7 +5729,7 @@ fn run_state_record(
     // (CLOUD-78's write-old rule). A store newer than this binary is read-only:
     // it still dedupes, it just does not persist, and it says so rather than
     // reporting a record that did not happen.
-    let access = journal::open(&bound.dir)?;
+    let access = journal::open(cache, &bound.dir)?;
     if let journal::Access::DegradedReadOnly { reason, .. } = &access {
         writeln!(err, "batten: degraded read-only: {reason}")?;
         writeln!(err, "batten: state record {context}: persisted:false")?;
@@ -5726,7 +5745,7 @@ fn run_state_record(
     // the report below says nothing happened, which is true.
     let recorded = if holds_lock {
         findings::record(
-            &bound.dir,
+            (cache, &bound.dir),
             &context,
             &commit,
             here.as_deref().and_then(Path::to_str),
@@ -5756,6 +5775,7 @@ fn run_state_record(
     // with no journal entry appended — and the holder is deriving the same value
     // from the same transcript.
     register_transcript_detectors(
+        cache,
         &repo,
         &Recording {
             context: &context,
@@ -5782,7 +5802,7 @@ fn run_state_record(
     // Fold any dispositions this worktree journalled since the last record. A
     // lost lock race is not a failure — the entries stay in the shard and the
     // next record folds them — so it reports and carries on.
-    let merged = journal::merge(&bound.dir)?;
+    let merged = journal::merge(cache, &bound.dir)?;
     if merged == journal::Merge::Busy {
         writeln!(
             err,
@@ -5790,13 +5810,13 @@ fn run_state_record(
         )?;
     }
 
-    let dropped = collect_dead_refs(&repo, &bound.dir)?;
+    let dropped = collect_dead_refs(cache, &repo, &bound.dir)?;
 
     // The session's durable resume point (CLOUD-83), recorded LAST so the stored
     // cursor names the generation this run finished in — a GC above may have
     // rotated it, and a cursor saved before that would name a dead one and force
     // a resync this process already knows the answer to.
-    record_session_position(&bound.dir, mode, err)?;
+    record_session_position(cache, &bound.dir, mode, err)?;
 
     // Pointer-only counts on stderr; `record` emits no data document, so the
     // stdout channel stays empty for it.
@@ -5825,7 +5845,12 @@ fn run_state_record(
 /// **Not reachable on the degraded read-only path**: [`run_state_record`] returns
 /// before the merge there, so a binary that may not write the store does not
 /// write a session record either.
-fn record_session_position(store_dir: &Path, mode: Mode, err: &mut dyn Write) -> Result<()> {
+fn record_session_position(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    mode: Mode,
+    err: &mut dyn Write,
+) -> Result<()> {
     let Some(declared) = session::declared() else {
         return Ok(());
     };
@@ -5835,7 +5860,7 @@ fn record_session_position(store_dir: &Path, mode: Mode, err: &mut dyn Write) ->
     // The same `since` every reader uses, so a rotated generation forces the
     // resync here exactly as it would anywhere else — this verb gets no private
     // reading of a cursor's validity.
-    let drained = journal::since(store_dir, held.as_ref())?;
+    let drained = journal::since(cache, store_dir, held.as_ref())?;
     let resumed = match &drained {
         journal::Drain::Delta { entries, .. } => format!("resumed, {} new", entries.len()),
         journal::Drain::FullResync { reason, .. } => format!("full resync ({reason})"),
@@ -5870,7 +5895,11 @@ fn record_session_position(store_dir: &Path, mode: Mode, err: &mut dyn Write) ->
 /// A `write` verb by declaration and in fact: it rewrites every record. No read
 /// path may do this, which is what keeps a routine `check` in one worktree from
 /// rewriting a store an older binary is using in another.
-fn run_state_migrate(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
+fn run_state_migrate(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
     let opened = store::resolve(&repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
@@ -5878,7 +5907,7 @@ fn run_state_migrate(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
             "no store is bound to this repository; run `batten state adopt` first",
         ));
     };
-    let migrated = journal::migrate(&dir)?;
+    let migrated = journal::migrate(cache, &dir)?;
     if migrated.from == migrated.to {
         writeln!(
             err,
@@ -5928,6 +5957,7 @@ fn run_state_migrate(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
 /// disposition is bookkeeping, never a verdict, so the success path is exit `0`
 /// and no finding it settles can move an exit code.
 fn run_state_settle(
+    cache: &crate::config::ParseCache,
     root: &Path,
     identity: &str,
     disposition: &str,
@@ -5966,7 +5996,7 @@ fn run_state_settle(
     // cannot find, so appending for an unknown identity would silently succeed
     // and settle nothing a reader could ever see — the shape CLOUD-845 calls a
     // vacuous pass, one surface over.
-    if findings::load_one(&dir, fingerprint)?.is_none() {
+    if findings::load_one(cache, &dir, fingerprint)?.is_none() {
         return Err(UsageError::raise(format!(
             "no stored finding has identity {identity}; `batten state list` prints              what this store holds"
         )));
@@ -12382,6 +12412,7 @@ impl StateFilter<'_> {
 }
 
 fn run_state_list(
+    cache: &crate::config::ParseCache,
     root: &Path,
     only: StateFilter<'_>,
     json: bool,
@@ -12411,7 +12442,7 @@ fn run_state_list(
         }
         return Ok(ExitCode::Success);
     };
-    let mut records = findings::load_all(&dir)?;
+    let mut records = findings::load_all(cache, &dir)?;
     records.retain(|record| only.keeps(record));
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&records)?)?;
@@ -13379,6 +13410,7 @@ fn owner_answered(root: &Path, admission: &str, rule: &str, token: &str, subject
 /// address, and suppress none of them. A refusal that says how many findings
 /// the pair reaches beats an override that appears to work.
 fn admission_anchor(
+    cache: &crate::config::ParseCache,
     root: &Path,
     config: &resolve::Resolved,
     rule: &str,
@@ -13507,6 +13539,7 @@ fn admission_anchor(
         exact
     };
     let Ok(scan) = rules::run_all_over(
+        cache,
         &selected,
         &config.provisions,
         policy::Vocabulary {
@@ -13829,7 +13862,7 @@ fn run_override_request(
     // The scan this pays for is the narrowed one (CLOUD-1571), so the
     // questions-only path costs one rule over one subject rather than the tree.
     // A fingerprint subject selects one finding; its PATH is what binds.
-    let (anchor, bound) = admission_anchor(root, &config, rule, &resolved.id, subject)?;
+    let (anchor, bound) = admission_anchor(cache, root, &config, rule, &resolved.id, subject)?;
     let subject = bound.as_str();
 
     let mut raw = String::new();
@@ -26748,7 +26781,7 @@ fn dispatch_envelope(
     // a refused or escalated call happens to nothing, so a finding about it would
     // record a call that never ran — the same reason a refusal outranks advice.
     if !matches!(decision, hook::Decision::Deny(_) | hook::Decision::Ask(_)) {
-        record_findings(&found, &envelope, err);
+        record_findings(cache, &found, &envelope, err);
     }
     answer_decision(
         cache,
@@ -28347,7 +28380,13 @@ fn admitted(
     err: &mut dyn Write,
 ) -> Result<hook::Decision> {
     let decision = compose(handled, policy, envelope, facts);
-    let decision = pull_ripcord(envelope, admit_mediated(cache, decision, out)?, out, err)?;
+    let decision = pull_ripcord(
+        cache,
+        envelope,
+        admit_mediated(cache, decision, out)?,
+        out,
+        err,
+    )?;
     snapshot_protected(policy, envelope, &decision);
     Ok(decision)
 }
@@ -28640,6 +28679,7 @@ fn protected_escape(
 }
 
 fn pull_ripcord(
+    cache: &crate::config::ParseCache,
     envelope: &hook::Envelope,
     decision: hook::Decision,
     out: &mut dyn Write,
@@ -28672,7 +28712,7 @@ fn pull_ripcord(
         "batten: {class} admitted by the ripcord — {} {how}",
         ripcord::SENTINEL
     )?;
-    record_ripcord(root, envelope, err);
+    record_ripcord(cache, root, envelope, err);
     Ok(hook::Decision::Allow)
 }
 
@@ -28683,7 +28723,12 @@ fn pull_ripcord(
 /// container in exactly the state the break-glass exists to end. The failure is
 /// reported on the operator's stream instead, where a missing audit trail is
 /// news.
-fn record_ripcord(root: &Path, envelope: &hook::Envelope, err: &mut dyn Write) {
+fn record_ripcord(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    envelope: &hook::Envelope,
+    err: &mut dyn Write,
+) {
     let recorded = store::resolve(root)
         .ok()
         .and_then(|opened| store::bound_dir(&opened))
@@ -28712,7 +28757,7 @@ fn record_ripcord(root: &Path, envelope: &hook::Envelope, err: &mut dyn Write) {
                 )),
             };
             findings::record_sequence(
-                &dir,
+                (cache, &dir),
                 &findings::Context::new(format!("ripcord/{}", envelope.raw_tool)),
                 &head,
                 None,
@@ -28794,7 +28839,12 @@ fn fill_turn_advice(
 /// whose finding lost its record and why. Keyed by rule and pointer, so a row
 /// firing again on the same call shape counts an occurrence rather than minting
 /// a second finding.
-fn record_findings(found: &[hook::Graded], envelope: &hook::Envelope, err: &mut dyn Write) {
+fn record_findings(
+    cache: &crate::config::ParseCache,
+    found: &[hook::Graded],
+    envelope: &hook::Envelope,
+    err: &mut dyn Write,
+) {
     if found.is_empty() {
         return;
     }
@@ -28846,6 +28896,7 @@ fn record_findings(found: &[hook::Graded], envelope: &hook::Envelope, err: &mut 
             remediation: findings::Remediation::NoFix(next.to_owned()),
         };
         if let Err(error) = findings::record_advisory(
+            cache,
             &dir,
             &context,
             &head,
@@ -30337,7 +30388,7 @@ fn stop_facts_at(
     // gap. `resolve` reads and never writes, which is what keeps the stop gate's
     // `read` effect honest.
     let store_dir = store::bound_dir(&store::resolve(&repo)?);
-    stop::facts(Some(&repo), target.as_deref(), store_dir.as_deref())
+    stop::facts(cache, Some(&repo), target.as_deref(), store_dir.as_deref())
 }
 
 /// Spawn the `[[hook.action]]` rows declared for this envelope's event.
@@ -31179,7 +31230,7 @@ fn drain_advisories(
     let resolved = resolve::resolve(cache, here, overrides)?;
     let config = resolved.drain.clone().unwrap_or_default();
     let registry = resolved.verdicts.as_slice();
-    let access = journal::open(&dir)?;
+    let access = journal::open(cache, &dir)?;
     let seqno = access.format().seqno;
     let mut state = drain::load_wake(&dir, session);
 
@@ -31201,7 +31252,7 @@ fn drain_advisories(
     // a deterministic instance rather than to silence.
     let context = git::current_branch(here)?
         .map(|branch| findings::Context::new(format!("refs/heads/{branch}")));
-    let records = findings::load_all(&dir)?;
+    let records = findings::load_all(cache, &dir)?;
     let drained = drain::cycle(
         &records,
         &git::changed_paths(here)?,
@@ -31233,7 +31284,7 @@ fn drain_advisories(
         // up — so it is silent here rather than reported, since a hook that
         // narrated its own bookkeeping to an agent would be spending context on
         // a non-event.
-        let _ = journal::merge(&dir)?;
+        let _ = journal::merge(cache, &dir)?;
     }
 
     // The `resultId` cheap path (CLOUD-166), measured against the LINEAGE's
@@ -31272,7 +31323,7 @@ fn drain_advisories(
         && access.is_writable()
         && drain::record_emissions(&dir, &journal::shard_id(here), &records, &drained.counts)? > 0
     {
-        let _ = journal::merge(&dir)?;
+        let _ = journal::merge(cache, &dir)?;
     }
     // The channel, chosen by the capability table rather than by this module
     // (CLOUD-461). Until it existed the drain wrote to **stderr**, which on
@@ -32601,7 +32652,7 @@ const fn drain_needed(uncommitted: Option<usize>) -> bool {
 /// nudge form. Only an observed, positive count is a finding.
 fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::Refusal> {
     // No observed claim may still be a claim nobody could look at (CLOUD-2655).
-    let Some(UnlandedClaim { branch, key, count }) = unlanded_claim(root) else {
+    let Some(UnlandedClaim { branch, key, count }) = unlanded_claim(cache, root) else {
         return unlanded_unknown_pointer(root);
     };
 
@@ -33543,7 +33594,7 @@ struct UnlandedClaim {
 }
 
 /// The observed `completion.unlanded` claim on this branch, or nothing.
-fn unlanded_claim(root: &Path) -> Option<UnlandedClaim> {
+fn unlanded_claim(cache: &crate::config::ParseCache, root: &Path) -> Option<UnlandedClaim> {
     let branch = git::current_branch(root).ok().flatten()?;
     let context = format!("refs/heads/{branch}");
     // THE REPO ROOT, NOT THE HOOK'S ANCHOR, and the two are not the same object.
@@ -33554,7 +33605,7 @@ fn unlanded_claim(root: &Path) -> Option<UnlandedClaim> {
     let repo = git::repo_root(root).ok()?;
     let opened = store::resolve(&repo).ok()?;
     let dir = store::bound_dir(&opened)?;
-    let records = findings::load_all(&dir).ok()?;
+    let records = findings::load_all(cache, &dir).ok()?;
     let (identity, count) = records
         .iter()
         .filter(|record| record.rule == completion::RULE_ID)
@@ -33608,7 +33659,7 @@ fn unlanded_stop_block(cache: &config::ParseCache, root: &Path) -> Option<refusa
     // The dispatch excuse is cleared whenever it is no longer about a land
     // waiting for its lock: no claim to excuse, or the land already holding it.
     let dispatched = recorder::record_path(&git_dir, LAND_DISPATCHED, &branch, None);
-    let Some(UnlandedClaim { key, count, .. }) = unlanded_claim(root) else {
+    let Some(UnlandedClaim { key, count, .. }) = unlanded_claim(cache, root) else {
         let _ = std::fs::remove_file(&dispatched);
         return None;
     };
@@ -34039,6 +34090,7 @@ fn filed_here_rows(
     let scope = std::mem::replace(&mut filed.scope, rules::Scope::Tree);
     let kept = std::mem::take(&mut filed.kept);
     let scan = rules::run_static_over(
+        cache,
         &selected,
         &config.provisions,
         vocabulary,
@@ -37401,6 +37453,7 @@ fn run_judges(
 ///
 /// Propagates a write failure on the error channel.
 fn register_advisories(
+    cache: &crate::config::ParseCache,
     root: &Path,
     raised: &[findings::Advisory],
     err: &mut dyn Write,
@@ -37427,7 +37480,7 @@ fn register_advisories(
     if let Some(note) = &bound.note {
         writeln!(err, "batten: {note}")?;
     }
-    let access = journal::open(&bound.dir)?;
+    let access = journal::open(cache, &bound.dir)?;
     if let journal::Access::DegradedReadOnly { reason, .. } = &access {
         writeln!(err, "batten: degraded read-only: {reason}")?;
         writeln!(
@@ -37441,6 +37494,7 @@ fn register_advisories(
     let here = std::env::current_dir().ok();
     for advisory in raised {
         findings::record_advisory(
+            cache,
             &bound.dir,
             &context,
             &commit,
@@ -37493,6 +37547,7 @@ fn register_advisories(
 /// Returns whether secret-identity custody orphaned a key generation, which the
 /// caller folds into the run's verdict (CLOUD-311 §2(3)).
 fn register_enforce_findings(
+    cache: &crate::config::ParseCache,
     root: &Path,
     scan: &rules::Scan,
     mode: Mode,
@@ -37522,7 +37577,7 @@ fn register_enforce_findings(
     let context = findings::Context::new(format!("refs/heads/{branch}"));
     let commit = git::head_commit(root)?;
 
-    let access = journal::open(&dir)?;
+    let access = journal::open(cache, &dir)?;
     if let journal::Access::DegradedReadOnly { reason, .. } = &access {
         writeln!(err, "batten: degraded read-only: {reason}")?;
         writeln!(err, "batten: enforce {context}: persisted:false")?;
@@ -37568,7 +37623,7 @@ fn register_enforce_findings(
 
     let here = std::env::current_dir().ok();
     findings::record(
-        &dir,
+        (cache, &dir),
         &context,
         &commit,
         here.as_deref().and_then(Path::to_str),
@@ -37580,14 +37635,14 @@ fn register_enforce_findings(
     // Custody acts on stored records, which is why it lands here and not in
     // `secrets.rs`: that module holds the keys and must never read the store it
     // protects, and this seam holds the store and never sees a key's bytes.
-    let orphaned = reconcile_secret_custody(&repo, &dir, err)?;
+    let orphaned = reconcile_secret_custody(cache, &repo, &dir, err)?;
 
     // The worktree actually scanned, not the repository root: `shard_id` is per
     // WORKTREE, and a relative `.` would fingerprint identically from every one of
     // them — collapsing the per-writer shards into one shared file, which is the
     // lock-free concurrency the journal is built on.
-    let appended = journal_evaluations(&dir, here.as_deref().unwrap_or(&repo), &context)?;
-    if appended > 0 && journal::merge(&dir)? == journal::Merge::Busy {
+    let appended = journal_evaluations(cache, &dir, here.as_deref().unwrap_or(&repo), &context)?;
+    if appended > 0 && journal::merge(cache, &dir)? == journal::Merge::Busy {
         writeln!(
             err,
             "batten: shard-merge busy; this scan's evaluations stay queued in this worktree's shard"
@@ -37657,7 +37712,12 @@ fn register_enforce_findings(
 /// the ones that can no longer be derived. `run_dispositions` already folds a
 /// multiset that `decision::fold` turns into a code, so the honest shape is one
 /// more disposition rather than a record whose fingerprint would be a fiction.
-fn reconcile_secret_custody(repo: &Path, store_dir: &Path, err: &mut dyn Write) -> Result<bool> {
+fn reconcile_secret_custody(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    store_dir: &Path,
+    err: &mut dyn Write,
+) -> Result<bool> {
     let today = waiver::today()?;
     let key_file = secrets::key_path(repo)?;
     let ledger = secrets::ledger_path(repo)?;
@@ -37673,7 +37733,7 @@ fn reconcile_secret_custody(repo: &Path, store_dir: &Path, err: &mut dyn Write) 
     let joined = secrets::joins(&ledger)?;
     let mut moved = 0;
     for (old, new) in &joined {
-        if apply_join(store_dir, *old, *new)? {
+        if apply_join(cache, store_dir, *old, *new)? {
             moved += 1;
         }
     }
@@ -37696,14 +37756,14 @@ fn reconcile_secret_custody(repo: &Path, store_dir: &Path, err: &mut dyn Write) 
         let reproducible: std::collections::BTreeSet<String> =
             joined.iter().map(|(_, new)| new.to_hex()).collect();
         let mut reopened = 0;
-        for mut record in findings::load_all(store_dir)? {
+        for mut record in findings::load_all(cache, store_dir)? {
             if !record.identity.is_secret()
                 || reproducible.contains(&record.identity.fingerprint.to_hex())
             {
                 continue;
             }
             if record.reopen() {
-                findings::save_one(store_dir, &record)?;
+                findings::save_one(cache, store_dir, &record)?;
                 reopened += 1;
             }
         }
@@ -37737,10 +37797,12 @@ fn reconcile_secret_custody(repo: &Path, store_dir: &Path, err: &mut dyn Write) 
     if secrets::custody(repo, today)?.retired().is_some() {
         let joined_new: std::collections::BTreeSet<String> =
             joined.iter().map(|(_, new)| new.to_hex()).collect();
-        let outstanding = findings::load_all(store_dir)?.into_iter().any(|record| {
-            record.identity.is_secret()
-                && !joined_new.contains(&record.identity.fingerprint.to_hex())
-        });
+        let outstanding = findings::load_all(cache, store_dir)?
+            .into_iter()
+            .any(|record| {
+                record.identity.is_secret()
+                    && !joined_new.contains(&record.identity.fingerprint.to_hex())
+            });
         if !outstanding && let Some(key_id) = secrets::retire(&key_file)? {
             writeln!(
                 err,
@@ -37757,19 +37819,20 @@ fn reconcile_secret_custody(repo: &Path, store_dir: &Path, err: &mut dyn Write) 
 /// is a no-op, which is what makes reading the whole ledger every run cheap and
 /// safe rather than needing an "applied" marker that could itself be lost.
 fn apply_join(
+    cache: &crate::config::ParseCache,
     store_dir: &Path,
     old: identity::Fingerprint,
     new: identity::Fingerprint,
 ) -> Result<bool> {
-    let Some(mut record) = findings::load_one(store_dir, old)? else {
+    let Some(mut record) = findings::load_one(cache, store_dir, old)? else {
         return Ok(false);
     };
     // The new identity, with everything the old record knew. `tier` travels
     // untouched for CLOUD-80's no-escalation law, and `disposition` travels because
     // a rotation is a change of key, not a change of what a reviewer decided.
     record.identity = identity::StoredIdentity::secret(new);
-    findings::save_one(store_dir, &record)?;
-    findings::forget(store_dir, old)?;
+    findings::save_one(cache, store_dir, &record)?;
+    findings::forget(cache, store_dir, old)?;
     Ok(true)
 }
 
@@ -37805,13 +37868,14 @@ fn apply_join(
 ///
 /// Returns an error when the store cannot be read or a shard cannot be appended.
 fn journal_evaluations(
+    cache: &crate::config::ParseCache,
     store_dir: &Path,
     worktree: &Path,
     context: &findings::Context,
 ) -> Result<usize> {
     let shard = journal::shard_id(worktree);
     let mut appended = 0;
-    for record in findings::load_all(store_dir)? {
+    for record in findings::load_all(cache, store_dir)? {
         let Some(instance) = record.instance(context) else {
             continue;
         };
@@ -37893,6 +37957,7 @@ struct Recording<'a> {
 /// Propagates a write failure, an undecodable transcript, and an unresolvable
 /// declared `must_land_on`.
 fn register_transcript_detectors(
+    cache: &crate::config::ParseCache,
     repo: &Path,
     recording: &Recording<'_>,
     config: &resolve::Resolved,
@@ -37938,8 +38003,16 @@ fn register_transcript_detectors(
         }
         transcript::Capability::Present(stream) => &**stream,
     };
-    register_completion(repo, recording, config, declared, stream, mode, err)?;
-    register_bypass(recording, declared, stream, mode, err)
+    register_completion(
+        (cache, repo),
+        recording,
+        config,
+        declared,
+        stream,
+        mode,
+        err,
+    )?;
+    register_bypass(cache, recording, declared, stream, mode, err)
 }
 
 /// Evaluate the done-but-not-landed predicate and fold its answer into the
@@ -37956,7 +38029,7 @@ fn register_transcript_detectors(
 /// which is a config error the caller owes exit `1`, the reading
 /// [`worktree::status`] already gives a target its author named and got wrong.
 fn register_completion(
-    repo: &Path,
+    (cache, repo): (&crate::config::ParseCache, &Path),
     recording: &Recording<'_>,
     config: &resolve::Resolved,
     declared: Option<&str>,
@@ -38037,7 +38110,7 @@ fn register_completion(
         )),
     };
     findings::record_sequence(
-        store_dir,
+        (cache, store_dir),
         context,
         commit,
         std::env::current_dir()
@@ -38237,6 +38310,7 @@ fn unlanded_unknown_pointer(root: &Path) -> Option<refusal::Refusal> {
 ///
 /// Propagates a write failure.
 fn register_bypass(
+    cache: &crate::config::ParseCache,
     recording: &Recording<'_>,
     declared: Option<&str>,
     stream: &transcript::Stream,
@@ -38269,7 +38343,7 @@ fn register_bypass(
             remediation: findings::Remediation::NoFix(bypass::no_fix_reason()),
         };
         findings::record_sequence(
-            store_dir,
+            (cache, store_dir),
             context,
             commit,
             here.as_deref().and_then(Path::to_str),
@@ -39363,6 +39437,7 @@ fn supplied_instant(raw: Option<&str>) -> Result<std::time::SystemTime> {
 }
 
 type RuleRunner = fn(
+    &config::ParseCache,
     &[crate::config_model::Rule],
     &[crate::config_model::Provision],
     policy::Vocabulary<'_>,
@@ -39883,7 +39958,14 @@ fn run_rules(
         // gated by `the_evaluation_path_reads_no_wall_clock`).
         now: Some(now_unix()),
     };
-    let scan = runner(&selected, &config.provisions, vocabulary, &root, opts)?;
+    let scan = runner(
+        cache,
+        &selected,
+        &config.provisions,
+        vocabulary,
+        &root,
+        opts,
+    )?;
     report_rule_costs(mode, err)?;
     if live {
         perform_requested_sinks(surface, &root, &scan);
@@ -39983,12 +40065,12 @@ fn run_rules(
     let mut custody_orphaned = false;
     if live && surface == Surface::Spawning {
         let raised = run_judges(err, mode, &config, &root)?;
-        register_advisories(Path::new("."), &raised, err)?;
+        register_advisories(cache, Path::new("."), &raised, err)?;
         // The enforce surface's own findings, journalled from where they already
         // run (CLOUD-529). Gated on the surface and not on the kind: `check` must
         // reach no store write at all, which is what keeps its `read` effect
         // honest, and `run_state_record` stays the read surface's recorder.
-        custody_orphaned = register_enforce_findings(Path::new("."), &scan, mode, err)?;
+        custody_orphaned = register_enforce_findings(cache, Path::new("."), &scan, mode, err)?;
     }
 
     // The baseline filter (CLOUD-67), immediately before the waiver filter.
@@ -45354,7 +45436,8 @@ mod tests {
             let store = super::store::commit(super::store::resolve(&repo).unwrap())
                 .unwrap()
                 .dir;
-            let records = super::findings::load_all(&store).unwrap();
+            let records =
+                super::findings::load_all(&crate::config::ParseCache::off(), &store).unwrap();
             let todo = records
                 .iter()
                 .find(|record| record.rule == "no-todo")

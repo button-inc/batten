@@ -181,6 +181,7 @@ impl StopFacts {
 /// `must_land_on` resolves to no commit, the same reading `worktree status`
 /// gives a target its author named and got wrong.
 pub fn facts(
+    cache: &crate::config::ParseCache,
     repo: Option<&Path>,
     must_land_on: Option<&str>,
     store_dir: Option<&Path>,
@@ -190,7 +191,7 @@ pub fn facts(
         None => None,
     };
     let pending = match store_dir {
-        Some(dir) => pending_denials(dir)?,
+        Some(dir) => pending_denials(cache, dir)?,
         None => Vec::new(),
     };
     Ok(StopFacts { at_risk, pending })
@@ -271,8 +272,8 @@ pub fn watchdog(
 /// Only `deny`-severity findings block. A `warn` that has not been settled is
 /// exactly what an advisory is for, and blocking a turn on one would make the
 /// severity axis meaningless.
-fn pending_denials(store_dir: &Path) -> Result<Vec<Pending>> {
-    let mut pending: Vec<Pending> = findings::load_all(store_dir)?
+fn pending_denials(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Vec<Pending>> {
+    let mut pending: Vec<Pending> = findings::load_all(cache, store_dir)?
         .into_iter()
         .filter(|record| record.severity == RuleSeverity::Deny)
         .filter(|record| record.disposition.is_none())
@@ -478,9 +479,9 @@ mod tests {
             ),
             stored("open-warning", RuleSeverity::Advise, None),
         ] {
-            findings::save_one(&dir, &record).unwrap();
+            findings::save_one(&crate::config::ParseCache::off(), &dir, &record).unwrap();
         }
-        let facts = facts(None, None, Some(&dir)).unwrap();
+        let facts = facts(&crate::config::ParseCache::off(), None, None, Some(&dir)).unwrap();
         assert_eq!(
             facts.pending,
             vec![pending("open-denial", Some("mise run"))]

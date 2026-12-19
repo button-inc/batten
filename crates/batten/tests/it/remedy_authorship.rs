@@ -90,6 +90,7 @@ fn manifest(root: &Path, body: &str) {
 fn scan(root: &Path, rule: Rule) -> rules::Scan {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[rule],
         &[],
         batten::policy::Vocabulary {

@@ -96,6 +96,7 @@ fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
     // Both predicates now carry their literal inline, and this `&[]` is what
     // fails the deny cases if anyone spells one as a registry lookup again.
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

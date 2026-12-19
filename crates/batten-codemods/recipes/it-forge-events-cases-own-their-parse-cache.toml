@@ -1,0 +1,9 @@
+requires = "^1.3"
+summary = "The forge-events cases hand the findings store a parse cache they own (AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/forge_events.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::findings::load_all",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

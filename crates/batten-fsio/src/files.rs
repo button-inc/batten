@@ -493,6 +493,12 @@ mod memory {
 
         fn remove_file(&self, path: &Path) -> io::Result<()> {
             let at = self.at(path)?;
+            // A DIRECTORY IS REFUSED, NOT ABSENT, as the disk refuses it: a
+            // caller reading `NotFound` as "already gone" would report a
+            // removal that never happened.
+            if at.is_dir().map_err(io_error)? {
+                return Err(io::Error::new(io::ErrorKind::IsADirectory, "a directory"));
+            }
             if !at.is_file().map_err(io_error)? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
             }
@@ -673,6 +679,19 @@ mod tests {
                 "{:?}",
                 files.read_link(&at("a/nowhere")).map_err(|e| e.kind())
             ),
+            // A DIRECTORY REMOVED AS A FILE: refused, and never as absence —
+            // a caller reading "not found" as "already gone" reports a removal
+            // that did not happen. The kind is the platform's own (Linux
+            // `IsADirectory`, macOS `PermissionDenied`), so only that it is
+            // refused and not `NotFound` is compared.
+            {
+                let answer = files.remove_file(&at("a/b"));
+                format!(
+                    "directory as file: refused {} absent {}",
+                    answer.is_err(),
+                    answer.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                )
+            },
             kind(files.remove_dir(&at("a"))),
             kind(files.remove_dir(&at("a/b"))),
             kind(files.remove_dir(&at("a/b"))),

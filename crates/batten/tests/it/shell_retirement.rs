@@ -121,6 +121,7 @@ pub(crate) fn scan(root: &Path) -> rules::Scan {
     // pass here while the real gate was broken.
     let patterns = common::committed_patterns();
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

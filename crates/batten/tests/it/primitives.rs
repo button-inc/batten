@@ -1039,6 +1039,7 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     repo.write("a.txt", "content\n");
 
     let err = batten::rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         config.rules(),
         config.provisions(),
         batten::policy::Vocabulary::from(&config),
@@ -1051,6 +1052,7 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     );
     assert!(
         batten::rules::run_all(
+            &batten::loader::config::ParseCache::off(),
             config.rules(),
             config.provisions(),
             batten::policy::Vocabulary::from(&config),

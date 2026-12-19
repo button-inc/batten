@@ -277,6 +277,7 @@ fn scan_rows(root: &Path, rows: &[Rule]) -> rules::Scan {
     }];
     let declared = recorders();
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         rows,
         &[],
         batten::policy::Vocabulary {

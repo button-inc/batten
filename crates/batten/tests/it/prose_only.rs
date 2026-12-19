@@ -106,6 +106,7 @@ fn install_module(root: &Path) {
 fn findings(root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -466,6 +467,7 @@ fn findings_scoped(root: &Path, changed: &[&str]) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     let scope = rules::Scope::Changed(changed.iter().map(|path| (*path).to_owned()).collect());
     rules::run_static_over(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -547,6 +549,7 @@ fn the_finding_carries_a_count_and_never_a_path() {
     );
     let verdicts = common::verdicts_in(&root);
     let scan = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

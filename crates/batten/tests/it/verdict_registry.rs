@@ -456,6 +456,7 @@ fn route_findings(name: &str, authority: &str, manifest: &str) -> Vec<String> {
     // it cannot drift, and a hand-written table beside it would.
     let verdicts = common::verdicts_in(&root);
     batten::rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[routes_row],
         &[],
         Vocabulary {

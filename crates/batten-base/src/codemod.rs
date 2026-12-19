@@ -547,6 +547,90 @@ pub fn redirect_calls(
     redirect_calls_within(source, edition, (from, to), &[])
 }
 
+/// Each statement that only calls one of `functions` — `f(ARGS);`, or the
+/// discarded `let _ = f(ARGS);` — removed with its line (schema 1.16): a case's
+/// clean-up of a disk it no longer touches (AU31, `std::fs::remove_dir_all` of
+/// a store a case now holds in memory). A non-empty `within` removes only the
+/// statements inside a function of one of those names. A call used as a value,
+/// a bound `let x = f(..)`, a method of the name and a call inside a macro's
+/// tokens are left, so a re-run removes nothing.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn drop_call_statements(
+    source: &str,
+    edition: Edition,
+    functions: &[&str],
+    within: &[&str],
+) -> Result<String, CouldNotLook> {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let named = |expr: Option<ast::Expr>| match expr {
+        Some(ast::Expr::CallExpr(call)) => match call.expr() {
+            Some(ast::Expr::PathExpr(callee)) => {
+                functions.contains(&squeezed(&callee.syntax().text().to_string()).as_str())
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    let inside = |node: &ra_ap_syntax::SyntaxNode| {
+        within.is_empty()
+            || node.ancestors().filter_map(ast::Fn::cast).any(|item| {
+                item.name()
+                    .is_some_and(|name| within.iter().any(|named| name.text() == *named))
+            })
+    };
+    let root = parse.syntax_node();
+    let mut spans: Vec<std::ops::Range<usize>> = root
+        .descendants()
+        .filter_map(ast::ExprStmt::cast)
+        .filter(|statement| named(statement.expr()) && inside(statement.syntax()))
+        .map(|statement| statement.syntax().text_range())
+        .chain(
+            root.descendants()
+                .filter_map(ast::LetStmt::cast)
+                .filter(|binding| {
+                    matches!(binding.pat(), Some(ast::Pat::WildcardPat(_)))
+                        && named(binding.initializer())
+                        && inside(binding.syntax())
+                })
+                .map(|binding| binding.syntax().text_range()),
+        )
+        .map(|range| {
+            // THE WHOLE LINE: the statement's indentation before it and its
+            // newline after it, where the statement is alone on its line, so
+            // removing it leaves no blank line behind.
+            let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+            let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+            let alone_before = source[line_start..start].trim().is_empty();
+            let line_end = source[end..]
+                .find('\n')
+                .map_or(source.len(), |at| end + at + 1);
+            let alone_after = source[end..line_end].trim().is_empty();
+            if alone_before && alone_after {
+                line_start..line_end
+            } else {
+                start..end
+            }
+        })
+        .collect();
+    spans.sort_by_key(|span| std::cmp::Reverse(span.start));
+    spans.dedup();
+    let mut out = source.to_owned();
+    for span in spans {
+        out.replace_range(span, "");
+    }
+    Ok(out)
+}
+
 /// Each expression statement `f(ARGS);` whose callee is one of `functions`
 /// becomes `let <bind> = f(ARGS);`, and each discarded `let _ = f(ARGS);`
 /// becomes `let <bind> = f(ARGS);` (schema 1.13): a call whose effect a case

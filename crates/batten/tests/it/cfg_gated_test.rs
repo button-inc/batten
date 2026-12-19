@@ -114,6 +114,7 @@ fn row() -> Rule {
 fn scan(root: &Path) -> rules::Scan {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -286,6 +287,7 @@ fn verdicts_scoped(root: &Path, changed: &[&str]) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     let scope = rules::Scope::Changed(changed.iter().map(|path| (*path).to_owned()).collect());
     rules::run_static_over(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

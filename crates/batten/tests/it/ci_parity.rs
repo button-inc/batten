@@ -239,6 +239,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Opt
     // the real gate does not carry (`mise-run-task`, `ci-discriminator-read`).
     let patterns = common::committed_patterns();
     rules::run_static_over(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -275,6 +276,7 @@ fn verdicts_raised(root: &Path) -> Vec<String> {
     // the real gate does not carry (`mise-run-task`, `ci-discriminator-read`).
     let patterns = common::committed_patterns();
     let mut raised: Vec<String> = rules::run_static_over(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -487,6 +489,7 @@ mod over_the_tree {
         let verdicts = common::verdicts_in(&only);
         let patterns = common::committed_patterns();
         let found: Vec<(String, Option<usize>)> = rules::run_static(
+            &batten::loader::config::ParseCache::off(),
             &[row()],
             &[],
             batten::policy::Vocabulary {

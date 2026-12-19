@@ -413,6 +413,7 @@ fn replayed_findings(
         .expect("the loader accepts the committed row's shape");
 
     batten::rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row],
         &[],
         batten::policy::Vocabulary {

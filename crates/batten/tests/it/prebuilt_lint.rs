@@ -72,6 +72,7 @@ fn no_cargo_install_in_ci() -> Rule {
 /// no module to declare one, so there is nothing for the registry to balance.
 fn findings(root: &Path) -> Vec<String> {
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[no_source_built_tool(), no_cargo_install_in_ci()],
         &[],
         batten::policy::Vocabulary {

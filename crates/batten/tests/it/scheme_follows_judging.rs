@@ -96,6 +96,7 @@ fn findings(root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     let patterns = common::committed_patterns();
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -234,6 +235,7 @@ fn an_edited_scheme_file_with_no_lines_is_a_finding() {
     let mut narrowed = row();
     narrowed.line_sources = vec![LEDGER.to_owned()];
     let scan = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[narrowed],
         &[],
         batten::policy::Vocabulary {

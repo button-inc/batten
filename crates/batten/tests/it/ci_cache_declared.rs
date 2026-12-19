@@ -113,6 +113,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Opt
         regex: "mise run [a-z][a-z0-9:_-]*".to_owned(),
     }];
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

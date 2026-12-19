@@ -158,6 +158,7 @@ fn row(root: &Path, declared: bool) -> Rule {
 fn verdicts_for(root: &Path, declared: bool) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row(root, declared)],
         &[],
         batten::policy::Vocabulary {
@@ -235,6 +236,7 @@ fn the_mediated_surface_resolves_no_effect_fact_and_withholds_the_rule() {
     let rows = [row(&root, true)];
 
     let hook = rules::run_recorded(
+        &batten::loader::config::ParseCache::off(),
         &rows,
         &[],
         vocabulary,
@@ -258,6 +260,7 @@ fn the_mediated_surface_resolves_no_effect_fact_and_withholds_the_rule() {
     );
 
     let check = rules::run_recorded(
+        &batten::loader::config::ParseCache::off(),
         &rows,
         &[],
         vocabulary,
@@ -492,6 +495,7 @@ fn row_with(root: &Path, extra: &batten_facts::json::Value) -> Rule {
 fn verdicts_with(root: &Path, extra: &batten_facts::json::Value) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row_with(root, extra)],
         &[],
         batten::policy::Vocabulary {

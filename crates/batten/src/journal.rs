@@ -199,13 +199,13 @@ fn format_path(store_dir: &Path) -> PathBuf {
 /// # Errors
 ///
 /// Returns an error when the journal directory cannot be created or written.
-pub fn open(store_dir: &Path) -> Result<Access> {
+pub fn open(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Access> {
     let path = format_path(store_dir);
     // PARSED AS IT ARRIVES (CLOUD-3134), never read whole first.
     let format = match crate::fsio::stream::open(&path) {
         Ok(stream) => batten_facts::json::from_reader::<_, Format>(std::io::BufReader::new(stream))
             .with_context(|| format!("read the store format {}", path.display()))?,
-        Err(_) if legacy_records_exist(store_dir) => Format {
+        Err(_) if legacy_records_exist(cache, store_dir) => Format {
             schema: JOURNAL_SCHEMA,
             findings_schema: FINDINGS_SCHEMA_MIN,
             generation: mint_generation(store_dir, 0),
@@ -229,8 +229,8 @@ pub fn open(store_dir: &Path) -> Result<Access> {
 }
 
 /// Whether this store already holds records written before the journal existed.
-fn legacy_records_exist(store_dir: &Path) -> bool {
-    crate::findings::any(store_dir)
+fn legacy_records_exist(cache: &crate::config::ParseCache, store_dir: &Path) -> bool {
+    crate::findings::any(cache, store_dir)
 }
 
 /// Write the format record atomically.
@@ -652,7 +652,7 @@ fn read_shards(store_dir: &Path) -> Result<Vec<Entry>> {
 ///
 /// Returns an error when the lock file, a shard, a record, or the format cannot
 /// be read or written.
-pub fn merge(store_dir: &Path) -> Result<Merge> {
+pub fn merge(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Merge> {
     let dir = journal_dir(store_dir);
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create the journal directory {}", dir.display()))?;
@@ -677,7 +677,7 @@ pub fn merge(store_dir: &Path) -> Result<Merge> {
         }
     }
 
-    let mut format = match open(store_dir)? {
+    let mut format = match open(cache, store_dir)? {
         Access::Writable(format) => format,
         Access::DegradedReadOnly { format, .. } => {
             // A degraded binary reads and dedupes but must not advance the log.
@@ -704,14 +704,14 @@ pub fn merge(store_dir: &Path) -> Result<Merge> {
         .all(|(name, len)| format.folded.get(name).is_none_or(|mark| mark <= len))
         && format.folded.keys().all(|name| shards.contains_key(name));
     if !grown_only || format.folded.is_empty() && format.seqno > 0 {
-        return replay(store_dir, lock, format, &shards);
+        return replay(cache, store_dir, lock, format, &shards);
     }
 
     let (fresh, marks) = read_past_marks(store_dir, &format.folded, &shards)?;
     let pending = read_pending(store_dir);
     let resolvable = pending.iter().any(|entry| {
         Fingerprint::from_hex(&entry.identity)
-            .is_ok_and(|fingerprint| crate::findings::is_recorded(store_dir, fingerprint))
+            .is_ok_and(|fingerprint| crate::findings::is_recorded(cache, store_dir, fingerprint))
     });
     if fresh.is_empty() && !resolvable {
         // Nothing new and nothing newly foldable: no record is read, and the
@@ -722,7 +722,7 @@ pub fn merge(store_dir: &Path) -> Result<Merge> {
 
     let mut todo = pending;
     todo.extend(fresh.iter().cloned());
-    let (applied, still_pending) = fold(store_dir, &todo)?;
+    let (applied, still_pending) = fold(cache, store_dir, &todo)?;
     if !fresh.is_empty() {
         // The merged log stays the stable `at`-sort of every entry: what it held
         // is already sorted, and the new entries join it in that order.
@@ -745,13 +745,14 @@ pub fn merge(store_dir: &Path) -> Result<Merge> {
 /// rewritten, then every shard marked as folded. What a store with no marks
 /// takes once, and what [`merge`] falls back to when a shard did not only grow.
 fn replay(
+    cache: &crate::config::ParseCache,
     store_dir: &Path,
     lock: std::fs::File,
     mut format: Format,
     shards: &BTreeMap<String, u64>,
 ) -> Result<Merge> {
     let entries = read_shards(store_dir)?;
-    let (applied, pending) = fold(store_dir, &entries)?;
+    let (applied, pending) = fold(cache, store_dir, &entries)?;
     write_merged(store_dir, &entries)?;
     write_pending(store_dir, &pending)?;
     format.seqno = entries.len() as u64;
@@ -764,7 +765,11 @@ fn replay(
 /// Fold `entries` onto their records, in order, writing each changed record
 /// once. Returns how many entries were applied and the entries whose record
 /// does not exist yet, which stay pending.
-fn fold(store_dir: &Path, entries: &[Entry]) -> Result<(usize, Vec<Entry>)> {
+fn fold(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    entries: &[Entry],
+) -> Result<(usize, Vec<Entry>)> {
     let mut applied = 0;
     let mut pending = Vec::new();
     // FOLDED IN MEMORY, WRITTEN ONCE PER RECORD. Writing the record once per
@@ -782,7 +787,7 @@ fn fold(store_dir: &Path, entries: &[Entry]) -> Result<(usize, Vec<Entry>)> {
         let record = match folded.entry(fingerprint) {
             std::collections::btree_map::Entry::Occupied(held) => &mut held.into_mut().1,
             std::collections::btree_map::Entry::Vacant(slot) => {
-                let Some(loaded) = crate::findings::load_one(store_dir, fingerprint)? else {
+                let Some(loaded) = crate::findings::load_one(cache, store_dir, fingerprint)? else {
                     // An entry for an identity with no record is not an error: the
                     // record may be GC'd, or the scan that mints it may not have run
                     // here yet. Dropping the entry would lose a disposition, so it
@@ -805,7 +810,7 @@ fn fold(store_dir: &Path, entries: &[Entry]) -> Result<(usize, Vec<Entry>)> {
     }
     for (loaded, record) in folded.values() {
         if record != loaded {
-            crate::findings::save_one(store_dir, record)?;
+            crate::findings::save_one(cache, store_dir, record)?;
         }
     }
     Ok((applied, pending))
@@ -1010,8 +1015,12 @@ pub fn all(store_dir: &Path) -> Vec<Entry> {
 /// # Errors
 ///
 /// Returns an error when the format or the merged log cannot be read.
-pub fn since(store_dir: &Path, cursor: Option<&Cursor>) -> Result<Drain> {
-    let format = open(store_dir)?.format().clone();
+pub fn since(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    cursor: Option<&Cursor>,
+) -> Result<Drain> {
+    let format = open(cache, store_dir)?.format().clone();
     let entries = read_merged(store_dir);
     let current = Cursor {
         generation: format.generation.clone(),
@@ -1055,8 +1064,8 @@ pub fn since(store_dir: &Path, cursor: Option<&Cursor>) -> Result<Drain> {
 /// # Errors
 ///
 /// Returns an error when the format or the merged log cannot be written.
-pub fn new_generation(store_dir: &Path) -> Result<Format> {
-    let mut format = match open(store_dir)? {
+pub fn new_generation(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Format> {
+    let mut format = match open(cache, store_dir)? {
         Access::Writable(format) => format,
         // A degraded binary must not rotate a generation it cannot write.
         Access::DegradedReadOnly { format, .. } => return Ok(format),
@@ -1089,8 +1098,8 @@ pub struct Migrated {
 ///
 /// Returns an error when the store is newer than this binary, or when a record
 /// or the format cannot be read or written.
-pub fn migrate(store_dir: &Path) -> Result<Migrated> {
-    let format = match open(store_dir)? {
+pub fn migrate(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Migrated> {
+    let format = match open(cache, store_dir)? {
         Access::Writable(format) => format,
         Access::DegradedReadOnly { reason, .. } => {
             return Err(crate::error::UsageError::raise(reason));
@@ -1105,9 +1114,9 @@ pub fn migrate(store_dir: &Path) -> Result<Migrated> {
         });
     }
     let mut records = 0;
-    for mut record in crate::findings::load_all(store_dir)? {
+    for mut record in crate::findings::load_all(cache, store_dir)? {
         record.schema = FINDINGS_SCHEMA;
-        crate::findings::save_one(store_dir, &record)?;
+        crate::findings::save_one(cache, store_dir, &record)?;
         records += 1;
     }
     let upgraded = Format {
@@ -1265,11 +1274,16 @@ mod tests {
             [Disposition::Acted, Disposition::RejectedWrong],
         ] {
             let dir = store(&format!("converge-{}", order[0].as_str()));
-            crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+            crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+                .unwrap();
             append(&dir, "shard-a", &entry_for("TODO", order[0])).unwrap();
             append(&dir, "shard-b", &entry_for("TODO", order[1])).unwrap();
-            assert!(matches!(merge(&dir).unwrap(), Merge::Merged { .. }));
-            let records = crate::findings::load_all(&dir).unwrap();
+            assert!(matches!(
+                merge(&crate::config::ParseCache::off(), &dir).unwrap(),
+                Merge::Merged { .. }
+            ));
+            let records =
+                crate::findings::load_all(&crate::config::ParseCache::off(), &dir).unwrap();
             settled.push(records[0].disposition);
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -1286,17 +1300,18 @@ mod tests {
         // Idempotence, the other half of the join law: a merge that raced and
         // lost is safe to repeat.
         let dir = store("idempotent");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         append(
             &dir,
             "shard-a",
             &entry_for("TODO", Disposition::RejectedByDesign),
         )
         .unwrap();
-        merge(&dir).unwrap();
-        let first = crate::findings::load_all(&dir).unwrap();
-        merge(&dir).unwrap();
-        let second = crate::findings::load_all(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
+        let first = crate::findings::load_all(&crate::config::ParseCache::off(), &dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
+        let second = crate::findings::load_all(&crate::config::ParseCache::off(), &dir).unwrap();
         assert_eq!(first, second);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1310,11 +1325,12 @@ mod tests {
         // parse ignores survives only if nothing rewrote the file — portable, where
         // an inode or mtime comparison is not.
         let dir = store("write-once");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         for _ in 0..50 {
             append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
         }
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         let path = std::fs::read_dir(dir.join("findings"))
             .unwrap()
             .flatten()
@@ -1323,14 +1339,15 @@ mod tests {
             .expect("the record file");
         let marked = format!("{}\n", crate::fsio::stream::source_text(&path).unwrap());
         std::fs::write(&path, &marked).unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         assert_eq!(
             crate::fsio::stream::source_text(&path).unwrap(),
             marked,
             "a merge whose fold changed nothing must not rewrite the record"
         );
         assert_eq!(
-            crate::findings::load_all(&dir).unwrap()[0].disposition,
+            crate::findings::load_all(&crate::config::ParseCache::off(), &dir).unwrap()[0]
+                .disposition,
             Some(Disposition::Acted)
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1350,7 +1367,10 @@ mod tests {
             .open(journal_dir(&dir).join(LOCK_FILE))
             .unwrap();
         held.try_lock().unwrap();
-        assert_eq!(merge(&dir).unwrap(), Merge::Busy);
+        assert_eq!(
+            merge(&crate::config::ParseCache::off(), &dir).unwrap(),
+            Merge::Busy
+        );
         drop(held);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1360,11 +1380,12 @@ mod tests {
         // Acceptance (d): a cursor from a dead generation cannot be turned into
         // a delta, so the handshake hands back everything.
         let dir = store("resync");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
 
-        let first = since(&dir, None).unwrap();
+        let first = since(&crate::config::ParseCache::off(), &dir, None).unwrap();
         assert!(
             matches!(first, Drain::FullResync { .. }),
             "no cursor resyncs"
@@ -1372,13 +1393,13 @@ mod tests {
         let cursor = first.cursor().clone();
 
         // Caught up: nothing new.
-        let caught_up = since(&dir, Some(&cursor)).unwrap();
+        let caught_up = since(&crate::config::ParseCache::off(), &dir, Some(&cursor)).unwrap();
         assert!(matches!(caught_up, Drain::Delta { .. }));
         assert!(caught_up.entries().is_empty());
 
         // GC rotates the generation, and the same cursor is now unusable.
-        new_generation(&dir).unwrap();
-        let after = since(&dir, Some(&cursor)).unwrap();
+        new_generation(&crate::config::ParseCache::off(), &dir).unwrap();
+        let after = since(&crate::config::ParseCache::off(), &dir, Some(&cursor)).unwrap();
         assert!(
             matches!(after, Drain::FullResync { .. }),
             "a cursor from a dead generation must resync, never delta"
@@ -1389,14 +1410,17 @@ mod tests {
     #[test]
     fn a_cursor_past_the_end_resyncs_rather_than_underflowing() {
         let dir = store("past-end");
-        merge(&dir).unwrap();
-        let format = open(&dir).unwrap().format().clone();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
+        let format = open(&crate::config::ParseCache::off(), &dir)
+            .unwrap()
+            .format()
+            .clone();
         let ahead = Cursor {
             generation: format.generation,
             seqno: 99,
         };
         assert!(matches!(
-            since(&dir, Some(&ahead)).unwrap(),
+            since(&crate::config::ParseCache::off(), &dir, Some(&ahead)).unwrap(),
             Drain::FullResync { .. }
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1418,16 +1442,16 @@ mod tests {
             },
         )
         .unwrap();
-        let access = open(&dir).unwrap();
+        let access = open(&crate::config::ParseCache::off(), &dir).unwrap();
         assert!(!access.is_writable());
         assert!(matches!(access, Access::DegradedReadOnly { .. }));
         // A merge against it must not advance the log.
         assert!(matches!(
-            merge(&dir).unwrap(),
+            merge(&crate::config::ParseCache::off(), &dir).unwrap(),
             Merge::Merged { applied: 0, .. }
         ));
         // And migrating down is refused rather than silently truncating fields.
-        assert!(migrate(&dir).is_err());
+        assert!(migrate(&crate::config::ParseCache::off(), &dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1437,7 +1461,7 @@ mod tests {
         // A store written in the oldest version, holding one record.
         let mut old = record_for("TODO");
         old.schema = FINDINGS_SCHEMA_MIN;
-        crate::findings::save_one(&dir, &old).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &old).unwrap();
         write_format(
             &dir,
             &Format {
@@ -1452,16 +1476,22 @@ mod tests {
 
         // Opening does NOT upgrade it — that is the no-implicit-upgrade law.
         assert_eq!(
-            open(&dir).unwrap().format().findings_schema,
+            open(&crate::config::ParseCache::off(), &dir)
+                .unwrap()
+                .format()
+                .findings_schema,
             FINDINGS_SCHEMA_MIN
         );
 
-        let migrated = migrate(&dir).unwrap();
+        let migrated = migrate(&crate::config::ParseCache::off(), &dir).unwrap();
         assert_eq!(migrated.from, FINDINGS_SCHEMA_MIN);
         assert_eq!(migrated.to, FINDINGS_SCHEMA);
         assert_eq!(migrated.records, 1);
         assert_eq!(
-            open(&dir).unwrap().format().findings_schema,
+            open(&crate::config::ParseCache::off(), &dir)
+                .unwrap()
+                .format()
+                .findings_schema,
             FINDINGS_SCHEMA
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1592,7 +1622,7 @@ mod tests {
         let dir = store("scan-presentation");
         let mut record = record_for("TODO");
         record.presentation = Presentation::NotShown(NotShown::DrainSuppressed);
-        crate::findings::save_one(&dir, &record).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record).unwrap();
 
         let fingerprint = record.identity.fingerprint;
         append(
@@ -1610,11 +1640,12 @@ mod tests {
             },
         )
         .unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
 
-        let folded = crate::findings::load_one(&dir, fingerprint)
-            .unwrap()
-            .unwrap();
+        let folded =
+            crate::findings::load_one(&crate::config::ParseCache::off(), &dir, fingerprint)
+                .unwrap()
+                .unwrap();
         assert_eq!(
             folded.presentation,
             Presentation::NotShown(NotShown::DrainSuppressed),
@@ -1638,9 +1669,9 @@ mod tests {
             },
         )
         .unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         assert_eq!(
-            crate::findings::load_one(&dir, fingerprint)
+            crate::findings::load_one(&crate::config::ParseCache::off(), &dir, fingerprint)
                 .unwrap()
                 .unwrap()
                 .presentation,
@@ -1657,7 +1688,7 @@ mod tests {
     fn a_folded_observation_never_reaches_the_record() {
         let dir = store("scan-observation");
         let record = record_for("TODO");
-        crate::findings::save_one(&dir, &record).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record).unwrap();
         let fingerprint = record.identity.fingerprint;
 
         append(
@@ -1675,11 +1706,12 @@ mod tests {
             },
         )
         .unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
 
-        let folded = crate::findings::load_one(&dir, fingerprint)
-            .unwrap()
-            .unwrap();
+        let folded =
+            crate::findings::load_one(&crate::config::ParseCache::off(), &dir, fingerprint)
+                .unwrap()
+                .unwrap();
         assert_eq!(
             folded.instances[0].occurrences,
             Observation::Observed(1),
@@ -1696,11 +1728,17 @@ mod tests {
         let dir = store("all-no-cursor");
         assert!(all(&dir).is_empty(), "an absent log is an empty one");
         let record = record_for("TODO");
-        crate::findings::save_one(&dir, &record).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record).unwrap();
         append(&dir, "shard", &entry_for("TODO", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         assert_eq!(all(&dir).len(), 1);
-        assert_eq!(all(&dir), since(&dir, None).unwrap().entries().to_vec());
+        assert_eq!(
+            all(&dir),
+            since(&crate::config::ParseCache::off(), &dir, None)
+                .unwrap()
+                .entries()
+                .to_vec()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1709,7 +1747,7 @@ mod tests {
     #[test]
     fn a_store_opens_at_the_version_its_records_were_written_in() {
         let fresh = store("open-fresh");
-        let access = open(&fresh).unwrap();
+        let access = open(&crate::config::ParseCache::off(), &fresh).unwrap();
         assert!(access.is_writable());
         assert_eq!(access.format().findings_schema, FINDINGS_SCHEMA);
         assert!(
@@ -1718,8 +1756,13 @@ mod tests {
         );
 
         let legacy = store("open-legacy");
-        crate::findings::save_one(&legacy, &record_for("TODO")).unwrap();
-        let access = open(&legacy).unwrap();
+        crate::findings::save_one(
+            &crate::config::ParseCache::off(),
+            &legacy,
+            &record_for("TODO"),
+        )
+        .unwrap();
+        let access = open(&crate::config::ParseCache::off(), &legacy).unwrap();
         assert_eq!(access.format().findings_schema, FINDINGS_SCHEMA_MIN);
         assert!(
             !format_path(&legacy).exists(),
@@ -1771,16 +1814,20 @@ mod tests {
     #[test]
     fn a_reopened_finding_stays_open_across_a_merge() {
         let dir = store("reopen-holds");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
-        let mut record = crate::findings::load_all(&dir).unwrap().remove(0);
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
+        let mut record = crate::findings::load_all(&crate::config::ParseCache::off(), &dir)
+            .unwrap()
+            .remove(0);
         assert_eq!(record.disposition, Some(Disposition::Acted));
         assert!(record.reopen());
-        crate::findings::save_one(&dir, &record).unwrap();
-        merge(&dir).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         assert_eq!(
-            crate::findings::load_all(&dir).unwrap()[0].disposition,
+            crate::findings::load_all(&crate::config::ParseCache::off(), &dir).unwrap()[0]
+                .disposition,
             None,
             "a folded entry must not be folded again over a reopen"
         );
@@ -1793,14 +1840,15 @@ mod tests {
     #[test]
     fn a_merge_with_no_new_entries_touches_no_record() {
         let dir = store("no-new-entries");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         let merged = merged_path(&dir);
         let marked = format!("{}\n", crate::fsio::stream::source_text(&merged).unwrap());
         std::fs::write(&merged, &marked).unwrap();
         assert!(matches!(
-            merge(&dir).unwrap(),
+            merge(&crate::config::ParseCache::off(), &dir).unwrap(),
             Merge::Merged { applied: 0, .. }
         ));
         assert_eq!(
@@ -1817,11 +1865,11 @@ mod tests {
     #[test]
     fn a_merge_of_a_store_that_never_folded_does_not_replay() {
         let dir = store("never-folded");
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         let merged = merged_path(&dir);
         std::fs::write(&merged, "marker\n").unwrap();
         assert!(matches!(
-            merge(&dir).unwrap(),
+            merge(&crate::config::ParseCache::off(), &dir).unwrap(),
             Merge::Merged { applied: 0, .. }
         ));
         assert_eq!(
@@ -1837,10 +1885,11 @@ mod tests {
     #[test]
     fn a_pending_file_that_cannot_be_removed_is_an_error() {
         let dir = store("pending-unremovable");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
         std::fs::create_dir_all(pending_path(&dir).join("occupied")).unwrap();
-        assert!(merge(&dir).is_err());
+        assert!(merge(&crate::config::ParseCache::off(), &dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1850,12 +1899,22 @@ mod tests {
     fn an_entry_whose_record_appears_later_is_folded_then() {
         let dir = store("record-later");
         append(&dir, "shard-a", &entry_for("LATER", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
-        assert!(crate::findings::load_all(&dir).unwrap().is_empty());
-        crate::findings::save_one(&dir, &record_for("LATER")).unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
+        assert!(
+            crate::findings::load_all(&crate::config::ParseCache::off(), &dir)
+                .unwrap()
+                .is_empty()
+        );
+        crate::findings::save_one(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &record_for("LATER"),
+        )
+        .unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         assert_eq!(
-            crate::findings::load_all(&dir).unwrap()[0].disposition,
+            crate::findings::load_all(&crate::config::ParseCache::off(), &dir).unwrap()[0]
+                .disposition,
             Some(Disposition::Acted),
             "the pending entry is folded once its record exists"
         );
@@ -1879,16 +1938,21 @@ mod tests {
         let land = |name: &str, rounds: &[std::ops::Range<usize>]| {
             let dir = store(name);
             for span in ["ONE", "TWO"] {
-                crate::findings::save_one(&dir, &record_for(span)).unwrap();
+                crate::findings::save_one(
+                    &crate::config::ParseCache::off(),
+                    &dir,
+                    &record_for(span),
+                )
+                .unwrap();
             }
             for round in rounds {
                 for (shard, entry) in &entries[round.clone()] {
                     append(&dir, shard, entry).unwrap();
                 }
-                merge(&dir).unwrap();
+                merge(&crate::config::ParseCache::off(), &dir).unwrap();
             }
             let landed = (
-                crate::findings::load_all(&dir).unwrap(),
+                crate::findings::load_all(&crate::config::ParseCache::off(), &dir).unwrap(),
                 crate::fsio::stream::source_text(merged_path(&dir)).unwrap(),
             );
             let _ = std::fs::remove_dir_all(&dir);
@@ -1909,17 +1973,22 @@ mod tests {
     #[test]
     fn a_log_with_no_marks_is_replayed_rather_than_appended_to() {
         let dir = store("unmarked-log");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         for _ in 0..2 {
             append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
         }
-        merge(&dir).unwrap();
-        let mut format = open(&dir).unwrap().format().clone();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
+        let mut format = open(&crate::config::ParseCache::off(), &dir)
+            .unwrap()
+            .format()
+            .clone();
         assert_eq!(format.seqno, 2, "the premise: a log of two entries");
         assert!(!format.folded.is_empty(), "the premise: the merge marked");
         format.folded.clear();
         write_format(&dir, &format).unwrap();
-        let Merge::Merged { format, .. } = merge(&dir).unwrap() else {
+        let Merge::Merged { format, .. } = merge(&crate::config::ParseCache::off(), &dir).unwrap()
+        else {
             panic!("the lock is free");
         };
         assert_eq!(format.seqno, 2);
@@ -1940,12 +2009,14 @@ mod tests {
     #[test]
     fn an_incremental_merge_marks_a_shard_through_its_last_newline() {
         let dir = store("mark-through-newline");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
         let sizes = shard_sizes(&dir);
         // The premise: one shard, ending on the newline its one entry wrote.
         assert_eq!(sizes.len(), 1, "{sizes:?}");
-        let Merge::Merged { format, .. } = merge(&dir).unwrap() else {
+        let Merge::Merged { format, .. } = merge(&crate::config::ParseCache::off(), &dir).unwrap()
+        else {
             panic!("the lock is free");
         };
         assert_eq!(format.folded, sizes);
@@ -1956,12 +2027,13 @@ mod tests {
     #[test]
     fn a_merge_counts_every_entry_it_applied() {
         let dir = store("merge-count");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         for _ in 0..2 {
             append(&dir, "shard", &entry_for("TODO", Disposition::Acted)).unwrap();
         }
         assert!(matches!(
-            merge(&dir).unwrap(),
+            merge(&crate::config::ParseCache::off(), &dir).unwrap(),
             Merge::Merged { applied: 2, .. }
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1973,10 +2045,11 @@ mod tests {
     #[test]
     fn a_marked_shard_that_is_gone_forces_a_replay() {
         let dir = store("merge-gone");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
         append(&dir, "shard-b", &entry_for("TODO", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         let gone = std::fs::read_dir(shards_dir(&dir))
             .unwrap()
             .flatten()
@@ -1988,7 +2061,9 @@ mod tests {
             })
             .expect("the second shard's file");
         std::fs::remove_file(gone).unwrap();
-        let Merge::Merged { format, applied } = merge(&dir).unwrap() else {
+        let Merge::Merged { format, applied } =
+            merge(&crate::config::ParseCache::off(), &dir).unwrap()
+        else {
             panic!("the merge ran");
         };
         assert_eq!(applied, 1, "the remaining shard is replayed");
@@ -2002,12 +2077,13 @@ mod tests {
     #[test]
     fn a_shard_shorter_than_its_mark_is_replayed() {
         let dir = store("merge-shorter");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         for _ in 0..2 {
             append(&dir, "shard", &entry_for("TODO", Disposition::Acted)).unwrap();
         }
         assert!(matches!(
-            merge(&dir).unwrap(),
+            merge(&crate::config::ParseCache::off(), &dir).unwrap(),
             Merge::Merged { applied: 2, .. }
         ));
         let shard = shards_dir(&dir).join("shard.jsonl");
@@ -2015,7 +2091,10 @@ mod tests {
         let first = text.map(Result::unwrap).next().unwrap();
         std::fs::write(&shard, format!("{first}\n")).unwrap();
         assert!(
-            matches!(merge(&dir).unwrap(), Merge::Merged { applied: 1, .. }),
+            matches!(
+                merge(&crate::config::ParseCache::off(), &dir).unwrap(),
+                Merge::Merged { applied: 1, .. }
+            ),
             "the replay folds the one entry the shorter shard holds"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2028,7 +2107,7 @@ mod tests {
     fn a_fresh_store_with_nothing_to_fold_rewrites_no_merged_log() {
         let dir = store("merge-fresh");
         assert!(matches!(
-            merge(&dir).unwrap(),
+            merge(&crate::config::ParseCache::off(), &dir).unwrap(),
             Merge::Merged { applied: 0, .. }
         ));
         assert!(!merged_path(&dir).exists());
@@ -2045,7 +2124,8 @@ mod tests {
     #[test]
     fn a_torn_tail_completed_after_a_merge_is_folded_whole() {
         let dir = store("merge-torn-tail");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         for _ in 0..3 {
             append(&dir, "shard", &entry_for("TODO", Disposition::Acted)).unwrap();
         }
@@ -2055,19 +2135,28 @@ mod tests {
         let torn = ends[1] + (ends[2] - ends[1]) / 2;
         std::fs::write(&shard, &whole[..ends[0]]).unwrap();
         assert!(
-            matches!(merge(&dir).unwrap(), Merge::Merged { applied: 1, .. }),
+            matches!(
+                merge(&crate::config::ParseCache::off(), &dir).unwrap(),
+                Merge::Merged { applied: 1, .. }
+            ),
             "the first line is folded, and the shard marked"
         );
         // Past the mark now: the incremental read folds the second line and
         // must leave the third's torn fragment behind the mark it records.
         std::fs::write(&shard, &whole[..torn]).unwrap();
         assert!(
-            matches!(merge(&dir).unwrap(), Merge::Merged { applied: 1, .. }),
+            matches!(
+                merge(&crate::config::ParseCache::off(), &dir).unwrap(),
+                Merge::Merged { applied: 1, .. }
+            ),
             "the whole second line is folded"
         );
         std::fs::write(&shard, &whole).unwrap();
         assert!(
-            matches!(merge(&dir).unwrap(), Merge::Merged { applied: 1, .. }),
+            matches!(
+                merge(&crate::config::ParseCache::off(), &dir).unwrap(),
+                Merge::Merged { applied: 1, .. }
+            ),
             "the completed third line is folded from its start"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2091,13 +2180,14 @@ mod tests {
     #[test]
     fn a_marked_shard_that_is_gone_forces_the_full_replay() {
         let dir = store("shard-gone");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&crate::config::ParseCache::off(), &dir, &record_for("TODO"))
+            .unwrap();
         append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
         append(&dir, "shard-b", &entry_for("TODO", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
+        merge(&crate::config::ParseCache::off(), &dir).unwrap();
         let gone = shard_sizes(&dir).into_keys().next().unwrap();
         std::fs::remove_file(shards_dir(&dir).join(&gone)).unwrap();
-        let merged = merge(&dir).unwrap();
+        let merged = merge(&crate::config::ParseCache::off(), &dir).unwrap();
         let left = shard_sizes(&dir);
         assert!(
             matches!(&merged, Merge::Merged { format, .. } if format.folded == left),

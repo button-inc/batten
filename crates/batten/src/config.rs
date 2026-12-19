@@ -3678,6 +3678,10 @@ pub struct ParseCache {
     last_canonical: std::sync::Mutex<Option<(Asked, String)>>,
     /// Where this value files its entries, see [`Entries`].
     entries: Entries,
+    /// The findings store's records as last read, see [`crate::findings::Memo`]:
+    /// held on this value (AU30, AU31), so two runs in one process never answer
+    /// from each other's store.
+    findings: std::sync::Mutex<crate::findings::Memo>,
 }
 
 /// WHERE A [`ParseCache`] FILES ITS ENTRIES (CLOUD-2904, AU31): the unit store
@@ -3743,6 +3747,7 @@ impl ParseCache {
             files: None,
             last_canonical: std::sync::Mutex::new(None),
             entries: Entries::OnDisk,
+            findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -3766,6 +3771,12 @@ impl ParseCache {
     #[must_use]
     pub fn files(&self) -> &dyn crate::fsio::files::Files {
         self.files.as_deref().unwrap_or(&crate::fsio::files::Disk)
+    }
+
+    /// The findings store's records as this run last read them.
+    #[must_use]
+    pub fn findings_memo(&self) -> &std::sync::Mutex<crate::findings::Memo> {
+        &self.findings
     }
 
     /// The binary's default: one per process, switched on by [`persist_parses`].

@@ -109,6 +109,7 @@ fn scan(root: &Path) -> rules::Scan {
     // module resolves none, so supplying any would be input no consumer supplies
     // and the cases would pass for the wrong reason.
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

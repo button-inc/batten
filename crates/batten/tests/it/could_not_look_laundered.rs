@@ -122,6 +122,7 @@ fn scan(root: &Path) -> rules::Scan {
     // failure the two-row design was measured into existence to avoid.
     let patterns = common::committed_patterns();
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

@@ -53,6 +53,7 @@ fn verdicts(root: &Path) -> Vec<String> {
     let patterns = common::committed_patterns();
     let declared = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

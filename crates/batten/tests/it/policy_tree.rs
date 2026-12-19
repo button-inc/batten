@@ -95,7 +95,14 @@ fn write_bundle(root: &Path, source: &str) {
 }
 
 fn scan(root: &Path, rules: &[Rule]) -> rules::Scan {
-    rules::run_static(rules, &[], fixtures(root), root).expect("the read surface runs a policy row")
+    rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        rules,
+        &[],
+        fixtures(root),
+        root,
+    )
+    .expect("the read surface runs a policy row")
 }
 
 /// (a) A tree-scoped bundle denies on a fixture that violates.
@@ -284,8 +291,14 @@ fn check_still_refuses_a_spawning_kind() {
     // declares no class either. Handing it the bundle's vocabulary would make
     // every token dead — registry equality runs in both directions — and the
     // refusal under test would arrive from the wrong gate.
-    let err = rules::run_static(&[command], &[], batten::policy::Vocabulary::EMPTY, &root)
-        .expect_err("a read-effect verb will not run a configured command");
+    let err = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[command],
+        &[],
+        batten::policy::Vocabulary::EMPTY,
+        &root,
+    )
+    .expect_err("a read-effect verb will not run a configured command");
     let text = format!("{err}");
     assert!(
         text.contains(rules::SPAWNING_VERB),
@@ -338,6 +351,7 @@ violation contains {"rule": "saw-undeclared", "verdict": "saw undeclared probe"}
 fn an_empty_bundle_root_is_refused_at_load() {
     let root = scratch("empty-bundle");
     let err = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["config.toml"])],
         &[],
         fixtures(&root),
@@ -572,6 +586,7 @@ fn a_document_with_no_parser_is_refused_rather_than_skipped() {
     fs::write(root.join("suite.bats"), "@test \"x\" { true; }\n").expect("fixture");
 
     let err = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["suite.bats"])],
         &[],
         fixtures(&root),
@@ -629,6 +644,7 @@ fn an_absent_unsupported_document_is_still_a_parser_fault() {
     // `suite.bats` is deliberately NOT created.
 
     let err = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["suite.bats"])],
         &[],
         fixtures(&root),

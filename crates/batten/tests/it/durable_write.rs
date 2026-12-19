@@ -63,6 +63,7 @@ fn row() -> Rule {
 fn findings(root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

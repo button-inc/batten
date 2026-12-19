@@ -95,6 +95,7 @@ fn every_rule_gets_one_census_row_in_declaration_order() {
     seed(&root, 2);
 
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[
             row("reads-the-txt", "*.txt"),
             row("matches-nothing", "*.no-such-extension"),
@@ -137,8 +138,14 @@ fn a_rule_reports_one_read_per_file_its_glob_selected() {
     let root = scratch("counts");
     let bytes = seed(&root, 3);
 
-    rules::run_static(&[row("reads-three", "*.txt")], &[], vocabulary(), &root)
-        .expect("the read surface runs the row");
+    rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[row("reads-three", "*.txt")],
+        &[],
+        vocabulary(),
+        &root,
+    )
+    .expect("the read surface runs the row");
 
     let costs = rules::rule_costs();
     let cost = costs.first().expect("the row has a census entry");
@@ -155,8 +162,14 @@ fn a_rule_reports_one_read_per_file_its_glob_selected() {
     // satisfy the assertions above however the engine behaved.
     let extra = "yyyy";
     fs::write(root.join("f3.txt"), extra).expect("fixture");
-    rules::run_static(&[row("reads-four", "*.txt")], &[], vocabulary(), &root)
-        .expect("the read surface runs the row");
+    rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[row("reads-four", "*.txt")],
+        &[],
+        vocabulary(),
+        &root,
+    )
+    .expect("the read surface runs the row");
     let widened = rules::rule_costs();
     let widened = widened.first().expect("the row has a census entry");
     assert_eq!(
@@ -182,6 +195,7 @@ fn the_census_describes_the_last_run_rather_than_accumulating() {
     seed(&root, 2);
 
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[
             row("first", "*.txt"),
             row("second", "*.txt"),
@@ -198,8 +212,14 @@ fn the_census_describes_the_last_run_rather_than_accumulating() {
         "three rows, three census entries"
     );
 
-    rules::run_static(&[row("alone", "*.txt")], &[], vocabulary(), &root)
-        .expect("the read surface runs the row");
+    rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[row("alone", "*.txt")],
+        &[],
+        vocabulary(),
+        &root,
+    )
+    .expect("the read surface runs the row");
     let after = rules::rule_costs();
     assert_eq!(
         after.len(),
@@ -282,6 +302,7 @@ fn the_shared_acquisition_reports_the_documents_it_read() {
     let bytes = seed_documents(&root, 3);
 
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[policy_row("reads-three-documents", &["**/*.toml"])],
         &[],
         vocabulary(),
@@ -317,8 +338,14 @@ fn a_rule_set_declaring_no_documents_earns_no_acquisition_row() {
     let root = scratch("no-acquisition");
     seed(&root, 2);
 
-    rules::run_static(&[row("reads-the-txt", "*.txt")], &[], vocabulary(), &root)
-        .expect("the read surface runs the row");
+    rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[row("reads-the-txt", "*.txt")],
+        &[],
+        vocabulary(),
+        &root,
+    )
+    .expect("the read surface runs the row");
 
     let costs = rules::rule_costs();
     assert!(
@@ -348,6 +375,7 @@ fn a_row_refused_before_any_io_reports_nothing_read() {
     seed(&root, 3);
 
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[policy_row("reads-nothing-parseable", &["**/*.txt"])],
         &[],
         vocabulary(),
