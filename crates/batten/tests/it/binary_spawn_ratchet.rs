@@ -287,6 +287,108 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("files", "Memory", "Disk"),
 ];
 
+/// THE RECORDED BASE EACH CONTRACT REPLAYS (`rules/rust.md`, slice step 2):
+/// the fake, and the committed recording of the real system's own answer —
+/// relative to this package — that its contract case replays. The trophy's
+/// thin top: the double is proven against what the real boundary really said,
+/// and the cases' factories build from the same recording.
+const RECORDINGS: &[(&str, &str)] = &[
+    ("rest_fixture", "tests/fixtures/forge"),
+    ("PromiseSuite", "tests/fixtures/suite/units-list.json"),
+    ("git_cli", "tests/fixtures/git_cli_contract.sh"),
+    ("smart_http", "tests/fixtures/smart_http_contract.sh"),
+];
+
+/// The fakes still OWED a recorded base, 19 Dec (CLOUD-2904): a ratchet that
+/// only shrinks. A fake leaves this list in the commit that records its base.
+const UNRECORDED: &[&str] = &[
+    "in_process",
+    "memory_host",
+    "kill_point",
+    "collect_child_output",
+    "with_env",
+    "lap_env",
+    "clock_fake",
+    "files",
+];
+
+/// EVERY FAKE'S CONTRACT REPLAYS A RECORDING, or is owed one on a list that
+/// only shrinks (operator 19 Dec: "use snapshot/recorder e2e to create fixtures
+/// that can be used to provably drive the integration heavy suite"). Red on:
+/// a `FAKES` row in neither list, or in both; a recording that is not
+/// committed; a contract case whose file never names its recording; a name
+/// in `UNRECORDED` that `FAKES` no longer holds.
+#[test]
+fn every_fake_is_proven_against_a_recording_or_owed_one() {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = package.join("..");
+    let mut wrong = Vec::new();
+    for (fake, _, _) in FAKES {
+        let recorded = RECORDINGS.iter().find(|(name, _)| name == fake);
+        let owed = UNRECORDED.contains(fake);
+        match (recorded, owed) {
+            (None, false) => wrong.push(format!("{fake}: no recording and not owed one")),
+            (Some(_), true) => wrong.push(format!("{fake}: recorded, so leave UNRECORDED")),
+            _ => {}
+        }
+    }
+    for owed in UNRECORDED {
+        if !FAKES.iter().any(|(fake, _, _)| fake == owed) {
+            wrong.push(format!("{owed}: owed a recording but no longer in FAKES"));
+        }
+    }
+    for (fake, recording) in RECORDINGS {
+        if !package.join(recording).exists() {
+            wrong.push(format!("{fake}: {recording} is not committed"));
+            continue;
+        }
+        let name = Path::new(recording)
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let marker = format!("// CONTRACT: {fake}\n");
+        let replays = contract_files(&workspace)
+            .into_iter()
+            .any(|text| text.contains(&marker) && text.contains(&name));
+        if !replays {
+            wrong.push(format!(
+                "{fake}: its contract case's file never names {name}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The text of every `.rs` file under `dir` that marks a contract case.
+fn contract_files(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)
+            .expect("read the workspace")
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_none_or(|name| name != "target") {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_some_and(|ext| ext == "rs")
+                && path
+                    .file_name()
+                    .is_none_or(|name| name != "binary_spawn_ratchet.rs")
+            {
+                let text = batten::fsio::stream::source_text(&path).expect("read a case file");
+                if text.contains("// CONTRACT: ") {
+                    found.push(text);
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The names that swap the network transport for a closure: a contract case
 /// naming one compares a fake against a fake. The process slot
 /// (`fetch::stand_in`) is deleted (18 Dec, AU27); a run is handed its

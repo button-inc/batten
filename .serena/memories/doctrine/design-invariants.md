@@ -30,17 +30,26 @@ owed one; say so on the row, never in a comment.
    long-lived waits (`reactor`). No waiver of `disallowed_*` anywhere else.
    _Check:_ `ambient_authority_is_waived_nowhere_but_its_one_owner`;
    `crate-allow-batten-ambient` (reaches no internal crate).
-6. **The testing trophy, with real fakes.** Tests run in process; the binary is
-   spawned only where the process is the subject. Every true boundary is a seam
-   with an in-memory fake: git through gix-testtools scripted fixtures and the
-   in-memory object store (never the git CLI), HTTP through `fetch::stand_in`,
-   the suite tool (cargo, nextest, cargo-mutants) through a typed
-   `mutate::schema::Suite` fake installed with `with_suite`, never an
-   argv-matched canned answer and never a shell fixture script, env through
-   `host::with_env`. A slow or red case is fixed by its fixture: name its
-   subject, seam everything else; never profile, cache or time-bump real setup.
-   Target 10 ms a test; a conversion that does not move the number is not
-   counted.
+6. **The testing trophy, built from recordings, one boundary slice at a time.**
+   Tests run in process; the binary is spawned only where the process is the
+   subject. Every true boundary is ONE THIN VERTICAL SLICE, finished (cases
+   moved) before the next: (1) a seam the run carries as a value, never a
+   process-wide slot or `thread_local!`; (2) a recorded base — the real
+   system's answer captured once by an `#[ignore]`d recorder, the thin e2e top;
+   (3) a factory handing each case a FRESH fixture = recorded base + the
+   overrides its scenario needs (shapes e2e never reaches), never typed from
+   scratch, never shared; (4) the double from the ecosystem — first what the
+   dependency under test ships for testing, then the idiomatic crate (`vfs`
+   OverlayFS/MemoryFS, `assert_fs`, `gix-testtools`, httpmock, `mock_instant`,
+   `temp-env`, `mockall`, `autospy`, `rstest`, `#[compio::test]`), hand-written
+   only with the reason at the code; (5) one contract case, real against
+   double over the recording, shown red with a planted defect, listed in
+   `FAKES`; (6) a clippy ban outside the seam. The table is `rules/rust.md`'s.
+   A slow or red case is fixed by its fixture: name its subject, seam
+   everything else; never profile, cache or time-bump real setup. 10 ms is a
+   TARGET on the 10/100 pattern (nextest flags at 10 ms; hook paths 10 ms
+   target, 100 ms p95 ceiling), never "every test under 10 ms".
+   _Check:_ `every_fake_is_proven_against_what_it_fakes`.
 7. **Codemods, never regex, for Rust rewrites.** Recipes are schema-checked files
    in their preset (any data language, by extension), semver-declared, with
    decoy fixtures, run by the pinned engine. _Check:_ `path edit loose` warns on

@@ -23,17 +23,59 @@ These load when you touch Rust; they do not need to be in context otherwise.
   ratchets down (CLOUD-2904).
 - **Every true external boundary is a seam a case swaps for an in-memory
   form; a case never pays for the real one unless the boundary IS its subject
-  (CLOUD-3135).** The seams, and what a case uses at each:
+  (CLOUD-3135).** Each boundary is worked as ONE THIN VERTICAL SLICE, carried
+  through all six steps — and its cases moved — before the next is started:
 
-  | Boundary             | In a case                                                                                                                                                                                                          | Never                                                                                                                                                       |
-  | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | the engine           | the library in process (`common::run_in`, `land_verify_in`, `wired_in_process`)                                                                                                                                    | `common::batten()` for a lap a case does not kill                                                                                                           |
-  | the host environment | a stated scope: `host::with_env` / `lap_env::with_env`                                                                                                                                                             | `std::env::set_var`, or a spawned engine to carry variables                                                                                                 |
-  | git setup            | `common::commit_all` and `gitwrite` in process; a shared repository shape is a `gix-testtools` scripted fixture, built once and copied per case                                                                    | `git add` + `git commit` per case (1,797 `git` calls measured)                                                                                              |
-  | HTTP / the forge     | `fetch::stand_in` answering each call from memory                                                                                                                                                                  | a real TLS host (`https_host`) for a call whose transport is not the subject                                                                                |
-  | byte streams         | compio's own in-memory impls: `AsyncRead for &[u8]`, `Cursor<Vec<u8>>`, `compio::io::util::{null, repeat}`                                                                                                         | a pipe or a file standing in for bytes                                                                                                                      |
-  | the suite tool       | a typed fake of `mutate::schema::Suite` (`with_suite`) whose operations (mutants, compile, binaries, cases, run) answer in Rust over the fixture, writing records through `write_case_record`/`write_reach_report` | a fixture crate built and run with `cargo`/`nextest` (117 built per case, measured); an argv-matched canned answer, which is a shell transcript, not a fake |
-  | time                 | an event the case controls                                                                                                                                                                                         | `sleep N` in a fixture command                                                                                                                              |
+  1. **Seam.** A trait whose one real implementation the RUN carries as a value
+     (`Entry::with_suite`, `with_forge`, `with_files`). Never a process-wide
+     slot, never `thread_local!`: two runs in one process each see their own.
+  2. **Recorded base.** A recorder case (`#[ignore]`, run on purpose) captures
+     the real system's own answer once — its JSON, its HTTP exchange, the tree
+     it leaves on disk — committed under `tests/fixtures/<boundary>/`. This is
+     the trophy's thin top: e2e made fast and repeatable, re-recorded when the
+     dependency moves so the diff says what moved.
+  3. **Factory = recorded base + overrides.** Every case asks a factory for a
+     FRESH fixture built from the recording, then overrides only what its
+     scenario needs — the error, the empty listing, the huge file, the refusal,
+     the clock past a deadline — the shapes e2e can never reach. Never typed
+     from scratch, never shared between cases. A re-record that moves the base
+     turns the cases built on it red, for a reason the diff names.
+  4. **Double from the ecosystem, never hand-rolled.** Before any code, the
+     slice's task note names what the dependency under test ships for testing
+     (its test-utility crate, its in-memory or mock backend, its documented
+     test pattern), then the ecosystem's idiomatic tool for that kind of double.
+     Only what neither provides is written here, with the reason at the code.
+     A spy is `autospy`, a scripted double `mockall`, a fixture factory
+     `rstest`, async cases `#[compio::test]`.
+  5. **Contract.** One case runs the real implementation and the double over
+     the recorded base and compares what each answered; shown red with a
+     planted defect before it is trusted; listed in `binary_spawn_ratchet.rs`
+     `FAKES` (`every_fake_is_proven_against_what_it_fakes`).
+  6. **Gate.** A clippy ban on reaching the boundary outside its seam.
+
+  The boundaries, and what each slice is built from (the ecosystem column is
+  confirmed by each slice's own search, never assumed from this table):
+
+  | Boundary             | Seam on the run                                                            | Recorded base                                          | Double (ecosystem)                                                          | Real disk/process only where                                         | Never                                                                          |
+  | -------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+  | the filesystem       | `fsio::files::Files` (`Entry::with_files`)                                 | a real run's tree, `tests/fixtures/files/<scenario>/`  | `vfs` `MemoryFS`; factory `Memory::seeded` = `vfs` `OverlayFS` over it      | git through gix, durability, spawned children: `assert_fs` `TempDir` | `std::fs` or `temp_dir()` in a case; a hand-rolled tree copy or scratch helper |
+  | the engine           | the library in process (`common::run_in`, `wired_in_process`)              | —                                                      | —                                                                           | the process boundary is the subject                                  | `common::batten()` for a lap a case does not kill                              |
+  | the host environment | stated per run (`host::with_env` / `lap_env::with_env`, owed onto the run) | each harness's recorded environment                    | `temp-env` where a scope is the subject                                     | —                                                                    | `std::env::set_var`; a process-wide slot                                       |
+  | git                  | gix in process                                                             | a `gix-testtools` scripted fixture, built once         | `gix-testtools`                                                             | the git CLI is the subject                                           | `git add` + `git commit` per case (1,797 `git` calls measured)                 |
+  | HTTP / the forge     | `rest::Fixture` + `fetch::Answering` on the run                            | httpmock recordings per harness and route              | httpmock playback                                                           | the recorder                                                         | a hand-typed response body; a hand-built TLS server                            |
+  | byte streams         | `exec` child output                                                        | a real child's streams                                 | compio's own in-memory impls (`&[u8]`, `Cursor<Vec<u8>>`, `null`, `repeat`) | the pipe is the subject                                              | a pipe or a file standing in for bytes                                         |
+  | the suite tool       | `mutate::schema::Suite` / `LapSuite` on the run                            | the tools' own `--list --json` / message-format output | the recording replayed through production's parser                          | the contract                                                         | a fixture crate built per case (117 measured); an argv-matched canned answer   |
+  | time                 | a clock value on the run                                                   | —                                                      | `mock_instant`, or an event the case controls                               | —                                                                    | `sleep N`; a process-wide clock slot                                           |
+
+  **Measured, 19 Dec, why this table is the rule and not a list of fixes:**
+  every double on the branch but one (the redb in-memory unit store) was
+  hand-written, and of `rstest`, `tempfile`, `assert_fs`, `temp-env`,
+  `mock_instant`, `mockall` and `autospy` none was a dependency. Boundaries
+  were fixed one red at a time, so the filesystem had no seam at all (848
+  `common::write` and 574 `std::fs::write` in integration cases, 938 in
+  library tests) and parse counters were shared by every case in the process.
+  The same day a recorded tree was copied into memory by a hand-rolled walk
+  while `vfs`'s own `OverlayFS` is documented for exactly base-plus-overrides.
 
   **The engine side holds the seam, so the case can use it.** A host read goes
   through `host::var` (clippy bans `std::env::var`/`var_os`): a
