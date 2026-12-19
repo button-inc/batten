@@ -39,7 +39,11 @@ whose reason lives elsewhere is one the next session argues itself out of.
    User-Agent); licence (`deny.toml`); `cargo tree -e normal` (no tokio shipped;
    a test-only dependency stated as one); compio fit (async without a runtime);
    no unsafe mechanism (the workspace forbids `unsafe`). A candidate failing one
-   is recorded with the criterion.
+   is recorded with the criterion. **Download counts judge a crate, never a
+   pattern.** A pattern is proven by production use in `std` and in our pinned
+   dependencies (read at the pin, cited at `path:line`) and by tier 1–4
+   sources; a popular crate that implements a pattern is evidence only for
+   adopting that crate.
 5. **A source that will not load is recovered, never dropped.** A denial is
    temporary; agents run on least privilege; absence from this agent's search is
    not absence — the organisation holds licences, connectors and assets no
