@@ -11,6 +11,7 @@
 //! * `batten release bump-unusable vX` — [`unusable`], then [`bump`].
 
 use crate::release::Get;
+use std::path::Path;
 
 /// What the forge holds under one tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,9 +42,6 @@ pub enum Step {
 /// # Errors
 ///
 /// The refusal pointer, for a published release.
-//MUTANT-SUITE crates/batten/tests/it/release_verify.rs
-//MUTANT discard-deletes-published|s@^        Found::Published => Err(PUBLISHED.to_owned()),$@        Found::Published => Ok(vec![Step::DeleteTag]),@|discard_refuses_a_published_release
-//MUTANT discard-deletes-orphan-tag|s@^        Found::Absent => Ok(Vec::new()),$@        Found::Absent => Ok(vec![Step::DeleteTag]),@|discard_leaves_an_orphan_tag_alone
 pub fn discard(found: &Found) -> Result<Vec<Step>, String> {
     const PUBLISHED: &str = "it is published; a published release is never discarded";
     match found {
@@ -76,7 +74,6 @@ pub enum Relation {
     Absent,
 }
 
-//MUTANT identical-read-as-behind|s@^            Some((true, true)) => Self::Identical,$@            Some((true, true)) => Self::MainBehind,@|both_producers_agree_on_every_relation
 impl Relation {
     /// The forge's `compare/{main}...{commit}` status, or `None` for one it
     /// does not define. `ahead` and `behind` are the commit's, against `main`.
@@ -131,7 +128,6 @@ pub struct Flight {
 }
 
 /// Whether a release is in flight, naming it and the arm that holds, or `None`.
-//MUTANT freeze-ignores-pending-land|s@^        if pending.relation != Relation::MainBehind {$@        if true {@|a_pending_land_is_in_flight_until_its_hold_expires
 #[must_use]
 pub fn in_flight(flight: &Flight) -> Option<String> {
     if let Some(run) = &flight.active_run {
@@ -246,8 +242,6 @@ pub enum CutOrLand {
 /// open draft's target is landed; any other head is cut as before, which is what
 /// keeps the bake from looping — its own CI completing on the release branch
 /// would otherwise discard the draft it was baked from.
-//MUTANT-SUITE crates/batten/tests/it/release_verify.rs
-//MUTANT baked-head-recut|s@^    if draft_target.is_some_and(\x7ctarget\x7c baked_onto(head, target, tag, sums)) {$@    if false {@|cut_or_land_lands_a_baked_head_and_cuts_any_other
 #[must_use]
 pub fn cut_or_land(draft_target: Option<&str>, head: &Head, tag: &str, sums: &str) -> CutOrLand {
     if draft_target.is_some_and(|target| baked_onto(head, target, tag, sums)) {
@@ -305,8 +299,6 @@ fn full_sha(text: &str) -> bool {
 /// `sha` is A itself or A's bake (CLOUD-2287): the bake commits only the
 /// install lock and the script rendered from it, so A's pin, version and
 /// relation to `main` are the release's.
-//MUTANT baked-head-refused|s@^            let baked = is_baked(facts, target);$@            let baked = false;@|a_baked_head_of_the_drafts_target_is_draft_ok
-//MUTANT land-state-resume-as-burned|s@^                (true, Relation::MainBehind) => LandState::ResumeAtD,$@                (true, Relation::MainBehind) => LandState::Burned,@|land_state_resumes_a_published_release_main_is_behind
 #[must_use]
 pub fn land_state(facts: &LandFacts) -> LandState {
     match &facts.read {
@@ -320,14 +312,29 @@ pub fn land_state(facts: &LandFacts) -> LandState {
             }
         }
         Read::Draft { target } => {
-            let version = facts.tag.trim_start_matches('v');
+            // PARSED IDENTITY (CLOUD-2906): the pin and version at the target are
+            // the tag's own, build metadata included; text that only looks equal
+            // is not.
+            let tag = crate::version::Tag::parse(&facts.tag);
+            let version = tag
+                .as_ref()
+                .map_or_else(String::new, |tag| tag.version.to_string());
+            let pinned = facts
+                .pin_at_target
+                .as_deref()
+                .and_then(crate::version::Tag::parse);
+            let at_target = facts
+                .version_at_target
+                .as_deref()
+                .and_then(crate::version::parse);
             let baked = is_baked(facts, target);
             if !full_sha(target) || (*target != facts.sha && !baked) {
                 LandState::DraftBad(format!("its target {target} is not {}", facts.sha))
             } else if facts.tag_ref.as_ref().is_some_and(|at| at != target) {
                 LandState::DraftBad(format!("refs/tags/{} is at another commit", facts.tag))
-            } else if facts.pin_at_target.as_deref() != Some(facts.tag.as_str())
-                || facts.version_at_target.as_deref() != Some(version)
+            } else if tag.is_none()
+                || pinned != tag
+                || at_target.as_ref() != tag.as_ref().map(|tag| &tag.version)
             {
                 LandState::DraftBad(format!(
                     "the pin and version at {target} are not {} and {version}",
@@ -349,7 +356,6 @@ pub fn land_state(facts: &LandFacts) -> LandState {
 /// # Errors
 ///
 /// The refusal pointer.
-//MUTANT published-release-overwritten|s@^        Read::Published { .. } => Err(PUBLISHED.to_owned()),$@        Read::Published { .. } => Ok(()),@|guard_refuses_a_published_release_and_a_foreign_draft
 pub fn guard(read: &Read, sha: &str) -> Result<(), String> {
     const PUBLISHED: &str = "it is published, and a published release's assets are never replaced";
     match read {
@@ -372,7 +378,6 @@ pub enum Unusable {
 /// Whether vX is unusable: burned, or a stray tag.
 ///
 /// `reachable` is whether `main` reaches a published release's tag commit.
-//MUTANT stray-tag-not-unusable|s@^        Found::Absent if tag_exists => Some(Unusable::StrayTag),$@        Found::Absent if false => Some(Unusable::StrayTag),@|a_stray_tag_is_unusable
 #[must_use]
 pub fn unusable(found: &Found, reachable: bool, tag_exists: bool) -> Option<Unusable> {
     match found {
@@ -383,19 +388,15 @@ pub fn unusable(found: &Found, reachable: bool, tag_exists: bool) -> Option<Unus
 }
 
 /// The next patch version: `0.0.214` → `0.0.215`, or `None` for a version
-/// that is not three dot-separated numbers.
+/// that is not semver, or carries a pre-release or build metadata — a patch base
+/// is a release (CLOUD-2906).
 #[must_use]
 pub fn next_version(version: &str) -> Option<String> {
-    let mut parts: Vec<u64> = version
-        .split('.')
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    if parts.len() != 3 {
+    let version = crate::version::parse(version)?;
+    if !crate::version::is_release(&version) || !version.build.is_empty() {
         return None;
     }
-    parts[2] += 1;
-    Some(format!("{}.{}.{}", parts[0], parts[1], parts[2]))
+    Some(semver::Version::new(version.major, version.minor, version.patch + 1).to_string())
 }
 
 /// The four files a bump moves, as text in and text out.
@@ -418,7 +419,6 @@ pub struct Files {
 /// # Errors
 ///
 /// The pointer naming the file that does not carry X where it must.
-//MUTANT bump-keeps-changelog-heading|s@^    let changelog = bump_heading(\&files.changelog, from, \&to)$@    let changelog = Some(files.changelog.clone())@|an_unusable_version_bumps_all_four_paths
 pub fn bump(files: &Files, from: &str, packages: &[String]) -> Result<(String, Files), String> {
     let to = next_version(from).ok_or_else(|| format!("{from} is not a patch version"))?;
     let old_line = format!("version = \"{from}\"");
@@ -478,11 +478,12 @@ fn bump_lock(lock: &str, packages: &[String], old_line: &str, new_line: &str) ->
 /// moved to X+1, or `None` where no such heading exists.
 fn bump_heading(changelog: &str, from: &str, to: &str) -> Option<String> {
     let opener = format!("## [{from}]");
+    let want = crate::version::parse(from)?;
     let mut found = false;
     let lines: Vec<String> = changelog
         .lines()
         .map(|line| {
-            if !found && line.starts_with(&opener) {
+            if !found && crate::engine::heading_version(line).as_ref() == Some(&want) {
                 found = true;
                 line.replacen(&opener, &format!("## [{to}]"), 1).replacen(
                     &format!("...v{from})"),
@@ -506,7 +507,7 @@ fn bump_heading(changelog: &str, from: &str, to: &str) -> Option<String> {
 
 /// The forge's answer at `path` parsed as JSON, `Ok(None)` on a 404, or the
 /// could-not-look pointer.
-fn json_at(get: Get<'_>, path: &str) -> Result<Option<serde_json::Value>, String> {
+fn json_at(get: Get<'_>, path: &str) -> Result<Option<batten_facts::json::Value>, String> {
     let answer = get(path).ok_or_else(|| format!("{path} did not answer"))?;
     if answer.status == 404 {
         return Ok(None);
@@ -514,7 +515,7 @@ fn json_at(get: Get<'_>, path: &str) -> Result<Option<serde_json::Value>, String
     if !answer.is_reading() {
         return Err(format!("{path} answered {}", answer.status));
     }
-    serde_json::from_str(&answer.body)
+    batten_facts::json::from_str(&answer.body)
         .map(Some)
         .map_err(|_| format!("{path} is not JSON"))
 }
@@ -535,16 +536,25 @@ pub fn read_found(slug: &str, tag: &str, get: Get<'_>) -> Result<Found, String> 
         .as_array()
         .ok_or_else(|| format!("{list} is not a release list"))?
         .iter()
-        .find(|entry| entry.get("tag_name").and_then(serde_json::Value::as_str) == Some(tag));
+        .find(|entry| {
+            entry
+                .get("tag_name")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some(tag)
+        });
     let Some(entry) = entry else {
         return Ok(Found::Absent);
     };
-    if entry.get("draft").and_then(serde_json::Value::as_bool) != Some(true) {
+    if entry
+        .get("draft")
+        .and_then(batten_facts::json::Value::as_bool)
+        != Some(true)
+    {
         return Ok(Found::Published);
     }
     entry
         .get("id")
-        .and_then(serde_json::Value::as_u64)
+        .and_then(batten_facts::json::Value::as_u64)
         .map(Found::Draft)
         .ok_or_else(|| format!("the draft {tag} carries no id"))
 }
@@ -578,10 +588,10 @@ pub fn settings_green(
     };
     let Some(id) = listed
         .get("workflow_runs")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .and_then(|runs| runs.first())
         .and_then(|run| run.get("id"))
-        .and_then(serde_json::Value::as_u64)
+        .and_then(batten_facts::json::Value::as_u64)
     else {
         return Ok(false);
     };
@@ -589,11 +599,11 @@ pub fn settings_green(
     let jobs = json_at(get, &path)?.ok_or_else(|| format!("{path} answered 404"))?;
     Ok(jobs
         .get("jobs")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
         .any(|job| {
-            job.get("name").and_then(serde_json::Value::as_str) == Some("settings")
+            job.get("name").and_then(batten_facts::json::Value::as_str) == Some("settings")
                 && crate::forge::RunState::of_row(job)
                     .conclusion()
                     .is_some_and(crate::forge::Conclusion::publishes)
@@ -606,7 +616,7 @@ fn compare(slug: &str, main: &str, commit: &str, get: Get<'_>) -> Result<Relatio
     let value = json_at(get, &path)?.ok_or_else(|| format!("{path} answered 404"))?;
     value
         .get("status")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .and_then(Relation::of_compare)
         .ok_or_else(|| format!("{path} carries no status"))
 }
@@ -616,14 +626,14 @@ fn compare(slug: &str, main: &str, commit: &str, get: Get<'_>) -> Result<Relatio
 fn land_failed_ago(
     slug: &str,
     tag: &str,
-    runs: &[serde_json::Value],
+    runs: &[batten_facts::json::Value],
     now: i64,
     get: Get<'_>,
 ) -> Result<Option<u64>, String> {
-    let field = |value: &serde_json::Value, key: &str| {
+    let field = |value: &batten_facts::json::Value, key: &str| {
         value
             .get(key)
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .map(ToOwned::to_owned)
     };
     let Some(run) = runs.iter().find(|run| {
@@ -634,13 +644,13 @@ fn land_failed_ago(
     };
     let id = run
         .get("id")
-        .and_then(serde_json::Value::as_u64)
+        .and_then(batten_facts::json::Value::as_u64)
         .ok_or_else(|| format!("the build run for {tag} carries no id"))?;
     let path = format!("repos/{slug}/actions/runs/{id}/jobs?per_page=100");
     let jobs = json_at(get, &path)?.ok_or_else(|| format!("{path} answered 404"))?;
     let failed = jobs
         .get("jobs")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
         .filter(|job| field(job, "name").as_deref() == Some("land"))
@@ -679,7 +689,7 @@ pub fn read_flight(
         .find(|run| crate::forge::RunState::of_row(run).conclusion().is_none())
         .map(|run| {
             run.get("display_title")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .unwrap_or("untitled")
                 .to_owned()
         });
@@ -688,7 +698,7 @@ pub fn read_flight(
     let latest = json_at(get, &format!("repos/{slug}/releases/latest"))?.and_then(|value| {
         value
             .get("tag_name")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .map(ToOwned::to_owned)
     });
     let mut drafts = Vec::new();
@@ -696,14 +706,20 @@ pub fn read_flight(
     for entry in listed.as_array().into_iter().flatten() {
         let tag = entry
             .get("tag_name")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let flag = |key: &str| entry.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+        let flag =
+            |key: &str| entry.get(key).and_then(batten_facts::json::Value::as_bool) == Some(true);
+        // A dev pre-release is ahead of `main` by construction and has no land
+        // job: whatever its flags, it is never in flight (CLOUD-2954).
+        if tag.starts_with("dev/") {
+            continue;
+        }
         if flag("draft") {
             let created = entry
                 .get("created_at")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .and_then(crate::ci_signal::epoch)
                 .ok_or_else(|| format!("the draft {tag} carries no created_at"))?;
             drafts.push((tag, u64::try_from(now.saturating_sub(created)).unwrap_or(0)));
@@ -734,7 +750,7 @@ fn slug_or_say(
     verb: &str,
     err: &mut dyn std::io::Write,
 ) -> std::io::Result<Option<String>> {
-    let slug = crate::repo_slug(here);
+    let slug = crate::race::repo_slug(here);
     if slug.is_none() {
         writeln!(
             err,
@@ -761,11 +777,13 @@ fn trunk(here: &std::path::Path) -> Result<(String, String), String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_discard(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
     tag: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_discard_in(std::path::Path::new("."), tag, out, err)
+    run_discard_in(fixture, root, tag, out, err)
 }
 
 /// [`run_discard`] in the clone at `here`, whose forge remote names the
@@ -774,6 +792,7 @@ pub fn run_discard(
 /// The deletions are [`perform_discard`]'s, the one loop `cut` shares, rather
 /// than a second copy of it (CLOUD-2509).
 fn run_discard_in(
+    fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     tag: &str,
     out: &mut dyn std::io::Write,
@@ -782,8 +801,8 @@ fn run_discard_in(
     let Some(slug) = slug_or_say(here, "discard", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
-    match perform_discard(&slug, tag, &get) {
+    let get = |path: &str| crate::rest::get(fixture, path, None);
+    match perform_discard(fixture, &slug, tag, &get) {
         Discarded::Nothing => {
             writeln!(
                 out,
@@ -825,16 +844,18 @@ fn run_discard_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_in_flight(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
     workflows: &[String],
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let here = std::path::Path::new(".");
+    let here = root;
     let Some(slug) = slug_or_say(here, "in-flight", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
-    let now = i64::try_from(crate::now_unix()).unwrap_or(i64::MAX);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
+    let now = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
     let flight = trunk(here)
         .and_then(|(_, short)| read_flight(&slug, (&short, workflows), now, LAND_HOLD_SECS, &get));
     match flight.map(|flight| in_flight(&flight)) {
@@ -855,6 +876,7 @@ pub fn run_in_flight(
 
 /// `land`'s step (a) facts, read from the forge and the local clone.
 fn land_facts(
+    fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     slug: &str,
     (tag, sha): (&str, &str),
@@ -884,7 +906,7 @@ fn land_facts(
     let (head, draft_sums) = match &read {
         Read::Draft { target } if target != sha => (
             Some(read_head(here, sha)?),
-            release_sums(slug, tag, get)?.ok(),
+            release_sums(fixture, slug, tag, get)?.ok(),
         ),
         _ => (None, None),
     };
@@ -911,17 +933,19 @@ fn land_facts(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_land_state(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
     tag: &str,
     sha: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let here = std::path::Path::new(".");
+    let here = root;
     let Some(slug) = slug_or_say(here, "land-state", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
-    match land_facts(here, &slug, (tag, sha), &get) {
+    let get = |path: &str| crate::rest::get(fixture, path, None);
+    match land_facts(fixture, here, &slug, (tag, sha), &get) {
         Ok(facts) => {
             writeln!(out, "{}", land_state(&facts).line())?;
             Ok(crate::ExitCode::Success)
@@ -953,15 +977,17 @@ fn read_release(slug: &str, tag: &str, get: Get<'_>) -> Result<Read, String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_guard(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
     tag: &str,
     sha: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let Some(slug) = slug_or_say(std::path::Path::new("."), "guard", err)? else {
+    let Some(slug) = slug_or_say(root, "guard", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     match read_release(&slug, tag, &get).map(|read| guard(&read, sha)) {
         Ok(Ok(())) => {
             writeln!(out, "release guard: {tag} is a draft of {sha}")?;
@@ -1003,11 +1029,11 @@ fn sha_in(answer: Option<crate::rest::Answer>, what: &str, key: &str) -> Result<
     if !(200..300).contains(&answer.status) {
         return Err(format!("{what} answered {}", answer.status));
     }
-    let value: serde_json::Value =
-        serde_json::from_str(&answer.body).map_err(|_| format!("{what} is not JSON"))?;
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_str(&answer.body).map_err(|_| format!("{what} is not JSON"))?;
     value
         .pointer(key)
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(ToOwned::to_owned)
         .ok_or_else(|| format!("{what} names no {key}"))
 }
@@ -1039,6 +1065,7 @@ fn judge_unusable(
 /// move the branch to it, fast-forward only. No checkout of the branch is made
 /// and nothing on it runs: the four texts were read with `git show`.
 fn commit_onto(
+    fixture: &crate::rest::Fixture,
     slug: &str,
     (branch, head): (&str, &str),
     files: &[(&str, &str, &str)],
@@ -1050,40 +1077,44 @@ fn commit_onto(
         .and_then(|commit| {
             commit
                 .pointer("/tree/sha")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(ToOwned::to_owned)
         })
         .ok_or_else(|| format!("{commit_path} names no tree"))?;
     let mut entries = Vec::new();
     for (path, text, mode) in files {
-        let body = serde_json::json!({ "content": text, "encoding": "utf-8" });
+        let body = batten_facts::json::json!({ "content": text, "encoding": "utf-8" });
         let blob = sha_in(
-            crate::rest::post_json(&format!("repos/{slug}/git/blobs"), &body),
+            crate::rest::post_json(fixture, &format!("repos/{slug}/git/blobs"), &body),
             &format!("the blob for {path}"),
             "/sha",
         )?;
-        entries
-            .push(serde_json::json!({ "path": path, "mode": mode, "type": "blob", "sha": blob }));
+        entries.push(
+            batten_facts::json::json!({ "path": path, "mode": mode, "type": "blob", "sha": blob }),
+        );
     }
     let tree = sha_in(
         crate::rest::post_json(
+            fixture,
             &format!("repos/{slug}/git/trees"),
-            &serde_json::json!({ "base_tree": base_tree, "tree": entries }),
+            &batten_facts::json::json!({ "base_tree": base_tree, "tree": entries }),
         ),
         "the bumped tree",
         "/sha",
     )?;
     let commit = sha_in(
         crate::rest::post_json(
+            fixture,
             &format!("repos/{slug}/git/commits"),
-            &serde_json::json!({ "message": message, "tree": tree, "parents": [head] }),
+            &batten_facts::json::json!({ "message": message, "tree": tree, "parents": [head] }),
         ),
         "the bump commit",
         "/sha",
     )?;
     let moved = crate::rest::patch_json(
+        fixture,
         &format!("repos/{slug}/git/refs/heads/{branch}"),
-        &serde_json::json!({ "sha": commit, "force": false }),
+        &batten_facts::json::json!({ "sha": commit, "force": false }),
     )
     .ok_or_else(|| format!("moving {branch} did not answer"))?;
     if (200..300).contains(&moved.status) {
@@ -1104,16 +1135,18 @@ fn commit_onto(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bump_unusable(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
     tag: &str,
     (branch, changelog): (&str, &str),
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let here = std::path::Path::new(".");
+    let here = root;
     let Some(slug) = slug_or_say(here, "bump-unusable", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     let why = match judge_unusable(here, &slug, tag, &get) {
         Ok(Some(why)) => why,
         Ok(None) => {
@@ -1132,7 +1165,7 @@ pub fn run_bump_unusable(
             .and_then(|found| {
                 found
                     .pointer("/object/sha")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(batten_facts::json::Value::as_str)
                     .map(ToOwned::to_owned)
             })
             .ok_or_else(|| format!("{ref_path} names no commit"))?;
@@ -1159,7 +1192,9 @@ pub fn run_bump_unusable(
         config,
         changelog: log,
     };
-    let (to, bumped) = match bump(&files, tag.trim_start_matches('v'), &packages) {
+    let from =
+        crate::version::Tag::parse(tag).map_or_else(String::new, |tag| tag.version.to_string());
+    let (to, bumped) = match bump(&files, &from, &packages) {
         Ok(bumped) => bumped,
         Err(why) => {
             writeln!(err, "release bump-unusable: {tag}: {why}")?;
@@ -1177,7 +1212,7 @@ pub fn run_bump_unusable(
         (paths[2], bumped.config.as_str(), "100644"),
         (paths[3], bumped.changelog.as_str(), "100644"),
     ];
-    match commit_onto(&slug, (branch, &head), &written, &message, &get) {
+    match commit_onto(fixture, &slug, (branch, &head), &written, &message, &get) {
         Ok(commit) => {
             writeln!(out, "bumped {tag} v{to} at {commit} ({tag} is {reason})")?;
             Ok(crate::ExitCode::Success)
@@ -1191,13 +1226,14 @@ pub fn run_bump_unusable(
 
 /// The body of the changelog's `## [version]` section — every line after its
 /// heading up to the next `## [` heading — or `None` where there is none.
-//MUTANT notes-section-unbounded|s@^        if line.starts_with("## \[") {$@        if false {@|the_notes_are_the_versions_own_section
 #[must_use]
 pub fn section(changelog: &str, version: &str) -> Option<String> {
-    let opener = format!("## [{version}]");
+    // FOUND BY THE PARSED VERSION (CLOUD-2906), so `## [1.0.0]` is never the
+    // section of `1.0.0-rc.1` because it shares a prefix with it.
+    let want = crate::version::parse(version)?;
     let mut lines = changelog
         .lines()
-        .skip_while(|line| !line.starts_with(&opener));
+        .skip_while(|line| crate::engine::heading_version(line).as_ref() != Some(&want));
     lines.next()?;
     let mut body = Vec::new();
     for line in lines {
@@ -1211,7 +1247,12 @@ pub fn section(changelog: &str, version: &str) -> Option<String> {
 
 /// Delete whatever `discard` says to for `tag`, stopping at the first deletion
 /// the forge refuses.
-fn perform_discard(slug: &str, tag: &str, get: Get<'_>) -> Discarded {
+fn perform_discard(
+    fixture: &crate::rest::Fixture,
+    slug: &str,
+    tag: &str,
+    get: Get<'_>,
+) -> Discarded {
     let steps = match read_found(slug, tag, get).map(|found| discard(&found)) {
         Ok(Ok(steps)) if steps.is_empty() => return Discarded::Nothing,
         Ok(Ok(steps)) => steps,
@@ -1223,7 +1264,7 @@ fn perform_discard(slug: &str, tag: &str, get: Get<'_>) -> Discarded {
             Step::DeleteRelease(id) => (format!("repos/{slug}/releases/{id}"), false),
             Step::DeleteTag => (format!("repos/{slug}/git/refs/tags/{tag}"), true),
         };
-        match crate::rest::delete(&path) {
+        match crate::rest::delete(fixture, &path) {
             Some(answer) if (200..300).contains(&answer.status) => {}
             Some(answer) if gone_is_fine && matches!(answer.status, 404 | 422) => {}
             Some(answer) => return Discarded::Undeleted(path, Some(answer.status)),
@@ -1262,17 +1303,20 @@ enum Discarded {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_cut(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
     tag: &str,
     sha: &str,
     files: (&str, &str, Option<&str>),
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_cut_in(std::path::Path::new("."), (tag, sha), files, out, err)
+    run_cut_in(fixture, root, (tag, sha), files, out, err)
 }
 
 /// [`run_cut`] in the clone at `here`.
 fn run_cut_in(
+    fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     (tag, sha): (&str, &str),
     (changelog, workflow, land_workflow): (&str, &str, Option<&str>),
@@ -1282,11 +1326,12 @@ fn run_cut_in(
     let Some(slug) = slug_or_say(here, "cut", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     let dispatch = |file: &str, trunk: &str| -> Result<(), String> {
-        let body = serde_json::json!({ "ref": trunk, "inputs": { "tag": tag, "sha": sha } });
+        let body =
+            batten_facts::json::json!({ "ref": trunk, "inputs": { "tag": tag, "sha": sha } });
         let path = format!("repos/{slug}/actions/workflows/{file}/dispatches");
-        match crate::rest::post_json(&path, &body) {
+        match crate::rest::post_json(fixture, &path, &body) {
             Some(answer) if (200..300).contains(&answer.status) => Ok(()),
             Some(answer) => Err(format!("{path} answered {}", answer.status)),
             None => Err(format!("{path} did not answer")),
@@ -1300,7 +1345,7 @@ fn run_cut_in(
         if let Some(land) = land_workflow
             && let Read::Draft { target } = read_release(&slug, tag, &get)?
             && target != sha
-            && let Ok(sums) = release_sums(&slug, tag, &get)?
+            && let Ok(sums) = release_sums(fixture, &slug, tag, &get)?
         {
             let head = read_head(here, sha)?;
             if cut_or_land(Some(&target), &head, tag, &sums) == CutOrLand::Land {
@@ -1308,7 +1353,7 @@ fn run_cut_in(
                 return Ok(Ok(Some(land.to_owned())));
             }
         }
-        match perform_discard(&slug, tag, &get) {
+        match perform_discard(fixture, &slug, tag, &get) {
             Discarded::Nothing | Discarded::Deleted => {}
             Discarded::Refused(why) => return Ok(Err(why)),
             Discarded::Unread(why) => return Err(why),
@@ -1318,12 +1363,14 @@ fn run_cut_in(
             Discarded::Undeleted(path, None) => return Err(format!("{path} did not answer")),
         }
         let text = crate::git::show(here, sha, changelog).map_err(|why| why.to_string())?;
-        let Some(notes) = section(&text, tag.trim_start_matches('v')) else {
+        let version =
+            crate::version::Tag::parse(tag).map_or_else(String::new, |tag| tag.version.to_string());
+        let Some(notes) = section(&text, &version) else {
             return Ok(Err(format!(
                 "{changelog} at {sha} has no section for {tag}"
             )));
         };
-        let body = serde_json::json!({
+        let body = batten_facts::json::json!({
             "tag_name": tag,
             "target_commitish": sha,
             "name": tag,
@@ -1331,7 +1378,7 @@ fn run_cut_in(
             "draft": true,
         });
         sha_in(
-            crate::rest::post_json(&format!("repos/{slug}/releases"), &body),
+            crate::rest::post_json(fixture, &format!("repos/{slug}/releases"), &body),
             &format!("the draft {tag}"),
             "/tag_name",
         )?;
@@ -1368,11 +1415,12 @@ fn run_cut_in(
 /// for a draft or its public URL once published, cut to the bootstrap's targets.
 /// `Ok(Err)` is the release's fault, `Err` could-not-look.
 fn read_lock(
+    fixture: &crate::rest::Fixture,
     slug: &str,
     tag: &str,
     get: Get<'_>,
 ) -> Result<Result<crate::install::Lock, String>, String> {
-    let sums = match release_sums(slug, tag, get)? {
+    let sums = match release_sums(fixture, slug, tag, get)? {
         Ok(sums) => sums,
         Err(why) => return Ok(Err(why)),
     };
@@ -1384,7 +1432,12 @@ fn read_lock(
 
 /// Release `tag`'s `SHA256SUMS` text: through the assets API for a draft, its
 /// public URL once published. `Ok(Err)` for a release carrying none.
-fn release_sums(slug: &str, tag: &str, get: Get<'_>) -> Result<Result<String, String>, String> {
+fn release_sums(
+    fixture: &crate::rest::Fixture,
+    slug: &str,
+    tag: &str,
+    get: Get<'_>,
+) -> Result<Result<String, String>, String> {
     let release = crate::release_verify::read(slug, tag, get)?;
     let Some(manifest) = release
         .published
@@ -1397,8 +1450,13 @@ fn release_sums(slug: &str, tag: &str, get: Get<'_>) -> Result<Result<String, St
             crate::release_verify::SUMS
         )));
     };
-    let sums =
-        crate::release_verify::fetch(slug, tag, release.draft, manifest, &crate::rest::download)?;
+    let sums = crate::release_verify::fetch(
+        slug,
+        tag,
+        release.draft,
+        manifest,
+        &crate::rest::Fixture::downloading(fixture),
+    )?;
     Ok(Ok(String::from_utf8_lossy(&sums).into_owned()))
 }
 
@@ -1430,15 +1488,17 @@ fn head_branch(slug: &str, sha: &str, get: Get<'_>) -> Result<String, String> {
         .into_iter()
         .flatten()
         .find(|pull| {
-            pull.get("state").and_then(serde_json::Value::as_str) == Some("open")
+            pull.get("state")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some("open")
                 && pull
                     .pointer("/head/sha")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(batten_facts::json::Value::as_str)
                     == Some(sha)
         })
         .and_then(|pull| {
             pull.pointer("/head/ref")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
         })
         .map(ToOwned::to_owned)
         .ok_or_else(|| format!("no open pull request's head is {sha}; name --branch"))
@@ -1463,17 +1523,20 @@ pub const BOOTSTRAP_FILE: &str = "install.sh";
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bake(
+    fixture: &crate::rest::Fixture,
+    root: &Path,
     tag: &str,
     onto: (Option<&str>, Option<&str>),
     write_only: bool,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_bake_in(std::path::Path::new("."), tag, onto, write_only, out, err)
+    run_bake_in(fixture, root, tag, onto, write_only, out, err)
 }
 
 /// [`run_bake`] in the clone at `here`.
 fn run_bake_in(
+    fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     tag: &str,
     (sha, branch): (Option<&str>, Option<&str>),
@@ -1494,8 +1557,8 @@ fn run_bake_in(
     let Some(slug) = slug_or_say(here, "bake", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
-    let get = |path: &str| crate::rest::get(path, None);
-    let lock = match read_lock(&slug, tag, &get) {
+    let get = |path: &str| crate::rest::get(fixture, path, None);
+    let lock = match read_lock(fixture, &slug, tag, &get) {
         Ok(Ok(lock)) => lock,
         Ok(Err(why)) => {
             writeln!(err, "release bake: {tag}: {why}")?;
@@ -1536,7 +1599,7 @@ fn run_bake_in(
             }
         },
     };
-    match commit_onto(&slug, (&branch, sha), &files, &message, &get) {
+    match commit_onto(fixture, &slug, (&branch, sha), &files, &message, &get) {
         Ok(commit) => {
             writeln!(out, "{commit}")?;
             Ok(crate::ExitCode::Success)
@@ -1555,14 +1618,14 @@ fn run_bake_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_pin(
+    root: &Path,
     at: Option<&str>,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
     let text = match at {
-        Some(rev) => crate::git::show(std::path::Path::new("."), rev, "batten.toml")
-            .map_err(|why| why.to_string()),
-        None => std::fs::read_to_string("batten.toml").map_err(|why| why.to_string()),
+        Some(rev) => crate::git::show(root, rev, "batten.toml").map_err(|why| why.to_string()),
+        None => crate::fsio::stream::source_text("batten.toml").map_err(|why| why.to_string()),
     };
     let text = match text {
         Ok(text) => text,
@@ -1571,12 +1634,32 @@ pub fn run_pin(
             return Ok(crate::ExitCode::Internal);
         }
     };
-    if let Some(pin) = crate::release_path::pin_of(&text) {
-        writeln!(out, "{pin}")?;
-        Ok(crate::ExitCode::Success)
-    } else {
-        writeln!(err, "release pin: batten.toml pins no release")?;
-        Ok(crate::ExitCode::Violation)
+    match cuttable_pin(&text) {
+        Ok(pin) => {
+            writeln!(out, "{pin}")?;
+            Ok(crate::ExitCode::Success)
+        }
+        Err(why) => {
+            writeln!(err, "release pin: {why}")?;
+            Ok(crate::ExitCode::Violation)
+        }
+    }
+}
+
+/// The release `config` pins, when it is one a release step may cut: a tag,
+/// parsed, and a release (CLOUD-2906). A pre-release, or a pin that is not a
+/// tag at all, is never handed to a release step.
+///
+/// # Errors
+///
+/// Why there is no such pin, as the pointer [`run_pin`] prints.
+pub fn cuttable_pin(config: &str) -> Result<String, String> {
+    let pin = crate::release_path::pin_of(config)
+        .ok_or_else(|| String::from("batten.toml pins no release"))?;
+    match crate::version::Tag::parse(&pin) {
+        Some(tag) if tag.is_release() => Ok(pin),
+        Some(_) => Err(format!("{pin} is a pre-release, which is never cut")),
+        None => Err(format!("{pin} is not a release tag")),
     }
 }
 
@@ -1584,7 +1667,7 @@ pub fn run_pin(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     fn answer(status: u16, body: &str) -> crate::rest::Answer {
         crate::rest::Answer {
             status,
@@ -1617,9 +1700,7 @@ mod tests {
     /// The slug `GH_REPO` declares, which outranks any remote, so a runner
     /// that sets it is answered too.
     fn declared_repo() -> Option<String> {
-        std::env::var("GH_REPO")
-            .ok()
-            .filter(|declared| !declared.trim().is_empty())
+        batten_ambient::host::var("GH_REPO").filter(|declared| !declared.trim().is_empty())
     }
 
     /// A clone whose `origin` names `o/r` with `main` its default branch:
@@ -1662,8 +1743,11 @@ mod tests {
         (dir, shas)
     }
 
-    fn rest_get(path: &str) -> Option<crate::rest::Answer> {
-        crate::rest::get(path, None)
+    /// The forge read a case's `fixture` answers, as the seam the code takes.
+    fn rest_get(
+        fixture: &crate::rest::Fixture,
+    ) -> impl Fn(&str) -> Option<crate::rest::Answer> + '_ {
+        move |path| crate::rest::get(fixture, path, None)
     }
 
     #[test]
@@ -1715,9 +1799,8 @@ mod tests {
     #[test]
     fn a_discard_deletes_the_draft_and_tolerates_only_a_tag_already_gone() {
         let over = |case: &str, release: u16, tag: u16| {
-            crate::rest::with_fixture(&discarding(case, release, tag), || {
-                perform_discard("o/r", "v1", &rest_get)
-            })
+            let fixture = crate::rest::Fixture::at(discarding(case, release, tag));
+            perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
         };
         assert_eq!(over("discard-gone-tag", 204, 422), Discarded::Deleted);
         assert_eq!(over("discard-404-tag", 200, 404), Discarded::Deleted);
@@ -1745,13 +1828,19 @@ mod tests {
             ],
         );
         assert_eq!(
-            crate::rest::with_fixture(&absent, || perform_discard("o/r", "v1", &rest_get)),
+            {
+                let fixture = crate::rest::Fixture::at(&absent);
+                perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
+            },
             Discarded::Nothing
         );
         let published =
             crate::rest::routed("discard-published", &[("releases/tags/v1", 200, "{}")]);
         assert!(matches!(
-            crate::rest::with_fixture(&published, || perform_discard("o/r", "v1", &rest_get)),
+            {
+                let fixture = crate::rest::Fixture::at(&published);
+                perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
+            },
             Discarded::Refused(_)
         ));
     }
@@ -1761,9 +1850,10 @@ mod tests {
         let (dir, _) = clone_of("release-discard-clone", &[&[("a", "1")]], 0);
         let run = |fixture: &std::path::Path| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = crate::rest::with_fixture(fixture, || {
-                run_discard_in(&dir, "v1", &mut out, &mut err).unwrap()
-            });
+            let code = {
+                let fixture = crate::rest::Fixture::at(fixture);
+                run_discard_in(&fixture, &dir, "v1", &mut out, &mut err).unwrap()
+            };
             (
                 code,
                 String::from_utf8(out).unwrap(),
@@ -1819,9 +1909,11 @@ mod tests {
                 ),
             ],
         );
-        let facts =
-            crate::rest::with_fixture(&published, || land_facts(&dir, "o/r", ("v1", b), &rest_get))
-                .unwrap();
+        let facts = {
+            let fixture = crate::rest::Fixture::at(&published);
+            land_facts(&fixture, &dir, "o/r", ("v1", b), &rest_get(&fixture))
+        }
+        .unwrap();
         assert_eq!(facts.relation, Relation::MainAhead);
         assert_eq!(facts.head, None);
         let listing = format!(
@@ -1836,15 +1928,19 @@ mod tests {
                 ("releases/assets/7", 200, "sums"),
             ],
         );
-        let moved =
-            crate::rest::with_fixture(&draft, || land_facts(&dir, "o/r", ("v1", b), &rest_get))
-                .unwrap();
+        let moved = {
+            let fixture = crate::rest::Fixture::at(&draft);
+            land_facts(&fixture, &dir, "o/r", ("v1", b), &rest_get(&fixture))
+        }
+        .unwrap();
         assert_eq!(moved.relation, Relation::MainAhead);
         assert_eq!(moved.head.map(|head| head.parent), Some(Some(a.to_owned())));
         assert_eq!(moved.draft_sums.as_deref(), Some("sums"));
-        let at_target =
-            crate::rest::with_fixture(&draft, || land_facts(&dir, "o/r", ("v1", a), &rest_get))
-                .unwrap();
+        let at_target = {
+            let fixture = crate::rest::Fixture::at(&draft);
+            land_facts(&fixture, &dir, "o/r", ("v1", a), &rest_get(&fixture))
+        }
+        .unwrap();
         assert_eq!((at_target.head, at_target.draft_sums), (None, None));
     }
 
@@ -1864,7 +1960,10 @@ mod tests {
                     ("git/ref/tags/v1", 200, &tagged),
                 ],
             );
-            crate::rest::with_fixture(&fixture, || judge_unusable(&dir, "o/r", "v1", &rest_get))
+            {
+                let fixture = crate::rest::Fixture::at(&fixture);
+                judge_unusable(&dir, "o/r", "v1", &rest_get(&fixture))
+            }
         };
         assert_eq!(judged("judge-reached", &shas[0]), Ok(None));
         assert_eq!(judged("judge-burned", &shas[2]), Ok(Some(Unusable::Burned)));
@@ -1892,9 +1991,15 @@ mod tests {
     fn a_commit_onto_a_branch_answers_the_commit_the_forge_made() {
         let files = [("x", "text", "100644")];
         let made = |case: &str, moved: u16| {
-            crate::rest::with_fixture(&writing(case, "h", moved), || {
-                commit_onto("o/r", ("rel", "h"), &files, "m", &rest_get)
-            })
+            let fixture = crate::rest::Fixture::at(writing(case, "h", moved));
+            commit_onto(
+                &fixture,
+                "o/r",
+                ("rel", "h"),
+                &files,
+                "m",
+                &rest_get(&fixture),
+            )
         };
         assert_eq!(made("commit-onto", 200), Ok(String::from("c")));
         assert!(made("commit-onto-refused", 422).is_err());
@@ -1922,8 +2027,10 @@ mod tests {
                 ],
             );
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = crate::rest::with_fixture(&fixture, || {
+            let code = {
+                let fixture = crate::rest::Fixture::at(&fixture);
                 run_cut_in(
+                    &fixture,
                     &dir,
                     ("v1.0.0", &shas[0]),
                     ("CHANGELOG.md", "ra.yml", None),
@@ -1931,13 +2038,13 @@ mod tests {
                     &mut err,
                 )
                 .unwrap()
-            });
+            };
             (code, String::from_utf8(out).unwrap(), fixture)
         };
         let (code, out, fixture) = cut("cut-dispatched", 204);
         assert_eq!(code, crate::ExitCode::Success, "{out}");
         assert!(out.contains("v1.0.0 drafted at"), "{out}");
-        let drafted = std::fs::read_to_string(fixture.join("route.3.request")).unwrap();
+        let drafted = crate::fsio::stream::source_text(fixture.join("route.3.request")).unwrap();
         assert!(
             drafted.contains("notes") && !drafted.contains("old"),
             "{drafted}"
@@ -1950,11 +2057,7 @@ mod tests {
         use std::fmt::Write as _;
         let mut sums = String::new();
         for target in crate::install::TARGETS {
-            let stem = crate::dist::archive_stem(
-                env!("CARGO_PKG_NAME"),
-                tag.trim_start_matches('v'),
-                target,
-            );
+            let stem = crate::dist::tag_archive_stem(env!("CARGO_PKG_NAME"), tag, target);
             let _ = writeln!(
                 sums,
                 "{}  {stem}{}",
@@ -1997,8 +2100,10 @@ mod tests {
             ],
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::rest::with_fixture(&fixture, || {
+        let code = {
+            let fixture = crate::rest::Fixture::at(&fixture);
             run_cut_in(
+                &fixture,
                 &dir,
                 ("v1.0.0", &shas[1]),
                 ("CHANGELOG.md", "ra.yml", Some("rl.yml")),
@@ -2006,7 +2111,7 @@ mod tests {
                 &mut err,
             )
             .unwrap()
-        });
+        };
         let out = String::from_utf8(out).unwrap();
         assert_eq!(code, crate::ExitCode::Success, "{out}");
         assert!(out.contains("rl.yml dispatched"), "{out}");
@@ -2032,16 +2137,26 @@ mod tests {
         let (dir, shas) = clone_of("release-bake", &[&[("a", "1")]], 0);
         let fixture = published_with_sums("bake-write", &[]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::rest::with_fixture(&fixture, || {
-            run_bake_in(&dir, "v1.0.0", (None, None), true, &mut out, &mut err).unwrap()
-        });
+        let code = {
+            let fixture = crate::rest::Fixture::at(&fixture);
+            run_bake_in(
+                &fixture,
+                &dir,
+                "v1.0.0",
+                (None, None),
+                true,
+                &mut out,
+                &mut err,
+            )
+            .unwrap()
+        };
         assert_eq!(code, crate::ExitCode::Success);
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "install.lock\ninstall.sh\n"
         );
         assert!(
-            std::fs::read_to_string(dir.join(crate::install::LOCK_FILE))
+            crate::fsio::stream::source_text(dir.join(crate::install::LOCK_FILE))
                 .unwrap()
                 .contains("\ntag v1.0.0\n")
         );
@@ -2059,8 +2174,10 @@ mod tests {
             ],
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::rest::with_fixture(&fixture, || {
+        let code = {
+            let fixture = crate::rest::Fixture::at(&fixture);
             run_bake_in(
+                &fixture,
                 &dir,
                 "v1.0.0",
                 (Some(head), Some("rel")),
@@ -2069,7 +2186,7 @@ mod tests {
                 &mut err,
             )
             .unwrap()
-        });
+        };
         assert_eq!(
             (code, String::from_utf8(out).unwrap().as_str()),
             (crate::ExitCode::Success, "c\n")
@@ -2139,6 +2256,33 @@ mod tests {
             ..facts(SHA)
         };
         assert!(matches!(land_state(&wrong_version), LandState::DraftBad(_)));
+    }
+
+    #[test]
+    fn a_pre_release_pin_is_never_cut() {
+        let config = |pin: &str| format!("version = 1\nengine = {{ release = \"{pin}\" }}\n");
+        assert_eq!(cuttable_pin(&config("v0.0.221")), Ok("v0.0.221".to_owned()));
+        assert!(cuttable_pin(&config("v0.0.221-dev.pr1.20261124T050057Z+3f9c2a1b7d04")).is_err());
+        assert!(cuttable_pin(&config("v0.0.221-rc.1")).is_err());
+        assert!(cuttable_pin(&config("vv0.0.221")).is_err());
+        assert!(cuttable_pin("version = 1\n").is_err());
+    }
+
+    #[test]
+    fn a_pre_release_or_non_semver_is_not_a_patch_base() {
+        assert_eq!(next_version("0.0.214").as_deref(), Some("0.0.215"));
+        assert_eq!(next_version("0.0.221-dev.1"), None);
+        assert_eq!(next_version("0.00.221"), None);
+        assert_eq!(next_version("0.0.221+b"), None);
+        assert_eq!(next_version("0.0.221.1"), None);
+    }
+
+    #[test]
+    fn a_section_is_found_by_its_parsed_version_and_never_by_a_prefix() {
+        let log = "## [1.0.0-rc.1] - 2026-01-01\nrc\n## [1.0.0] - 2026-01-02\nfinal\n";
+        assert_eq!(section(log, "1.0.0").as_deref(), Some("final"));
+        assert_eq!(section(log, "1.0.0-rc.1").as_deref(), Some("rc"));
+        assert_eq!(section(log, "v1.0.0"), None);
     }
 
     #[test]
@@ -2239,8 +2383,8 @@ mod tests {
     #[test]
     fn a_failed_land_is_dated_from_its_latest_failed_land_job() {
         let runs = vec![
-            serde_json::json!({"id": 1, "display_title": "build v1"}),
-            serde_json::json!({"id": 2, "display_title": "build v2"}),
+            batten_facts::json::json!({"id": 1, "display_title": "build v1"}),
+            batten_facts::json::json!({"id": 2, "display_title": "build v2"}),
         ];
         let get = forge(&[(
             "runs/2/jobs",
@@ -2292,6 +2436,34 @@ mod tests {
             }]
         );
         assert_eq!(flight.land_hold, 9);
+    }
+
+    /// A dev pre-release is ahead of `main` by construction and has no land, so
+    /// the freeze never counts a tag under `dev/` (CLOUD-2954).
+    #[test]
+    fn a_tag_under_dev_is_never_a_release_in_flight() {
+        let read = |listed: &'static str, reference: &'static str| {
+            let get = forge(&[
+                ("releases/latest", r#"{"tag_name":"v1"}"#),
+                ("releases?per_page=30", listed),
+                (reference, r#"{"object":{"sha":"c9","type":"commit"}}"#),
+                ("compare/main...c9", r#"{"status":"ahead"}"#),
+            ]);
+            read_flight("o/r", ("main", &[]), 0, LAND_HOLD_SECS, &get).unwrap()
+        };
+        let dev = read(
+            r#"[{"tag_name":"dev/v9-dev.pr1.1","prerelease":true}]"#,
+            "git/ref/tags/dev/v9-dev.pr1.1",
+        );
+        assert!(dev.pending.is_empty());
+        assert!(dev.drafts.is_empty());
+        assert_eq!(in_flight(&dev), None);
+        let release = read(
+            r#"[{"tag_name":"v9","prerelease":true}]"#,
+            "git/ref/tags/v9",
+        );
+        assert_eq!(release.pending.len(), 1);
+        assert!(in_flight(&release).is_some());
     }
 
     /// A draft is in flight for its first ten minutes, and a failed land holds

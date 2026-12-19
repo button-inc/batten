@@ -177,8 +177,9 @@ fn a_reserialised_json_document_does_not_resolve_to_the_original_address() {
     let wire = br#"{"b":1,"a":{"x":  "y"}}"#;
     let (dir, address) = stored("resolve-json", wire);
 
-    let reserialised = serde_json::to_vec(
-        &serde_json::from_slice::<serde_json::Value>(wire).expect("the fixture is JSON"),
+    let reserialised = batten_facts::json::to_vec(
+        &batten_facts::json::from_slice::<batten_facts::json::Value>(wire)
+            .expect("the fixture is JSON"),
     )
     .expect("it re-serialises");
     assert_ne!(

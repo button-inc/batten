@@ -136,7 +136,7 @@ fn head_decides_both_ways_over_the_branch_it_names() {
         "git = [\"head\"]\n",
         "\tinput.tree[\"git-head\"].branch == \"main\"",
     );
-    git_in(&elsewhere, &["checkout", "-q", "-b", "some-other-branch"]);
+    crate::common::branch_here(&elsewhere, "some-other-branch");
     assert!(
         !fired(&elsewhere),
         "the checkout is not on `main`, so the predicate must not hold"
@@ -283,8 +283,7 @@ fn a_range_that_cannot_be_read_is_absent_rather_than_an_empty_commit_list() {
     );
 
     std::fs::write(readable.join("src/lib.rs"), "fn main() { /* work */ }\n").unwrap();
-    git_in(&readable, &["add", "-A"]);
-    git_in(&readable, &["commit", "-q", "-m", "the work"]);
+    crate::common::commit_all(&readable, "the work");
     assert!(fired(&readable), "one commit is now in the range");
 }
 
@@ -308,15 +307,9 @@ fn a_commit_reaches_the_input_as_a_pointer_and_never_as_a_message_body() {
         .base_commit()
         .build();
     std::fs::write(dir.join("src/lib.rs"), "fn main() { /* work */ }\n").unwrap();
-    git_in(&dir, &["add", "-A"]);
-    git_in(
+    crate::common::commit_all(
         &dir,
-        &[
-            "commit",
-            "-q",
-            "-m",
-            "subject line\n\nBODY-CANARY: this paragraph must reach no input",
-        ],
+        "subject line\n\nBODY-CANARY: this paragraph must reach no input",
     );
 
     let output = run(&dir, &["check"]);
@@ -445,8 +438,7 @@ fn a_branch_whose_work_is_on_the_target_is_landed_and_one_ahead_is_not() {
         .base_commit()
         .build();
     common::write(&ahead, "src/added.rs", "fn added() {}\n");
-    git_in(&ahead, &["add", "-A"]);
-    git_in(&ahead, &["commit", "-q", "-m", "one ahead"]);
+    crate::common::commit_all(&ahead, "one ahead");
     assert!(
         fired(&ahead),
         "a commit the target does not carry is unlanded, and named"
@@ -473,8 +465,7 @@ fn the_landing_fact_carries_shas_and_never_a_subject_or_a_body() {
         .base_commit()
         .build();
     common::write(&dir, "src/added.rs", "fn added() {}\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "a subject nobody should see"]);
+    crate::common::commit_all(&dir, "a subject nobody should see");
     assert!(
         !fired(&dir),
         "the commit subject reached the input, which rule 4 forbids"

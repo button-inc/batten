@@ -42,7 +42,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 ///
@@ -103,10 +103,9 @@ pub(crate) fn pin_repo(
     common::write(
         &dir,
         "policy/hook-pin-check.rego",
-        &std::fs::read_to_string(common::at_root("policy/hook-pin-check.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/hook-pin-check.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -289,7 +288,10 @@ fn output_is_pointer_only() {
 #[test]
 fn this_repositorys_own_registrations_pass() {
     // The self-consumption case the retiring suite ended on.
-    let output = common::run(&common::at_root(""), &["check", "--rule", "hook pin stale"]);
+    let output = common::run(
+        common::committed_repo(),
+        &["check", "--rule", "hook pin stale"],
+    );
     assert_eq!(
         output.status.code(),
         Some(0),

@@ -93,7 +93,7 @@
 use crate::common;
 
 use batten::perf::{
-    PAIR_PROFILE, base_arm_is_built, base_binary, base_target_dir, built_for, perf_dir,
+    PAIR_PROFILE_DIR, base_arm_is_built, base_binary, base_target_dir, built_for, perf_dir,
 };
 use common::{Fixture, run, stdout};
 
@@ -174,15 +174,19 @@ fn a_measurement_builds_the_repository_it_was_asked_about() {
     .unwrap();
     make_executable(&stub);
     let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        std::iter::once(bin).chain(std::env::split_paths(
+            &batten_ambient::host::var("PATH")
+                .map(std::ffi::OsString::from)
+                .unwrap(),
+        )),
     )
     .unwrap();
 
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["perf", "measure"])
         .current_dir(&repo)
         .env("PATH", path)
-        .output()
+        .streamed_output()
         .expect("run perf measure");
     assert!(
         !output.status.success(),
@@ -192,7 +196,7 @@ fn a_measurement_builds_the_repository_it_was_asked_about() {
         return;
     }
 
-    let argv = std::fs::read_to_string(&recorded).expect("perf measure ran cargo");
+    let argv = batten::fsio::stream::source_text(&recorded).expect("perf measure ran cargo");
     let argv: Vec<&str> = argv.lines().collect();
     let manifest = repo
         .canonicalize()
@@ -324,7 +328,7 @@ fn a_base_arm_from_this_merge_base_is_reused() {
 fn a_base_directory_with_no_binary_is_not_a_built_arm() {
     let repo = repo("perf-pair-base-partial");
     let sha = "4444444444444444444444444444444444444444";
-    std::fs::create_dir_all(base_target_dir(&perf_dir(&repo), sha).join(PAIR_PROFILE))
+    std::fs::create_dir_all(base_target_dir(&perf_dir(&repo), sha).join(PAIR_PROFILE_DIR))
         .expect("stage a killed build's leftovers");
     assert!(
         !base_arm_is_built(&perf_dir(&repo), sha),
@@ -392,7 +396,7 @@ fn every_path_perf_assert_budgets_is_paired() {
     // why this case survives the retirement rather than dying with the program:
     // every path the gate budgets must be a path the pair actually measures, or
     // the budget is enforced over a number nothing produces.
-    let budgets = std::fs::read_to_string(common::at_root("policy/perf-assert.rego"))
+    let budgets = batten::fsio::stream::source_text(common::at_root("policy/perf-assert.rego"))
         .expect("the budget table is where the gate says it is");
     // READ THE BLOCK, NOT THE LINES, which is the retired case's own measured
     // lesson and still applies for a different reason: `budgets := {` shares its
@@ -425,7 +429,7 @@ fn every_path_perf_assert_budgets_is_paired() {
         "the budget table must parse, or this case asserts nothing"
     );
 
-    let module = std::fs::read_to_string(common::at_root("crates/batten/src/perf.rs"))
+    let module = batten::fsio::stream::source_text(common::at_root("crates/batten/src/perf.rs"))
         .expect("the module is where the ledger says it is");
     for path in budgeted {
         assert!(
@@ -466,7 +470,7 @@ fn the_default_sample_is_at_least_what_the_null_was_remeasured_at() {
     /// threshold on this class of container.
     const MEASURED_AT: u32 = 300;
 
-    let module = std::fs::read_to_string(common::at_root("crates/batten/src/perf.rs"))
+    let module = batten::fsio::stream::source_text(common::at_root("crates/batten/src/perf.rs"))
         .expect("the module is where the ledger says it is");
 
     let declared = |name: &str| -> u32 {
@@ -512,8 +516,9 @@ fn the_default_sample_is_at_least_what_the_null_was_remeasured_at() {
 
 /// A `cargo` that builds by writing a `batten` that is the real one under
 /// another name, stamped with the manifest it was asked to build so two arms
-/// are never the same bytes; and a `hyperfine` that writes one result per
-/// command it was handed. Both append their argv to `instruments.log`.
+/// are never the same bytes; a `hyperfine` that writes one result per command
+/// it was handed; and a `valgrind` that writes the cachegrind lines `perf`
+/// parses. Each appends its argv to `instruments.log`.
 ///
 /// Off unix a `#!/bin/sh` stub cannot stand in for a program, so the cases
 /// built on this say so and assert nothing further there.
@@ -531,12 +536,14 @@ for word in "$@"; do
   prev=$word
 done
 target=${{CARGO_TARGET_DIR:-$(dirname "$manifest")/target}}
-mkdir -p "$target/$profile"
-printf '#!/bin/sh\n# built from %s\nexec '"'"'%s'"'"' "$@"\n' "$manifest" '{batten}' > "$target/$profile/batten"
-chmod +x "$target/$profile/batten"
+# As cargo does: `dev` is the one profile whose directory is not its name.
+dir=$profile; [ "$dir" = dev ] && dir=debug
+mkdir -p "$target/$dir"
+printf '#!/bin/sh\n# built from %s\nexec '"'"'%s'"'"' "$@"\n' "$manifest" '{batten}' > "$target/$dir/batten"
+chmod +x "$target/$dir/batten"
 "#,
         log = log.display(),
-        batten = env!("CARGO_BIN_EXE_batten"),
+        batten = common::batten_exe(),
     );
     let hyperfine = format!(
         r#"#!/bin/sh
@@ -552,11 +559,11 @@ for word in "$@"; do
   esac
 done
 {{
-  printf '{{"results":['
+  printf '{{"schema_version":2,"primary_metric":"time_wall_clock","results":['
   index=0
   while [ "$index" -lt "$commands" ]; do
     [ "$index" -gt 0 ] && printf ','
-    printf '{{"mean":0.01,"times":[0.01,0.02,0.03]}}'
+    printf '{{"measurements":[{{"time_wall_clock":{{"value":0.01,"unit":"second"}}}},{{"time_wall_clock":{{"value":0.02,"unit":"second"}}}},{{"time_wall_clock":{{"value":0.03,"unit":"second"}}}}],"summary":{{"time_wall_clock":{{"unit":"second","mean":0.01}}}}}}'
     index=$((index + 1))
   done
   printf ']}}'
@@ -564,7 +571,33 @@ done
 "#,
         log = log.display(),
     );
-    for (name, body) in [("cargo", cargo), ("hyperfine", hyperfine)] {
+    // A `valgrind` that runs the counted command and writes the two lines
+    // `perf` reads from a cachegrind file (#1276): the arm's argv after
+    // `cmd:`, and a fixed count after `summary:`. Without it the case counted
+    // real instructions on whatever valgrind the host had installed.
+    let valgrind = format!(
+        r#"#!/bin/sh
+printf 'valgrind %s\n' "$*" >> '{log}'
+out=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cachegrind-out-file=*) out=${{1#--cachegrind-out-file=}}; shift ;;
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+"$@" >/dev/null 2>&1
+code=$?
+printf 'cmd: %s\nsummary: 1000\n' "$*" > "$out"
+exit $code
+"#,
+        log = log.display(),
+    );
+    for (name, body) in [
+        ("cargo", cargo),
+        ("hyperfine", hyperfine),
+        ("valgrind", valgrind),
+    ] {
         let stub = bin.join(name);
         std::fs::write(&stub, body).unwrap();
         make_executable(&stub);
@@ -575,7 +608,7 @@ done
 
 /// Every argv the stubbed instruments were handed, in order.
 fn instrumented(repo: &std::path::Path) -> String {
-    std::fs::read_to_string(repo.join("instruments.log")).unwrap_or_default()
+    batten::fsio::stream::source_text(repo.join("instruments.log")).unwrap_or_default()
 }
 
 /// A checkout carrying what the arms are measured against: the pinned fixture
@@ -591,12 +624,15 @@ fn measurable(name: &str) -> std::path::PathBuf {
         )
         .file("Cargo.toml", "[workspace]\n")
         .file("crates/batten/src/lib.rs", "// base\n")
+        .file("crates/batten/src/hookcost.rs", "// base\n")
+        .file("mise.toml", "[tools]\n")
         .file(".gitignore", "stub-bin/\ninstruments.log\ntarget/\n");
     for file in ["batten.toml.in", "lib.rs.in"] {
         let path = format!("crates/batten/tests/fixtures/repos/forbid-clean/{file}");
         fixture = fixture.file(
             &path,
-            &std::fs::read_to_string(fixtures.join("repos/forbid-clean").join(file)).unwrap(),
+            &batten::fsio::stream::source_text(fixtures.join("repos/forbid-clean").join(file))
+                .unwrap(),
         );
     }
     for entry in std::fs::read_dir(fixtures.join("hooks")).unwrap() {
@@ -607,7 +643,7 @@ fn measurable(name: &str) -> std::path::PathBuf {
         }
         fixture = fixture.file(
             &format!("crates/batten/tests/fixtures/hooks/{name}"),
-            &std::fs::read_to_string(entry.path()).unwrap(),
+            &batten::fsio::stream::source_text(entry.path()).unwrap(),
         );
     }
     fixture.git().base_commit().build()
@@ -636,16 +672,16 @@ fn perf(
     for (key, value) in env {
         command.env(key, value);
     }
-    command.output().expect("run batten perf")
+    command.streamed_output().expect("run batten perf")
 }
 
 /// Commit a change to the crate source on top of the base, and answer with
 /// `(base, head)`.
 fn committed_head(repo: &std::path::Path) -> (String, String) {
-    let base = common::git_in(repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(repo);
     common::write(repo, "crates/batten/src/lib.rs", "// head\n");
     common::git_in(repo, &["commit", "-qam", "head"]);
-    (base, common::git_in(repo, &["rev-parse", "HEAD"]))
+    (base, crate::common::head(repo))
 }
 
 /// What a run said on both streams, for a failure message.
@@ -681,8 +717,20 @@ fn a_measurement_times_every_path_off_its_release_build() {
         "posttool",
         "stop",
         "wired",
+        "session-start",
+        "lap-corpus-clear",
+        "cargo-fmt",
+        "cargo-fmt-worst",
+        "taplo",
+        "taplo-format",
+        "merge-conflict-markers",
+        "conventional-commit",
+        "commit-attribution",
     ] {
-        assert!(records.contains(id), "the {id} path is recorded: {records}");
+        assert!(
+            records.contains(&format!("path={id} ")),
+            "the {id} path is recorded: {records}"
+        );
     }
     let argv = instrumented(&repo);
     assert!(argv.contains("--profile release"), "{argv}");
@@ -690,7 +738,37 @@ fn a_measurement_times_every_path_off_its_release_build() {
         .lines()
         .filter(|line| line.starts_with("hyperfine "))
         .collect();
-    assert_eq!(timed.len(), 7, "{argv}");
+    // 16 SINCE `lap-corpus-clear` (CLOUD-3123): `land corpus` untriggered.
+    assert_eq!(timed.len(), 16, "{argv}");
+    // THE ROW THE HOOK CALLS, WITH ITS STAGED FILE (CLOUD-2974): the arm that
+    // timed `batten enforce --rule …` now times `step run
+    // merge-conflict-markers -- <file>`, as `hk.pkl` runs it. Quoting a
+    // multi-word argument is proven where it is implemented
+    // (`perf::tests::a_word_with_a_space_or_quote_is_quoted_for_the_runner`).
+    assert!(
+        argv.contains("step run merge-conflict-markers -- crates/batten/src/hookcost.rs"),
+        "{argv}"
+    );
+    // The steps that moved to `slow` are no commit-time arm (CLOUD-2852).
+    for retired in ["config lint", "test cover missing"] {
+        assert!(!argv.contains(retired), "{argv}");
+    }
+    // The formatter arms run the `cargo-fmt` row over ONE file each, as the
+    // hook does: the median staged file, and the largest as the unbudgeted
+    // worst case.
+    for file in ["crates/batten/src/hookcost.rs", "crates/batten/src/lib.rs"] {
+        assert!(
+            argv.contains(&format!("step run cargo-fmt -- {file}")),
+            "{argv}"
+        );
+    }
+    // The commit fixture carries its one staged change per subject.
+    let commit = repo.join("target/perf/commit-repo");
+    let staged = common::git_in(&commit, &["diff", "--cached", "--name-only"]);
+    assert_eq!(
+        staged.lines().collect::<Vec<_>>(),
+        ["batten.toml", "crates/batten/src/hookcost.rs", "mise.toml"]
+    );
     for line in timed {
         assert_eq!(
             line.contains("--prepare"),
@@ -701,53 +779,112 @@ fn a_measurement_times_every_path_off_its_release_build() {
 }
 
 /// A pair over a changed head builds both arms into the shared directory,
-/// dropping the other arm's units between them, measures every path, and
-/// files the clean head as the next lap's base.
+/// dropping the other arm's units between them, and measures every path. That
+/// the clean head is then kept is decided in process, by
+/// `only_a_clean_head_is_kept_as_a_base`.
 ///
 /// Fails by: an arm built or reused on the wrong reading of what is built, a
 /// succeeded `cargo clean` read as failed, arms that differ read as
-/// identical, the records dropped, or a clean head not kept.
+/// identical, or the records dropped.
 #[test]
 fn a_pair_over_a_changed_head_measures_both_arms() {
     if !cfg!(unix) {
         return;
     }
     let repo = measurable("perf-pair-whole");
-    let (base, head) = committed_head(&repo);
+    let (base, _) = committed_head(&repo);
     let path = instruments(&repo);
-    let paired = perf(&repo, &path, &["pair"], &[("BENCH_BASE_REF", &base)]);
+    let paired = perf(&repo, &path, &["pair"], &[("BATTEN_LAP_BASE", &base)]);
     assert!(paired.status.success(), "{}", said(&paired));
     for arm in ["arm=base", "arm=head"] {
         assert!(stdout(&paired).contains(arm), "{}", said(&paired));
     }
     let argv = instrumented(&repo);
     assert_eq!(argv.matches("cargo build").count(), 2, "{argv}");
+    // ONE SHARED TARGET, SO THE SWITCH DROPS THE OTHER ARM'S UNITS (CLOUD-2060):
+    // both arms build where every lap build does (CLOUD-2907).
     assert!(argv.contains("cargo clean"), "{argv}");
-    let kept = batten::perf::base_key(&repo, &head).unwrap();
+    // Each arm is COUNTED as well as timed, under cachegrind.
     assert!(
-        base_arm_is_built(&perf_dir(&repo), &kept),
-        "the clean head is kept as the next base"
+        argv.lines()
+            .any(|line| line.starts_with("valgrind ") && line.contains("--tool=cachegrind")),
+        "{argv}"
     );
 }
 
-/// A dirty head is not the build of HEAD's trees, so it is never kept as a
-/// base.
+/// ONLY A CLEAN HEAD IS KEPT AS THE NEXT BASE (CLOUD-2097), decided in
+/// process over the checkout: a dirty tree's binary is not the build of HEAD's
+/// trees, so it is never filed under HEAD's key; the same head, clean, is.
 ///
-/// Fails by: the clean-tree half of the keep dropped.
+/// Fails by: the clean-tree half of the keep dropped, or a clean head no
+/// longer filed.
 #[test]
-fn a_dirty_head_is_not_kept_as_a_base() {
-    if !cfg!(unix) {
-        return;
-    }
-    let repo = measurable("perf-pair-dirty");
+fn only_a_clean_head_is_kept_as_a_base() {
+    let repo = measurable("perf-pair-keep");
     let (base, head) = committed_head(&repo);
-    common::write(&repo, "crates/batten/src/lib.rs", "// dirty\n");
-    let path = instruments(&repo);
-    let paired = perf(&repo, &path, &["pair"], &[("BENCH_BASE_REF", &base)]);
-    assert!(paired.status.success(), "{}", said(&paired));
+    let head_bin = repo.join("batten-head");
+    common::write(&repo, "batten-head", "a head build\n");
     let head_key = batten::perf::base_key(&repo, &head).unwrap();
+    let perf = perf_dir(&repo);
     assert!(
-        !base_arm_is_built(&perf_dir(&repo), &head_key),
+        !batten::perf::keep_head_as_base(&repo, &base, &head_bin, false).unwrap(),
         "a dirty head is not kept"
     );
+    assert!(!base_arm_is_built(&perf, &head_key), "nothing was filed");
+    assert!(
+        batten::perf::keep_head_as_base(&repo, &base, &head_bin, true).unwrap(),
+        "a clean head is kept"
+    );
+    assert!(
+        base_arm_is_built(&perf, &head_key),
+        "it is filed under HEAD's key"
+    );
+}
+
+/// A COMMIT ARM TIMES THE COMMAND THE HOOK RUNS (CLOUD-2974). Every step this
+/// repository's hook config runs as `step run <id>` is timed as that argv, so
+/// the arm pays the row's runner exactly as a commit does. Read here, in
+/// `tests/`, because the hook config is this consumer's artifact (rule 1).
+///
+/// Fails by: an arm timing the command the row replaced (it timed `batten
+/// enforce` while the hook paid 5.5 s in the runner).
+#[test]
+fn a_commit_arm_times_the_row_the_hook_calls() {
+    let pkl = batten::fsio::stream::source_text(common::at_root("hk.pkl")).unwrap_or_default();
+    assert!(!pkl.is_empty(), "hk.pkl reads");
+    let arms = batten::perf::commit_arms("batten", "x.toml");
+    let mut seen = 0;
+    for (id, argv) in &arms {
+        // The arm's own step: the first `check` after its first `["<id>"]`,
+        // which is the commit-time one (a pre-push step of the same name comes
+        // later in the file and is not this arm's).
+        let Some(at) = pkl.find(&format!("[\"{id}\"]")) else {
+            continue;
+        };
+        let check = pkl[at..]
+            .lines()
+            .find(|line| line.trim_start().starts_with("check ="))
+            .unwrap_or_default();
+        // The row bare, or with the staged files the hook passes after `--`.
+        let with_files = check.contains(&format!("step run {id} -- {{{{files}}}}\""));
+        if check.contains(&format!("step run {id}\"")) || with_files {
+            seen += 1;
+            // Compared as the command line it is: this case times nothing and
+            // spawns nothing, so it reaches no tracer.
+            let line = argv[1..].join(" ");
+            if with_files {
+                assert!(
+                    line.starts_with(&format!("step run {id} -- ")),
+                    "the `{id}` arm times what the hook runs, with a file: {line}"
+                );
+            } else {
+                assert_eq!(
+                    line,
+                    format!("step run {id}"),
+                    "the `{id}` arm times what the hook runs"
+                );
+            }
+        }
+    }
+    assert!(seen > 0, "no commit arm's step calls a row: {arms:?}");
 }

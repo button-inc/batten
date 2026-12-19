@@ -14,8 +14,8 @@
 
 use crate::common;
 
-use batten::surface::SURFACE;
-use common::{Fixture, batten};
+use batten::surface_table::SURFACE;
+use common::Fixture;
 
 /// A fixture declaring one gate, so the gate list is non-empty and the
 /// pointer-only assertion has something real to be pointer-only ABOUT.
@@ -38,16 +38,13 @@ scope = "tree"
 #[test]
 fn the_verb_reports_this_repositorys_gates_as_pointers() {
     let fixture = configured("agent-configured");
-    let output = batten()
-        .args(["show", "agent", "-J"])
-        .current_dir(fixture.path())
-        .output()
+    let output = crate::common::run_in_output(fixture.path(), ["show", "agent", "-J"])
         .expect("run show agent");
     assert!(output.status.success(), "show agent exits 0");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one JSON document");
 
-    assert_eq!(document["configured"], serde_json::json!(true));
+    assert_eq!(document["configured"], batten_facts::json::json!(true));
     let gates = document["gates"].as_array().expect("gates is an array");
     assert!(
         gates.iter().any(|gate| gate["id"] == "no-fixture-secrets"),
@@ -72,19 +69,16 @@ fn the_verb_reports_this_repositorys_gates_as_pointers() {
 fn an_unconfigured_repository_answers_rather_than_failing() {
     // CLOUD-1180 §7(d): a deterministic unavailable state, never an error.
     let fixture = Fixture::new("agent-unconfigured");
-    let output = batten()
-        .args(["show", "agent", "-J"])
-        .current_dir(fixture.path())
-        .output()
+    let output = crate::common::run_in_output(fixture.path(), ["show", "agent", "-J"])
         .expect("run show agent");
     assert!(
         output.status.success(),
         "an unconfigured repository is a state, not a usage error; got {:?}",
         output.status.code()
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one JSON document even here");
-    assert_eq!(document["configured"], serde_json::json!(false));
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one JSON document even here");
+    assert_eq!(document["configured"], batten_facts::json::json!(false));
 
     // AND THE GATE LIST IS NOT EMPTY, which is the whole point of this case.
     // `resolve` succeeds with the built-in defaults where no authority exists,
@@ -112,10 +106,7 @@ fn the_document_is_byte_stable_across_two_runs() {
     // CLOUD-1180 §7(a), and §6's general requirement.
     let fixture = configured("agent-stable");
     let run = || {
-        batten()
-            .args(["show", "agent", "-J"])
-            .current_dir(fixture.path())
-            .output()
+        crate::common::run_in_output(fixture.path(), ["show", "agent", "-J"])
             .expect("run show agent")
             .stdout
     };
@@ -141,7 +132,10 @@ fn snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
                     .expect("under the fixture")
                     .to_string_lossy()
                     .into_owned();
-                found.push((name, std::fs::read(&path).expect("read the file")));
+                found.push((
+                    name,
+                    batten::fsio::stream::source_bytes(&path).expect("read the file"),
+                ));
             }
         }
     }
@@ -161,11 +155,8 @@ fn the_verb_writes_no_file_and_leaves_the_tree_alone() {
         !before.is_empty(),
         "the fixture is empty, so an unchanged tree would prove nothing"
     );
-    let output = batten()
-        .args(["show", "agent"])
-        .current_dir(fixture.path())
-        .output()
-        .expect("run show agent");
+    let output =
+        crate::common::run_in_output(fixture.path(), ["show", "agent"]).expect("run show agent");
     assert!(output.status.success());
     assert_eq!(
         before,
@@ -180,13 +171,10 @@ fn the_leaf_is_on_the_derived_read_only_allowlist() {
     // not enough that a writer is absent, since an EMPTY allowlist satisfies
     // that too. So `show agent` must be present.
     let fixture = configured("agent-allowlist");
-    let output = batten()
-        .args(["spec", "--format", "json"])
-        .current_dir(fixture.path())
-        .output()
+    let output = crate::common::run_in_output(fixture.path(), ["spec", "--format", "json"])
         .expect("run spec");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one JSON document");
     let allowlist = document["read_only_allowlist"]
         .as_array()
         .expect("the allowlist is emitted");
@@ -235,10 +223,7 @@ fn a_config_that_will_not_load_is_an_error_and_never_a_zero_gate_document() {
     // Shown able to fail (CLOUD-418): against the `ok()` this replaces, the run
     // exits 0 and the document parses with an empty `gates`.
     let fixture = Fixture::new("agent-unloadable").config("this is not: valid toml [[[");
-    let output = batten()
-        .args(["show", "agent", "-J"])
-        .current_dir(fixture.path())
-        .output()
+    let output = crate::common::run_in_output(fixture.path(), ["show", "agent", "-J"])
         .expect("run show agent");
 
     assert!(
@@ -252,7 +237,8 @@ fn a_config_that_will_not_load_is_an_error_and_never_a_zero_gate_document() {
     // still printing `gates: []` on stdout would leave an agent reading the
     // channel it was told to read exactly the false reassurance this case
     // exists to remove.
-    let document: Result<serde_json::Value, _> = serde_json::from_slice(&output.stdout);
+    let document: Result<batten_facts::json::Value, _> =
+        batten_facts::json::from_slice(&output.stdout);
     assert!(
         document.is_err(),
         "the verb emitted a capabilities document over a config it could not read: {}",

@@ -8,6 +8,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::hook::EventExt as _;
+use batten::hook::HarnessExt as _;
+use batten::rules::RuleExt as _;
+use batten::rules::RuleKindExt as _;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -15,8 +19,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
+use batten::config_model::RuleKind;
 use batten::decision::Outcome;
-use batten::rules::{Decidability, RuleKind};
+use batten::rules::Decidability;
 use batten::{ExitCode, ReportLevel, RuleSeverity, severity};
 use common::{
     Fixture, StateHome, batten, declared_board, declared_patterns, git_in, run, scratch,
@@ -132,61 +137,28 @@ fn run_hook_in_promoted(
     payload: &str,
     promoted: bool,
 ) -> Output {
-    let mut command = common::batten();
-    command.current_dir(dir);
+    // IN PROCESS (the trophy, CLOUD-3135): the adjudicator is a library call
+    // over the fixture; a spawned binary per call cost the census rows 11 s.
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
+    let mut args = Vec::new();
     if promoted {
-        command.arg("--fail-on-warning");
+        args.push("--fail-on-warning");
     }
-    command
-        .args(["adjudicate", "--harness", harness])
-        .env_remove("BATTEN_GH_GUARD_BYPASS")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    child.wait_with_output().expect("run batten hook")
-}
-
-/// `batten hook` with named environment variables set, for the per-row hatches
-/// (CLOUD-437).
-///
-/// [`run_hook_in`]'s `bypass` flag sets the GENERAL hatch and nothing else, which
-/// cannot express "this row's hatch is set and no other's" — the distinction the
-/// whole column exists to make. Both names are scrubbed first for the same reason
-/// every other harness here scrubs them: `BATTEN_GH_GUARD_BYPASS` is a live row
-/// hatch now, so a leaked one would disarm the four `gh` rows and their
-/// assertions would pass for the wrong reason.
-fn run_hook_with_env(
-    dir: &std::path::Path,
-    harness: &str,
-    payload: &str,
-    env: &[(&str, &str)],
-) -> Output {
-    let mut command = common::batten();
-    command
-        .current_dir(dir)
-        .args(["adjudicate", "--harness", harness])
-        .env_remove("BATTEN_GH_GUARD_BYPASS")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (key, value) in env {
-        command.env(key, value);
+    args.extend(["adjudicate", "--harness", harness]);
+    let hosted = batten_ambient::host::HostEnv::default().unset("BATTEN_GH_GUARD_BYPASS");
+    let ran =
+        batten_ambient::host::with_env(hosted, || common::run_in_with_stdin(dir, &args, payload));
+    Output {
+        #[cfg(unix)]
+        status: std::process::ExitStatus::from_raw(ran.code << 8),
+        #[cfg(windows)]
+        status: std::process::ExitStatus::from_raw(u32::try_from(ran.code).unwrap_or(3)),
+        stdout: ran.out.into_bytes(),
+        stderr: ran.err.into_bytes(),
     }
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    child.wait_with_output().expect("run batten hook")
 }
 
 /// `batten -v hook`, for the ladder-gated notes a default run withholds.
@@ -199,19 +171,12 @@ fn run_hook_verbose(dir: &std::path::Path, harness: &str, payload: &str) -> Outp
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    child.wait_with_output().expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 /// A Claude Code `PreToolUse` payload wrapping one Bash command.
 fn claude_payload(command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": command }
@@ -227,7 +192,7 @@ fn claude_payload(command: &str) -> String {
 /// posture: `task run blocked` refuses an unstated one on the strict side, so a
 /// case asserting the allowed shape has to say so out loud.
 fn claude_payload_backgrounded(command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": command, "run_in_background": true }
@@ -240,7 +205,7 @@ fn claude_payload_backgrounded(command: &str) -> String {
 /// Empty input, deliberately: a row keyed on the tool name alone reads no field
 /// of it, so supplying one would assert over something the row never consults.
 fn claude_verb_payload(tool: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": {}
@@ -254,7 +219,7 @@ fn claude_verb_payload(tool: &str) -> String {
 /// names rather than on a command line (CLOUD-924): a `Task` call carries no
 /// command, so the census's command shape cannot reach it at all.
 fn claude_spawn_payload(tool: &str, prompt: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         // A read-only type, so `spawn place wrong` stays silent and the case
@@ -355,9 +320,9 @@ fn fixture_state_dir(repo: &Path, home: &Path) -> PathBuf {
 /// the same question offline — and it exits 0 with no output, which is what the
 /// real scanner does on these fixtures anyway, since none carries a credential.
 fn committed_config_fixture_git(dir: &std::path::Path) -> PathBuf {
-    git_in(dir, &["init", "-q"]);
+    crate::common::init_main(dir);
     git_in(dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
-    git_in(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(dir, "refs/remotes/origin/main", "HEAD");
 
     let home = dir.join(".batten-test-home");
     let bin = fixture_state_dir(dir, &home).join("provision/ripsecrets/0.1.11/bin");
@@ -666,9 +631,9 @@ fn exit_code_contract() {
 ///
 /// Longest-first because `config show` and `config` are both rows and the
 /// argument vector matches the prefix of either; the leaf is the one that ran.
-fn declaring_row(args: &[&str]) -> Option<&'static batten::surface::CommandDecl> {
+fn declaring_row(args: &[&str]) -> Option<&'static batten::surface_table::CommandDecl> {
     let joined = args.join(" ");
-    batten::surface::SURFACE
+    batten::surface_table::SURFACE
         .iter()
         .filter(|row| joined == row.path || joined.starts_with(&format!("{} ", row.path)))
         .max_by_key(|row| row.path.len())
@@ -739,7 +704,7 @@ fn assert_observations_are_declared(cases: &[Case]) {
 /// them at once.
 #[test]
 fn every_leaf_verb_declares_its_exit_set() {
-    let paths: Vec<&str> = batten::surface::SURFACE
+    let paths: Vec<&str> = batten::surface_table::SURFACE
         .iter()
         .map(|row| row.path)
         .collect();
@@ -751,7 +716,7 @@ fn every_leaf_verb_declares_its_exit_set() {
 
     let mut undeclared = Vec::new();
     let mut overdeclared = Vec::new();
-    for row in batten::surface::SURFACE {
+    for row in batten::surface_table::SURFACE {
         match (is_leaf(row.path), row.exits.is_empty()) {
             (true, true) => undeclared.push(row.path),
             (false, false) => overdeclared.push(row.path),
@@ -781,7 +746,7 @@ fn a_declared_exit_set_is_never_a_code_outside_the_contract() {
     // code every verb reaches, and a set nobody can satisfy is a gate that
     // decides nothing. Every leaf can complete, and every leaf can be invoked
     // wrongly, so `Success` and `Usage` are on every leaf by construction.
-    for row in batten::surface::SURFACE
+    for row in batten::surface_table::SURFACE
         .iter()
         .filter(|row| !row.exits.is_empty())
     {
@@ -1197,10 +1162,10 @@ fn check_clean_repo_exits_success() {
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "all clear\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty(), "clean run reports nothing");
@@ -1226,10 +1191,10 @@ fn a_clean_check_says_nothing_at_all_when_its_channels_are_piped() {
     );
     fs::write(dir.join("lib.rs"), "all clear\n").expect("write source");
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
 
     assert_eq!(output.status.code(), Some(0));
@@ -1252,10 +1217,10 @@ fn check_violation_exits_two_with_pointer_only_output() {
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "fine\nTODO fix this\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(2), "a finding is a violation");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1275,15 +1240,15 @@ fn check_output_is_byte_stable_across_runs() {
     );
     fs::write(dir.join("b.rs"), "TODO\n").expect("write b");
     fs::write(dir.join("a.rs"), "TODO\n").expect("write a");
-    let first = batten()
+    let first = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run 1");
-    let second = batten()
+    let second = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run 2");
     assert_eq!(first.stdout, second.stdout);
 }
@@ -1297,15 +1262,15 @@ fn enforce_runs_the_same_static_rules_as_check() {
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "fine\nTODO fix\n").expect("write source");
-    let check = batten()
+    let check = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run check");
-    let enforce = batten()
+    let enforce = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run enforce");
     assert_eq!(check.status.code(), Some(2));
     assert_eq!(enforce.status.code(), Some(2));
@@ -1316,9 +1281,12 @@ fn enforce_runs_the_same_static_rules_as_check() {
 fn spec_marks_enforce_unclassified_and_check_read() {
     // The emitted spec is what a mediator reads (§11), so the split must be
     // visible there — not only in the internal table.
-    let output = batten().arg("spec").output().expect("run batten spec");
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
+    let output = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
     let subs = value["subcommands"].as_array().expect("subcommands array");
     let effect_of = |path: &str| -> String {
         subs.iter()
@@ -1340,10 +1308,10 @@ fn check_refuses_a_command_rule_rather_than_skipping_it() {
     // 1, a usage error) — never exit 0 having quietly skipped the gate.
     let dir = repo_with_config("cmd-check-refuses", COMMAND_RULE_CONFIG);
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(
         output.status.code(),
@@ -1377,10 +1345,10 @@ fn check_refuses_a_command_rule_rather_than_skipping_it() {
 fn enforce_runs_a_command_rule_and_maps_its_exit_code() {
     let dir = repo_with_config("cmd-enforce-runs", COMMAND_RULE_CONFIG);
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -1401,10 +1369,10 @@ fn enforce_passes_when_the_command_exits_zero() {
         "version = 1\n\n[[rule]]\nid = \"dyn\"\nkind = \"command\"\nglob = \"**/*.rs\"\ncheck = \"true\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
@@ -1417,10 +1385,10 @@ fn enforce_missing_binary_is_a_usage_error() {
         "version = 1\n\n[[rule]]\nid = \"dyn\"\nkind = \"command\"\nglob = \"**/*.rs\"\ncheck = \"definitely-not-a-real-binary-xyz\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -1438,10 +1406,10 @@ fn command_rule_with_no_glob_match_is_skipped_without_spawning() {
         "version = 1\n\n[[rule]]\nid = \"dyn\"\nkind = \"command\"\nglob = \"**/*.rs\"\ncheck = \"definitely-not-a-real-binary-xyz\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("notes.txt"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(output.status.code(), Some(0));
 }
@@ -1457,10 +1425,10 @@ fn the_retired_run_key_is_refused_by_name_pointing_at_check() {
         "version = 1\n\n[[rule]]\nid = \"dyn\"\nkind = \"command\"\nglob = \"**/*.rs\"\nrun = \"true\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -1487,10 +1455,10 @@ fn a_reserved_fix_loads_and_is_refused_rather_than_silently_ignored() {
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
 
     // It loads: `config show` reads the same authority and does not refuse it.
-    let shown = batten()
+    let shown = crate::common::in_process()
         .args(["config", "show"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     assert_eq!(
         shown.status.code(),
@@ -1498,10 +1466,10 @@ fn a_reserved_fix_loads_and_is_refused_rather_than_silently_ignored() {
         "`fix` must parse, or the vocabulary is not reserved at all"
     );
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -1532,10 +1500,10 @@ fn check_unknown_rule_key_costs_its_row_and_doctor_refuses() {
         "check-bad-rule",
         "version = 1\n\n[[rule]]\nid = \"x\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"y\"\nseverity = \"deny\"\nbogus = true\n",
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(
         output.status.code(),
@@ -1544,10 +1512,10 @@ fn check_unknown_rule_key_costs_its_row_and_doctor_refuses() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let doctor = batten()
+    let doctor = crate::common::in_process()
         .arg("doctor")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten doctor");
     assert!(
         String::from_utf8_lossy(&doctor.stdout).contains("config failed config-rows-dropped"),
@@ -1558,9 +1526,9 @@ fn check_unknown_rule_key_costs_its_row_and_doctor_refuses() {
 
 #[test]
 fn version_flag_succeeds() {
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("--version")
-        .output()
+        .streamed_output()
         .expect("run batten --version");
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("batten"));
@@ -1568,10 +1536,13 @@ fn version_flag_succeeds() {
 
 #[test]
 fn spec_emits_parseable_json_on_stdout() {
-    let output = batten().arg("spec").output().expect("run batten spec");
+    let output = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
     assert!(output.status.success());
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
     assert_eq!(value["path"], "batten");
     // The surface is data: `spec` describes itself, with its effect merged in.
     let subs = value["subcommands"].as_array().expect("subcommands array");
@@ -1590,10 +1561,13 @@ fn spec_emits_the_derived_read_only_allowlist() {
     // a second implementation of a filter whose failure mode is advertising a
     // write-bearing verb as agent-safe. Asserted over the binary's stdout
     // because that is the artifact the agent actually reads.
-    let output = batten().arg("spec").output().expect("run batten spec");
+    let output = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
     assert!(output.status.success());
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
 
     // An entry is `{id, path}` since CLOUD-969, and reading BOTH halves here is
     // the point of the reconciliation: a consumer that pinned paths alone loses
@@ -1638,17 +1612,26 @@ fn spec_emits_the_derived_read_only_allowlist() {
 #[test]
 fn spec_json_is_byte_stable_across_runs() {
     // §6: identical input yields identical bytes — no timestamps or ordering drift.
-    let first = batten().arg("spec").output().expect("run batten spec");
-    let second = batten().arg("spec").output().expect("run batten spec");
+    let first = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
+    let second = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
     assert_eq!(first.stdout, second.stdout);
 }
 
 #[test]
 fn spec_default_format_matches_explicit_json() {
-    let bare = batten().arg("spec").output().expect("run batten spec");
-    let explicit = batten()
+    let bare = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
+    let explicit = crate::common::in_process()
         .args(["spec", "--format", "json"])
-        .output()
+        .streamed_output()
         .expect("run batten spec --format json");
     assert_eq!(bare.stdout, explicit.stdout);
 }
@@ -1659,14 +1642,14 @@ fn config_show_prints_the_effective_config() {
         "config-show-ok",
         "version = 1\nmin_batten_version = \"0.0.0\"\n",
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     assert!(output.status.success());
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show stdout is JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show stdout is JSON");
     assert_eq!(value["version"]["value"], 1);
     assert_eq!(value["min_batten_version"]["value"], "0.0.0");
 }
@@ -1682,13 +1665,14 @@ fn config_show_reports_the_layer_that_won_each_key() {
     // set a key is an answer the tool gives, not one a reader reconstructs.
     let dir = repo_with_config("config-sources", "version = 1\nstrictness = \"standard\"\n");
     with_local_config(&dir, "version = 1\nstrictness = \"strict\"\n");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     assert!(output.status.success());
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("JSON on stdout");
     assert_eq!(value["strictness"]["value"], "strict");
     assert_eq!(value["strictness"]["source"], "local-file");
 }
@@ -1700,7 +1684,7 @@ fn config_precedence_runs_flag_over_env_over_local_over_repo() {
     let dir = repo_with_config("config-precedence", "version = 1\n");
     with_local_config(&dir, "version = 1\nstrictness = \"standard\"\n");
 
-    let strictness_of = |args: &[&str], env: Option<&str>| -> (i32, serde_json::Value) {
+    let strictness_of = |args: &[&str], env: Option<&str>| -> (i32, batten_facts::json::Value) {
         let mut command = batten();
         command.args(args).current_dir(&dir);
         match env {
@@ -1708,9 +1692,10 @@ fn config_precedence_runs_flag_over_env_over_local_over_repo() {
             // Inherited from the test runner's environment otherwise.
             None => command.env_remove("BATTEN_STRICTNESS"),
         };
-        let output = command.output().expect("run batten config show");
+        let output = command.streamed_output().expect("run batten config show");
         let code = output.status.code().expect("exit code");
-        let value = serde_json::from_slice(&output.stdout).unwrap_or(serde_json::Value::Null);
+        let value = batten_facts::json::from_slice(&output.stdout)
+            .unwrap_or(batten_facts::json::Value::Null);
         (code, value)
     };
 
@@ -1743,10 +1728,10 @@ fn a_local_override_that_weakens_a_gate_is_rejected() {
         "version = 1\nstrictness = \"strict\"\n",
     );
     with_local_config(&dir, "version = 1\nstrictness = \"permissive\"\n");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1776,7 +1761,7 @@ fn an_env_or_flag_override_that_weakens_a_gate_is_rejected() {
             Some(value) => command.env("BATTEN_STRICTNESS", value),
             None => command.env_remove("BATTEN_STRICTNESS"),
         };
-        let output = command.output().expect("run batten config show");
+        let output = command.streamed_output().expect("run batten config show");
         assert_eq!(
             output.status.code(),
             Some(1),
@@ -1796,10 +1781,10 @@ fn a_local_override_may_add_a_rule_but_not_redefine_one() {
         &dir,
         "version = 1\n\n[[rule]]\nid = \"no-fixme\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"FIXME\"\nseverity = \"deny\"\n",
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(2), "the added rule must fire");
     assert_eq!(
@@ -1812,10 +1797,10 @@ fn a_local_override_may_add_a_rule_but_not_redefine_one() {
         &dir,
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"nothing/**\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(1));
     assert!(
@@ -1851,9 +1836,9 @@ enum Channel {
 /// totality assertion still passed. Derived, so a new variant is covered the day
 /// it is declared.
 fn harnesses() -> Vec<&'static str> {
-    batten::hook::Harness::ALL
+    batten::config_model::Harness::ALL
         .iter()
-        .map(|harness| harness.as_str())
+        .map(batten::hook::HarnessExt::as_str)
         .collect()
 }
 
@@ -1863,7 +1848,7 @@ fn harnesses() -> Vec<&'static str> {
 /// in-band posture and forgotten in a test list would silently stop being
 /// checked on the channel it actually uses.
 fn reads_a_deny_body(harness: &str) -> bool {
-    batten::hook::Harness::ALL
+    batten::config_model::Harness::ALL
         .iter()
         .find(|candidate| candidate.as_str() == harness)
         .is_some_and(|candidate| candidate.reason_travels_in_band())
@@ -2162,11 +2147,11 @@ fn the_in_band_hosts_carry_the_decision_in_their_document() {
     ] {
         let output = run_hook_in(&dir, harness, &claude_payload("gh pr merge 42"));
         assert_eq!(output.status.code(), Some(0), "{harness}: in-band deny");
-        let body: serde_json::Value = serde_json::from_slice(&output.stdout)
+        let body: batten_facts::json::Value = batten_facts::json::from_slice(&output.stdout)
             .unwrap_or_else(|err| panic!("{harness}: the deny document must parse: {err}"));
         let reason = body
             .pointer(pointer)
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or_else(|| panic!("{harness}: no reason at {pointer}: {body}"));
         assert!(
             reason.contains("call name refused"),
@@ -2327,8 +2312,8 @@ fn a_class_still_explains_when_the_config_cannot_be_read() {
 /// unknown name is named on stderr after the rest still print.
 #[test]
 fn policy_explain_answers_a_rule_a_class_and_a_native() {
-    let root = common::at_root("");
-    let names = ["tool select other", "tool run loose", "program-unknown"];
+    let root = common::committed_repo().to_path_buf();
+    let names = ["pin table other", "tool run loose", "program-unknown"];
     let mut args = vec!["policy", "explain"];
     args.extend(names);
     let explained = batten_with(&root, &args, &[]);
@@ -2360,18 +2345,37 @@ fn policy_explain_answers_a_rule_a_class_and_a_native() {
     );
 
     // `policy rule` is `explain` with one name, byte for byte.
-    let rule = batten_with(&root, &["policy", "rule", "tool select other"], &[]);
-    let one = batten_with(&root, &["policy", "explain", "tool select other"], &[]);
+    let rule = batten_with(&root, &["policy", "rule", "pin table other"], &[]);
+    let one = batten_with(&root, &["policy", "explain", "pin table other"], &[]);
     assert_eq!(rule.stdout, one.stdout, "one projection, two spellings");
     assert_eq!(rule.status.code(), Some(0));
 
     // `-J` is one array, one element per section.
     let json = batten_with(&root, &["policy", "explain", "-J", "tool run loose"], &[]);
-    let document: serde_json::Value =
-        serde_json::from_slice(&json.stdout).expect("-J is one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&json.stdout).expect("-J is one JSON document");
     assert_eq!(
         document[0]["name"], "tool run loose",
         "each section names what was asked: {document}"
+    );
+}
+
+/// A module's finding id explains as the `[[rule]]` row binding that module
+/// (CLOUD-1638): `test cover unseen` is `policy/cfg-gated-test.rego`'s
+/// finding, and the committed row binding the module is `test cover missing`.
+/// No row is named `test cover unseen`, so only the module hop reaches it.
+///
+/// Fails by: the hop from finding id to owning row answering nothing, which
+/// the sweep on #1276 found unguarded.
+#[test]
+fn a_modules_finding_id_explains_as_the_row_that_binds_it() {
+    let root = common::committed_repo().to_path_buf();
+    let explained = batten_with(&root, &["policy", "explain", "test cover unseen"], &[]);
+    let out = String::from_utf8_lossy(&explained.stdout);
+    assert_eq!(explained.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("test cover missing"),
+        "the owning row is the answer: {out}"
     );
 }
 
@@ -2448,7 +2452,7 @@ fn a_deny_names_the_path_classs_own_mutation_over_the_verbs() {
 /// One golden row: an event's host spelling, and what a banned command does at it.
 struct EventRow {
     /// The normalized event this row pins.
-    event: batten::hook::Event,
+    event: batten::config_model::Event,
     /// The host's own spelling, as it appears in `hook_event_name`.
     spelling: &'static str,
     /// Whether the **mediated-call** policy adjudicates at this event.
@@ -2471,25 +2475,25 @@ struct EventRow {
 
 const EVENTS: &[EventRow] = &[
     EventRow {
-        event: batten::hook::Event::PreTool,
+        event: batten::config_model::Event::PreTool,
         spelling: "PreToolUse",
         adjudicated: true,
         state_decided: false,
     },
     EventRow {
-        event: batten::hook::Event::PostTool,
+        event: batten::config_model::Event::PostTool,
         spelling: "PostToolUse",
         adjudicated: false,
         state_decided: false,
     },
     EventRow {
-        event: batten::hook::Event::Stop,
+        event: batten::config_model::Event::Stop,
         spelling: "Stop",
         adjudicated: false,
         state_decided: true,
     },
     EventRow {
-        event: batten::hook::Event::SessionStart,
+        event: batten::config_model::Event::SessionStart,
         spelling: "SessionStart",
         adjudicated: false,
         state_decided: false,
@@ -2501,13 +2505,13 @@ const EVENTS: &[EventRow] = &[
     // nobody keyed policy on. `an_event_a_host_does_not_declare_degrades_cleanly`
     // is what tells the two apart, through the ladder.
     EventRow {
-        event: batten::hook::Event::TaskCompleted,
+        event: batten::config_model::Event::TaskCompleted,
         spelling: "TaskCompleted",
         adjudicated: false,
         state_decided: false,
     },
     EventRow {
-        event: batten::hook::Event::ConfigChange,
+        event: batten::config_model::Event::ConfigChange,
         spelling: "ConfigChange",
         adjudicated: false,
         state_decided: false,
@@ -2518,7 +2522,7 @@ const EVENTS: &[EventRow] = &[
     // drain rides this boundary; the command matcher does not adjudicate at it,
     // and no host offers a deny channel there.
     EventRow {
-        event: batten::hook::Event::PostToolBatch,
+        event: batten::config_model::Event::PostToolBatch,
         spelling: "PostToolBatch",
         adjudicated: false,
         state_decided: false,
@@ -2529,13 +2533,194 @@ const EVENTS: &[EventRow] = &[
     // rule KIND selects for it yet, not that nothing could. When one does, this
     // row flips and `payload_at` is already able to prove it.
     EventRow {
-        event: batten::hook::Event::UserPromptSubmit,
+        event: batten::config_model::Event::UserPromptSubmit,
         spelling: "UserPromptSubmit",
         adjudicated: false,
         state_decided: false,
     },
     EventRow {
-        event: batten::hook::Event::Unrecognized,
+        event: batten::config_model::Event::PostToolFailure,
+        spelling: "PostToolUseFailure",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::Notification,
+        spelling: "Notification",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::UserPromptExpansion,
+        spelling: "UserPromptExpansion",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::SessionEnd,
+        spelling: "SessionEnd",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::StopFailure,
+        spelling: "StopFailure",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::SubagentStart,
+        spelling: "SubagentStart",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::SubagentStop,
+        spelling: "SubagentStop",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::PreCompact,
+        spelling: "PreCompact",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::PostCompact,
+        spelling: "PostCompact",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::PreModelSwitch,
+        spelling: "PreModelSwitch",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::PostModelSwitch,
+        spelling: "PostModelSwitch",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::PermissionRequest,
+        spelling: "PermissionRequest",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::PermissionDenied,
+        spelling: "PermissionDenied",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::Setup,
+        spelling: "Setup",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::TeammateIdle,
+        spelling: "TeammateIdle",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::TaskCreated,
+        spelling: "TaskCreated",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::Elicitation,
+        spelling: "Elicitation",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::ElicitationResult,
+        spelling: "ElicitationResult",
+        adjudicated: false,
+        state_decided: false,
+    },
+    // CLOUD-2581's worktree pair answers the host's request natively, and the
+    // census sends no `name` / `worktree_path`, so on claude-code the action
+    // refuses before any write (exit 2) and elsewhere the event is undeclared
+    // (exit 0). `state_decided` is the arm that admits both and still holds
+    // that the answer never names the payload's command.
+    EventRow {
+        event: batten::config_model::Event::WorktreeCreate,
+        spelling: "WorktreeCreate",
+        adjudicated: false,
+        state_decided: true,
+    },
+    EventRow {
+        event: batten::config_model::Event::WorktreeRemove,
+        spelling: "WorktreeRemove",
+        adjudicated: false,
+        state_decided: true,
+    },
+    EventRow {
+        event: batten::config_model::Event::InstructionsLoaded,
+        spelling: "InstructionsLoaded",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::CwdChanged,
+        spelling: "CwdChanged",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::FileChanged,
+        spelling: "FileChanged",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::DirectoryAdded,
+        spelling: "DirectoryAdded",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::MessageDisplay,
+        spelling: "MessageDisplay",
+        adjudicated: false,
+        state_decided: false,
+    },
+    // CLOUD-2700: Codex's and Copilot's PascalCase names, which the converged
+    // decoder reads.
+    EventRow {
+        event: batten::config_model::Event::ModelRequest,
+        spelling: "PreModelRequest",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::ModelResponse,
+        spelling: "PostModelRequest",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::Interrupt,
+        spelling: "Interrupt",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::ErrorOccurred,
+        spelling: "ErrorOccurred",
+        adjudicated: false,
+        state_decided: false,
+    },
+    EventRow {
+        event: batten::config_model::Event::Unrecognized,
         spelling: "SomethingThisBuildDoesNotKnow",
         adjudicated: false,
         state_decided: false,
@@ -2544,7 +2729,7 @@ const EVENTS: &[EventRow] = &[
 
 /// A payload at a named event, carrying a command the committed policy bans.
 fn payload_at(spelling: &str, command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": spelling,
         "tool_name": "Bash",
         "tool_input": { "command": command }
@@ -2557,7 +2742,7 @@ fn every_normalized_event_resolves_to_its_golden_decision() {
     let dir = repo_with_gh_policy("event-census");
     for row in EVENTS {
         assert_eq!(
-            batten::hook::Event::normalize(row.spelling),
+            batten::config_model::Event::normalize(row.spelling),
             row.event,
             "{}: spelling does not normalize to the event it claims",
             row.spelling
@@ -2603,8 +2788,8 @@ fn every_normalized_event_resolves_to_its_golden_decision() {
                 // message claims: it may say things, and it may not decide.
                 let raw = String::from_utf8_lossy(&output.stdout).into_owned();
                 if !raw.trim().is_empty() {
-                    let document: serde_json::Value =
-                        serde_json::from_str(&raw).unwrap_or_else(|_| {
+                    let document: batten_facts::json::Value = batten_facts::json::from_str(&raw)
+                        .unwrap_or_else(|_| {
                             panic!("{at}: anything on stdout is one JSON document: {raw}")
                         });
                     assert!(
@@ -2617,16 +2802,137 @@ fn every_normalized_event_resolves_to_its_golden_decision() {
     }
 }
 
+/// The events only one host spells (CLOUD-2700): no converged name exists, so
+/// each is fed through its own host's decoder rather than `Event::normalize`,
+/// which keeps host vocabulary out of the harness-blind core.
+const HOST_EVENTS: &[(
+    batten::config_model::Harness,
+    batten::config_model::Event,
+    &str,
+)] = &[
+    (
+        batten::config_model::Harness::GeminiCli,
+        batten::config_model::Event::ToolSelection,
+        "BeforeToolSelection",
+    ),
+    (
+        batten::config_model::Harness::Cursor,
+        batten::config_model::Event::AgentResponse,
+        "afterAgentResponse",
+    ),
+    (
+        batten::config_model::Harness::Cursor,
+        batten::config_model::Event::AgentThought,
+        "afterAgentThought",
+    ),
+    (
+        batten::config_model::Harness::Cursor,
+        batten::config_model::Event::WorkspaceOpen,
+        "workspaceOpen",
+    ),
+    (
+        batten::config_model::Harness::Cursor,
+        batten::config_model::Event::TabFileRead,
+        "beforeTabFileRead",
+    ),
+    (
+        batten::config_model::Harness::Cursor,
+        batten::config_model::Event::TabFileEdit,
+        "afterTabFileEdit",
+    ),
+];
+
+#[test]
+fn a_host_only_event_passes_through_undecided() {
+    // Each row normalizes on its own host, and a banned command in its payload
+    // is neither denied nor answered with a decision document: no rule selects
+    // for these moments yet.
+    let dir = repo_with_gh_policy("host-event-census");
+    for (harness, event, spelling) in HOST_EVENTS {
+        assert_eq!(
+            batten::hook::normalize_event(*harness, spelling),
+            *event,
+            "{spelling} normalizes on {}",
+            harness.as_str()
+        );
+        let output = run_hook_in(
+            &dir,
+            harness.as_str(),
+            &payload_at(spelling, "gh pr merge 42"),
+        );
+        let at = format!("{}/{spelling}", harness.as_str());
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{at}: {}",
+            common::stderr(&output)
+        );
+        let raw = String::from_utf8_lossy(&output.stdout);
+        assert!(!raw.contains("\"deny\""), "{at}: {raw}");
+    }
+}
+
+#[test]
+fn a_named_event_decodes_a_payload_that_names_none() {
+    // Copilot's camelCase dialect sends no `hook_event_name` (CLOUD-2700). With
+    // no name the decoder assumes pre-tool, so a banned command is refused at a
+    // moment that is not a tool call. The registration's `--event` names the
+    // moment instead, and the payload's own name still wins when present.
+    let dir = repo_with_gh_policy("named-event");
+    let nameless = batten_facts::json::json!({
+        "tool_name": "Bash",
+        "tool_input": { "command": "gh pr merge 42" },
+    })
+    .to_string();
+    let run = |args: &[&str], payload: &str| common::run_with_stdin(&dir, args, payload);
+    let assumed = run(&["adjudicate", "--harness", "copilot-cli"], &nameless);
+    assert_eq!(
+        assumed.status.code(),
+        Some(2),
+        "no name is assumed pre-tool"
+    );
+    for event in ["subagentStart", "userPromptTransformed"] {
+        let named = run(
+            &["adjudicate", "--harness", "copilot-cli", "--event", event],
+            &nameless,
+        );
+        assert_eq!(
+            named.status.code(),
+            Some(0),
+            "{event}: {}",
+            common::stderr(&named)
+        );
+    }
+    let own = run(
+        &[
+            "adjudicate",
+            "--harness",
+            "copilot-cli",
+            "--event",
+            "subagentStart",
+        ],
+        &payload_at("PreToolUse", "gh pr merge 42"),
+    );
+    assert_eq!(own.status.code(), Some(2), "the payload's own name wins");
+}
+
 #[test]
 fn the_census_covers_every_normalized_event() {
     // Total, or the golden set is coverage rather than a contract: a variant
     // added to `Event::ALL` with no row would ship with its decision unpinned.
-    let mut covered: Vec<&str> = EVENTS.iter().map(|row| row.event.as_str()).collect();
+    let mut covered: Vec<&str> = EVENTS
+        .iter()
+        .map(|row| row.event.as_str())
+        .chain(HOST_EVENTS.iter().map(|(_, event, _)| event.as_str()))
+        .collect();
     covered.sort_unstable();
     covered.dedup();
-    let mut required: Vec<&str> = batten::hook::Event::ALL
+    // A row is fed to a host as `hook_event_name`, and no host spells a forge
+    // event, so `host_emitted` exempts it; `forge_events.rs` pins its decision.
+    let mut required: Vec<&str> = batten::config_model::Event::ALL
         .iter()
-        .map(|event| event.as_str())
+        .filter(|event| event.host_emitted())
+        .map(batten::hook::EventExt::as_str)
         .collect();
     required.sort_unstable();
     assert_eq!(
@@ -2671,7 +2977,7 @@ fn an_absent_session_degrades_to_per_invocation_without_panicking() {
     let twin = repo_with_gh_policy("session-absent-twin");
     let without = payload_at("PreToolUse", "gh pr merge 42");
     for harness in harnesses() {
-        let with = serde_json::json!({
+        let with = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "session_id": format!("abc-{harness}"),
             "tool_name": "Bash",
@@ -2689,7 +2995,7 @@ fn an_absent_session_degrades_to_per_invocation_without_panicking() {
         // payload naming none has no epoch to open. It travels JSON-escaped, and
         // in every field a host's deny document repeats the reason in.
         let opened = String::from_utf8_lossy(&a.stdout)
-            .replace(&format!("{}\\n", batten::refusal::LEGEND), "");
+            .replace(&format!("{}\\n", batten::sighting::LEGEND), "");
         assert_eq!(
             opened,
             String::from_utf8_lossy(&b.stdout),
@@ -2698,7 +3004,7 @@ fn an_absent_session_degrades_to_per_invocation_without_panicking() {
     }
     // An empty string is absent, not a session: the two must not collapse, since
     // a consumer keyed on one hashes `Some("")` and `None` differently.
-    let empty = serde_json::json!({
+    let empty = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": "",
         "tool_name": "Bash",
@@ -2781,7 +3087,11 @@ fn a_malformed_harness_token_fails_loud_without_denying() {
             .args(["adjudicate", "--harness", token])
             .env_remove("BATTEN_GH_GUARD_BYPASS")
             .stdin(Stdio::null())
-            .output()
+            .streamed_output_keeping(batten::capture::Keep {
+                stdin: true,
+                stdout: false,
+                stderr: false,
+            })
             .expect("run batten hook");
         let code = output.status.code();
         assert_eq!(code, Some(1), "harness {token:?}: usage error");
@@ -2880,7 +3190,7 @@ fn shape_scope_parses_independently_of_severity() {
     // Acceptance (d). The two keys are separate axes, and a shape row proves it
     // over the binary: `mediated_call` × each severity all load, and neither
     // key's vocabulary is accepted in the other's slot.
-    for severity in ["deny", "warn", "allow"] {
+    for severity in ["deny", "advise", "record", "allow"] {
         let dir = repo_with_config(
             &format!("shape-severity-{severity}"),
             &format!(
@@ -2889,18 +3199,18 @@ fn shape_scope_parses_independently_of_severity() {
                  pattern = \"gh pr merge\"\nreason = \"use the landing path\"\n"
             ),
         );
-        let output = batten()
+        let output = crate::common::in_process()
             .args(["config", "show", "--json"])
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run config show");
         assert_eq!(
             output.status.code(),
             Some(0),
             "severity {severity} must load"
         );
-        let value: serde_json::Value =
-            serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+        let value: batten_facts::json::Value =
+            batten_facts::json::from_slice(&output.stdout).expect("stdout is JSON");
         let rule = &value["rule"]["value"][0];
         assert_eq!(rule["severity"], severity);
         assert_eq!(rule["scope"], "mediated_call");
@@ -2920,7 +3230,7 @@ fn shape_scope_parses_independently_of_severity() {
             batten()
                 .arg("check")
                 .current_dir(&dir)
-                .output()
+                .streamed_output()
                 .expect("run batten check")
                 .status
                 .code(),
@@ -3087,14 +3397,9 @@ fn refuse_in(name: &str, extra: Option<(&str, &str)>) -> Output {
     if let Some((key, value)) = extra {
         command.env(key, value);
     }
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    child.wait_with_output().expect("run batten hook")
+    command
+        .output_with_stdin(&payload)
+        .expect("run batten hook")
 }
 
 #[test]
@@ -3208,7 +3513,7 @@ fn the_committed_protected_paths_fire_on_a_mutating_verb() {
     // Over whichever set is committed today: the owner's three classes while it is
     // declared, and the asked ledger the narrower set always guards while it is
     // switched off — never a return that passes over nothing (CLOUD-2059).
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::committed_repo().to_path_buf();
     let commands: &[&str] = if common::committed_protected_declared() {
         &[
             "rm .serena/memories/core.md",
@@ -3419,18 +3724,6 @@ const SHAPE_CENSUS: &[ShapeCase] = &[
         site: CensusSite::Checkout,
     },
     ShapeCase {
-        call: CensusCall::Command("cargo test -p batten"),
-        rule: "cargo run loose",
-        site: CensusSite::Checkout,
-    },
-    ShapeCase {
-        // The wrapper does not launder it: `effective_program` steps past `env`
-        // to reach `cargo`, and the mediator is read from what it stepped over.
-        call: CensusCall::Command("env RUSTFLAGS=-Awarnings cargo build"),
-        rule: "cargo run loose",
-        site: CensusSite::Checkout,
-    },
-    ShapeCase {
         call: CensusCall::Command("gh pr create --title 'no key here'"),
         rule: "review name unnamed",
         site: CensusSite::Keyless,
@@ -3532,13 +3825,13 @@ struct CensusGap {
 /// it would pass on this branch, and a row carrying no `requires_key` cannot
 /// claim the keyless site to avoid saying what it bans here.
 fn census_gaps(config: &str, cases: &[ShapeCase]) -> Vec<CensusGap> {
-    let parsed = batten::config::parse(config, "batten.toml").expect("parse the config");
-    let rows: Vec<&batten::rules::Rule> = parsed
-        .rules
+    let parsed = batten::loader::config::parse(config, "batten.toml").expect("parse the config");
+    let rows: Vec<&batten::config_model::Rule> = parsed
+        .rules()
         .iter()
         .filter(|rule| {
-            rule.kind == batten::rules::RuleKind::Shape
-                && rule.scope == batten::rules::RuleScope::MediatedCall
+            rule.kind == batten::config_model::RuleKind::Shape
+                && rule.scope == batten::preset_catalog::RuleScope::MediatedCall
         })
         .collect();
 
@@ -3558,7 +3851,7 @@ fn census_gaps(config: &str, cases: &[ShapeCase]) -> Vec<CensusGap> {
         // about the working tree can move its answer.
         let owed = if row.while_marker.is_some() {
             CensusSite::Marked
-        } else if row.counts == Some(batten::rules::CeilingUnit::TrackedArtifacts) {
+        } else if row.counts == Some(batten::config_model::CeilingUnit::TrackedArtifacts) {
             CensusSite::Manifest
         } else if row.requires_key.is_some() {
             CensusSite::Keyless
@@ -3632,8 +3925,7 @@ fn committed_policy_modules(dir: &Path) {
 
 /// The committed authority, read once per case that needs its bytes.
 fn committed_config() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    fs::read_to_string(&path).expect("read the committed batten.toml")
+    common::committed_config()
 }
 
 /// A fixture carrying the **committed** `batten.toml`, naming no tracker key.
@@ -3664,9 +3956,9 @@ fn marked_committed_config_fixture(name: &str) -> PathBuf {
     // The family is READ OFF THE ROW, never written into the case, for the reason
     // `census_gaps` decides the site from the row: a case naming its own marker
     // would keep passing after the row's `while_marker` moved underneath it.
-    let parsed = batten::config::parse(&committed_config(), "batten.toml").expect("parse");
+    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
     let family = parsed
-        .rules
+        .rules()
         .iter()
         .find(|rule| rule.id == name)
         .and_then(|rule| rule.while_marker.clone())
@@ -3690,34 +3982,121 @@ fn manifest_committed_config_fixture(name: &str) -> PathBuf {
     for artifact in MANIFEST_ARTIFACTS {
         fs::write(dir.join(artifact), "x\n").expect("write a census artifact");
     }
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "census artifacts"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "census artifacts");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
 /// The artifacts a `Manifest` case names, tracked by the fixture above.
 const MANIFEST_ARTIFACTS: &[&str] = &["one.txt", "two.txt", "three.txt", "four.txt"];
 
+/// The calls the WHOLE committed config must leave undecided (CLOUD-2904): the
+/// neighbours of every decided verb, on both sides of the selector's boundary,
+/// and ordinary verbs. A rows-only case can only show its own rows leave them
+/// alone; this is the half that says no other committed row decides them.
+const ALLOW_CENSUS: &[&str] = &[
+    "mcp__Claude_Code_Remote__unsubscribe_pr_activity",
+    "unsubscribe_pr_activity",
+    "mcp__bf7c680d-5fdc-5ef4-b4a0-abadb619bf0a__unsubscribe_pr_activity",
+    "mcp__x__resubscribe_pr_activity",
+    "mcp__x__subscribe_pr_activity_v2",
+    "mcp__x__send_later_maybe",
+    "mcp__x__create_trigger_draft",
+    "mcp__Linear__list_issues",
+    "Read",
+];
+
+/// THE WHOLE-CONFIG CENSUS'S ALLOW ARM (CLOUD-2904): nothing in the committed
+/// config refuses an [`ALLOW_CENSUS`] call. Ignored in the suite and run by the
+/// `shape-census` step at verify, because a whole-config load cannot meet the
+/// trophy's 10 ms; `connector_verbs::a_planted_row_trips_the_census_both_ways`
+/// is the fast case showing this logic fails on a planted row.
 #[test]
-fn the_committed_shape_rules_fire_on_every_banned_shape() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn the_committed_config_decides_no_allowed_call() {
+    // EVERY ROW IN ITS OWN CASE (CLOUD-2904): `allow_census_row::sNN`, one
+    // whole-config load per call in its own process, which the step runs
+    // alongside this case. This case holds every row to a slot.
+    assert!(!ALLOW_CENSUS.is_empty(), "the allow census names calls");
+    assert!(
+        ALLOW_CENSUS.len() <= CENSUS_SLOTS,
+        "the allow census outgrew its {CENSUS_SLOTS} slots; add slots"
+    );
+}
+
+/// The [`ALLOW_CENSUS`] call at `slot`, judged against the whole committed
+/// config: no committed row may decide it. A slot past the last judges nothing.
+fn allow_census_row(slot: usize) {
+    let Some(tool) = ALLOW_CENSUS.get(slot) else {
+        return;
+    };
+    // IN PROCESS (#1276): the committed config's own decision, read through the
+    // library rather than a spawned `adjudicate`, which paid a binary start and
+    // a whole-config load per slot for the same answer.
+    let decided = common::decided_with_config(common::committed_config, &claude_verb_payload(tool));
+    assert!(
+        decided
+            .as_ref()
+            .is_none_or(|(word, _)| word != "deny" && word != "ask"),
+        "no committed row may decide {tool}, got: {decided:?}"
+    );
+}
+
+/// How many slots [`census_slots!`] expands to, for each whole-config census.
+const CENSUS_SLOTS: usize = 24;
+
+/// One `#[ignore]`d case per slot, each calling `$body(index)`: the
+/// `shape-census` step runs them, one whole-config load per process.
+macro_rules! census_slots {
+    ($module:ident, $body:path) => {
+        mod $module {
+            census_slots!(@ $body; s00 0, s01 1, s02 2, s03 3, s04 4, s05 5, s06 6, s07 7,
+                s08 8, s09 9, s10 10, s11 11, s12 12, s13 13, s14 14, s15 15, s16 16,
+                s17 17, s18 18, s19 19, s20 20, s21 21, s22 22, s23 23);
+        }
+    };
+    (@ $body:path; $($name:ident $index:literal),*) => {
+        $(
+            #[test]
+            #[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+            fn $name() {
+                $body($index);
+            }
+        )*
+    };
+}
+
+census_slots!(shape_census_group, super::shape_census_group);
+census_slots!(allow_census_row, super::allow_census_row);
+
+/// One group of [`SHAPE_CENSUS`] rows: the rows sharing a site and a rule,
+/// judged in order against the whole committed config (CLOUD-2904). Slot `n` is
+/// the `n`th group; a slot past the last judges nothing, and
+/// [`the_committed_shape_rules_fire_on_every_banned_shape`] holds the group
+/// count within [`CENSUS_SLOTS`].
+fn shape_census_group(slot: usize) {
     // THE ARM IS READ OFF THE ROW, never written into the case — the same
     // discipline `census_gaps` already applies to the SITE, and for the same
     // reason: a case naming its own arm would keep passing after the authority
     // changed severity underneath it, which is the drift this census exists to
     // catch. A `warn` row is silent at default strictness (see
     // `run_hook_in_promoted`), so it is judged with promotion on.
-    let parsed = batten::config::parse(&committed_config(), "batten.toml").expect("parse");
+    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
     let promoted_rows: std::collections::BTreeSet<&str> = parsed
-        .rules
+        .rules()
         .iter()
-        .filter(|rule| rule.severity() == batten::severity::RuleSeverity::Warn)
+        .filter(|rule| rule.severity() == batten::severity::RuleSeverity::Advise)
         .map(|rule| rule.id.as_str())
         .collect();
-    for case in SHAPE_CENSUS {
+    let judge = |case: &ShapeCase| {
         let dir = match case.site {
-            CensusSite::Checkout => root.clone(),
+            // THE COMMITTED AUTHORITY IN A REPOSITORY OF ITS OWN (CLOUD-2904):
+            // judged in process by this build, the checkout's own engine pin
+            // would refuse every call; a spawned census followed that pin, so
+            // it judged the rows with the pinned engine and never this one.
+            CensusSite::Checkout => {
+                common::committed_policy_repo(&format!("shape-census-checkout-{slot}"), "", "work")
+            }
             CensusSite::Keyless => keyless_committed_config_fixture(case.rule),
             CensusSite::Manifest => manifest_committed_config_fixture(case.rule),
             CensusSite::Marked => marked_committed_config_fixture(case.rule),
@@ -3725,10 +4104,10 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
         let payload = match &case.call {
             CensusCall::Command(command) => claude_payload(command),
             CensusCall::Verb(tool) => claude_verb_payload(tool),
-            CensusCall::Call { tool, input } => serde_json::json!({
+            CensusCall::Call { tool, input } => batten_facts::json::json!({
                 "hook_event_name": "PreToolUse",
                 "tool_name": tool,
-                "tool_input": serde_json::from_str::<serde_json::Value>(input)
+                "tool_input": batten_facts::json::from_str::<batten_facts::json::Value>(input)
                     .expect("a census input is JSON"),
             })
             .to_string(),
@@ -3739,9 +4118,18 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
             } => claude_spawn_payload(tool, &prompt.repeat(*repeat)),
         };
         let promoted = promoted_rows.contains(case.rule);
-        let output = run_hook_in_promoted(&dir, "exit-code", &payload, promoted);
+        // IN PROCESS (CLOUD-2904, the testing trophy): the census asserts what
+        // the committed rules decide for each banned shape, which is the
+        // library's decision; the binary's own contract stays with the
+        // `adjudicate` cases that spawn it.
+        let flags: &[&str] = if promoted {
+            &["--harness", "exit-code", "--fail-on-warning"]
+        } else {
+            &["--harness", "exit-code"]
+        };
+        let (code, _, stderr) = common::adjudicate_as(&dir, flags, &payload);
         assert_eq!(
-            output.status.code(),
+            code,
             Some(2),
             "the committed policy must still refuse {:?}{}",
             case.call.describe(),
@@ -3751,7 +4139,6 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
                 ""
             }
         );
-        let stderr = String::from_utf8_lossy(&output.stderr);
         // The rule id is still the engine's own attribution and is still what
         // this census reads; CLOUD-1286 took the `Refused by` framing off it,
         // and the id ENDS the head, which is why this is an `ends_with` rather
@@ -3769,7 +4156,48 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
             case.call.describe(),
             case.rule
         );
+    };
+    // EVERY GROUP AT ONCE (CLOUD-2904): each row is a whole-config load of its
+    // own, and run serially the census outran the step's 10 s kill. Rows that
+    // share a site and a rule share a fixture directory, so a group runs in
+    // order and only distinct groups run together; every row is still judged.
+    let mut groups: std::collections::BTreeMap<(String, &str), Vec<&ShapeCase>> =
+        std::collections::BTreeMap::new();
+    for case in SHAPE_CENSUS {
+        groups
+            .entry((format!("{:?}", case.site), case.rule))
+            .or_default()
+            .push(case);
     }
+    let groups: Vec<Vec<&ShapeCase>> = groups.into_values().collect();
+    if let Some(group) = groups.get(slot) {
+        for case in group {
+            judge(case);
+        }
+    }
+}
+
+/// The number of [`SHAPE_CENSUS`] groups.
+fn shape_census_group_count() -> usize {
+    SHAPE_CENSUS
+        .iter()
+        .map(|case| (format!("{:?}", case.site), case.rule))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+#[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn the_committed_shape_rules_fire_on_every_banned_shape() {
+    // EVERY GROUP IN ITS OWN CASE (CLOUD-2904): `shape_census_group::sNN`, one
+    // whole-config load per group in its own process, which the step runs
+    // alongside this case. This case holds every group to a slot and judges
+    // the reads that must stay allowed.
+    assert!(
+        shape_census_group_count() <= CENSUS_SLOTS,
+        "the shape census outgrew its {CENSUS_SLOTS} slots; add slots"
+    );
+    let root = common::committed_repo().to_path_buf();
     // And the reads it must not refuse, from the same committed rows.
     //
     // `gh pr ready` is absent from this list and did not simply become a deny:
@@ -3780,7 +4208,7 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     // first and the refusal therefore names `review open unnamed`; the receipt
     // row's own case is the one below this.
     // `mise exec -- cargo test` and `mise run test:cargo` are here because
-    // `cargo run loose` is not a ban on the program (CLOUD-271): the row refuses
+    // `pin table other` is not a ban on the program (CLOUD-271): the row refuses
     // the ROUTE, and a row that closed the sanctioned route too would ban the
     // toolchain outright. `mise exec` is looked through, so this pair is the
     // only thing standing between `require_via` and exactly that.
@@ -3796,7 +4224,7 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     // state is written by the case rather than inherited from whatever is running
     // — and `another_task_is_none_of_this_gates_business` beside it is what keeps
     // the row from becoming a blanket refusal of `mise run`.
-    let command = "gh pr view 42";
+    let command = "mise exec -- gh pr view 42";
     let output = run_hook_in(&root, "exit-code", &claude_payload(command));
     assert_eq!(
         output.status.code(),
@@ -3816,7 +4244,12 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     // is unchanged and still worth pinning: `mise run` is not blanket-refused
     // here. A rule that denied it outright would take the backgrounded form too,
     // and this is where that would surface.
-    for command in ["mise exec -- cargo test -p batten", "mise run test:cargo"] {
+    // A FILTERED run and a task that reaches no land stage (step 14): the whole
+    // suite and `test:cargo` are `gate run twice`'s, refused in any posture.
+    for command in [
+        "mise exec -- cargo test -p batten forced_push",
+        "mise run lint:clippy",
+    ] {
         let output = run_hook_in(&root, "exit-code", &claude_payload_backgrounded(command));
         assert_eq!(
             output.status.code(),
@@ -3826,26 +4259,40 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     }
 }
 
+/// A bare `cargo` is caught by the one preset that covers every pinned
+/// program, with no recorded fact in the checkout (CLOUD-2633): the hook reads
+/// the mediator's install store, which `MISE_DATA_DIR` points at a stand-in
+/// holding `cargo`. On a host that cannot rewrite a call (`exit-code`), it is
+/// refused, and the refusal names the route, not a ban (CLOUD-122).
+///
+/// Fails by: bare cargo allowed where no record was minted (the gap a
+/// cargo-only row stood in for), or a refusal that does not name `mise exec`.
 #[test]
 fn the_bare_cargo_refusal_names_the_sanctioned_route() {
-    // A deny reaches the model as the entire explanation (CLOUD-122), and this
-    // row's whole point is that the program is fine and the route is not — so a
-    // refusal that did not name the route would read as "cargo is banned" and
-    // send its reader looking for a way around rather than through.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = run_hook_in(&root, "exit-code", &claude_payload("cargo test -p batten"));
+    let root = common::committed_repo().to_path_buf();
+    let data = common::scratch("bare-cargo-mise-data");
+    common::write(&data, "installs/rust/1.100.1/cargo", "");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let cargo = data.join("installs/rust/1.100.1/cargo");
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let mut command = common::batten();
+    command
+        .current_dir(&root)
+        .args(["adjudicate", "--harness", "exit-code"])
+        .env("MISE_DATA_DIR", &data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command
+        .output_with_stdin(&(claude_payload("cargo metadata --no-deps")))
+        .expect("run batten hook");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // CLOUD-1286: the route is one hop from the row id on the line. The claim
-    // this case makes is unchanged and still asserted end to end — a reader must
-    // be able to reach "the program is fine, the route is not" rather than
-    // reading the deny as "cargo is banned".
-    assert!(stderr.contains("cargo run loose"), "got: {stderr}");
-    let explained = batten_with(&root, &["policy", "explain", "cargo run loose"], &[]);
-    assert_eq!(explained.status.code(), Some(0), "the row resolves");
-    let text = String::from_utf8_lossy(&explained.stdout);
-    assert!(text.contains("mise exec -- cargo"), "got: {text}");
-    assert!(text.contains("mise run"), "got: {text}");
+    assert!(stderr.contains("pin reach loose"), "got: {stderr}");
+    assert!(stderr.contains("mise exec"), "the route is named: {stderr}");
 }
 
 #[test]
@@ -3862,6 +4309,495 @@ fn every_committed_shape_row_is_exercised_by_the_census() {
         gaps.is_empty(),
         "every committed shape row owes a census case:\n{}",
         render_gaps(&config, &gaps)
+    );
+}
+
+/// How a receipt census case puts a receipt on disk: always the route that
+/// writes it in production, so the arm cannot pass over a store nothing mints.
+enum Plant {
+    /// `batten receipt record <check>`, a head-keyed statement.
+    Record(&'static str),
+    /// A `PostToolUse` event whose `[[mint]]` or `[[fact]]` row writes it.
+    /// An `input` of [`ANSWERED_COMMAND`] is the committed fact's own command.
+    Post {
+        tool: &'static str,
+        input: &'static str,
+        response: &'static str,
+    },
+    /// A file the declaring task writes and no `[[mint]]` row does, in that
+    /// task's own body: `{branch}`, `{base}` and `{now}` are filled in.
+    File {
+        name: &'static str,
+        body: &'static str,
+    },
+}
+
+/// One committed receipt row's census case (CLOUD-2904).
+struct ReceiptCase {
+    /// The row's id.
+    rule: &'static str,
+    /// The call the row selects.
+    call: CensusCall,
+    /// What satisfies every OTHER row deciding the same call, so the refusal
+    /// arm can only be this row's.
+    with: &'static [Plant],
+    /// The receipt this row checks.
+    own: &'static [Plant],
+}
+
+/// The `input` marker for the `review-answered` fact's command, which is read
+/// off the committed `[[fact]]` row rather than restated here.
+const ANSWERED_COMMAND: &str = "review-answered";
+
+const READY_VERIFY: Plant = Plant::Record("verify");
+const READY_LINEAR: Plant = Plant::Record("linear-check");
+const READY_ANSWERED: Plant = Plant::Post {
+    tool: "Bash",
+    input: ANSWERED_COMMAND,
+    response: r#"{"stdout":"[]","stderr":""}"#,
+};
+const READY_THREADS: Plant = Plant::Post {
+    tool: "mcp__github__pull_request_read",
+    input: r#"{"method":"get_review_comments"}"#,
+    response: r#"{"review_threads":[{"id":"t","is_resolved":true}],"pageInfo":{"hasNextPage":false}}"#,
+};
+const READY_REVIEWS: Plant = Plant::Post {
+    tool: "mcp__github__pull_request_read",
+    input: r#"{"method":"get_reviews"}"#,
+    response: r#"[{"state":"COMMENTED","user":{"login":"r0"}}]"#,
+};
+const READY_SIMPLIFY: Plant = Plant::Post {
+    tool: "Skill",
+    input: r#"{"skill":"simplify"}"#,
+    response: r#""Launching skill: simplify""#,
+};
+const READY_SECURITY: Plant = Plant::Post {
+    tool: "Skill",
+    input: r#"{"skill":"security-review"}"#,
+    response: r#""Launching skill: security-review""#,
+};
+const READY_CODE: Plant = Plant::Post {
+    tool: "Skill",
+    input: r#"{"skill":"code-review"}"#,
+    response: r#""Launching skill: code-review""#,
+};
+const ISSUE_READ: Plant = Plant::Post {
+    tool: "mcp__Linear__get_issue",
+    input: "{}",
+    response: r#"{"id":"CLOUD-1","updatedAt":"2026-08-29T04:42:01.650Z","description":"**Refinement — Ready**\n\n* **Authority boundary (§1).** The crate owns it.","status":"Todo"}"#,
+};
+const ISSUE_SEARCH: Plant = Plant::Post {
+    tool: "mcp__Linear__list_issues",
+    input: "{}",
+    response: r#"{"issues":[{"id":"CLOUD-1"}],"hasNextPage":false}"#,
+};
+const BOARD_MOVE: Plant = Plant::File {
+    name: "board-move.CLOUD-1",
+    body: "{now} CLOUD-1\n",
+};
+const CLAIM: Plant = Plant::File {
+    name: "claim.{branch}",
+    body: "CLOUD-444\nready-lint pass\nbase {base}\n",
+};
+const PUNT_MARKER: Plant = Plant::File {
+    name: "unlanded-nudged.{branch}",
+    body: "",
+};
+
+/// THE RECEIPT ARM (CLOUD-2904): one case per committed `kind = "receipt"` row.
+/// `with` holds everything the row's siblings on the same call need, so the
+/// refusal is this row's; `own` is the one thing that lifts it.
+const RECEIPT_CENSUS: &[ReceiptCase] = &[
+    ReceiptCase {
+        rule: "check read unread",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_ANSWERED,
+            READY_THREADS,
+            READY_REVIEWS,
+            READY_SIMPLIFY,
+            READY_SECURITY,
+            READY_CODE,
+        ],
+        own: &[READY_VERIFY, READY_LINEAR],
+    },
+    ReceiptCase {
+        rule: "review answer unread",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_VERIFY,
+            READY_LINEAR,
+            READY_THREADS,
+            READY_REVIEWS,
+            READY_SIMPLIFY,
+            READY_SECURITY,
+            READY_CODE,
+        ],
+        own: &[READY_ANSWERED],
+    },
+    ReceiptCase {
+        rule: "review answer partial",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_VERIFY,
+            READY_LINEAR,
+            READY_ANSWERED,
+            READY_REVIEWS,
+            READY_SIMPLIFY,
+            READY_SECURITY,
+            READY_CODE,
+        ],
+        own: &[READY_THREADS],
+    },
+    ReceiptCase {
+        rule: "review list unread",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_VERIFY,
+            READY_LINEAR,
+            READY_ANSWERED,
+            READY_THREADS,
+            READY_SIMPLIFY,
+            READY_SECURITY,
+            READY_CODE,
+        ],
+        own: &[READY_REVIEWS],
+    },
+    ReceiptCase {
+        rule: "review ask missing",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_VERIFY,
+            READY_LINEAR,
+            READY_ANSWERED,
+            READY_THREADS,
+            READY_REVIEWS,
+        ],
+        own: &[READY_SIMPLIFY, READY_SECURITY, READY_CODE],
+    },
+    ReceiptCase {
+        rule: "branch run missing",
+        call: CensusCall::Command("git push"),
+        with: &[],
+        own: &[READY_VERIFY],
+    },
+    ReceiptCase {
+        rule: "claim read unread",
+        call: CensusCall::Call {
+            tool: "Write",
+            input: r#"{"file_path":"work.txt","content":"x"}"#,
+        },
+        with: &[],
+        own: &[CLAIM],
+    },
+    ReceiptCase {
+        rule: "turn mint ahead",
+        call: CensusCall::Call {
+            tool: "Write",
+            input: r#"{"file_path":"work.txt","content":"x"}"#,
+        },
+        with: &[CLAIM, PUNT_MARKER],
+        own: &[READY_VERIFY],
+    },
+    ReceiptCase {
+        rule: "issue list unread",
+        call: CensusCall::Call {
+            tool: "mcp__Linear__save_issue",
+            input: r#"{"title":"x","team":"T"}"#,
+        },
+        with: &[],
+        own: &[ISSUE_SEARCH],
+    },
+    ReceiptCase {
+        rule: "issue read stale",
+        call: CensusCall::Call {
+            tool: "mcp__Linear__save_issue",
+            input: r#"{"id":"CLOUD-1","title":"x"}"#,
+        },
+        with: &[],
+        own: &[ISSUE_READ],
+    },
+    ReceiptCase {
+        rule: "review judge unread",
+        call: CensusCall::Call {
+            tool: "mcp__Linear__save_issue",
+            input: r#"{"id":"CLOUD-1","state":"In Review"}"#,
+        },
+        with: &[ISSUE_READ],
+        own: &[BOARD_MOVE],
+    },
+    ReceiptCase {
+        rule: "plan grade unread",
+        call: CensusCall::Call {
+            tool: "mcp__Linear__save_issue",
+            input: r#"{"id":"CLOUD-1","state":"Todo"}"#,
+        },
+        with: &[],
+        own: &[ISSUE_READ],
+    },
+];
+
+/// The receipt census's fixture: the committed config and modules in a base
+/// commit `origin/main` points at, then one unpushed work commit on `main` —
+/// the shape every receipt key reads (a head, a branch, a delta off the base).
+fn receipt_census_fixture(name: &str) -> PathBuf {
+    let dir = Fixture::new(&format!("receipt-census-{name}"))
+        .config(&committed_config())
+        .git()
+        .build();
+    committed_policy_modules(&dir);
+    // `receipt record` digests every `[epoch] tracked` path at HEAD, so each
+    // is copied in, the list read off the committed config.
+    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
+    for tracked in batten::epoch::tracked_paths(&parsed).expect("the tracked paths") {
+        if tracked == "batten.toml" {
+            continue;
+        }
+        let to = dir.join(&tracked);
+        fs::create_dir_all(to.parent().expect("a tracked path has a parent"))
+            .expect("create the tracked path's dir");
+        fs::copy(common::at_root(&tracked), &to).expect("copy a tracked path");
+    }
+    crate::common::commit_all(&dir, "base");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
+    fs::write(dir.join("work.txt"), "work\n").expect("write the work file");
+    git_in(&dir, &["add", "-A"]);
+    // The work names its tracker key, as a ready branch's does, so the
+    // `review open unnamed` shape row stands aside for the receipt rows.
+    git_in(&dir, &["commit", "-q", "-m", "work (CLOUD-1)"]);
+    dir
+}
+
+/// The committed `review-answered` fact's command, read off its row.
+fn answered_command() -> String {
+    toml::from_str::<toml::Value>(&committed_config())
+        .expect("the config parses as TOML")
+        .get("fact")
+        .and_then(toml::Value::as_array)
+        .and_then(|facts| {
+            facts.iter().find(|fact| {
+                fact.get("name").and_then(toml::Value::as_str) == Some(ANSWERED_COMMAND)
+            })
+        })
+        .and_then(|fact| fact.get("command"))
+        .and_then(toml::Value::as_str)
+        .expect("the committed config declares the review-answered command")
+        .to_owned()
+}
+
+/// Put `plant` on disk in `dir`, through the route production uses.
+fn plant_receipt(dir: &Path, plant: &Plant) {
+    match plant {
+        Plant::Record(check) => {
+            let output = crate::common::in_process()
+                .args(["receipt", "record", check])
+                .current_dir(dir)
+                .streamed_output()
+                .expect("run batten receipt record");
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "record {check}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Plant::Post {
+            tool,
+            input,
+            response,
+        } => {
+            let input = if *input == ANSWERED_COMMAND {
+                batten_facts::json::json!({ "command": answered_command() })
+            } else {
+                batten_facts::json::from_str(input).expect("a census input is JSON")
+            };
+            let response: batten_facts::json::Value =
+                batten_facts::json::from_str(response).expect("a census response is JSON");
+            common::post_tool(dir, tool, &input, &response);
+        }
+        Plant::File { name, body } => {
+            let base = git_in(dir, &["rev-parse", "origin/main"]).trim().to_owned();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the clock is past the epoch")
+                .as_secs()
+                .to_string();
+            let fill = |text: &str| {
+                text.replace("{branch}", "main")
+                    .replace("{base}", &base)
+                    .replace("{now}", &now)
+            };
+            let store = dir.join(".git/batten-receipts");
+            fs::create_dir_all(&store).expect("the receipt store is creatable");
+            fs::write(store.join(fill(name)), fill(body)).expect("plant the receipt");
+        }
+    }
+}
+
+/// The payload a census call becomes.
+fn census_payload(call: &CensusCall) -> String {
+    match call {
+        CensusCall::Command(command) => claude_payload(command),
+        CensusCall::Verb(tool) => claude_verb_payload(tool),
+        CensusCall::Call { tool, input } => batten_facts::json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": batten_facts::json::from_str::<batten_facts::json::Value>(input)
+                .expect("a census input is JSON"),
+        })
+        .to_string(),
+        CensusCall::Spawn {
+            tool,
+            prompt,
+            repeat,
+        } => claude_spawn_payload(tool, &prompt.repeat(*repeat)),
+    }
+}
+
+/// Receipt rows with no [`RECEIPT_CENSUS`] case, and cases naming no receipt
+/// row: the census is total over the kind, read off the config, never a list.
+fn receipt_census_gaps(config: &str, cases: &[ReceiptCase]) -> Vec<CensusGap> {
+    let parsed = batten::loader::config::parse(config, "batten.toml").expect("parse the config");
+    let rows: Vec<&str> = parsed
+        .rules()
+        .iter()
+        .filter(|rule| {
+            rule.kind == RuleKind::Receipt
+                && rule.scope == batten::preset_catalog::RuleScope::MediatedCall
+        })
+        .map(|rule| rule.id.as_str())
+        .collect();
+    let mut gaps: Vec<CensusGap> = rows
+        .iter()
+        .filter(|row| !cases.iter().any(|case| case.rule == **row))
+        .map(|row| CensusGap {
+            id: (*row).to_owned(),
+            class: "unexercised",
+        })
+        .collect();
+    gaps.extend(
+        cases
+            .iter()
+            .filter(|case| !rows.contains(&case.rule))
+            .map(|case| CensusGap {
+                id: case.rule.to_owned(),
+                class: "names-no-row",
+            }),
+    );
+    gaps
+}
+
+/// One committed receipt row through both arms (CLOUD-2904): it refuses its
+/// call while its receipt is missing, and stops refusing once the receipt is
+/// minted. One case per row, so each fits the default profile's budget.
+fn receipt_census(rule: &str) {
+    let case = RECEIPT_CENSUS
+        .iter()
+        .find(|case| case.rule == rule)
+        .expect("a census case names the row");
+    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
+    // A `warn` row ADVISES rather than refuses, and promotion would let any
+    // other warn row on the call speak first (`forge read first` fires on every
+    // `git push`), so its arm is its own advice line appearing and going away.
+    let advises = parsed
+        .rules()
+        .iter()
+        .find(|row| row.id == case.rule)
+        .is_some_and(|row| row.severity() == batten::severity::RuleSeverity::Advise);
+    let dir = receipt_census_fixture(&case.rule.replace(' ', "-"));
+    for with in case.with {
+        plant_receipt(&dir, with);
+    }
+    let payload = census_payload(&case.call);
+    let missing = run_hook_in_promoted(&dir, "exit-code", &payload, false);
+    let said = String::from_utf8_lossy(&missing.stderr);
+    if advises {
+        assert!(
+            said.lines()
+                .any(|line| line.starts_with("batten warn ") && line.contains(case.rule)),
+            "{} must advise on {:?} while its receipt is missing, got: {said}",
+            case.rule,
+            case.call.describe()
+        );
+    } else {
+        assert_eq!(
+            missing.status.code(),
+            Some(2),
+            "{} must refuse {:?} while its receipt is missing, got: {said}",
+            case.rule,
+            case.call.describe()
+        );
+        assert_eq!(
+            common::refusing_rule(&said).as_deref(),
+            Some(case.rule),
+            "the refusal of {:?} must be {}'s, got: {said}",
+            case.call.describe(),
+            case.rule
+        );
+    }
+    for own in case.own {
+        plant_receipt(&dir, own);
+    }
+    let minted = run_hook_in_promoted(&dir, "exit-code", &payload, false);
+    let said = String::from_utf8_lossy(&minted.stderr);
+    assert!(
+        !said.contains(case.rule),
+        "{} must not refuse {:?} once its receipt is minted, got: {said}",
+        case.rule,
+        case.call.describe()
+    );
+}
+
+/// One `#[test]` per committed receipt row, each run by the `shape-census` step.
+macro_rules! receipt_census_cases {
+    ($($name:ident => $rule:literal),* $(,)?) => {
+        /// The rows the cases below run, for the totality case.
+        const RECEIPT_CENSUS_CASES: &[&str] = &[$($rule),*];
+        $(
+            #[test]
+            #[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+            fn $name() {
+                receipt_census($rule);
+            }
+        )*
+    };
+}
+
+receipt_census_cases! {
+    receipt_census_check_read_unread => "check read unread",
+    receipt_census_review_answer_unread => "review answer unread",
+    receipt_census_review_answer_partial => "review answer partial",
+    receipt_census_review_list_unread => "review list unread",
+    receipt_census_review_ask_missing => "review ask missing",
+    receipt_census_branch_run_missing => "branch run missing",
+    receipt_census_claim_read_unread => "claim read unread",
+    receipt_census_turn_mint_ahead => "turn mint ahead",
+    receipt_census_issue_list_unread => "issue list unread",
+    receipt_census_issue_read_stale => "issue read stale",
+    receipt_census_review_judge_unread => "review judge unread",
+    receipt_census_plan_grade_unread => "plan grade unread",
+}
+
+/// THE RECEIPT ARM IS TOTAL (CLOUD-2904): every committed receipt row has a
+/// [`RECEIPT_CENSUS`] case, and a case per row in the macro above — a row
+/// landing with no case fails here, read off the config, never off a list.
+#[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn receipt_census_covers_every_committed_receipt_row() {
+    let config = committed_config();
+    let gaps = receipt_census_gaps(&config, RECEIPT_CENSUS);
+    assert!(
+        gaps.is_empty(),
+        "every committed receipt row owes a census case:\n{}",
+        render_gaps(&config, &gaps)
+    );
+    let mut declared: Vec<&str> = RECEIPT_CENSUS.iter().map(|case| case.rule).collect();
+    let mut run: Vec<&str> = RECEIPT_CENSUS_CASES.to_vec();
+    declared.sort_unstable();
+    run.sort_unstable();
+    assert_eq!(
+        run, declared,
+        "each RECEIPT_CENSUS case has its own #[test]"
     );
 }
 
@@ -4040,7 +4976,7 @@ fn the_census_check_refuses_a_case_naming_no_row() {
 /// does not have today.
 #[test]
 fn the_committed_policy_gates_ready_on_receipts_rather_than_banning_it() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::committed_repo().to_path_buf();
     let output = run_hook_in(&root, "exit-code", &claude_payload("gh pr ready 42"));
     let stderr = String::from_utf8_lossy(&output.stderr);
     match output.status.code() {
@@ -4106,7 +5042,7 @@ fn host_fixture(stem: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/hooks")
         .join(format!("{stem}.json"));
-    fs::read_to_string(&path).unwrap_or_else(|_| panic!("read {}", path.display()))
+    batten::fsio::stream::source_text(&path).unwrap_or_else(|_| panic!("read {}", path.display()))
 }
 
 #[test]
@@ -4330,7 +5266,7 @@ fn an_event_a_host_does_not_declare_degrades_cleanly() {
     // absent capability is a statement about the host, never a reason to refuse
     // the call — and only the host that lacks it says so.
     let dir = repo_with_gh_policy("capability-degrade");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "TaskCompleted",
         "session_id": "sess-1",
         "cwd": "/repo",
@@ -4479,7 +5415,9 @@ fn bare_invocation_lists_subcommands() {
     // action. clap renders the listing on its error path — stderr, exit 1, a
     // usage error — so a script can never mistake the listing for a successful
     // run's answer, nor a bare invocation for a policy verdict.
-    let output = batten().output().expect("run batten");
+    let output = crate::common::in_process()
+        .streamed_output()
+        .expect("run batten");
     assert_eq!(output.status.code(), Some(1));
     let listing = String::from_utf8_lossy(&output.stderr);
     for verb in ["check", "enforce", "config", "spec", "receipt"] {
@@ -4500,7 +5438,7 @@ fn batten_with(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> Ou
     for (key, value) in env {
         command.env(key, value);
     }
-    command.output().expect("run batten")
+    command.streamed_output().expect("run batten")
 }
 
 /// A scratch directory carrying this repository's own `batten.toml`, for the
@@ -4649,21 +5587,26 @@ fn the_ladder_is_emitted_in_the_spec_as_taking_no_value() {
     // acts on by eating the next word.
     let dir = common::scratch_repo("spec-counted");
     fs::create_dir_all(&dir).expect("create dir");
-    let document: serde_json::Value =
-        serde_json::from_slice(&batten_with(&dir, &["spec"], &[]).stdout).expect("spec is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&batten_with(&dir, &["spec"], &[]).stdout)
+            .expect("spec is JSON");
     let flags = document["flags"].as_array().expect("root flags");
     for id in ["silent", "quiet", "verbose", "debug", "trace"] {
         let flag = flags
             .iter()
             .find(|flag| flag["name"] == id)
             .unwrap_or_else(|| panic!("{id} is in the spec"));
-        assert_eq!(flag["takes_value"], serde_json::json!(false), "{id}");
+        assert_eq!(
+            flag["takes_value"],
+            batten_facts::json::json!(false),
+            "{id}"
+        );
     }
     let named = flags
         .iter()
         .find(|flag| flag["name"] == "log_level")
         .expect("log_level is in the spec");
-    assert_eq!(named["takes_value"], serde_json::json!(true));
+    assert_eq!(named["takes_value"], batten_facts::json::json!(true));
 }
 
 // --- the data channel reaches three more verbs (CLOUD-42) --------------------
@@ -4686,9 +5629,9 @@ fn config_epoch_emits_the_digest_and_the_surface_it_covers() {
 
     let output = batten_with(&dir, &["config", "epoch", "-J"], &[]);
     assert_eq!(output.status.code(), Some(0));
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("epoch -J is JSON");
-    assert_eq!(document["epoch"], serde_json::json!(value));
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("epoch -J is JSON");
+    assert_eq!(document["epoch"], batten_facts::json::json!(value));
     let tracked = document["tracked"].as_array().expect("tracked is a list");
     assert!(
         tracked.iter().any(|path| path == "batten.toml"),
@@ -4704,9 +5647,9 @@ fn config_lint_emits_its_document_even_when_clean() {
     // unparseable, which is why the empty case is the one worth pinning.
     let dir = repo_with_committed_config("lint-json-clean");
     let output = batten_with(&dir, &["config", "lint", "-J"], &[]);
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("lint -J is JSON");
-    assert_eq!(document["smells"], serde_json::json!([]));
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("lint -J is JSON");
+    assert_eq!(document["smells"], batten_facts::json::json!([]));
     assert_eq!(output.status.code(), Some(0));
 }
 
@@ -4732,8 +5675,8 @@ protected = []
         Some(2),
         "the encoding never changes the verdict"
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("lint -J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("lint -J is JSON");
     let smells = document["smells"].as_array().expect("smells is a list");
     assert!(!smells.is_empty());
     for smell in smells {
@@ -4762,7 +5705,7 @@ fn exec_cmd(name: &str, args: &[&str]) -> (Output, PathBuf) {
     let output = batten()
         .args(args)
         .state_home(&home)
-        .output()
+        .streamed_output()
         .expect("run batten exec");
     (output, home)
 }
@@ -4783,6 +5726,11 @@ fn captures_in(home: &std::path::Path) -> Vec<String> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            // A view is a derived reading of a capture, rewritten from it on
+            // demand, never a capture of its own.
+            if path.is_dir() && path.file_name().is_some_and(|name| name == "views") {
+                continue;
+            }
             if path.is_dir() {
                 stack.push(path);
             } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -4820,7 +5768,7 @@ fn exec_passes_through_a_code_outside_the_table() {
     // reporting `7` as anything else would make the wrapper lie.
     let script = child_script("exec-codes", "exit \"$1\"");
     for code in [0, 1, 2, 3, 7, 42, 255] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args([
                 "exec",
                 // `quiet` is mise's "the tool says nothing of its own", which is
@@ -4833,7 +5781,7 @@ fn exec_passes_through_a_code_outside_the_table() {
                 script.to_str().expect("utf-8"),
                 &code.to_string(),
             ])
-            .output()
+            .streamed_output()
             .expect("run batten exec");
         assert_eq!(
             output.status.code(),
@@ -4842,7 +5790,9 @@ fn exec_passes_through_a_code_outside_the_table() {
         );
         assert!(
             output.stdout.is_empty() && output.stderr.is_empty(),
-            "a transparent verb adds no output of its own"
+            "a transparent verb adds no output of its own: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }
@@ -4879,7 +5829,7 @@ fn exec_hands_the_child_its_own_argv_including_battens_own_flag_spellings() {
     // `-v` is parsed as Batten's verbosity rung, so the flag the caller meant for
     // `cargo` vanishes and Batten gets louder for no reason anyone typed.
     let script = child_script("exec-argv", r#"printf '%s\n' "$@""#);
-    let output = batten()
+    let output = crate::common::in_process()
         .args([
             "exec",
             "--tee",
@@ -4891,7 +5841,7 @@ fn exec_hands_the_child_its_own_argv_including_battens_own_flag_spellings() {
             "--strictness",
             "strict",
         ])
-        .output()
+        .streamed_output()
         .expect("run batten exec");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -5073,11 +6023,16 @@ fn every_format_is_byte_stable_over_the_same_run() {
         for style in ["interleave", "timed", "keep-order"] {
             let mut seen = Vec::new();
             for run in 0..2 {
-                let (output, _) = exec_cmd(
+                let (output, home) = exec_cmd(
                     &format!("exec-stable-{format}-{style}-{run}-home"),
                     &["exec", "--format", format, "--style", style, "--", &program],
                 );
-                seen.push(String::from_utf8_lossy(&output.stderr).into_owned());
+                // Each run has its own state home, so the view the pointer
+                // names sits under a different directory; the rest is the run.
+                seen.push(
+                    String::from_utf8_lossy(&output.stderr)
+                        .replace(&home.display().to_string(), "<home>"),
+                );
             }
             assert_eq!(
                 seen[0], seen[1],
@@ -5146,8 +6101,9 @@ fn a_trailing_arg_takes_values_in_the_emitted_spec() {
     // answer and a completion script depends on it.
     let dir = common::scratch_repo("exec-spec");
     fs::create_dir_all(&dir).expect("create dir");
-    let document: serde_json::Value =
-        serde_json::from_slice(&batten_with(&dir, &["spec"], &[]).stdout).expect("spec is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&batten_with(&dir, &["spec"], &[]).stdout)
+            .expect("spec is JSON");
     let exec = document["subcommands"]
         .as_array()
         .expect("subcommands")
@@ -5160,10 +6116,10 @@ fn a_trailing_arg_takes_values_in_the_emitted_spec() {
         .iter()
         .find(|flag| flag["name"] == "command")
         .expect("exec declares its trailing argument");
-    assert_eq!(command["takes_value"], serde_json::json!(true));
+    assert_eq!(command["takes_value"], batten_facts::json::json!(true));
     // A positional: no long, no short.
-    assert_eq!(command["long"], serde_json::json!(null));
-    assert_eq!(command["short"], serde_json::json!(null));
+    assert_eq!(command["long"], batten_facts::json::json!(null));
+    assert_eq!(command["short"], batten_facts::json::json!(null));
 }
 
 // --- the capture primitive (CLOUD-162) ---------------------------------------
@@ -5217,7 +6173,7 @@ fn a_capture_is_content_addressed_so_an_identical_rerun_adds_nothing() {
         batten()
             .args(argv)
             .state_home(&home)
-            .output()
+            .streamed_output()
             .expect("run batten exec")
     };
 
@@ -5247,7 +6203,7 @@ fn different_output_is_a_different_capture() {
         batten()
             .args(["exec", "--", script.to_str().expect("utf-8")])
             .state_home(&home)
-            .output()
+            .streamed_output()
             .expect("run batten exec");
     }
     let stored = captures_in(&home);
@@ -5372,7 +6328,7 @@ fn run_exec(repo: &std::path::Path, home: &std::path::Path, script: &str) -> Out
         .current_dir(repo)
         .state_home(home)
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten exec")
 }
 
@@ -5481,7 +6437,7 @@ fn exec_still_runs_where_no_authority_is_configured() {
         .args(["exec", "--tee", "--", "sh", "-c", "echo fine"])
         .current_dir(&elsewhere)
         .state_home(&home)
-        .output()
+        .streamed_output()
         .expect("run batten exec");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "fine\n");
@@ -5769,7 +6725,7 @@ fn census_fixture(name: &str) -> (PathBuf, PathBuf, String) {
         ])
         .current_dir(&repo)
         .state_home(&home)
-        .output()
+        .streamed_output()
         .expect("seed a capture");
     assert_eq!(
         seeded.status.code(),
@@ -5780,7 +6736,7 @@ fn census_fixture(name: &str) -> (PathBuf, PathBuf, String) {
         .args(["capture", "list", "--stream", "stdout"])
         .current_dir(&repo)
         .state_home(&home)
-        .output()
+        .streamed_output()
         .expect("list the census capture");
     let handle = stdout(&listed)
         .split_whitespace()
@@ -5808,14 +6764,14 @@ fn census_fixture(name: &str) -> (PathBuf, PathBuf, String) {
     // about the channel. The minimum a refined leaf needs is the canonical
     // opener plus one clause label — the gate document forbids restating all
     // eight, so "only what is present" plus a floor is the whole predicate.
-    let document = serde_json::json!({
+    let document = batten_facts::json::json!({
         "id": CENSUS_ISSUE_KEY,
         "status": "Todo",
         "description": "**Refinement — Ready**\n\n* **Source of truth (§1).** the census fixture\n",
     });
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "census",
+        "session_id": common::session_id("census"),
         "tool_name": "mcp__census__get_issue",
         "tool_input": {},
         "tool_response": [{ "type": "text", "text": document.to_string() }],
@@ -5836,9 +6792,7 @@ fn census_fixture(name: &str) -> (PathBuf, PathBuf, String) {
         .expect("piped stdin")
         .write_all(envelope.as_bytes())
         .expect("write the census response");
-    let recorded = child
-        .wait_with_output()
-        .expect("record the census response");
+    let recorded = crate::common::finished(child).expect("record the census response");
     assert_eq!(
         recorded.status.code(),
         Some(0),
@@ -5976,6 +6930,7 @@ const CENSUS_FLAGS: &[(&str, &[&str])] = &[
     // the same reason: there is no ref every consumer's trunk is called. `HEAD`
     // against itself modifies nothing, so the census reads the empty document.
     ("test replay", &["--base", "HEAD"]),
+    ("test select", &["--base", "HEAD"]),
     // `--bypass-sequence` because the census is about the OUTPUT CONTRACT, not
     // about the refinement-sequence predicate: those rules read this clone's own
     // receipt store, which a scratch fixture has no honest way to populate — a
@@ -6018,8 +6973,8 @@ fn census_brief() -> String {
 /// Derived from the declaration rather than listed: the path, then the positional
 /// [`CENSUS_POSITIONALS`] names for it, then `-J`. A verb with a positional and no
 /// row fails loudly here rather than being handed a value that means nothing to it.
-fn census_argv(decl: &batten::surface::CommandDecl, seeded: &str) -> Vec<String> {
-    let positionals: Vec<&batten::surface::FlagDecl> =
+fn census_argv(decl: &batten::surface_table::CommandDecl, seeded: &str) -> Vec<String> {
+    let positionals: Vec<&batten::surface_table::FlagDecl> =
         decl.flags.iter().filter(|flag| flag.positional).collect();
     let mut argv: Vec<String> = decl.path.split(' ').map(ToOwned::to_owned).collect();
     let found = CENSUS_POSITIONALS
@@ -6072,8 +7027,8 @@ fn census_argv(decl: &batten::surface::CommandDecl, seeded: &str) -> Vec<String>
 }
 
 /// Every verb that declares the `-J` data channel.
-fn data_channel_verbs() -> Vec<&'static batten::surface::CommandDecl> {
-    let verbs: Vec<&batten::surface::CommandDecl> = batten::surface::SURFACE
+fn data_channel_verbs() -> Vec<&'static batten::surface_table::CommandDecl> {
+    let verbs: Vec<&batten::surface_table::CommandDecl> = batten::surface_table::SURFACE
         .iter()
         .filter(|decl| decl.data_channel)
         .collect();
@@ -6100,7 +7055,8 @@ fn every_data_channel_verb_emits_one_pure_json_document() {
              when the answer is empty — JSON that is sometimes absent is unparseable",
             decl.path
         );
-        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&output.stdout);
+        let parsed: Result<batten_facts::json::Value, _> =
+            batten_facts::json::from_slice(&output.stdout);
         assert!(
             parsed.is_ok(),
             "{} -J stdout is not one JSON document: {}",
@@ -6201,19 +7157,19 @@ fn receipt_status_json_names_the_pointer_lines_tokens() {
     let output = receipt_cmd(&repo, &home, &["receipt", "status", "verify", "-J"]);
     // Missing receipt: a policy verdict, and the document is still emitted.
     assert_eq!(output.status.code(), Some(2));
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("receipt status -J is JSON");
-    assert_eq!(document["check"], serde_json::json!("verify"));
-    assert_eq!(document["verdict"], serde_json::json!("missing"));
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("receipt status -J is JSON");
+    assert_eq!(document["check"], batten_facts::json::json!("verify"));
+    assert_eq!(document["verdict"], batten_facts::json::json!("missing"));
+    let head = crate::common::head(&repo);
     // `subject` carries the git fact judged, and `key` names which fact that is
     // (CLOUD-741). It was `head`, which stopped being true the moment
     // `--key branch` existed: under that keying the same field holds a branch
     // name. A field whose meaning changes with a flag is unparseable in exactly
     // the way this document exists to prevent, so the keying is named beside it
     // rather than left for a consumer to infer from the value's shape.
-    assert_eq!(document["key"], serde_json::json!("head"));
-    assert_eq!(document["subject"], serde_json::json!(head));
+    assert_eq!(document["key"], batten_facts::json::json!("head"));
+    assert_eq!(document["subject"], batten_facts::json::json!(head));
     assert!(
         document.get("head").is_none(),
         "the ambiguous field is gone, not merely joined by a clearer one: {document}"
@@ -6237,14 +7193,14 @@ fn receipt_status_json_names_the_branch_it_judged_under_branch_keying() {
         &["receipt", "status", "claim", "--key", "branch", "-J"],
     );
     assert_eq!(output.status.code(), Some(2));
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("receipt status -J is JSON");
-    assert_eq!(document["key"], serde_json::json!("branch"));
-    assert_eq!(document["verdict"], serde_json::json!("missing"));
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("receipt status -J is JSON");
+    assert_eq!(document["key"], batten_facts::json::json!("branch"));
+    assert_eq!(document["verdict"], batten_facts::json::json!("missing"));
     let branch = git_in(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
     assert_eq!(
         document["subject"],
-        serde_json::json!(branch),
+        batten_facts::json::json!(branch),
         "the subject is the branch under branch keying, never a commit"
     );
 }
@@ -6278,8 +7234,8 @@ fn receipt_cmd(dir: &std::path::Path, home: &std::path::Path, args: &[&str]) -> 
         .args(args)
         .current_dir(dir)
         .state_home(home)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
-        .output()
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .streamed_output()
         .expect("run batten receipt")
 }
 
@@ -6296,7 +7252,7 @@ fn receipt_status(dir: &std::path::Path, home: &std::path::Path, check: &str) ->
 fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
     let (repo, home) = receipt_fixture("receipt-triple");
     let base = git_in(&repo, &["rev-parse", "origin/main"]);
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
 
     // Never recorded → missing, and the gate fails (exit 2, a violation).
     let (code, line) = receipt_status(&repo, &home, "verify");
@@ -6325,7 +7281,10 @@ fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
     let compat = repo
         .join(".git/batten-receipts")
         .join(format!("verify.{head}"));
-    assert_eq!(fs::read_to_string(&compat).expect("compat receipt"), base);
+    assert_eq!(
+        batten::fsio::stream::source_text(&compat).expect("compat receipt"),
+        base
+    );
 
     // Amend: a new HEAD the check never ran against → stale-head.
     git_in(
@@ -6339,7 +7298,7 @@ fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
             "work, amended",
         ],
     );
-    let amended = git_in(&repo, &["rev-parse", "HEAD"]);
+    let amended = crate::common::head(&repo);
     assert_ne!(amended, head, "amend must move HEAD");
     let (code, line) = receipt_status(&repo, &home, "verify");
     assert_eq!(code, 2);
@@ -6349,7 +7308,7 @@ fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
     git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "more work"]);
-    let rebased = git_in(&repo, &["rev-parse", "HEAD"]);
+    let rebased = crate::common::head(&repo);
     let (code, line) = receipt_status(&repo, &home, "verify");
     assert_eq!(code, 2);
     assert_eq!(line, format!("verify {rebased} stale-head\n"));
@@ -6358,7 +7317,7 @@ fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
     // receipt: HEAD still matches, the recorded main no longer does.
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", &rebased]);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", &rebased);
     let (code, line) = receipt_status(&repo, &home, "verify");
     assert_eq!(code, 2);
     assert_eq!(line, format!("verify {rebased} stale-main\n"));
@@ -6405,9 +7364,10 @@ fn receipt_records_the_config_epoch_at_its_subject_commit() {
             .expect("one receipt")
             .expect("readable entry")
             .path();
-        let doc: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(file).expect("read receipt"))
-                .expect("receipt is JSON");
+        let doc: batten_facts::json::Value = batten_facts::json::from_str(
+            &batten::fsio::stream::source_text(file).expect("read receipt"),
+        )
+        .expect("receipt is JSON");
         doc["predicate"]["configEpoch"]
             .as_str()
             .expect("configEpoch is a string")
@@ -6435,8 +7395,7 @@ fn receipt_records_the_config_epoch_at_its_subject_commit() {
 
     // 2. Committing that same bump does move it: the two are distinguishable,
     //    which is what lets a reader tell which toolchain decided the check.
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "bump the pin"]);
+    crate::common::commit_all(&repo, "bump the pin");
     let committed = epoch_of(&repo, &home);
     assert_ne!(
         committed, first,
@@ -6481,7 +7440,7 @@ fn the_agent_context_statement_is_bounded_and_never_carries_free_text() {
         .build();
     let home = Fixture::at(root.join("home")).build();
 
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0), "record must succeed");
 
@@ -6492,7 +7451,7 @@ fn the_agent_context_statement_is_bounded_and_never_carries_free_text() {
         .map(|entry| entry.path())
         .find(|path| path.to_string_lossy().ends_with(".agent-context.json"))
         .expect("an agent-context statement beside the receipt");
-    let raw = fs::read_to_string(&agent_file).expect("read the statement");
+    let raw = batten::fsio::stream::source_text(&agent_file).expect("read the statement");
 
     // 3. NO FREE TEXT. The fixture's prompt body appears twice in the
     //    transcript and must appear nowhere in the emitted bytes.
@@ -6501,7 +7460,8 @@ fn the_agent_context_statement_is_bounded_and_never_carries_free_text() {
         "the statement must carry no transcript free text"
     );
 
-    let doc: serde_json::Value = serde_json::from_str(&raw).expect("statement is JSON");
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_str(&raw).expect("statement is JSON");
 
     // 1. ROUND-TRIP AGAINST THE SIBLING. Same envelope, same subject digest,
     //    different predicate — which is what makes the pair joinable.
@@ -6589,7 +7549,7 @@ fn transcript_fixture(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
 #[test]
 fn a_configured_but_absent_transcript_records_the_receipt_and_reports() {
     let (repo, home) = transcript_fixture("receipt-agent-absent");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
 
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(
@@ -6630,7 +7590,7 @@ fn a_configured_but_absent_transcript_records_the_receipt_and_reports() {
 #[test]
 fn a_malformed_transcript_records_the_receipt_and_points_at_the_line() {
     let (repo, home) = transcript_fixture("receipt-agent-malformed");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     // Line 1 decodes, line 2 does not: a torn append, which is the shape
     // measured in the field rather than an invented one.
     fs::write(
@@ -6698,7 +7658,7 @@ fn a_present_transcript_still_writes_a_bounded_statement() {
 #[test]
 fn receipt_identity_is_per_check() {
     let (repo, home) = receipt_fixture("receipt-per-check");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
     // A verify receipt says nothing about linear-check: identities are
@@ -6711,7 +7671,7 @@ fn receipt_identity_is_per_check() {
 #[test]
 fn a_receipt_from_another_checkout_reads_as_missing() {
     let (repo, home) = receipt_fixture("receipt-foreign");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
 
@@ -6774,15 +7734,15 @@ fn receipt_record_requires_the_policy_committed_at_head() {
     let home = root.join("home");
     fs::create_dir_all(&repo).expect("create fixture repo");
     fs::create_dir_all(&home).expect("create fixture home");
-    git_in(&repo, &["init", "-q"]);
+    crate::common::init_main(&repo);
     git_in(&repo, &["config", "user.email", "t@example.com"]);
     git_in(&repo, &["config", "user.name", "t"]);
     fs::write(repo.join("README"), "no policy committed\n").expect("write file");
     git_in(&repo, &["add", "README"]);
     git_in(&repo, &["commit", "-q", "-m", "no policy"]);
     git_in(&repo, &["branch", "-M", "main"]);
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
+    let head = crate::common::head(&repo);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", &head);
     fs::write(repo.join("batten.toml"), "version = 1\n").expect("write uncommitted policy");
     let output = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(output.status.code(), Some(1));
@@ -6791,7 +7751,7 @@ fn receipt_record_requires_the_policy_committed_at_head() {
 #[test]
 fn the_receipt_statement_is_in_toto_shaped_and_never_printed() {
     let (repo, home) = receipt_fixture("receipt-shape");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let base = git_in(&repo, &["rev-parse", "origin/main"]);
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
@@ -6803,9 +7763,10 @@ fn the_receipt_statement_is_in_toto_shaped_and_never_printed() {
         .next()
         .expect("one receipt")
         .expect("readable entry");
-    let value: serde_json::Value =
-        serde_json::from_slice(&fs::read(entry.path()).expect("read receipt"))
-            .expect("receipt is JSON");
+    let value: batten_facts::json::Value = batten_facts::json::from_slice(
+        &batten::fsio::stream::source_bytes(entry.path()).expect("read receipt"),
+    )
+    .expect("receipt is JSON");
     assert_eq!(value["_type"], "https://in-toto.io/Statement/v1");
     assert_eq!(value["subject"][0]["digest"]["gitCommit"], head.as_str());
     assert_eq!(value["predicate"]["check"], "verify");
@@ -6839,8 +7800,7 @@ fn the_committed_repo_config_gates_a_repository() {
     // shape it bans. `the_committed_repo_agnosticism_rules_fire_on_every_banned_shape`
     // below is that fixture for the CLOUD-7 rules, and any rule landing later
     // owes one of its own.
-    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let contents = fs::read_to_string(&committed).expect("read batten.toml");
+    let contents = common::committed_config();
 
     let dir = repo_with_config("config-committed", &contents);
     let home = committed_config_fixture_git(&dir);
@@ -6877,7 +7837,7 @@ fn the_committed_repo_config_gates_a_repository() {
         .current_dir(&dir)
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -6887,7 +7847,7 @@ fn the_committed_repo_config_gates_a_repository() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "batten deny source carry broken at crates/**\n",
+        "batten deny source carry broken at **\n",
         "a command condemns a batch, so the pointer is the glob and carries no line"
     );
 }
@@ -6899,8 +7859,7 @@ fn the_committed_delegating_rule_is_refused_by_the_read_only_verb() {
     // because a `command` rule reaches user-supplied code and `check` promises
     // it never does (§5, CLOUD-170). The refusal must name the verb that does
     // run it — that is what `mise run batten-check` was pointed at.
-    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let contents = fs::read_to_string(&committed).expect("read batten.toml");
+    let contents = common::committed_config();
     let dir = repo_with_config("config-committed-read-refusal", &contents);
     let home = committed_config_fixture_git(&dir);
     committed_budget_surfaces(&dir);
@@ -6910,7 +7869,7 @@ fn the_committed_delegating_rule_is_refused_by_the_read_only_verb() {
         .current_dir(&dir)
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(
         output.status.code(),
@@ -6935,16 +7894,21 @@ fn the_committed_delegating_rule_spawns_nothing_when_its_glob_misses() {
     // reachable if the glob selected nothing and no process was spawned at all.
     // A version of this test with an empty tree would pass just as well against
     // an engine that spawned the delegate over zero files.
-    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let contents = fs::read_to_string(&committed).expect("read batten.toml");
+    let contents = common::committed_config();
     let dir = repo_with_config("config-committed-glob-miss", &contents);
     let home = committed_config_fixture_git(&dir);
     committed_budget_surfaces(&dir);
+    // The row's glob is `**` since c430dcd1 (a conflict marker is refused in
+    // every file, at the commit), so no tracked path lies outside it. What the
+    // glob still cannot select is a path the tree's inputs exclude: an IGNORED
+    // file. That is the miss this case needs — a marker hk would fail on, in a
+    // file the delegate would read happily, that no selection may hand it.
     let marker = format!("{} HEAD\n", "<".repeat(7));
+    fs::write(dir.join(".gitignore"), "notes.txt\n").expect("write the ignore file");
     fs::write(dir.join("notes.txt"), marker).expect("write out-of-glob source");
 
     // `enforce --rule`, not a bare `enforce`. The property is about ONE row —
-    // `source carry broken`, `kind = "command"`, `glob = "crates/**"` — and the
+    // `source carry broken`, `kind = "command"`, `glob = "**"` — and the
     // narrowing is what makes the assertion say so. Unnarrowed, exit 0 and an
     // empty stdout also claimed that none of the other 103 rows fires on this
     // fixture, which is incidental to the property and cost 206s of a 1482s
@@ -6962,7 +7926,7 @@ fn the_committed_delegating_rule_spawns_nothing_when_its_glob_misses() {
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -7048,14 +8012,11 @@ fn the_committed_repo_agnosticism_rules_fire_on_every_banned_shape() {
          const KEY: &str = r\"{tracker_key}\";\nconst ALT: &str = r\"{tracker_key_escape}\";\n"
     );
 
-    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let contents = fs::read_to_string(&committed).expect("read batten.toml");
+    let contents = common::committed_config();
 
     // A stale fixture from a prior run would add findings and break the byte
     // equality below — `repo_with_config` does not clear the directory itself.
-    let _ = fs::remove_dir_all(
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config-agnostic-dirty"),
-    );
+    let _ = fs::remove_dir_all(common::target_tmp().join("config-agnostic-dirty"));
     let dirty = repo_with_config("config-agnostic-dirty", &contents);
 
     // Both a Rust file and a non-Rust one, because that is what discriminates
@@ -7094,7 +8055,7 @@ fn the_committed_repo_agnosticism_rules_fire_on_every_banned_shape() {
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -7121,9 +8082,7 @@ fn the_committed_repo_agnosticism_rules_fire_on_every_banned_shape() {
     // The other half of the discriminator: the same rules must stay silent on a
     // tree that carries none of the shapes. A rule that fired on everything
     // would pass the case above and still be useless.
-    let _ = fs::remove_dir_all(
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config-agnostic-clean"),
-    );
+    let _ = fs::remove_dir_all(common::target_tmp().join("config-agnostic-clean"));
     let clean = repo_with_config("config-agnostic-clean", &contents);
     committed_budget_surfaces(&clean);
     let home = committed_config_fixture_git(&clean);
@@ -7138,7 +8097,7 @@ fn the_committed_repo_agnosticism_rules_fire_on_every_banned_shape() {
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -7172,12 +8131,9 @@ fn the_committed_portability_rules_fire_on_every_banned_shape() {
     // Unlike that test, the banned literals CAN be written as source text here:
     // both globs are anchored at a first segment (`mise-tasks/`, `tests/`) that
     // this file, at `crates/batten/tests/it/cli.rs`, does not sit under.
-    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let contents = fs::read_to_string(&committed).expect("read batten.toml");
+    let contents = common::committed_config();
 
-    let _ = fs::remove_dir_all(
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config-portability-dirty"),
-    );
+    let _ = fs::remove_dir_all(common::target_tmp().join("config-portability-dirty"));
     let dirty = repo_with_config("config-portability-dirty", &contents);
     committed_budget_surfaces(&dirty);
     let home = committed_config_fixture_git(&dirty);
@@ -7226,7 +8182,7 @@ fn the_committed_portability_rules_fire_on_every_banned_shape() {
     // wider blast radius than the one path this needs to change.
     git_in(&dirty, &["add", "mise-tasks/seed.sh", "tests/seed.bats"]);
     git_in(&dirty, &["commit", "-q", "-m", "seed"]);
-    git_in(&dirty, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dirty, "refs/remotes/origin/main", "HEAD");
 
     // `enforce`, not `check`: the committed ruleset carries `source carry broken`,
     // a kind that runs a configured command, and the read-effect verb refuses the
@@ -7241,7 +8197,7 @@ fn the_committed_portability_rules_fire_on_every_banned_shape() {
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -7264,9 +8220,7 @@ fn the_committed_portability_rules_fire_on_every_banned_shape() {
     // one in-place form BSD accepts, a `read` loop replaces `mapfile`, bare
     // `xargs` replaces the short flag, and a plain `branch main` off an explicitly
     // named branch replaces the force.
-    let _ = fs::remove_dir_all(
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config-portability-clean"),
-    );
+    let _ = fs::remove_dir_all(common::target_tmp().join("config-portability-clean"));
     let clean = repo_with_config("config-portability-clean", &contents);
     committed_budget_surfaces(&clean);
     let home = committed_config_fixture_git(&clean);
@@ -7293,7 +8247,7 @@ fn the_committed_portability_rules_fire_on_every_banned_shape() {
     // nothing to do with portability.
     git_in(&clean, &["add", "mise-tasks/seed.sh", "tests/seed.bats"]);
     git_in(&clean, &["commit", "-q", "-m", "seed"]);
-    git_in(&clean, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&clean, "refs/remotes/origin/main", "HEAD");
 
     let output = batten()
         .arg("enforce")
@@ -7302,7 +8256,7 @@ fn the_committed_portability_rules_fire_on_every_banned_shape() {
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -7321,16 +8275,17 @@ fn the_committed_example_config_loads_over_the_binary() {
     // DoD: `batten.example.toml` loads and round-trips — asserted against the
     // shipped file itself, so an example that drifts from the schema fails here.
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.example.toml");
-    let contents = fs::read_to_string(&example).expect("read batten.example.toml");
+    let contents = batten::fsio::stream::source_text(&example).expect("read batten.example.toml");
     let dir = repo_with_config("config-example", &contents);
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     assert_eq!(output.status.code(), Some(0), "the example must load");
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("JSON on stdout");
     assert_eq!(value["version"]["value"], 1);
 
     // A copied example must be able to produce a finding — a template whose
@@ -7340,11 +8295,11 @@ fn the_committed_example_config_loads_over_the_binary() {
     fs::write(dir.join("main.rs"), marker).expect("write fixture source");
     // `enforce`: the example's shipped rule delegates too, so the template
     // teaches the same verb the repo's own config needs (CLOUD-229).
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -7366,14 +8321,15 @@ fn the_shipped_starter_config_loads_over_the_binary() {
     // teaching document a reader copies by hand, this is the file the binary
     // authors, and retiring the first is CLOUD-206's follow-up.
     let dir = repo_with_config("config-starter", batten::init::STARTER);
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     assert_eq!(output.status.code(), Some(0), "the starter must load");
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("JSON on stdout");
     assert_eq!(value["version"]["value"], 1);
 
     // A scaffolded config must be able to produce a finding — a template whose
@@ -7395,11 +8351,11 @@ fn the_shipped_starter_config_loads_over_the_binary() {
     // command after `init` an error. The starter ships a self-contained `forbid`
     // instead: it runs under the read-effect verb, needs no second tool, and
     // still gates something real on day one.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(
         output.status.code(),
@@ -7432,10 +8388,10 @@ fn a_rule_omitting_severity_is_refused_with_a_named_key() {
     let dir = repo_with_config("severity-omitted", &severity_fixture(""));
     fs::write(dir.join("lib.rs"), "clean\n").expect("write source");
     for args in [&["check"][..], &["config", "show"][..]] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args(args)
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run batten");
         assert_eq!(
             output.status.code(),
@@ -7465,10 +8421,10 @@ fn conflating_scope_and_severity_is_refused_in_both_directions() {
         ),
     ] {
         let dir = repo_with_config(&format!("conflate-{name}"), &severity_fixture(lines));
-        let output = batten()
+        let output = crate::common::in_process()
             .args(["config", "show", "--json"])
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run batten config show");
         assert_eq!(
             output.status.code(),
@@ -7485,10 +8441,10 @@ fn warn_findings_report_without_failing_the_run() {
     // it to a failure is `--fail-on-warning`'s job (CLOUD-49), not the default's.
     let dir = repo_with_config("severity-warn", &severity_fixture("severity = \"warn\"\n"));
     fs::write(dir.join("lib.rs"), "TODO later\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(
         output.status.code(),
@@ -7512,10 +8468,10 @@ fn an_allow_rule_is_configured_off() {
         &severity_fixture("severity = \"allow\"\n"),
     );
     fs::write(dir.join("lib.rs"), "TODO later\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(0));
     assert!(
@@ -7532,21 +8488,21 @@ fn severity_and_scope_serialize_byte_stably_over_the_binary() {
     // per-field-pinned default resolves explicitly rather than vanishing.
     let dir = repo_with_config(
         "severity-byte-stable",
-        &severity_fixture("severity = \"warn\"\n"),
+        &severity_fixture("severity = \"advise\"\n"),
     );
     let run = || {
-        batten()
+        crate::common::in_process()
             .args(["config", "show", "--json"])
             .current_dir(&dir)
             .env_remove("BATTEN_STRICTNESS")
-            .output()
+            .streamed_output()
             .expect("run batten config show")
     };
     let first = run();
     assert_eq!(first.status.code(), Some(0));
-    let value: serde_json::Value =
-        serde_json::from_slice(&first.stdout).expect("config show stdout is JSON");
-    assert_eq!(value["rule"]["value"][0]["severity"], "warn");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&first.stdout).expect("config show stdout is JSON");
+    assert_eq!(value["rule"]["value"][0]["severity"], "advise");
     assert_eq!(value["rule"]["value"][0]["scope"], "tree");
     assert_eq!(
         first.stdout,
@@ -7562,9 +8518,10 @@ fn committed_rules_pin_severity_and_scope_explicitly() {
     // per-field-pinned defaults — and the compiled binary accepts each file and
     // re-emits only the pinned vocabulary.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let own = fs::read_to_string(root.join("batten.toml")).expect("read batten.toml");
-    let example =
-        fs::read_to_string(root.join("batten.example.toml")).expect("read batten.example.toml");
+    let own =
+        batten::fsio::stream::source_text(root.join("batten.toml")).expect("read batten.toml");
+    let example = batten::fsio::stream::source_text(root.join("batten.example.toml"))
+        .expect("read batten.example.toml");
     for (label, contents) in [
         ("batten.toml", own.as_str()),
         ("batten.example.toml", example.as_str()),
@@ -7594,19 +8551,19 @@ fn committed_rules_pin_severity_and_scope_explicitly() {
             &format!("conformance-{}", label.replace(' ', "-")),
             contents,
         );
-        let output = batten()
+        let output = crate::common::in_process()
             .args(["config", "show", "--json"])
             .current_dir(&dir)
             .env_remove("BATTEN_STRICTNESS")
-            .output()
+            .streamed_output()
             .expect("run batten config show");
         assert_eq!(output.status.code(), Some(0), "{label} must load");
-        let value: serde_json::Value =
-            serde_json::from_slice(&output.stdout).expect("config show stdout is JSON");
+        let value: batten_facts::json::Value =
+            batten_facts::json::from_slice(&output.stdout).expect("config show stdout is JSON");
         for rule in value["rule"]["value"].as_array().expect("rules in output") {
             let severity = rule["severity"].as_str().expect("severity token");
             assert!(
-                ["allow", "warn", "deny"].contains(&severity),
+                ["allow", "record", "advise", "ask", "deny"].contains(&severity),
                 "{label}: severity {severity:?} outside the vocabulary"
             );
             // Derived from the vocabulary rather than pinned to `tree`: the
@@ -7699,8 +8656,8 @@ fn an_over_budget_set_denies_through_check_not_only_policy_budget() {
     // And it is an ordinary finding, so it appears in the machine channel with
     // the same shape every other finding has.
     let json = common::run(&dir, &["check", "-J"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&json)).expect("check -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&json)).expect("check -J is JSON");
     let findings = parsed["findings"].as_array().expect("findings array");
     assert!(
         findings
@@ -7754,8 +8711,8 @@ fn several_named_sets_are_each_measured_and_each_named() {
     // `policy budget` reports every declared set as an array, so the shape does
     // not change as a consumer adds a second budget.
     let json = common::run(&dir, &["policy", "budget", "-J"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&json)).expect("policy budget -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&json)).expect("policy budget -J is JSON");
     let sets = parsed.as_array().expect("an array of reports");
     assert_eq!(sets.len(), 2);
     assert_eq!(sets[0]["name"], "instructions", "reported in name order");
@@ -7882,8 +8839,8 @@ fn a_non_empty_embedded_value_is_counted_and_names_itself_in_the_report() {
 
     let output = common::run(&dir, &["policy", "budget", "-J"]);
     assert_eq!(output.status.code(), Some(0), "35 of 100 is within budget");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
     assert_eq!(
         parsed[0]["tokens"], 35,
         "the embedded value's tokens join the total: {parsed}"
@@ -7941,8 +8898,9 @@ fn an_empty_absent_or_null_embedded_value_contributes_nothing_and_adds_no_row() 
 
         let output = common::run(&dir, &["policy", "budget", "-J"]);
         assert_eq!(output.status.code(), Some(0), "{case} contributes nothing");
-        let parsed: serde_json::Value =
-            serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&common::stdout(&output))
+                .expect("policy budget -J is JSON");
         assert_eq!(parsed[0]["tokens"], 10, "{case} adds no tokens: {parsed}");
         let rows = parsed[0]["files"].as_array().expect("per-file rows");
         assert!(
@@ -8011,8 +8969,9 @@ fn an_embedded_key_is_read_from_toml_and_json_by_the_same_rule() {
 
         let output = common::run(&dir, &["policy", "budget", "-J"]);
         assert_eq!(output.status.code(), Some(0));
-        let parsed: serde_json::Value =
-            serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&common::stdout(&output))
+                .expect("policy budget -J is JSON");
         assert_eq!(parsed[0]["tokens"], 12, "{file}: 10 + 2 = 12: {parsed}");
     }
 }
@@ -8030,8 +8989,8 @@ fn a_dotted_embedded_key_walks_maps_and_a_non_string_leaf_is_a_miss() {
     common::write(&dir, "host.yml", "a:\n  b: 'xxxxxxxx'\n");
     let output = common::run(&dir, &["policy", "budget", "-J"]);
     assert_eq!(output.status.code(), Some(0));
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
     assert_eq!(parsed[0]["tokens"], 12, "the nested key is read: {parsed}");
 
     let dir = repo_with_config(
@@ -8042,8 +9001,8 @@ fn a_dotted_embedded_key_walks_maps_and_a_non_string_leaf_is_a_miss() {
     common::write(&dir, "host.yml", "a:\n  b: 42\n");
     let output = common::run(&dir, &["policy", "budget", "-J"]);
     assert_eq!(output.status.code(), Some(0));
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
     assert_eq!(parsed[0]["tokens"], 10, "a non-string leaf is a miss");
 }
 
@@ -8065,12 +9024,11 @@ fn a_config_declaring_no_budget_is_a_usage_error_not_a_silent_pass() {
 
 #[test]
 fn this_repos_own_budget_is_pinned_so_raising_it_is_a_visible_diff() {
-    // The acceptance's "pinned deliberately". These numbers are the bar the
-    // deleted `mise-tasks/context-budget.sh` carried, restated for a `<=`
-    // boundary — the shell gate failed AT 200 lines, so 199 is the same bar.
-    // Changing either one means changing this test in the same diff, which is
-    // what makes the change a decision rather than a drift.
-    let committed = fs::read_to_string(
+    // The acceptance's "pinned deliberately", in `o200k` tokens alone:
+    // instruction prose is measured by the counter the spill uses, never in
+    // lines or bytes. Changing the number means changing this test in the same
+    // diff, which is what makes the change a decision rather than a drift.
+    let committed = batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("batten.toml"),
@@ -8080,7 +9038,7 @@ fn this_repos_own_budget_is_pinned_so_raising_it_is_a_visible_diff() {
     let instructions = &config["budget"]["instructions"];
 
     assert_eq!(instructions["max_tokens"].as_integer(), Some(3500));
-    assert_eq!(instructions["max_lines"].as_integer(), Some(199));
+    assert!(instructions.get("max_lines").is_none());
     assert_eq!(
         instructions["files"].as_array().map(Vec::len),
         Some(1),
@@ -8104,18 +9062,16 @@ fn worktree_repo(name: &str, target: &str) -> PathBuf {
         .file("README.md", "base\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "base");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
 /// Commit `body` at `path`, returning the new HEAD sha.
 fn commit_file(dir: &std::path::Path, path: &str, body: &str, message: &str) -> String {
     common::write(dir, path, body);
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", message]);
-    git_in(dir, &["rev-parse", "HEAD"])
+    crate::common::commit_all(dir, message);
+    crate::common::head(dir)
 }
 
 /// Point `branch` at the pinned `origin/main` as its upstream, without a real
@@ -8147,6 +9103,88 @@ fn track_origin_main(dir: &std::path::Path, branch: &str) {
 
 fn worktree_status(dir: &std::path::Path) -> Output {
     common::run(dir, &["worktree", "status"])
+}
+
+/// A `--depth 1` clone of a repository whose `branch` has two commits, so the
+/// clone's history stops at a boundary with a missing parent (CLOUD-2655). The
+/// origin declares `must_land_on = target`; the clone then commits once more.
+fn shallow_clone(name: &str, target: &str, branch: &str) -> PathBuf {
+    let origin = worktree_repo(&format!("{name}-origin"), target);
+    if branch != "main" {
+        git_in(&origin, &["checkout", "-q", "-b", branch]);
+    }
+    commit_file(&origin, "second.txt", "two\n", "second");
+    let parent = common::scratch(name);
+    let url = format!("file://{}", origin.display());
+    git_in(
+        &parent,
+        &[
+            "clone", "-q", "--depth", "1", "--branch", branch, &url, "clone",
+        ],
+    );
+    let clone = parent.join("clone");
+    assert_eq!(
+        git_in(&clone, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    git_in(&clone, &["config", "user.name", "Fixture Author"]);
+    git_in(&clone, &["config", "user.email", "fixture@example.com"]);
+    clone
+}
+
+/// The repro: a new local branch in a shallow clone. Could-not-look, naming the
+/// unshallow, never exit 3 (CLOUD-2655).
+#[test]
+fn a_shallow_clone_reports_could_not_look_and_names_the_unshallow() {
+    let clone = shallow_clone("worktree-shallow", "origin/main", "main");
+    crate::common::branch_here(&clone, "work");
+    commit_file(&clone, "local.txt", "local\n", "local");
+    let output = worktree_status(&clone);
+    let text = common::stdout(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{text} {}",
+        common::stderr(&output)
+    );
+    assert!(
+        text.contains("unlanded: not-computable (the clone is shallow; `git fetch --unshallow`"),
+        "{text}"
+    );
+}
+
+/// A tracking branch in a shallow clone: whether its work is upstream could not
+/// be computed, and that is never read as pushed (CLOUD-2655).
+#[test]
+fn a_shallow_upstream_is_not_computable_never_pushed() {
+    let clone = shallow_clone("worktree-shallow-upstream", "origin/feat", "feat");
+    commit_file(&clone, "local.txt", "local\n", "local");
+    let output = worktree_status(&clone);
+    let text = common::stdout(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{text} {}",
+        common::stderr(&output)
+    );
+    assert!(text.contains("unpushed: not-computable"), "{text}");
+}
+
+/// An unresolvable target is a config error on a shallow clone too: only a
+/// failed walk is could-not-look (CLOUD-2655).
+#[test]
+fn a_shallow_clone_with_an_unresolvable_target_is_still_a_usage_error() {
+    let clone = shallow_clone("worktree-shallow-nope", "origin/nope", "main");
+    crate::common::branch_here(&clone, "work");
+    commit_file(&clone, "local.txt", "local\n", "local");
+    let output = worktree_status(&clone);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{} {}",
+        common::stdout(&output),
+        common::stderr(&output)
+    );
 }
 
 #[test]
@@ -8191,7 +9229,7 @@ fn a_rebased_and_landed_branch_reads_landed_though_ancestry_says_otherwise() {
     // target under a new SHA, so `main` is not an ancestor of the branch and no
     // reachability test can see the landing. Content can.
     let dir = worktree_repo("worktree-rebased", "main");
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     let original = commit_file(&dir, "work.txt", "the work\n", "feat: the work");
 
     // The target moves first. That is why a rebase happens at all, and it is
@@ -8206,7 +9244,7 @@ fn a_rebased_and_landed_branch_reads_landed_though_ancestry_says_otherwise() {
         "feat: someone else",
     );
     git_in(&dir, &["cherry-pick", &original]);
-    let landed_as = git_in(&dir, &["rev-parse", "HEAD"]);
+    let landed_as = crate::common::head(&dir);
     assert_ne!(original, landed_as, "the replay must mint a new SHA");
     git_in(&dir, &["checkout", "-q", "feature"]);
 
@@ -8225,7 +9263,7 @@ fn a_squash_merged_multi_commit_branch_reads_landed() {
     // The case per-commit patch identity alone under-detects: no individual
     // commit survived the merge, so only the branch's cumulative content matches.
     let dir = worktree_repo("worktree-squashed", "main");
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     commit_file(&dir, "one.txt", "first\n", "feat: one");
     commit_file(&dir, "two.txt", "second\n", "feat: two");
 
@@ -8277,7 +9315,7 @@ fn a_local_only_branch_raises_no_upstream_as_its_own_fact() {
     // `no-upstream` says set a tracking branch first, and a reader told only
     // "unpushed" runs `git push` and gets an error rather than a fix.
     let dir = worktree_repo("worktree-local-only", "main");
-    git_in(&dir, &["checkout", "-q", "-b", "orphan"]);
+    crate::common::branch_here(&dir, "orphan");
     commit_file(&dir, "orphan.txt", "never pushed\n", "feat: orphan work");
 
     let output = worktree_status(&dir);
@@ -8307,9 +9345,8 @@ fn an_absent_target_key_falls_back_to_the_remotes_default_branch() {
         .file("README.md", "base\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "base");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     git_in(&dir, &["config", "remote.origin.url", "."]);
     git_in(
         &dir,
@@ -8331,7 +9368,7 @@ fn an_absent_target_key_falls_back_to_the_remotes_default_branch() {
     assert!(clean.stdout.is_empty());
 
     // Work the default does not carry is unlanded against it, named as such.
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     commit_file(&dir, "work.txt", "the work\n", "feat: the work");
     let output = worktree_status(&dir);
     assert_eq!(output.status.code(), Some(2));
@@ -8357,8 +9394,7 @@ fn no_resolvable_target_reports_not_computable_and_never_suppresses_the_rest() {
         .file("README.md", "base\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::write(&dir, "scratch.txt", "dirty\n");
 
     let output = worktree_status(&dir);
@@ -8400,7 +9436,7 @@ fn a_target_the_author_named_and_got_wrong_is_still_a_usage_error() {
 #[test]
 fn the_at_risk_report_is_byte_stable_across_runs() {
     let dir = worktree_repo("worktree-stable", "main");
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     commit_file(&dir, "work.txt", "the work\n", "feat: the work");
     common::write(&dir, "scratch.txt", "dirty\n");
 
@@ -8442,8 +9478,8 @@ fn store_cmd(dir: &std::path::Path, home: &std::path::Path, args: &[&str]) -> Ou
         .args(args)
         .current_dir(dir)
         .state_home(home)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
-        .output()
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .streamed_output()
         .expect("run batten state")
 }
 
@@ -8453,7 +9489,7 @@ fn store_cmd(dir: &std::path::Path, home: &std::path::Path, args: &[&str]) -> Ou
 /// marker is the repository→store direction the design depends on: a test that
 /// scanned instead would pass even if the marker were never written.
 fn bound_store_id(dir: &std::path::Path) -> String {
-    fs::read_to_string(dir.join(".git").join("batten-store"))
+    batten::fsio::stream::source_text(dir.join(".git").join("batten-store"))
         .expect("the repository carries a store marker")
         .trim()
         .to_owned()
@@ -8680,7 +9716,8 @@ fn stored_findings(dir: &std::path::Path, home: &std::path::Path) -> Vec<StoredF
     let output = store_cmd(dir, home, &["state", "list", "-J"]);
     assert_eq!(output.status.code(), Some(0), "state list always succeeds");
     let text = String::from_utf8(output.stdout).expect("stdout is UTF-8");
-    let parsed: serde_json::Value = serde_json::from_str(&text).expect("state list -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&text).expect("state list -J is JSON");
     parsed
         .as_array()
         .expect("a JSON array")
@@ -8747,8 +9784,8 @@ fn check_and_state_list_name_the_same_finding_by_the_same_key() {
         Some(2),
         "a deny-severity match is a policy verdict"
     );
-    let report: serde_json::Value =
-        serde_json::from_str(&String::from_utf8(checked.stdout).expect("stdout is UTF-8"))
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_str(&String::from_utf8(checked.stdout).expect("stdout is UTF-8"))
             .expect("check -J is JSON");
 
     let stored = stored_findings(&repo, &home);
@@ -8764,7 +9801,7 @@ fn check_and_state_list_name_the_same_finding_by_the_same_key() {
 
     // Pointer, never payload (rule 4): the identity is a digest, so the matched
     // line must not appear anywhere in the document that now carries it.
-    let text = serde_json::to_string(&report).expect("re-serialize");
+    let text = batten_facts::json::to_string(&report).expect("re-serialize");
     assert!(!text.contains("TODO fix me"), "pointer-only: {text}");
 }
 
@@ -8931,7 +9968,7 @@ fn recording_on_a_detached_head_is_refused_rather_than_keyed_to_nothing() {
     // synthetic key would mint an instance ref-death GC could never collect,
     // because the ref it names never existed to die.
     let (repo, home) = ledger_fixture("ledger-detached");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     git_in(&repo, &["checkout", "--detach", head.trim()]);
 
     let output = store_cmd(&repo, &home, &["state", "record"]);
@@ -8974,7 +10011,8 @@ fn bound_store_dir(repo: &std::path::Path, home: &std::path::Path) -> PathBuf {
     let mut found = None;
     for entry in walk_dirs(&home.join("data")) {
         if entry.join("store.json").is_file()
-            && fs::read_to_string(entry.join("store.json")).is_ok_and(|text| text.contains(&id))
+            && batten::fsio::stream::source_text(entry.join("store.json"))
+                .is_ok_and(|text| text.contains(&id))
         {
             found = Some(entry);
             break;
@@ -9016,10 +10054,11 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
     let format_path = store_dir.join("journal").join("format.json");
 
     // Pin it back to the oldest version, as an older binary would have left it.
-    let format = fs::read_to_string(&format_path).expect("a format record");
-    let mut parsed: serde_json::Value = serde_json::from_str(&format).expect("format is JSON");
+    let format = batten::fsio::stream::source_text(&format_path).expect("a format record");
+    let mut parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&format).expect("format is JSON");
     let current = parsed["findingsSchema"].as_u64().expect("a version");
-    parsed["findingsSchema"] = serde_json::json!(1);
+    parsed["findingsSchema"] = batten_facts::json::json!(1);
     fs::write(&format_path, parsed.to_string()).expect("pin the format");
 
     // An ordinary read verb must NOT upgrade it.
@@ -9027,8 +10066,9 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
         store_cmd(&repo, &home, &["state", "list"]).status.code(),
         Some(0)
     );
-    let after_read: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+    let after_read: batten_facts::json::Value =
+        batten_facts::json::from_str(&batten::fsio::stream::source_text(&format_path).unwrap())
+            .unwrap();
     assert_eq!(
         after_read["findingsSchema"].as_u64(),
         Some(1),
@@ -9042,8 +10082,9 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
         String::from_utf8_lossy(&migrated.stderr).contains("state migrate"),
         "the migration reports what it did"
     );
-    let after_migrate: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+    let after_migrate: batten_facts::json::Value =
+        batten_facts::json::from_str(&batten::fsio::stream::source_text(&format_path).unwrap())
+            .unwrap();
     assert_eq!(after_migrate["findingsSchema"].as_u64(), Some(current));
 
     // Idempotent: running it again is a no-op that still exits 0.
@@ -9065,10 +10106,11 @@ fn a_store_newer_than_the_binary_is_read_only_and_still_allows() {
     );
     let store_dir = bound_store_dir(&repo, &home);
     let format_path = store_dir.join("journal").join("format.json");
-    let mut parsed: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+    let mut parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&batten::fsio::stream::source_text(&format_path).unwrap())
+            .unwrap();
     let current = parsed["findingsSchema"].as_u64().expect("a version");
-    parsed["findingsSchema"] = serde_json::json!(current + 1);
+    parsed["findingsSchema"] = batten_facts::json::json!(current + 1);
     fs::write(&format_path, parsed.to_string()).expect("advance the format");
 
     let output = store_cmd(&repo, &home, &["state", "record"]);
@@ -9128,7 +10170,7 @@ fn session_cmd(
         .args(args)
         .current_dir(dir)
         .state_home(home)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
         .env("BATTEN_SESSION", session);
     match parent {
         Some(parent) => command.env("BATTEN_SESSION_PARENT", parent),
@@ -9136,7 +10178,9 @@ fn session_cmd(
         // parent from whatever environment the suite happens to run in.
         None => command.env_remove("BATTEN_SESSION_PARENT"),
     };
-    command.output().expect("run batten with a session")
+    command
+        .streamed_output()
+        .expect("run batten with a session")
 }
 
 /// The session records the store holds, as `(parent, holder -> seqno)` per file.
@@ -9144,7 +10188,7 @@ fn session_cmd(
 /// Read off disk rather than through a verb: no verb reports them, deliberately —
 /// CLOUD-83 adds no command — so the store is the only place to assert the
 /// durable half.
-fn session_records(store_dir: &std::path::Path) -> Vec<serde_json::Value> {
+fn session_records(store_dir: &std::path::Path) -> Vec<batten_facts::json::Value> {
     let dir = store_dir.join("sessions");
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
@@ -9154,14 +10198,16 @@ fn session_records(store_dir: &std::path::Path) -> Vec<serde_json::Value> {
     paths
         .iter()
         .map(|path| {
-            serde_json::from_str(&fs::read_to_string(path).expect("read a session record"))
-                .expect("a session record is JSON")
+            batten_facts::json::from_str(
+                &batten::fsio::stream::source_text(path).expect("read a session record"),
+            )
+            .expect("a session record is JSON")
         })
         .collect()
 }
 
 /// The one record whose `session` is `key`.
-fn session_record(store_dir: &std::path::Path, key: &str) -> serde_json::Value {
+fn session_record(store_dir: &std::path::Path, key: &str) -> batten_facts::json::Value {
     session_records(store_dir)
         .into_iter()
         .find(|record| record["session"] == key)
@@ -9223,7 +10269,7 @@ fn a_fork_resumes_at_its_parents_cursor_with_every_finding_intact() {
     assert!(
         session_record(&store_dir, "beta")["cursors"]
             .as_object()
-            .is_none_or(serde_json::Map::is_empty),
+            .is_none_or(batten_facts::json::Map::is_empty),
         "the position belongs to the lineage root, not to each descendant"
     );
     assert_eq!(
@@ -9408,20 +10454,20 @@ fn repo_with_transcript(name: &str, transcript: Option<&str>) -> PathBuf {
 fn captured_sample() -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/transcripts/session.jsonl.in");
-    fs::read_to_string(path).expect("read the captured fixture")
+    batten::fsio::stream::source_text(path).expect("read the captured fixture")
 }
 
 #[test]
 fn a_configured_transcript_parses_to_pointer_only_counts() {
     let dir = repo_with_transcript("transcript-present", Some(&captured_sample()));
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(0));
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one pure JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one pure JSON document");
     let transcript = &document["transcript"];
     assert_eq!(transcript["capability"], "present");
     // Two user turns and two assistant turns; the `attachment` and
@@ -9439,15 +10485,15 @@ fn a_configured_transcript_parses_to_pointer_only_counts() {
 #[test]
 fn the_transcript_report_is_byte_identical_across_two_runs() {
     let dir = repo_with_transcript("transcript-stable", Some(&captured_sample()));
-    let once = batten()
+    let once = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run once");
-    let twice = batten()
+    let twice = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run twice");
     assert_eq!(
         once.stdout, twice.stdout,
@@ -9460,10 +10506,10 @@ fn an_absent_transcript_is_reported_and_exits_zero() {
     // Configured, nothing there. The run continues — a missing optional input is
     // not a violation — but it must not continue in silence.
     let dir = repo_with_transcript("transcript-absent", None);
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -9480,18 +10526,18 @@ fn the_absent_report_survives_silent_because_it_rides_the_data_channel() {
     // skipped gate would exit 0 with nothing said — the false green this engine
     // exists to catch. `-J` has no `Mode` to consult, so it cannot be silenced.
     let dir = repo_with_transcript("transcript-silent", None);
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["--silent", "check", "-J"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(0));
     assert!(
         String::from_utf8_lossy(&output.stderr).is_empty(),
         "--silent empties the human channel"
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one pure JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one pure JSON document");
     assert_eq!(document["transcript"]["capability"], "absent");
 }
 
@@ -9501,19 +10547,19 @@ fn an_unconfigured_transcript_reports_nothing_at_all() {
     // a transcript is not missing one, and reporting on it would fire on every
     // minimal config — which is how a report teaches people to ignore it.
     let dir = repo_with_config("transcript-unconfigured", "version = 1\n");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&output.stderr).is_empty());
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one pure JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one pure JSON document");
     assert!(
         document
             .get("transcript")
-            .is_none_or(serde_json::Value::is_null),
+            .is_none_or(batten_facts::json::Value::is_null),
         "an unconfigured capability emits no key"
     );
 }
@@ -9536,10 +10582,10 @@ fn an_undecodable_transcript_is_reported_and_does_not_veto_the_verb() {
         "transcript-undecodable",
         Some("{\"type\":\"user\"}\nnot json\n"),
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(
         output.status.code(),
@@ -9571,13 +10617,13 @@ fn an_undecodable_transcript_is_named_unreadable_rather_than_absent() {
         "transcript-undecodable-json",
         Some("{\"type\":\"user\"}\nnot json\n"),
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check -J");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one pure JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one pure JSON document");
     assert_eq!(
         document["transcript"]["capability"], "unreadable",
         "damaged is its own state, never folded into absent"
@@ -9612,10 +10658,10 @@ fn a_torn_transcript_does_not_suppress_an_unrelated_finding() {
     .expect("write config");
     fs::write(dir.join("flagged.txt"), "TODO: this must still be found\n").expect("write subject");
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert_eq!(
         output.status.code(),
@@ -9637,10 +10683,10 @@ fn no_transcript_text_reaches_any_output_stream() {
     // a sentinel in each free-text position the host records; none may appear.
     let dir = repo_with_transcript("transcript-opaque", Some(&captured_sample()));
     for args in [vec!["check"], vec!["check", "-J"]] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args(&args)
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run batten check");
         let both = format!(
             "{}{}",
@@ -9676,18 +10722,18 @@ fn no_transcript_text_reaches_any_output_stream() {
 fn unprompted_pack() -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/transcripts/unprompted-memory-write.jsonl.in");
-    fs::read_to_string(path).expect("read the unprompted fixture")
+    batten::fsio::stream::source_text(path).expect("read the unprompted fixture")
 }
 
 /// The `-J` view of the scan, or `None` when the run reported no writes.
-fn self_write_view(dir: &std::path::Path) -> Option<serde_json::Value> {
-    let output = batten()
+fn self_write_view(dir: &std::path::Path) -> Option<batten_facts::json::Value> {
+    let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten check");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("-J is a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("-J is a JSON document");
     document
         .get("transcript")?
         .get("unprompted_memory_writes")
@@ -9759,10 +10805,10 @@ fn the_scan_never_blocks_the_run() {
         vec!["check", "-J"],
         vec!["--fail-on-warning", "check"],
     ] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args(&args)
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run batten check");
         assert_eq!(
             output.status.code(),
@@ -9775,15 +10821,15 @@ fn the_scan_never_blocks_the_run() {
 #[test]
 fn the_scan_is_byte_identical_across_two_runs() {
     let dir = repo_with_transcript("selfwrite-stable", Some(&unprompted_pack()));
-    let once = batten()
+    let once = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run once");
-    let twice = batten()
+    let twice = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run twice");
     assert_eq!(once.stdout, twice.stdout, "the scan is a pure function");
 }
@@ -9799,10 +10845,10 @@ fn no_memory_key_path_or_content_reaches_any_output_stream() {
         vec!["check", "-J"],
         vec!["--verbose", "check"],
     ] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args(&args)
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run batten check");
         let both = format!(
             "{}{}",
@@ -9858,7 +10904,7 @@ fn run_lint_brief(case: &str, name: &str, extra: &[&str]) -> Output {
     command
         .arg(brief_fixture(name))
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten lint brief")
 }
 
@@ -9915,10 +10961,10 @@ fn an_unreadable_brief_is_a_usage_error_and_never_a_deny() {
     // the input" must never travel to a harness as a policy decision, or a
     // mistyped path becomes a block.
     let dir = common::scratch_repo("lint-brief-unreadable");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["lint", "brief", "no-such-brief.md"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten lint brief");
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
@@ -9929,21 +10975,15 @@ fn a_brief_arrives_on_stdin_when_no_path_is_given() {
     // A brief is composed in memory by whatever is dispatching; requiring a
     // temporary file would put a write on the path of a `read` verb's caller.
     let dir = common::scratch_repo("lint-brief-stdin");
-    let brief = fs::read_to_string(brief_fixture("complete.md")).expect("read fixture");
-    let mut child = batten()
+    let brief =
+        batten::fsio::stream::source_text(brief_fixture("complete.md")).expect("read fixture");
+    let output = batten()
         .args(["lint", "brief"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn batten lint brief");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(brief.as_bytes())
-        .expect("write the brief");
-    let output = child.wait_with_output().expect("wait for batten");
+        .output_with_stdin(&brief)
+        .expect("wait for batten");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
@@ -9954,13 +10994,15 @@ fn the_json_channel_answers_even_on_a_clean_brief() {
     // `config lint -J` records. The human channel stays silent; this one does not.
     let output = run_lint_brief("json-complete", "complete.md", &["-J"]);
     assert_eq!(output.status.code(), Some(0));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("report is JSON");
     assert_eq!(report["missing"].as_array().map(Vec::len), Some(0));
     assert_eq!(report["unrunnable"].as_array().map(Vec::len), Some(0));
 
     let dirty = run_lint_brief("json-missing-check", "missing-check.md", &["-J"]);
     assert_eq!(dirty.status.code(), Some(2));
-    let report: serde_json::Value = serde_json::from_slice(&dirty.stdout).expect("report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&dirty.stdout).expect("report is JSON");
     assert_eq!(report["missing"][0], "check");
 }
 
@@ -9979,13 +11021,13 @@ fn no_byte_of_the_brief_reaches_any_output_stream() {
     )
     .expect("write brief");
     for extra in [vec![], vec!["-J"]] {
-        let output = batten()
+        let output = crate::common::in_process()
             .arg("lint")
             .arg("brief")
             .args(&extra)
             .arg(&path)
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run batten lint brief");
         let both = format!("{}{}", stdout(&output), stderr(&output));
         assert!(
@@ -10000,9 +11042,13 @@ fn lint_brief_declares_itself_read_in_the_spec() {
     // The derived read-only allowlist is built from this classification, so a
     // misdeclared row would put a text-reading verb in the wrong effect class —
     // or keep an honest one out of the allowlist a mediating harness consults.
-    let output = batten().arg("spec").output().expect("run batten spec");
+    let output = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
     assert_eq!(output.status.code(), Some(0));
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
     let lint = spec["subcommands"]
         .as_array()
         .expect("subcommands is an array")
@@ -10036,7 +11082,8 @@ fn action_repo(name: &str, on: &str, run: &str) -> PathBuf {
 
 /// A Claude Code payload for an arbitrary event, carrying no tool input.
 fn claude_event_payload(event: &str) -> String {
-    serde_json::json!({ "hook_event_name": event, "session_id": "s-1" }).to_string()
+    batten_facts::json::json!({ "hook_event_name": event, "session_id": common::session_id("s-1") })
+        .to_string()
 }
 
 #[test]
@@ -10059,11 +11106,11 @@ fn a_declared_action_fires_on_its_event_with_the_substituted_argv() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted", "session_id": "s-1" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted", "session_id": common::session_id("s-1") }).to_string(),
     );
     assert_eq!(output.status.code(), Some(0), "the answer is unchanged");
     assert_eq!(
-        std::fs::read_to_string(dir.join("fired.txt")).expect("the action ran"),
+        batten::fsio::stream::source_text(dir.join("fired.txt")).expect("the action ran"),
         "task-completed",
         "the child saw the expanded placeholder"
     );
@@ -10071,9 +11118,11 @@ fn a_declared_action_fires_on_its_event_with_the_substituted_argv() {
 
 #[test]
 fn a_host_without_the_capability_fires_nothing_and_still_answers() {
-    // Acceptance (b). `task-completed` is Claude-only, so the neutral exit-code
-    // adapter must spawn nothing — and must still answer its contract, because
-    // an absent capability is a fact about the host, never an error.
+    // Acceptance (b). `task-completed` is Claude-only among the surveyed hosts,
+    // so `codex-cli` must spawn nothing — and must still answer its contract,
+    // because an absent capability is a fact about the host, never an error.
+    // Not exit-code: that is Batten's own envelope and carries every moment
+    // (CLOUD-2674).
     let dir = action_repo(
         "action-uncapable",
         "task-completed",
@@ -10081,8 +11130,8 @@ fn a_host_without_the_capability_fires_nothing_and_still_answers() {
     );
     let output = run_hook_in(
         &dir,
-        "exit-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        "codex-cli",
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(output.status.code(), Some(0), "allow, never an error");
     assert!(
@@ -10099,7 +11148,7 @@ fn a_failing_action_leaves_the_hooks_answer_alone_and_reports_a_pointer() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(
         output.status.code(),
@@ -10127,7 +11176,7 @@ fn an_actions_output_never_reaches_either_channel() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(output.status.code(), Some(0));
     let both = format!("{}{}", common::stdout(&output), common::stderr(&output));
@@ -10188,7 +11237,7 @@ fn an_unknown_key_in_an_action_row_costs_the_row_and_is_reported() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "Stop" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "Stop" }).to_string(),
     );
     assert_eq!(
         output.status.code(),
@@ -10197,137 +11246,15 @@ fn an_unknown_key_in_an_action_row_costs_the_row_and_is_reported() {
         common::stderr(&output)
     );
 
-    let shown = common::batten()
+    let shown = crate::common::in_process()
         .args(["config", "show"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     let said = format!("{}{}", common::stdout(&shown), common::stderr(&shown));
     assert!(
         said.contains("probe"),
         "the dropped action is named by id, or the drop is the silence (d) refuses: {said}"
-    );
-}
-
-/// CLOUD-437's fixture: two rows, one declaring its own hatch and one not.
-///
-/// The pair is the point. A suite with only a hatched row could not tell "the
-/// hatch worked" from "the deny never fired", and a suite with only an unhatched
-/// one could not tell the general name from a row's own.
-const HATCH_POLICY_CONFIG: &str = r#"version = 1
-[[rule]]
-id = "owns-its-hatch"
-kind = "shape"
-scope = "mediated_call"
-severity = "deny"
-pattern = "gh pr merge"
-bypass_env = "BATTEN_GH_GUARD_BYPASS"
-reason = "use `mise run land`"
-
-[[rule]]
-id = "takes-the-general-hatch"
-kind = "shape"
-scope = "mediated_call"
-severity = "deny"
-pattern = "danger-zone"
-reason = "do not"
-"#;
-
-fn hatch_call(command: &str) -> String {
-    serde_json::json!({
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": { "command": command },
-    })
-    .to_string()
-}
-
-#[test]
-fn no_deny_advertises_a_hatch_on_the_hot_path() {
-    // CLOUD-437 CLOSED RATHER THAN NARROWED (CLOUD-1286). That row's defect was
-    // a deny pointing at another subsystem's variable, and the fix at the time
-    // was to advertise the RIGHT one. The fix now is to advertise none: the
-    // sentence was byte-identical on every firing of every row, so it was pure
-    // per-firing cost carrying no per-firing information, and naming the wrong
-    // variable was only the most visible symptom of printing it at all.
-    //
-    // The hatch is not removed and this is not a weakening — `the_hatch_a_deny_
-    // advertises_actually_suppresses_that_deny` below still proves each row's
-    // own variable suppresses its own deny, which was always the load-bearing
-    // half. What is gone is the advertisement.
-    let dir = repo_with_config("hatch-named", HATCH_POLICY_CONFIG);
-
-    let owned = run_hook_with_env(&dir, "claude-code", &hatch_call("gh pr merge 42"), &[]);
-    let owned_text = String::from_utf8_lossy(&owned.stdout).into_owned();
-    assert!(
-        owned_text.contains("owns-its-hatch"),
-        "the row that refused is still named: {owned_text}"
-    );
-    assert!(
-        !owned_text.contains("BATTEN_GH_GUARD_BYPASS"),
-        "but it does not advertise its hatch: {owned_text}"
-    );
-
-    let general = run_hook_with_env(&dir, "claude-code", &hatch_call("danger-zone --now"), &[]);
-    let general_text = String::from_utf8_lossy(&general.stdout).into_owned();
-    assert!(
-        !general_text.contains("BYPASS"),
-        "and neither does a row declaring no hatch: {general_text}"
-    );
-    assert!(
-        !general_text.contains("GH_GUARD"),
-        "no deny names a hatch belonging to a subsystem it did not come from: {general_text}"
-    );
-}
-
-#[test]
-fn the_hatch_a_deny_advertises_actually_suppresses_that_deny() {
-    // THE LOAD-BEARING HALF (CLOUD-437 §7). A suite asserting only the string
-    // would pass on a hatch nothing reads, and a refusal pointing at a variable
-    // the boundary ignores is worse than one pointing nowhere.
-    let dir = repo_with_config("hatch-works", HATCH_POLICY_CONFIG);
-    let call = hatch_call("gh pr merge 42");
-
-    let denied = run_hook_with_env(&dir, "claude-code", &call, &[]);
-    assert!(
-        String::from_utf8_lossy(&denied.stdout).contains("owns-its-hatch"),
-        "the row denies when its hatch is unset"
-    );
-
-    let hatched = run_hook_with_env(
-        &dir,
-        "claude-code",
-        &call,
-        &[("BATTEN_GH_GUARD_BYPASS", "1")],
-    );
-    assert!(
-        !String::from_utf8_lossy(&hatched.stdout).contains("owns-its-hatch"),
-        "setting the advertised hatch suppresses that deny: {:?}",
-        String::from_utf8_lossy(&hatched.stdout)
-    );
-}
-
-#[test]
-fn one_rows_hatch_leaves_every_other_row_live() {
-    // The fidelity bar this column exists for. The bash guards were separate
-    // programs, so suppressing `memory-guard` left `ready-guard` live; one global
-    // hatch silently widens the blast radius of every bypass, invisibly, because
-    // the deny text cannot say what else it just switched off.
-    //
-    // Fails by: suppressing the REFUSAL post-hoc instead of removing the row —
-    // adjudication would stop at the hatched row and every row behind it would
-    // go unevaluated.
-    let dir = repo_with_config("hatch-narrow", HATCH_POLICY_CONFIG);
-    let output = run_hook_with_env(
-        &dir,
-        "claude-code",
-        &hatch_call("danger-zone --now"),
-        &[("BATTEN_GH_GUARD_BYPASS", "1")],
-    );
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        text.contains("takes-the-general-hatch"),
-        "another row's hatch must not disarm this one: {text}"
     );
 }
 
@@ -10339,7 +11266,7 @@ fn a_repository_declaring_no_actions_spawns_nothing_and_is_unaffected() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(common::stderr(&output), "");
@@ -10358,15 +11285,15 @@ fn stop_repo(name: &str) -> PathBuf {
         .file("README.md", "base\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "base");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
 /// A Claude Code `Stop` payload — the end-of-turn event.
 fn stop_payload() -> String {
-    serde_json::json!({ "hook_event_name": "Stop", "session_id": "s-1" }).to_string()
+    batten_facts::json::json!({ "hook_event_name": "Stop", "session_id": common::session_id("s-1") })
+        .to_string()
 }
 
 #[test]
@@ -10418,10 +11345,10 @@ fn the_at_risk_fact_is_still_computed_and_still_a_pointer() {
     let dir = stop_repo("stop-remedy");
     common::write(&dir, "scratch.txt", "work in progress\n");
 
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["worktree", "status"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten worktree status");
     let report = format!("{}{}", common::stdout(&output), common::stderr(&output));
     assert!(
@@ -10462,7 +11389,7 @@ fn a_host_that_does_not_emit_stop_ends_its_turn_unmediated() {
     let output = run_hook_in(
         &dir,
         "exit-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(
         output.status.code(),
@@ -10528,13 +11455,13 @@ fn handler_repo(name: &str, event: &str, run: &str) -> PathBuf {
 
 /// A Claude Code `UserPromptSubmit` payload.
 fn prompt_payload() -> String {
-    serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": "h-1" }).to_string()
+    batten_facts::json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": common::session_id("h-1") }).to_string()
 }
 
 /// A Claude Code `PostToolBatch` payload — the batch boundary, and the one event
 /// where this host delivers an advisory to the MODEL.
 fn batch_payload() -> String {
-    serde_json::json!({ "hook_event_name": "PostToolBatch", "session_id": "h-1" }).to_string()
+    batten_facts::json::json!({ "hook_event_name": "PostToolBatch", "session_id": common::session_id("h-1") }).to_string()
 }
 
 /// A repository whose one handler is narrowed by `matcher` (CLOUD-312 row 5).
@@ -10548,9 +11475,9 @@ fn narrowed_handler_repo(name: &str, matcher: &str, run: &str) -> PathBuf {
 
 /// A Claude Code `PreToolUse` payload naming `tool`.
 fn pre_tool_payload(tool: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
-        "session_id": "h-1",
+        "session_id": common::session_id("h-1"),
         "tool_name": tool,
         "tool_input": { "command": "echo hi" }
     })
@@ -10815,9 +11742,9 @@ fn an_event_no_handler_selects_for_dispatches_nothing() {
 
 /// The registrations the binary emits for `harness`.
 fn generated_wiring(harness: &str) -> Output {
-    batten()
+    crate::common::in_process()
         .args(["generate", "hooks", "--harness", harness])
-        .output()
+        .streamed_output()
         .expect("run batten generate hooks")
 }
 
@@ -10826,7 +11753,8 @@ fn wiring_golden(harness: &str) -> String {
     let path = common::at_root(&format!(
         "crates/batten/tests/fixtures/hooks/wiring/{harness}.json"
     ));
-    fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+    batten::fsio::stream::source_text(&path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
 }
 
 /// Every harness that declares a wiring row — derived from the binary's own
@@ -10884,8 +11812,8 @@ fn every_generated_wiring_is_parseable_json_naming_the_harness_it_is_for() {
     // from the same mistake.
     for harness in INSTALLABLE_HARNESSES {
         let emitted = common::stdout(&generated_wiring(harness));
-        let parsed: serde_json::Value =
-            serde_json::from_str(&emitted).unwrap_or_else(|err| panic!("{harness}: {err}"));
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&emitted).unwrap_or_else(|err| panic!("{harness}: {err}"));
         assert!(parsed.is_object(), "{harness} emitted a non-object");
         assert!(
             emitted.contains(&format!("batten adjudicate --harness {harness}")),
@@ -11004,9 +11932,9 @@ fn every_harness_the_enum_declares_is_in_the_attribution_matrix() {
     // The guard on the list above. `Harness::ALL` is the authority; this asserts
     // the matrix ranges over all of it, so a seventh host fails here rather than
     // silently going uncovered by every case below.
-    let declared: Vec<&str> = batten::hook::Harness::ALL
+    let declared: Vec<&str> = batten::config_model::Harness::ALL
         .iter()
-        .map(|harness| harness.as_str())
+        .map(batten::hook::HarnessExt::as_str)
         .collect();
     assert_eq!(declared, ATTRIBUTION_HOSTS);
 }
@@ -11026,10 +11954,11 @@ fn enforcement_is_identical_across_every_host() {
         Some(2),
         "the fixture message trips `body_deny`, so this is the policy verdict"
     );
-    let baseline: serde_json::Value = serde_json::from_slice(&unnamed.stdout).expect("-J is JSON");
+    let baseline: batten_facts::json::Value =
+        batten_facts::json::from_slice(&unnamed.stdout).expect("-J is JSON");
     assert_eq!(
         baseline["findings"],
-        serde_json::json!([{
+        batten_facts::json::json!([{
             "label": "pending",
             "field": "body",
             "verdict": "commit state refused"
@@ -11043,8 +11972,8 @@ fn enforcement_is_identical_across_every_host() {
             Some(2),
             "{harness}: naming a host must not move the verdict"
         );
-        let document: serde_json::Value =
-            serde_json::from_slice(&output.stdout).expect("-J is JSON");
+        let document: batten_facts::json::Value =
+            batten_facts::json::from_slice(&output.stdout).expect("-J is JSON");
         assert_eq!(
             document["findings"], baseline["findings"],
             "{harness}: the findings are the gate's, and the gate is host-blind"
@@ -11060,7 +11989,8 @@ fn the_document_reports_exactly_the_rows_the_named_host_declares() {
     let dir = attribution_fixture("attribution-host-rows");
 
     let claude = attribution_document(&dir, Some("claude-code"));
-    let document: serde_json::Value = serde_json::from_slice(&claude.stdout).expect("-J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&claude.stdout).expect("-J is JSON");
     let rows = document["expects"].as_array().expect("expects is an array");
     assert_eq!(
         rows.len(),
@@ -11087,8 +12017,9 @@ fn the_document_reports_exactly_the_rows_the_named_host_declares() {
     // document a consumer reads and not only in the type: `no` is measured
     // absence, `unknown` is evidence that does not answer.
     let exit_code = attribution_document(&dir, Some("exit-code"));
-    let neutral: serde_json::Value = serde_json::from_slice(&exit_code.stdout).expect("-J is JSON");
-    let row = |document: &serde_json::Value, capability: &str| -> String {
+    let neutral: batten_facts::json::Value =
+        batten_facts::json::from_slice(&exit_code.stdout).expect("-J is JSON");
+    let row = |document: &batten_facts::json::Value, capability: &str| -> String {
         document["expects"]
             .as_array()
             .expect("expects is an array")
@@ -11111,8 +12042,8 @@ fn a_row_the_host_does_not_declare_captures_unknown() {
     let dir = attribution_fixture("attribution-host-capture");
     for harness in ATTRIBUTION_HOSTS {
         let output = attribution_document(&dir, Some(harness));
-        let document: serde_json::Value =
-            serde_json::from_slice(&output.stdout).expect("-J is JSON");
+        let document: batten_facts::json::Value =
+            batten_facts::json::from_slice(&output.stdout).expect("-J is JSON");
         assert_eq!(
             document["caller"]["modelId"], "unknown",
             "{harness}: an undeclared row degrades to the token"
@@ -11137,14 +12068,15 @@ fn naming_no_host_declares_nothing_rather_than_borrowing_a_default() {
     // answer. Three degraded provenance values and no declarations — never some
     // host's rows attributed to a caller who named none.
     let dir = attribution_fixture("attribution-no-host");
-    let document: serde_json::Value =
-        serde_json::from_slice(&attribution_document(&dir, None).stdout).expect("-J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&attribution_document(&dir, None).stdout)
+            .expect("-J is JSON");
     assert_eq!(document["caller"]["harness"], "unknown");
     assert_eq!(document["caller"]["modelId"], "unknown");
     assert_eq!(document["caller"]["session"], "unknown");
     assert_eq!(
         document["expects"],
-        serde_json::json!([]),
+        batten_facts::json::json!([]),
         "no host was named, so there are no declarations to report"
     );
 }
@@ -11201,14 +12133,14 @@ fn run_counted(repo: &std::path::Path, home: &std::path::Path, args: &[&str]) ->
         .current_dir(repo)
         .state_home(home)
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten exec")
 }
 
 /// How many times the counter child has run.
 #[cfg(unix)]
 fn runs(repo: &std::path::Path) -> usize {
-    std::fs::read_to_string(repo.join("runs")).map_or(0, |text| text.len())
+    batten::fsio::stream::source_text(repo.join("runs")).map_or(0, |text| text.len())
 }
 
 /// `batten capture …` against the same isolated store.
@@ -11218,7 +12150,7 @@ fn run_capture(repo: &std::path::Path, home: &std::path::Path, args: &[&str]) ->
         .args(args)
         .current_dir(repo)
         .state_home(home)
-        .output()
+        .streamed_output()
         .expect("run batten capture")
 }
 
@@ -11254,6 +12186,23 @@ fn capture_only_reports_handles_instead_of_the_childs_bytes() {
     assert!(
         !report.contains("bravo warning here"),
         "the handle report echoed the payload: {report}"
+    );
+    // THE ONE POINTER EVERY STORED OUTPUT TAKES (CLOUD-2284): a view read in
+    // one hop, never a handle that needs a second call to reach the words.
+    let pointer = report
+        .lines()
+        .find(|line| line.contains("output point now at /"))
+        .unwrap_or_else(|| panic!("the capture is pointed at: {report}"));
+    assert!(pointer.contains("T)"), "{pointer}");
+    let view = pointer.rsplit_once("; read ").map_or_else(
+        || panic!("the pointer names its view: {pointer}"),
+        |(_, path)| path.trim(),
+    );
+    assert!(
+        batten::fsio::stream::source_text(view)
+            .unwrap_or_default()
+            .contains("bravo warning here"),
+        "the view holds the stream: {view}"
     );
 }
 
@@ -11431,8 +12380,12 @@ fn a_capture_listing_is_byte_stable_across_runs() {
 fn the_navigation_verbs_declare_themselves_read_in_the_spec() {
     // The derived allowlist is built from this classification: `show` and `list`
     // must be on it, and the `capture` noun must not — its subtree removes.
-    let output = batten().arg("spec").output().expect("run batten spec");
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let output = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
     let capture = spec["subcommands"]
         .as_array()
         .expect("subcommands is an array")
@@ -11476,7 +12429,7 @@ fn run_raw_bytes(repo: &std::path::Path, home: &std::path::Path, escaped: &str) 
         .current_dir(repo)
         .state_home(home)
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten exec")
 }
 
@@ -11654,8 +12607,8 @@ fn a_byte_selection_under_json_is_base64_and_names_its_encoding() {
     let handle = stdout_handle(&repo, &home);
     let read = run_capture(&repo, &home, &["show", &handle, "--bytes", "0:12", "-J"]);
     assert_eq!(read.status.code(), Some(0));
-    let document: serde_json::Value =
-        serde_json::from_slice(&read.stdout).expect("a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&read.stdout).expect("a JSON document");
     assert_eq!(document["encoding"], "base64");
     assert_eq!(document["from"], 0);
     assert_eq!(document["to"], 12);
@@ -11683,16 +12636,18 @@ fn the_base64_payload_is_the_standard_encoding_of_the_selected_bytes() {
     assert_eq!(run_raw_bytes(&repo, &home, "abcdef").status.code(), Some(0));
     let handle = stdout_handle(&repo, &home);
     let read = run_capture(&repo, &home, &["show", &handle, "--bytes", "0:6", "-J"]);
-    let document: serde_json::Value =
-        serde_json::from_slice(&read.stdout).expect("a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&read.stdout).expect("a JSON document");
     assert_eq!(document["data"], "YWJjZGVm");
     // And a length that is not a multiple of three pads, which is where a
     // hand-rolled encoder usually goes wrong.
     let one = run_capture(&repo, &home, &["show", &handle, "--bytes", "0:1", "-J"]);
-    let document: serde_json::Value = serde_json::from_slice(&one.stdout).expect("a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&one.stdout).expect("a JSON document");
     assert_eq!(document["data"], "YQ==");
     let two = run_capture(&repo, &home, &["show", &handle, "--bytes", "0:2", "-J"]);
-    let document: serde_json::Value = serde_json::from_slice(&two.stdout).expect("a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&two.stdout).expect("a JSON document");
     assert_eq!(document["data"], "YWI=");
 }
 
@@ -11727,7 +12682,6 @@ fn a_byte_range_without_an_encoding_is_a_pointer_rather_than_the_payload() {
 fn run_payload_field(name: &str, payload: &str) -> Output {
     let mut command = batten();
     command
-        .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")))
         .args([
             "payload",
             "field",
@@ -11739,19 +12693,14 @@ fn run_payload_field(name: &str, payload: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten payload field");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    child.wait_with_output().expect("run batten payload field")
+    command
+        .output_with_stdin(payload)
+        .expect("run batten payload field")
 }
 
 /// A `Task` spawn envelope, the shape `fanout-guard` is wired to (CLOUD-287).
-fn spawn_payload(prompt: &serde_json::Value) -> String {
-    serde_json::json!({
+fn spawn_payload(prompt: &batten_facts::json::Value) -> String {
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Task",
         "tool_input": {"description": "d", "prompt": prompt},
@@ -11764,7 +12713,7 @@ fn spawn_payload(prompt: &serde_json::Value) -> String {
 /// is why `Field::Prompt` had to exist at all (CLOUD-287).
 #[test]
 fn a_spawn_prompt_is_readable_and_its_command_is_not() {
-    let payload = spawn_payload(&serde_json::json!("read AGENTS.md then stop"));
+    let payload = spawn_payload(&batten_facts::json::json!("read AGENTS.md then stop"));
 
     let out = run_payload_field("prompt", &payload);
     assert!(out.status.success(), "status: {:?}", out.status);
@@ -11785,7 +12734,10 @@ fn a_spawn_prompt_is_readable_and_its_command_is_not() {
 /// counting characters must never be handed `{"a":1}` and told it is a prompt.
 #[test]
 fn a_non_string_prompt_reads_as_absent() {
-    let out = run_payload_field("prompt", &spawn_payload(&serde_json::json!({"a": 1})));
+    let out = run_payload_field(
+        "prompt",
+        &spawn_payload(&batten_facts::json::json!({"a": 1})),
+    );
     assert!(out.status.success(), "absent is not an error");
     assert!(String::from_utf8_lossy(&out.stdout).trim().is_empty());
 }
@@ -11829,9 +12781,9 @@ reason = "unused: an agent-sourced check builds its fix from the declared comman
 
 /// The post-tool payload a harness sends after the agent ran `command`.
 fn post_tool(command: &str, rows: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "sess-agent-fact",
+        "session_id": common::session_id("sess-agent-fact"),
         "cwd": "/repo",
         "tool_name": "Bash",
         "tool_input": { "command": command },
@@ -11969,9 +12921,9 @@ fn a_buffer_that_breaks_the_declared_shape_records_nothing() {
 /// had to stop conflating.
 #[cfg(unix)]
 fn post_tool_commandless(response: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "sess-commandless",
+        "session_id": common::session_id("sess-commandless"),
         "cwd": "/repo",
         "tool_name": "Write",
         "tool_input": { "file_path": "/repo/notes.md" },
@@ -12002,14 +12954,7 @@ fn run_hook_state(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     common::state_home(&mut command, home);
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    child.wait_with_output().expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 /// Every file under `root`, recursively, whose contents carry `needle`.
@@ -12035,7 +12980,7 @@ fn files_carrying(root: &std::path::Path, needle: &str) -> Vec<String> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if fs::read(&path)
+            } else if batten::fsio::stream::source_bytes(&path)
                 .is_ok_and(|body| String::from_utf8_lossy(&body).contains(needle))
             {
                 found.push(path.display().to_string());
@@ -12127,7 +13072,7 @@ fn no_byte_of_the_result_buffer_reaches_stdout_stderr_a_json_document_or_a_recei
     let mut doctor = batten();
     doctor.args(["doctor", "-J"]).current_dir(&dir);
     common::state_home(&mut doctor, &home);
-    let doctored = doctor.output().expect("run batten doctor");
+    let doctored = doctor.streamed_output().expect("run batten doctor");
     assert!(!String::from_utf8_lossy(&doctored.stdout).contains(secret));
 
     // ...and nowhere the recording wrote. The fact record carries a COUNT, and the
@@ -12221,9 +13166,9 @@ fn a_response_from_a_tool_that_carries_no_command_is_still_captured() {
 /// one of them is a capture that works on one host.
 #[cfg(unix)]
 fn post_tool_aliased(alias: &str, response: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "sess-aliased",
+        "session_id": common::session_id("sess-aliased"),
         "cwd": "/repo",
         "tool_name": "Bash",
         "tool_input": { "command": "true" },
@@ -12267,8 +13212,8 @@ fn all_three_response_aliases_reach_the_capture() {
         stdout(&listed)
     );
     let calls = run_capture(&dir, &home, &["list", "--calls", "-J"]);
-    let rows: serde_json::Value =
-        serde_json::from_slice(&calls.stdout).expect("the call view is JSON");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("the call view is JSON");
     let rows = rows.as_array().expect("a calls array");
     assert_eq!(
         rows.len(),
@@ -12301,7 +13246,7 @@ fn an_mcp_content_block_response_is_captured_at_the_fidelity_it_declares() {
         .build();
     let home = common::Fixture::at(root.join("home")).build();
 
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": "sess-mcp",
         "cwd": "/repo",
@@ -12323,8 +13268,8 @@ fn an_mcp_content_block_response_is_captured_at_the_fidelity_it_declares() {
     );
 
     let calls = run_capture(&dir, &home, &["list", "--calls", "-J"]);
-    let rows: serde_json::Value =
-        serde_json::from_slice(&calls.stdout).expect("the call view is JSON");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("the call view is JSON");
     // SELECTED BY TOOL, NEVER BY INDEX (CLOUD-1260). The `--raw` replay above is
     // itself a recorded escape now, so the log holds two rows — and the listing
     // sorts by `(session, order)`, which `capture::find_in`'s own doc says is not
@@ -12377,7 +13322,7 @@ fn a_response_shape_in_no_text_form_is_stored_as_json() {
     let home = common::Fixture::at(root.join("home")).build();
 
     // A number: none of the three shapes the decoder declares.
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": "sess-shape",
         "cwd": "/repo",
@@ -12394,8 +13339,8 @@ fn a_response_shape_in_no_text_form_is_stored_as_json() {
     );
 
     let calls = run_capture(&dir, &home, &["list", "--calls", "-J"]);
-    let rows: serde_json::Value =
-        serde_json::from_slice(&calls.stdout).expect("the call view is JSON");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("the call view is JSON");
     let row = &rows.as_array().expect("a calls array")[0];
     // STORED, NOT DROPPED (CLOUD-2223): a shape in none of the text forms is
     // its canonical JSON, at the fidelity that says it is decoded content.
@@ -12470,7 +13415,7 @@ fn an_empty_response_and_an_absent_one_never_produce_the_same_record() {
     // Present and empty: a real capture of zero bytes.
     run_hook_state(&dir, &home, "exit-code", &post_tool_commandless(""));
     // Absent: the member is not there at all.
-    let absent = serde_json::json!({
+    let absent = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": "sess-commandless",
         "cwd": "/repo",
@@ -12482,8 +13427,8 @@ fn an_empty_response_and_an_absent_one_never_produce_the_same_record() {
 
     let listed = run_capture(&dir, &home, &["list", "--calls", "-J"]);
     assert_eq!(listed.status.code(), Some(0), "listing the call log");
-    let listing: serde_json::Value =
-        serde_json::from_slice(&listed.stdout).expect("the call view is JSON");
+    let listing: batten_facts::json::Value =
+        batten_facts::json::from_slice(&listed.stdout).expect("the call view is JSON");
     let rows = listing
         .as_array()
         .unwrap_or_else(|| panic!("a calls array; got: {listing}"));
@@ -12547,14 +13492,11 @@ fn help_leads_with_the_crate_description() {
 /// portability case can: the row's glob is `**/*.md`, and this file is `.rs`.
 #[test]
 fn a_tracked_instruction_may_not_prescribe_the_denied_commit_identity() {
-    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let contents = fs::read_to_string(&committed).expect("read batten.toml");
+    let contents = common::committed_config();
 
     // The prescription, spelled the way the hook spells it. Line 2, so the
     // pointer proves the finding is anchored rather than reported file-wide.
-    let _ = fs::remove_dir_all(
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("denied-identity-dirty"),
-    );
+    let _ = fs::remove_dir_all(common::target_tmp().join("denied-identity-dirty"));
     let dirty = repo_with_config("denied-identity-dirty", &contents);
     committed_budget_surfaces(&dirty);
     let home = committed_config_fixture_git(&dirty);
@@ -12589,7 +13531,7 @@ fn a_tracked_instruction_may_not_prescribe_the_denied_commit_identity() {
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -12605,9 +13547,7 @@ fn a_tracked_instruction_may_not_prescribe_the_denied_commit_identity() {
     // The discriminator. Stating the precedence rather than the command is what
     // the rule leaves room for — otherwise the row would forbid the very prose
     // AGENTS.md rule 8 and `rules/commits.md` are made of.
-    let _ = fs::remove_dir_all(
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("denied-identity-clean"),
-    );
+    let _ = fs::remove_dir_all(common::target_tmp().join("denied-identity-clean"));
     let clean = repo_with_config("denied-identity-clean", &contents);
     committed_budget_surfaces(&clean);
     let home = committed_config_fixture_git(&clean);
@@ -12627,7 +13567,7 @@ fn a_tracked_instruction_may_not_prescribe_the_denied_commit_identity() {
         .state_home(&home)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten enforce");
     assert_eq!(
         output.status.code(),
@@ -12807,10 +13747,10 @@ fn a_fact_row_that_states_no_returns_is_refused_at_load_over_the_binary() {
 /// satisfies every assertion about what it must not resolve. That is the false
 /// green this suite exists to refuse, so the positive cases are what hold it.
 #[cfg(unix)]
-fn post_tool_result(tool: &str, document: &serde_json::Value) -> String {
-    serde_json::json!({
+fn post_tool_result(tool: &str, document: &batten_facts::json::Value) -> String {
+    batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "find-session",
+        "session_id": common::session_id("find-session"),
         "tool_name": tool,
         "tool_input": {},
         "tool_response": [{ "type": "text", "text": document.to_string() }],
@@ -12821,7 +13761,7 @@ fn post_tool_result(tool: &str, document: &serde_json::Value) -> String {
 /// Drive one post-tool event against an isolated state home, so the capture the
 /// engine writes lands in this test's store and nowhere else.
 #[cfg(unix)]
-fn record_response(dir: &Path, home: &Path, tool: &str, document: &serde_json::Value) {
+fn record_response(dir: &Path, home: &Path, tool: &str, document: &batten_facts::json::Value) {
     let mut command = batten();
     let output = command
         .current_dir(dir)
@@ -12837,7 +13777,7 @@ fn record_response(dir: &Path, home: &Path, tool: &str, document: &serde_json::V
         .expect("piped stdin")
         .write_all(post_tool_result(tool, document).as_bytes())
         .expect("write payload");
-    let done = child.wait_with_output().expect("run batten hook");
+    let done = crate::common::finished(child).expect("run batten hook");
     assert!(
         done.status.success(),
         "recording a post-tool response must not fail: {}",
@@ -12853,7 +13793,7 @@ fn find_in_repo(dir: &Path, home: &Path, args: &[&str]) -> Output {
         .args(["capture", "find"])
         .args(args)
         .state_home(home)
-        .output()
+        .streamed_output()
         .expect("run batten capture find")
 }
 
@@ -12870,7 +13810,7 @@ fn a_stored_response_is_resolved_by_the_key_it_carries() {
         &dir,
         &home,
         "mcp__tracker__get_issue",
-        &serde_json::json!({ "id": "KEY-1", "description": "a body" }),
+        &batten_facts::json::json!({ "id": "KEY-1", "description": "a body" }),
     );
 
     let output = find_in_repo(&dir, &home, &["KEY-1", "--tool", "get_issue"]);
@@ -12892,8 +13832,8 @@ fn a_stored_response_is_resolved_by_the_key_it_carries() {
     // stdin — which is what a board gate consumes.
     let raw = find_in_repo(&dir, &home, &["KEY-1", "--tool", "get_issue", "--raw"]);
     assert!(raw.status.success());
-    let body: serde_json::Value =
-        serde_json::from_slice(&raw.stdout).expect("--raw writes the stored document");
+    let body: batten_facts::json::Value =
+        batten_facts::json::from_slice(&raw.stdout).expect("--raw writes the stored document");
     assert_eq!(body["id"], "KEY-1");
 }
 
@@ -12929,7 +13869,7 @@ fn a_response_from_a_tool_nobody_named_is_not_resolved() {
         &dir,
         &home,
         "mcp__tracker__list_issues",
-        &serde_json::json!({ "id": "KEY-1" }),
+        &batten_facts::json::json!({ "id": "KEY-1" }),
     );
 
     let output = find_in_repo(&dir, &home, &["KEY-1", "--tool", "get_issue"]);
@@ -12955,13 +13895,13 @@ fn the_newest_matching_response_wins_so_a_lint_after_a_write_sees_the_stored_bod
         &dir,
         &home,
         "mcp__tracker__get_issue",
-        &serde_json::json!({ "id": "KEY-1", "description": "before" }),
+        &batten_facts::json::json!({ "id": "KEY-1", "description": "before" }),
     );
     record_response(
         &dir,
         &home,
         "mcp__tracker__save_issue",
-        &serde_json::json!({ "id": "KEY-1", "description": "after" }),
+        &batten_facts::json::json!({ "id": "KEY-1", "description": "after" }),
     );
 
     let raw = find_in_repo(
@@ -12977,7 +13917,8 @@ fn the_newest_matching_response_wins_so_a_lint_after_a_write_sees_the_stored_bod
         ],
     );
     assert!(raw.status.success());
-    let body: serde_json::Value = serde_json::from_slice(&raw.stdout).expect("a stored document");
+    let body: batten_facts::json::Value =
+        batten_facts::json::from_slice(&raw.stdout).expect("a stored document");
     assert_eq!(
         body["description"], "after",
         "the newest matching response must win"
@@ -12987,8 +13928,8 @@ fn the_newest_matching_response_wins_so_a_lint_after_a_write_sees_the_stored_bod
     // discriminates rather than every row collapsing to the last one recorded.
     let narrowed = find_in_repo(&dir, &home, &["KEY-1", "--tool", "get_issue", "--raw"]);
     assert!(narrowed.status.success());
-    let body: serde_json::Value =
-        serde_json::from_slice(&narrowed.stdout).expect("a stored document");
+    let body: batten_facts::json::Value =
+        batten_facts::json::from_slice(&narrowed.stdout).expect("a stored document");
     assert_eq!(body["description"], "before");
 }
 
@@ -13153,8 +14094,8 @@ fn a_skip_only_run_is_byte_distinguishable_from_a_pass_only_run() {
         skip_json.stdout, pass_json.stdout,
         "the -J document must distinguish them too"
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&skip_json.stdout).expect("-J stdout is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&skip_json.stdout).expect("-J stdout is JSON");
     assert_eq!(document["skipped"][0]["rule"], "the-same-rule");
     assert_eq!(document["skipped"][0]["requires"], "absent/input.json");
     assert!(
@@ -13239,8 +14180,7 @@ fn a_ratchet_declaring_no_precondition_is_untouched_by_the_new_gate() {
         .files(&[("lib.rs", "#[test]\nfn a() {}\n")])
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "base"]);
+    crate::common::commit_all(&dir, "base");
     // Delete every file the glob named: the ratchet's worst case, and the one it
     // must not read as "nothing to inspect".
     fs::remove_file(dir.join("lib.rs")).expect("delete the counted file");
@@ -13302,7 +14242,7 @@ fn every_rule_kind_is_classified_and_only_one_approximates() {
     let approximating: Vec<&str> = RuleKind::ALL
         .iter()
         .filter(|kind| kind.decidability() == Decidability::Approximating)
-        .map(|kind| kind.as_str())
+        .map(batten::rules::RuleKindExt::as_str)
         .collect();
     assert_eq!(
         approximating,
@@ -13357,7 +14297,7 @@ fn every_rule_kind_is_classified_and_only_one_approximates() {
 //
 // CHANGED — one behaviour diverges deliberately.
 //
-// changed: "honours the bypass" crates/batten/tests/it/guardrail_bypass.rs BATTEN_READY_GUARD_BYPASS is gone; a mediated deny takes the engine's own hatch, which is the consolidation CLOUD-442 and CLOUD-444 made when memory-guard and claim-guard retired, and CLOUD-437's `bypass_env` column is where a row that wants its own name back declares one
+// changed: "honours the bypass" crates/batten/tests/it/guardrail_bypass.rs BATTEN_READY_GUARD_BYPASS is gone; a mediated deny takes the engine's own hatch, which is the consolidation CLOUD-442 and CLOUD-444 made when memory-guard and claim-guard retired; CLOUD-2984 removed the per-row hatch column as well
 //
 // WITHDRAWN — the two predicates the row cannot express, and the carve-out that
 // inverted under it. Each names CLOUD-1275, which is the row that owns them.
@@ -13436,23 +14376,16 @@ fn ready_record(repo: &Path, home: &Path, check: &str) {
 
 /// `batten hook` over one command, with the same isolated store the mint used.
 fn ready_hook(repo: &Path, home: &Path, command: &str) -> Output {
-    let mut child = batten()
+    batten()
         .args(["adjudicate", "--harness", "exit-code"])
         .current_dir(repo)
         .state_home(home)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn batten hook");
-    child
-        .stdin
-        .as_mut()
-        .expect("hook stdin")
-        .write_all(claude_payload(command).as_bytes())
-        .expect("write the payload");
-    child.wait_with_output().expect("batten hook")
+        .output_with_stdin(&claude_payload(command))
+        .expect("batten hook")
 }
 
 #[test]
@@ -13524,8 +14457,8 @@ fn a_main_that_moved_under_the_branch_voids_the_receipts() {
     let (repo, home) = ready_fixture("ready-guard-moved-main");
     ready_record(&repo, &home, "verify");
     ready_record(&repo, &home, "linear-check");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
+    let head = crate::common::head(&repo);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", &head);
     let output = ready_hook(&repo, &home, "gh pr ready 42");
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
 }
@@ -13607,10 +14540,10 @@ fn a_rule_selection_accepts_every_spelling_of_a_declared_id() {
         "branch-write-unsafe",
         "branch_write_unsafe",
     ] {
-        let output = batten()
-            .current_dir(common::at_root("."))
+        let output = crate::common::in_process()
+            .current_dir(common::committed_repo())
             .args(["check", "--rule", spelling])
-            .output()
+            .streamed_output()
             .expect("run batten check");
         assert!(
             output.status.success(),
@@ -13644,10 +14577,10 @@ severity = "warn"
 scope = "tree"
 "#,
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .args(["check", "--rule", "no-hardcoded-banner"])
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert!(
         output.status.success(),
@@ -13664,10 +14597,10 @@ scope = "tree"
 /// under a normalised name that never appeared on their command line.
 #[test]
 fn a_misspelled_rule_is_still_refused_under_the_spelling_it_was_given() {
-    let output = batten()
-        .current_dir(common::at_root("."))
+    let output = crate::common::in_process()
+        .current_dir(common::committed_repo())
         .args(["check", "--rule", "branch-write-unsaef"])
-        .output()
+        .streamed_output()
         .expect("run batten check");
     assert!(
         !output.status.success(),
@@ -13700,7 +14633,7 @@ fn json_capture(name: &str) -> (PathBuf, PathBuf, String) {
         ])
         .current_dir(&repo)
         .state_home(&home)
-        .output()
+        .streamed_output()
         .expect("run batten exec");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let handle = stdout_handle(&repo, &home);
@@ -13775,9 +14708,10 @@ fn a_reader_that_hangs_up_ends_the_run_without_a_diagnosis() {
         .args(["policy", "explain", "input parse refused"])
         .current_dir(&dir)
         .env("RUST_BACKTRACE", "1")
-        .stdout(Stdio::from(writer))
-        .stderr(Stdio::piped())
-        .output()
+        .streamed_output_set(batten::capture::Stdios {
+            stdout: Some(Stdio::from(writer)),
+            ..batten::capture::Stdios::default()
+        })
         .expect("run batten");
     assert_eq!(output.status.code(), Some(3));
     assert!(
@@ -13785,4 +14719,88 @@ fn a_reader_that_hangs_up_ends_the_run_without_a_diagnosis() {
         "a closed reader is not diagnosed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// THE DECLARED TREE GATE IS IN EVERY DISPATCH'S CHECK (CLOUD-3129), through
+/// the hook's own lint, in process. Under a policy declaring `[receipt]
+/// dispatch_check`, a dispatch whose Check omits it reports `ungated: check`
+/// (the `dispatch brief refused` preset's `ungated:check` subject, tested in
+/// its module); the same brief running the gate is clean. Fails by: the hook
+/// linting without the declared gate (`brief::problems`) — dispatched
+/// builders' Checks never ran `enforce-tree`, so none saw what they broke.
+#[test]
+fn a_brief_whose_check_omits_the_declared_gate_is_refused() {
+    let mut policy =
+        batten::hook::Policy::declaring_nothing(batten::config_model::Harness::ClaudeCode);
+    policy.dispatch_check = Some(String::from("tree-gate --all"));
+    let report = |check: &str| {
+        let input = batten_facts::json::json!({
+            "session_id": "session_x",
+            "message": format!(
+                "## identifiers\nx\n\n## period\nnow\n\n## instructions\ndo it\n\n\
+                 ## read\nthe row\n\n## check\n\n```\n{check}\n```\n"
+            ),
+        });
+        batten::dispatch_brief_report(&policy, "mcp__Claude_Code_Remote__send_message", &input)
+            .expect("a session message is linted")
+    };
+    let refused = report("cargo test");
+    assert!(!refused.is_clean());
+    assert_eq!(refused.ungated, ["check"]);
+    assert!(report("tree-gate --all && cargo test").is_clean());
+}
+
+/// The refusal-bearing keys of a committed `batten.toml` line: what a reader
+/// is told to do, never a row's own `run` or `check` argv.
+const REFUSAL_KEYS: &[&str] = &["target", "reason", "mutation", "gloss", "no_fix_reason"];
+
+/// Every refusal-bearing line of `config` that names a task runner's run verb.
+fn task_runner_remedies(config: &str) -> Vec<String> {
+    config
+        .lines()
+        .filter(|line| {
+            REFUSAL_KEYS
+                .iter()
+                .any(|key| line.starts_with(&format!("{key} = ")))
+        })
+        .filter(|line| line.contains("mise run"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// NO BATTEN REFUSAL NAMES A TASK RUNNER (CLOUD-3129 Part 0.4, the owner's
+/// ruling): every remedy this repository's `batten.toml` declares names a
+/// batten verb (`batten step run <id>`, `batten land lap`), never `mise run`;
+/// the engine's own classes are held to the same by
+/// `config_check::verdict::tests::no_vendored_class_names_a_task_runner`.
+/// Fails by: a committed `target`/`reason` spelling `mise run land`, which is
+/// how `gate run twice` sent batten users to mise.
+#[test]
+fn no_refusal_names_a_task_runner() {
+    // The predicate over a fixture table: every remedy key that names a task
+    // runner is caught, an argv and a comment are not, and a batten verb passes.
+    let fixture = "target = \"mise run land\"\n\
+                   reason = \"Run `mise run ci-wait` first.\"\n\
+                   mutation = \"see `mise run config-lint`\"\n\
+                   gloss = \"a lap; `batten land lap` runs it\"\n\
+                   run = [\"mise\", \"run\", \"x\"]\n\
+                   # target = \"mise run land\"\n";
+    assert_eq!(
+        task_runner_remedies(fixture),
+        [
+            "target = \"mise run land\"",
+            "reason = \"Run `mise run ci-wait` first.\"",
+            "mutation = \"see `mise run config-lint`\"",
+        ]
+    );
+}
+
+/// [`no_refusal_names_a_task_runner`]'s predicate over this repository's own
+/// `batten.toml`, run by the `tree-gates` step: the real tree is the gate
+/// step's job, not the fast suite's (CLOUD-3129, H12).
+#[test]
+#[ignore = "reads the whole committed config; the tree-gates step runs it"]
+fn no_refusal_names_a_task_runner_over_the_tree() {
+    let named = task_runner_remedies(&common::committed_config_text());
+    assert!(named.is_empty(), "{named:#?}");
 }

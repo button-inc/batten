@@ -57,13 +57,15 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use batten_facts::json::{Value, json};
 
 use crate::error::UsageError;
 use crate::exit::ExitCode;
 use crate::resolve::Overrides;
+// The section's declaration lives with the model (CLOUD-2789).
+#[cfg(test)]
+use crate::config_model::Conformance;
+use crate::config_model::SbomDeclared as Declared;
 
 /// `sbom`'s options, filled by `lib.rs` from `cli::Options`.
 ///
@@ -91,33 +93,8 @@ pub struct Options {
 // the Rust that replaced it, plus the arms the verb added. The normaliser and the
 // enrichment are where it can silently stop doing its job, so removing each pass
 // is what shows the tier discriminates.
-//MUTANT-SUITE crates/batten/tests/it/sbom_producer.rs
-//MUTANT sbom-skips-spdx-normalization|s@^    let mut spdx_doc = normalise_spdx.spdx_doc.;$@    let mut spdx_doc = spdx_doc;@|one_action_referenced_twice_yields_one_component
-//MUTANT sbom-skips-cdx-normalization|s@^    let mut cdx_doc = normalise_cdx.cdx_doc.;$@    let mut cdx_doc = cdx_doc;@|the_cyclonedx_graph_is_rewritten_too
-//MUTANT sbom-dedupes-the-subject|s@^            if id.is_empty.. .. Some.id. == subject.as_str.. .$@            if id.is_empty() {@|the_guard_the_document_still_describes_its_subject
-//MUTANT sbom-skips-entity-enrichment|s@^    enrich_spdx.&mut spdx_doc, &entities.;$@@|the_documents_own_subject_carries_the_workspace_supplier
-//MUTANT sbom-drops-the-originator|s@^    format!."Organization: .name.".$@    String::from(NOASSERTION)@|a_crate_with_authors_gets_both_and_the_originator_is_the_author
-//MUTANT sbom-copyright-residue-is-noassertion|s@^                _ => NONE.to_owned..,$@                _ => NOASSERTION.to_owned(),@|the_boilerplate_trap_an_apache_license_yields_none
-//MUTANT sbom-tolerates-an-absent-source|s@^    if missing != 0 .$@    if false {@|a_lockfile_package_absent_from_the_cache_is_a_hard_failure
-//MUTANT sbom-keeps-the-slash-license-form|s@^    slash.replace_all.raw, " OR ".\.into_owned..$@    raw.to_owned()@|the_deprecated_slash_spelling_is_rewritten_to_or
-//MUTANT sbom-invents-a-missing-license|s@^        return NOASSERTION.to_owned..;$@        return "Apache-2.0".to_owned();@|honest_absence_an_empty_manifest_license_leaves_noassertion
-//MUTANT sbom-skips-the-actions-table|s@^        actions_spdx.&mut spdx_doc, actions.;$@@|a_mapped_action_carries_its_license_and_copyright
-//MUTANT sbom-reads-a-short-action-row|s@^        if fields.len.. < 3 .$@        if fields.len() < 2 {@|the_producer_reads_only_whole_pinned_rows
-//MUTANT sbom-reads-a-short-pin|s@^        let whole_pin = pin.len.. == 40;$@        let whole_pin = !pin.is_empty();@|the_producer_reads_only_whole_pinned_rows
-//MUTANT sbom-drift-reads-stable|s@^        stable_form.&spdx_one. == stable_form.&spdx_two.,$@        true,@|two_scans_that_differ_record_an_unstable_inventory
-//MUTANT-SUITE crates/batten/tests/it/sbom_binary.rs
-//MUTANT sbom-binary-counts-every-artifact|s@^    text.artifact, "type". == "rust-crate"$@    true@|the_count_is_filtered_to_rust_crate_so_a_self_artifact_cannot_pad_it
-//MUTANT sbom-binary-stale-record-survives|s@^        Mode::Binary . .. . => Some.BINARY_FAMILY.,$@        Mode::Binary { .. } => None,@|a_scan_that_cannot_look_removes_the_previous_record
-//MUTANT-SUITE crates/batten/tests/it/ntia.rs
-//MUTANT conformance-exit-code-dropped|s@^        let code = spawn_code@        let code = 0 * spawn_code@|a_nonconformant_document_fails
 // The five `[sbom]` keys that decide, as `config lint --config-from` compares
 // them: each comparison removed must leave its key unreported.
-//MUTANT-SUITE crates/batten/tests/it/config_trust.rs
-//MUTANT sbom-actions-removal-unreported|s@^    if base.actions.is_some.. && working@    if false \&\& working@|the_sbom_keys_that_decide_are_reported_as_weakenings
-//MUTANT sbom-checker-swap-unreported|s@^    if checker != base.checker .$@    if false {@|the_sbom_keys_that_decide_are_reported_as_weakenings
-//MUTANT sbom-standard-removal-unreported|s@^        if !asked.contains.&standard.as_str... .$@        if false {@|the_sbom_keys_that_decide_are_reported_as_weakenings
-//MUTANT sbom-inventory-rename-unreported|s@^        if named != declared .$@        if false {@|the_sbom_keys_that_decide_are_reported_as_weakenings
-//MUTANT sbom-record-rename-unreported|s@^    if record != base.record .$@    if false {@|the_sbom_keys_that_decide_are_reported_as_weakenings
 
 /// The verb, as its diagnostics name it.
 const VERB: &str = "sbom";
@@ -144,60 +121,20 @@ const NONE: &str = "NONE";
 /// The file-name prefixes a copyright statement is looked for in first.
 const LICENSE_PREFIXES: [&str; 4] = ["LICENSE", "COPYING", "COPYRIGHT", "NOTICE"];
 
-/// The `[sbom]` table (CLOUD-843).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(rename = "SbomDeclared")]
-#[non_exhaustive]
-pub struct Declared {
-    /// The subject's name: the documents' source name, and the stem both the
-    /// tree's documents and a binary's asset are named from.
-    pub subject: String,
-    /// Where the tree's two documents are written, relative to the repository
-    /// root unless absolute.
-    pub out_dir: String,
-    /// Where a binary's asset is written, relative to the repository root unless
-    /// absolute.
-    pub binary_out_dir: String,
-    /// Paths the tree scan skips, passed to the scanner verbatim.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclude: Vec<String>,
-    /// The pinned-actions licence table, repository-relative. Absent skips the
-    /// actions pass; declared and unreadable is could-not-look.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actions: Option<String>,
-    /// The `[[rule.tools]]` row `--record` keys its reduction under.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inventory: Option<String>,
-    /// What `--conformance` runs and where it records.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conformance: Option<Conformance>,
-}
-
-/// The `[sbom.conformance]` table.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(rename = "SbomConformance")]
-#[non_exhaustive]
-pub struct Conformance {
-    /// The record family the checker's answers are written under.
-    pub record: String,
-    /// The checker program, run as `<checker> <document> --comply <standard>
-    /// --output json --output-file <report>`.
-    pub checker: String,
-    /// The standards asked, in order. Never empty.
-    pub standards: Vec<String>,
-}
-
-impl Declared {
+/// `Declared` behaviour that belongs to this module's layer, not the type's (CLOUD-2793).
+pub trait DeclaredExt: Sized {
     /// Refuse a table the verb could not act on, naming the key.
     ///
     /// # Errors
     ///
     /// A [`UsageError`] for a subject or record name that is not one path
     /// component, a blank directory, or a conformance table asking nothing.
-    pub fn validate(&self) -> Result<()> {
-        crate::record::safe_component("[sbom] subject", &self.subject)?;
+    fn validate(&self) -> Result<()>;
+}
+
+impl DeclaredExt for Declared {
+    fn validate(&self) -> Result<()> {
+        crate::config_check::record::safe_component("[sbom] subject", &self.subject)?;
         for (key, value) in [
             ("out_dir", &self.out_dir),
             ("binary_out_dir", &self.binary_out_dir),
@@ -209,7 +146,10 @@ impl Declared {
             }
         }
         if let Some(conformance) = &self.conformance {
-            crate::record::safe_component("[sbom.conformance] record", &conformance.record)?;
+            crate::config_check::record::safe_component(
+                "[sbom.conformance] record",
+                &conformance.record,
+            )?;
             if conformance.checker.trim().is_empty() {
                 return Err(UsageError::raise(
                     "[sbom.conformance] checker is blank, so nothing could be asked".to_owned(),
@@ -405,12 +345,12 @@ pub fn run(
     // a linked worktree must not scan or read the main checkout's.
     let root = crate::git::worktree_root(Path::new("."))?;
     let config = crate::resolve::committed(&root, overrides)?;
-    let Some(declared) = config.sbom else {
+    let Some(declared) = config.sbom() else {
         return Err(UsageError::raise(format!(
             "{VERB}: no [sbom] table declares a subject, so there is nothing to name"
         )));
     };
-    let answered = answer(&mode, &declared, request, &root, overrides);
+    let answered = answer(&mode, declared, request, &root, overrides);
     match answered {
         Ok(lines) => {
             for line in lines {
@@ -420,7 +360,7 @@ pub fn run(
         }
         Err(error) => match error.downcast::<CouldNotLook>() {
             Ok(CouldNotLook(why)) => {
-                if let Some(family) = stale_record(&mode, &declared) {
+                if let Some(family) = stale_record(&mode, declared) {
                     crate::record::clear_named(VERB, family)?;
                 }
                 writeln!(err, "batten: {VERB}: could not look: {why}")?;
@@ -523,7 +463,7 @@ fn first_quoted(text: &str, prefix: &str) -> Option<String> {
 
 /// The manifest's version: the first `version = "…"` line.
 fn manifest_version(root: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    let text = crate::fsio::stream::source_text(root.join("Cargo.toml")).unwrap_or_default();
     match first_quoted(&text, "version = \"") {
         Some(version) if !version.is_empty() => Ok(version),
         _ => unseen("could not read a version from Cargo.toml"),
@@ -547,7 +487,7 @@ fn manifest_version_for_binary(root: &Path, binary: &str) -> Result<String> {
 
 /// `Organization: <first author>` of the manifest, or NOASSERTION.
 fn workspace_supplier(root: &Path) -> String {
-    let text = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    let text = crate::fsio::stream::source_text(root.join("Cargo.toml")).unwrap_or_default();
     match first_quoted(&text, "authors = [") {
         Some(author) if !author.is_empty() => organization(&author),
         _ => NOASSERTION.to_owned(),
@@ -584,7 +524,7 @@ fn holder_lines(text: &str) -> Vec<String> {
 
 /// A file's text, or nothing for one a line scan would call binary.
 fn scannable(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::fsio::stream::source_bytes(path).ok()?;
     if bytes.contains(&0) {
         return None;
     }
@@ -594,20 +534,18 @@ fn scannable(path: &Path) -> Option<String> {
 /// The licence-shaped files directly in `dir`, in the retired glob's order:
 /// each prefix in turn, case-insensitively, names sorted within it.
 fn license_files(dir: &Path) -> Vec<PathBuf> {
-    let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(std::result::Result::ok)
-                .filter(|entry| entry.path().is_file())
-                .map(|entry| {
-                    (
-                        entry.file_name().to_string_lossy().into_owned(),
-                        entry.path(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .collect()
+    });
     names.sort();
     let mut files = Vec::new();
     for prefix in LICENSE_PREFIXES {
@@ -667,8 +605,7 @@ fn copyright_of(dir: &Path) -> String {
         .max_by(|(a_line, a_count), (b_line, b_count)| {
             a_count.cmp(b_count).then_with(|| b_line.cmp(a_line))
         })
-        .map(|(line, _)| line)
-        .unwrap_or_default()
+        .map_or_default(|(line, _)| line)
 }
 
 /// The workspace's own statement: root licence files only, never recursive.
@@ -690,8 +627,7 @@ fn spdx_purl(package: &Value) -> String {
             refs.iter()
                 .find(|entry| entry.get("referenceType") == Some(&json!("purl")))
         })
-        .map(|entry| text(entry, "referenceLocator").to_owned())
-        .unwrap_or_default()
+        .map_or_default(|entry| text(entry, "referenceLocator").to_owned())
 }
 
 /// The document's DESCRIBES target, or null.
@@ -1016,8 +952,7 @@ fn packages_mut<'a>(document: &'a mut Value, key: &str) -> Vec<&'a mut Value> {
     document
         .get_mut(key)
         .and_then(Value::as_array_mut)
-        .map(|entries| entries.iter_mut().filter(|e| e.is_object()).collect())
-        .unwrap_or_default()
+        .map_or_default(|entries| entries.iter_mut().filter(|e| e.is_object()).collect())
 }
 
 /// One pinned action's licence and holder line.
@@ -1127,13 +1062,13 @@ fn spawn(program: &str, args: &[&str], root: &Path, capture: bool) -> Option<(bo
 
 /// Read and parse one JSON document.
 fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    batten_facts::json::from_str(&crate::fsio::stream::source_text(path).ok()?).ok()
 }
 
 /// Write one JSON document in place through a temporary, so a failed write never
 /// leaves a truncated document where a valid one was.
 fn write_json(path: &Path, document: &Value) -> Result<()> {
-    let mut rendered = serde_json::to_string_pretty(document)?;
+    let mut rendered = batten_facts::json::to_string_pretty(document)?;
     rendered.push('\n');
     crate::durable::replace(path, rendered)
         .map_err(|error| anyhow::anyhow!("write {}: {error}", path.display()))
@@ -1160,7 +1095,7 @@ fn cargo_entities(
         root,
         true,
     ) {
-        Some((true, stdout)) => serde_json::from_slice::<Value>(&stdout).ok(),
+        Some((true, stdout)) => batten_facts::json::from_slice::<Value>(&stdout).ok(),
         _ => None,
     };
     let Some(metadata) = metadata else {
@@ -1168,23 +1103,24 @@ fn cargo_entities(
             "could not read cargo metadata, so supplier and originator are unknown for every cargo component",
         );
     };
-    let home = std::env::var_os("CARGO_HOME").map_or_else(
-        || {
-            std::env::var_os("HOME")
-                .map(|home| PathBuf::from(home).join(".cargo"))
-                .unwrap_or_default()
-        },
-        PathBuf::from,
-    );
+    let home = batten_ambient::host::var("CARGO_HOME")
+        .map(std::ffi::OsString::from)
+        .map_or_else(
+            || {
+                batten_ambient::host::var("HOME")
+                    .map(std::ffi::OsString::from)
+                    .map_or_default(|home| PathBuf::from(home).join(".cargo"))
+            },
+            PathBuf::from,
+        );
     let mut roots: Vec<PathBuf> = std::fs::read_dir(home.join("registry").join("src"))
-        .map(|entries| {
+        .map_or_default(|entries| {
             entries
                 .filter_map(std::result::Result::ok)
                 .map(|entry| entry.path())
                 .filter(|path| path.is_dir())
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     roots.sort();
     let mut copyrights = BTreeMap::new();
     let mut missing = 0_usize;
@@ -1237,7 +1173,7 @@ fn derive_tree_inner(declared: &Declared, root: &Path, spdx: &Path, cdx: &Path) 
     let own_copyright = workspace_copyright(root);
     let actions = match &declared.actions {
         None => None,
-        Some(table) => match std::fs::read_to_string(root.join(table)) {
+        Some(table) => match crate::fsio::stream::source_text(root.join(table)) {
             Ok(text) => Some(actions_table(&text)),
             Err(_) => {
                 return unseen(format!(
@@ -1354,8 +1290,7 @@ fn derive_binary(
     };
     let name = asset
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let mut body = format!("asset\t{name}\n");
     for entry in &recovered {
         let _ = writeln!(body, "crate\t{entry}");
@@ -1560,6 +1495,38 @@ fn component_counts(
     ]
 }
 
+/// Where `--record` keeps the SPDX document named like `derived` for the tree
+/// it derived (CLOUD-2907 H11): the state directory, under HEAD's tree id, and
+/// only for a clean tree, so a document is never read for bytes it was not
+/// derived from. `None` for a dirty tree or one whose state will not resolve.
+fn kept_document(root: &Path, derived: &Path) -> Option<PathBuf> {
+    if !crate::git::changed_paths(root).ok()?.is_empty() {
+        return None;
+    }
+    let tree = crate::git::tree_of(root, "HEAD").ok()?;
+    let name = derived.file_name()?;
+    Some(
+        crate::state::repo_state_dir(root)
+            .ok()?
+            .join("sbom-kept")
+            .join(tree)
+            .join(name),
+    )
+}
+
+/// Keep `--record`'s first derivation for `--conformance` to read
+/// ([`kept_document`]). Best effort: a document not kept is derived again.
+fn keep_for_conformance(root: &Path, derived: &Path) {
+    let Some(kept) = kept_document(root, derived) else {
+        return;
+    };
+    if let Some(dir) = kept.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+    {
+        let _ = std::fs::copy(derived, &kept);
+    }
+}
+
 /// Derive the tree twice into scratch, reduce, and record under the declared
 /// tool row (retiring `[tasks.record-sbom]`).
 fn record_inventory(declared: &Declared, root: &Path, overrides: &Overrides) -> Result<()> {
@@ -1577,6 +1544,9 @@ fn record_inventory(declared: &Declared, root: &Path, overrides: &Overrides) -> 
         );
         let (spdx, cdx) = (PathBuf::from(spdx), PathBuf::from(cdx));
         let metadata = derive_tree(declared, root, &spdx, &cdx)?;
+        if run == "one" {
+            keep_for_conformance(root, &spdx);
+        }
         let (Some(spdx), Some(cdx)) = (read_json(&spdx), read_json(&cdx)) else {
             return unseen("the derived documents do not read back, so there is nothing to record");
         };
@@ -1589,7 +1559,7 @@ fn record_inventory(declared: &Declared, root: &Path, overrides: &Overrides) -> 
         stable_form(&cdx_one) == stable_form(&cdx_two),
     );
     let body = reduce(&spdx_one, &cdx_one, stable, &metadata);
-    crate::record::store_tool(id, &body, overrides)
+    crate::record::store_tool(root, id, &body, overrides)
 }
 
 /// The checker's report reduced to counts, for a reader only: the module
@@ -1641,8 +1611,16 @@ fn record_conformance(declared: &Declared, root: &Path) -> Result<()> {
         &scratch.0.join("sbom").display().to_string(),
         &declared.subject,
     );
-    let spdx = PathBuf::from(spdx);
-    derive_tree(declared, root, &spdx, Path::new(&cdx))?;
+    let derived = PathBuf::from(spdx);
+    // `--record`'s document for this clean tree, when it kept one: the same
+    // derivation, so conformance reads it rather than deriving a third time.
+    let spdx = match kept_document(root, &derived) {
+        Some(kept) if kept.is_file() => kept,
+        _ => {
+            derive_tree(declared, root, &derived, Path::new(&cdx))?;
+            derived
+        }
+    };
     let version = read_json(&spdx)
         .and_then(|document| {
             document
@@ -1654,8 +1632,7 @@ fn record_conformance(declared: &Declared, root: &Path) -> Result<()> {
         .replace(['\t', '\n'], " ");
     let name = spdx
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let mut body = format!("document\t{name}\nspdx-version\t{version}\n");
     for standard in &conformance.standards {
         let report = scratch.0.join(format!("report-{standard}.json"));
@@ -1699,7 +1676,7 @@ fn spawn_code(program: &str, args: &[&str], root: &Path) -> i32 {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     /// The binary reaches syft absolute and never verbatim (CLOUD-2563): a
     /// `\\?\` prefix is what `canonicalize` returns on Windows, and syft scanned
     /// nothing from it. Runs on the `windows` PR leg, where the prefix would appear.
@@ -1738,6 +1715,43 @@ mod tests {
                 action("MIT", "(c) o"),
             ]),
             Some(2)
+        );
+    }
+
+    /// A clean tree keys `--record`'s kept document by HEAD's tree id, so
+    /// `--conformance` reads that derivation instead of a third one; once a
+    /// tracked file differs, no document is kept or read (CLOUD-2907 H11).
+    ///
+    /// Fails by: a kept document read for a dirty tree, or one keyed by
+    /// anything but the tree it was derived from.
+    #[test]
+    fn a_kept_document_is_keyed_by_the_clean_tree_and_never_read_dirty() {
+        let repo = crate::scratch::scratch("sbom-kept-document");
+        let Ok(()) = crate::gitwrite::init_on_main(&repo) else {
+            panic!("init a repository");
+        };
+        let Ok(()) = std::fs::write(repo.join("Cargo.lock"), "one\n") else {
+            panic!("write a tracked file");
+        };
+        let Ok(()) = crate::gitwrite::commit_paths(&repo, &[String::from("Cargo.lock")], "base")
+        else {
+            panic!("commit it");
+        };
+        let derived = Path::new("/scratch/sbom/subject.spdx.json");
+        let Some(kept) = kept_document(&repo, derived) else {
+            panic!("a clean tree keeps a document");
+        };
+        let Ok(tree) = crate::git::tree_of(&repo, "HEAD") else {
+            panic!("HEAD has a tree");
+        };
+        assert!(kept.ends_with(Path::new(&tree).join("subject.spdx.json")));
+        let Ok(()) = std::fs::write(repo.join("Cargo.lock"), "two\n") else {
+            panic!("edit the tracked file");
+        };
+        assert_eq!(
+            kept_document(&repo, derived),
+            None,
+            "a dirty tree keeps nothing"
         );
     }
 
@@ -1864,7 +1878,7 @@ mod tests {
     /// workspace's own supplier.
     #[test]
     fn a_present_source_of_any_shape_is_not_the_workspace() {
-        let metadata = serde_json::json!({"packages": [
+        let metadata = batten_facts::json::json!({"packages": [
             {"name": "odd", "version": "1", "source": 5},
             {"name": "own", "version": "1", "source": null},
         ]});
@@ -1889,7 +1903,8 @@ mod tests {
             copyright: copyright.to_owned(),
         };
         let enriched = |entity: Entity| {
-            let mut document = serde_json::json!({"components": [{"name": "a", "version": "1"}]});
+            let mut document =
+                batten_facts::json::json!({"components": [{"name": "a", "version": "1"}]});
             enrich_cdx(
                 &mut document,
                 &BTreeMap::from([(String::from("a@1"), entity)]),

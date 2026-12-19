@@ -5,7 +5,7 @@
 //! decided any of them. Row order decides a mediated call and nothing says so;
 //! cross-row validation was one check wide. At 33 committed rows that was still
 //! tractable by reading, and "read it carefully" is not a gate — non-negotiable
-//! rule 3 makes a model verdict inadmissible, so the alternative to a decidable
+//! rule 3 makes a gated-model verdict inadmissible, so the alternative to a decidable
 //! mechanism is nothing.
 //!
 //! # The caveat that is the whole engineering problem
@@ -43,7 +43,7 @@ fn a_healthy_set_sweeps_clean_and_reaches_every_module() {
                 "package batten.b\nimport rego.v1\nrules contains \"b\"\nviolation contains {\"rule\": \"b\", \"msg\": \"m\"} if { input.call.operation == \"read\" }\n",
             ),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("a healthy set compiles");
 
@@ -69,10 +69,12 @@ fn a_healthy_set_sweeps_clean_and_reaches_every_module() {
 /// cycle inside it goes unreported and the run is green. Without this case the
 /// two below pass on an analysis that ran over nothing at all.
 ///
-/// The discriminator is a module in a package the sweep's query does not reach:
-/// `PACKAGE_QUERY` is rooted at `data.batten`, so a module declaring some other
-/// top-level package compiles into the same engine and is never evaluated. That
-/// is exactly the dark corner the coverage read exists to find.
+/// The discriminator is a module whose only definition is a FUNCTION: the
+/// sweep's package query evaluates rules, never an uncalled function's body, so
+/// the module compiles into the engine and is never entered. A package outside
+/// `data.batten` was the discriminator until CLOUD-2696 made that a load error
+/// (it decided nothing live while passing its own cases); this keeps the
+/// coverage read's dark corner reachable without it.
 #[test]
 fn a_module_the_sweep_never_entered_is_reported() {
     let bundle = policy::compile(
@@ -84,12 +86,12 @@ fn a_module_the_sweep_never_entered_is_reported() {
             ),
             module(
                 "dark",
-                "package elsewhere\nimport rego.v1\nnever_reached contains \"x\" if { true }\n",
+                "package batten.dark\nimport rego.v1\nnever_called(x) := y if {\n\ty := x\n}\n",
             ),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
-    .expect("both compile — being unreachable is not a compile error");
+    .expect("both compile — being unentered is not a compile error");
 
     let Look::Is(analysis) = policy::analyse(&bundle).expect("the set resolves") else {
         panic!("the sweep ran");
@@ -123,7 +125,7 @@ fn two_contradicting_complete_rules_are_refused_by_the_sweep() {
             module("one", "package batten.c\nimport rego.v1\nverdict := 1\n"),
             module("two", "package batten.c\nimport rego.v1\nverdict := 2\n"),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     );
     // The conflict may be caught by `compile`'s own smoke query — which is the
     // correct earliest place — or by the driven sweep. Either is a refusal at
@@ -163,7 +165,7 @@ fn a_cyclic_set_is_refused_by_the_sweep() {
                 "package batten.cyc\nimport rego.v1\nright contains x if { left[x] }\n",
             ),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     );
     match bundle {
         Err(refused) => {
@@ -197,7 +199,7 @@ fn the_analysis_carries_no_byte_of_any_policy_body() {
                 "package batten.p\nimport rego.v1\nrules contains \"p\"\nviolation contains {{\"rule\": \"p\", \"msg\": \"{DISTINCTIVE}\"}} if {{ input.call.operation == \"write\" }}\n"
             ),
         )],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("compiles");
 

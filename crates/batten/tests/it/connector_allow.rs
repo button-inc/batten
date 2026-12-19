@@ -128,7 +128,7 @@ impl Fixture {
             .take()
             .expect("stdin")
             .write_all(stdin.as_bytes());
-        let out = child.wait_with_output().expect("run the resolver");
+        let out = crate::common::finished(child).expect("run the resolver");
         (
             out.status.code(),
             String::from_utf8_lossy(&out.stdout).trim_end().to_owned(),
@@ -150,7 +150,7 @@ impl Fixture {
 }
 
 fn payload(tool: &str) -> String {
-    serde_json::json!({ "tool_name": tool }).to_string()
+    batten_facts::json::json!({ "tool_name": tool }).to_string()
 }
 
 #[test]

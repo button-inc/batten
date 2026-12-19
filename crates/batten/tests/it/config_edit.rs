@@ -20,8 +20,7 @@
 //! nothing.
 //
 // The obligation CLOUD-1575's Ready block binds. The row itself is swept from
-// `crates/batten/src/config_edit.rs`, the file it mutates:
-// MUTANT config-edit-toml-roundtrip|see `config_edit::render`|an_edit_changes_only_the_edited_key
+// `crates/batten-base/src/config_edit.rs`, the file it mutates:
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -313,10 +312,10 @@ fn apply_file_writes_only_a_change_and_nothing_on_a_refusal() {
         path: path(&["dependencies", "omega"]),
     };
     assert!(!config_edit::apply_file(Format::Toml, &file, &[noop]).unwrap());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), FIXTURE);
+    assert_eq!(batten::fsio::stream::source_text(&file).unwrap(), FIXTURE);
 
     assert!(config_edit::apply_file(Format::Toml, &file, &[raise_unsafe_code()]).unwrap());
-    let written = std::fs::read_to_string(&file).unwrap();
+    let written = batten::fsio::stream::source_text(&file).unwrap();
     assert_eq!(
         only_changed_lines(FIXTURE, &written),
         Some(vec![EDITED_LINE])
@@ -325,5 +324,5 @@ fn apply_file_writes_only_a_change_and_nothing_on_a_refusal() {
     let broken = "not = [toml\n";
     std::fs::write(&file, broken).unwrap();
     assert!(config_edit::apply_file(Format::Toml, &file, &[raise_unsafe_code()]).is_err());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    assert_eq!(batten::fsio::stream::source_text(&file).unwrap(), broken);
 }

@@ -10,8 +10,9 @@
 //!
 //! **The budget is evidence, not style.** In head-to-head evaluation a 341-line
 //! skill outscored a 2,187-line one: terse beats comprehensive, because a skill
-//! competes for the same context the task needs. So [`MAX_LINES`] is a ceiling
-//! somebody measured, and the number lives here and nowhere else.
+//! competes for the same context the task needs. So [`MAX_TOKENS`] is a ceiling
+//! somebody measured, counted in `o200k` tokens by the spill's own counter
+//! (never lines or bytes), and the number lives here and nowhere else.
 //!
 //! **The expensive failure is fiction.** A skill that teaches a verb the binary
 //! does not have is worse than no skill: it sends an agent to build a command line
@@ -40,7 +41,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{at_root, batten, scratch};
+use common::{at_root, scratch};
 
 // THE FILE-GRANULARITY RETIREMENT ARMS (CLOUD-1059). Two paths die, so two arms:
 // a program and its suite are separate subjects, and one arm covering both would
@@ -79,7 +80,10 @@ use common::{at_root, batten, scratch};
 // changed: "skill-check.bats::the gate is wired: hk.pkl declares a step that runs this task" crates/batten/tests/it/skill_contract.rs the step now runs the successor task rather than `mise run skill-check`, so the literal it asserted is gone. The property is the same one and is still gated: `the_skill_contract_is_wired_into_the_hk_gate` asserts hk.pkl declares a `skill-check` step whose check names the task that runs THIS file
 
 /// The ceiling, stated once. Raising it is a visible diff in this file.
-const MAX_LINES: usize = 300;
+///
+/// The bar the 300-line ceiling held, restated in `o200k` tokens: the
+/// `batten` skill sat exactly at 300 lines and counts 3,226 tokens.
+const MAX_TOKENS: usize = 3_226;
 
 /// Where the authored skills live, and where they are reached from.
 const AUTHORED: &str = "skills";
@@ -94,52 +98,49 @@ const VENDORED: &str = ".claude/skills";
 /// an argument, `receipt invent` is a noun plus a subcommand that does not exist,
 /// and the two are the same shape until you know which parent is which.
 fn declared_commands() -> (BTreeSet<String>, BTreeSet<String>) {
-    let output = batten()
-        .args(["spec", "--format", "json"])
-        .output()
-        .expect("run batten spec --format json");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "could not read `batten spec` — cannot judge the verbs"
-    );
-    let spec: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("`batten spec` is JSON");
+    // THE TREE WALKED DIRECTLY (CLOUD-2904): the same paths `batten spec`
+    // prints, without rendering the spec to JSON and parsing it back. The root
+    // is `batten`; below it a path is the space-joined names, as
+    // `spec::describe` spells them.
+    let root = batten::surface::command();
     let mut paths = BTreeSet::new();
     let mut parents = BTreeSet::new();
-    collect_commands(&spec, &mut paths, &mut parents);
+    let name = root.get_name().to_owned();
+    if root.get_subcommands().next().is_some() {
+        parents.insert(name.clone());
+    }
+    paths.insert(name);
+    for sub in root.get_subcommands() {
+        collect_commands(sub, "", &mut paths, &mut parents);
+    }
     (paths, parents)
 }
 
 fn collect_commands(
-    node: &serde_json::Value,
+    node: &clap::Command,
+    prefix: &str,
     paths: &mut BTreeSet<String>,
     parents: &mut BTreeSet<String>,
 ) {
-    let children = node
-        .get("subcommands")
-        .and_then(serde_json::Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    if let Some(path) = node.get("path").and_then(serde_json::Value::as_str) {
-        paths.insert(path.to_owned());
-        if !children.is_empty() {
-            parents.insert(path.to_owned());
-        }
+    let path = if prefix.is_empty() {
+        node.get_name().to_owned()
+    } else {
+        format!("{prefix} {}", node.get_name())
+    };
+    if node.get_subcommands().next().is_some() {
+        parents.insert(path.clone());
     }
-    for child in children {
-        collect_commands(child, paths, parents);
+    for child in node.get_subcommands() {
+        collect_commands(child, &path, paths, parents);
     }
+    paths.insert(path);
 }
 
 /// The exit table as the binary renders it: `  <code>  <meaning>`.
 fn exit_table() -> Vec<(String, String)> {
-    let output = batten().arg("--help").output().expect("run batten --help");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "could not read `batten --help` — cannot judge the exit table"
-    );
-    let help = String::from_utf8(output.stdout).expect("`--help` is UTF-8");
+    // THE TABLE ITSELF (CLOUD-2904): `--help` renders `exit::table()` verbatim
+    // under "Exit codes:", so reading it needs no help render and no tree.
+    let help = batten::exit::table();
     help.lines()
         .filter_map(|line| line.strip_prefix("  "))
         .filter_map(|rest| {
@@ -153,9 +154,10 @@ fn exit_table() -> Vec<(String, String)> {
 
 // --- the readings, pure over text ----------------------------------------------
 
-/// The line count `wc -l` reports: newline-terminated lines.
-fn line_count(text: &str) -> usize {
-    text.matches('\n').count()
+/// The `o200k` token count, by the counter the spill and every Markdown budget
+/// use: a skill is judged by what arrives in context, never by its lines.
+fn token_count(text: &str) -> usize {
+    batten::budget::tokens(text)
 }
 
 /// Every `batten …` phrase a skill names, in a COMMAND CONTEXT only — an inline
@@ -250,11 +252,11 @@ fn verb_findings(
     findings
 }
 
-fn budget_findings(path: &str, text: &str, max_lines: usize) -> Vec<String> {
-    let lines = line_count(text);
-    if lines > max_lines {
+fn budget_findings(path: &str, text: &str, max_tokens: usize) -> Vec<String> {
+    let tokens = token_count(text);
+    if tokens > max_tokens {
         vec![format!(
-            "{path}:{lines} skill-over-budget ({lines} > {max_lines})"
+            "{path} skill-over-budget ({tokens} tokens > {max_tokens})"
         )]
     } else {
         Vec::new()
@@ -362,11 +364,11 @@ fn vendor_findings(root: &Path, authored: &str) -> Vec<String> {
 /// `batten --help`, so they are assertions about a skill that DESCRIBES BATTEN and
 /// mean nothing over one that does not — running them everywhere would report
 /// every sentence of a Serena skill as fiction.
-fn generic_findings(root: &Path, max_lines: usize) -> Vec<String> {
+fn generic_findings(root: &Path, max_tokens: usize) -> Vec<String> {
     let mut findings = Vec::new();
     for authored in authored_skills(root) {
-        let text = fs::read_to_string(root.join(&authored)).unwrap_or_default();
-        findings.extend(budget_findings(&authored, &text, max_lines));
+        let text = batten::fsio::stream::source_text(root.join(&authored)).unwrap_or_default();
+        findings.extend(budget_findings(&authored, &text, max_tokens));
         findings.extend(vendor_findings(root, &authored));
     }
     findings
@@ -386,7 +388,7 @@ fn authored_verb_findings(
 ) -> Vec<String> {
     let mut findings = Vec::new();
     for skill in authored_skills(root) {
-        let text = fs::read_to_string(root.join(&skill)).unwrap_or_default();
+        let text = batten::fsio::stream::source_text(root.join(&skill)).unwrap_or_default();
         findings.extend(verb_findings(&skill, &text, paths, parents));
     }
     findings
@@ -397,10 +399,6 @@ fn authored_verb_findings(
 // hand at implementation). It is INERT under the sweep — `mutate` never resolves a
 // gate to a test file (`rebase.rs` records why a row is declared here anyway) —
 // so this block is the binding `obligations-bound` reads, not coverage CI runs.
-/*
-#MUTANT-SUITE crates/batten/tests/it/skill_contract.rs
-#MUTANT authored-skill-verbs-unchecked|s@^    for skill in authored_skills(root) {$@    for skill in authored_skills(root).into_iter().filter(|s| s.ends_with("/batten/SKILL.md")) {@|a_second_authored_skill_naming_a_fictional_verb_is_reported
-*/
 
 // --- fixtures -------------------------------------------------------------------
 
@@ -460,14 +458,14 @@ impl Fixture {
 
     fn append(&self, name: &str, text: &str) -> &Self {
         let path = self.root.join(AUTHORED).join(name).join("SKILL.md");
-        let mut body = fs::read_to_string(&path).expect("read the skill");
+        let mut body = batten::fsio::stream::source_text(&path).expect("read the skill");
         body.push_str(text);
         fs::write(&path, body).expect("rewrite the skill");
         self
     }
 
     fn text(&self, name: &str) -> String {
-        fs::read_to_string(self.root.join(AUTHORED).join(name).join("SKILL.md"))
+        batten::fsio::stream::source_text(self.root.join(AUTHORED).join(name).join("SKILL.md"))
             .expect("read the skill")
     }
 }
@@ -497,10 +495,11 @@ fn the_repository_as_it_stands_is_clean() {
     let root = at_root("");
     let (paths, parents) = declared_commands();
     let table = exit_table();
-    let mut findings = generic_findings(&root, MAX_LINES);
+    let mut findings = generic_findings(&root, MAX_TOKENS);
     findings.extend(authored_verb_findings(&root, &paths, &parents));
     let skill = format!("{AUTHORED}/batten/SKILL.md");
-    let text = fs::read_to_string(root.join(&skill)).expect("the shipped skill is readable");
+    let text = batten::fsio::stream::source_text(root.join(&skill))
+        .expect("the shipped skill is readable");
     findings.extend(exit_table_findings(&skill, &text, &table));
     assert!(
         findings.is_empty(),
@@ -536,11 +535,11 @@ fn numbered_steps(text: &str, heading: &str) -> Vec<String> {
 /// The workflow contract names `land` as the one step after pushing, never the
 /// `verify` and `linear-check` each of its laps already runs (CLOUD-2240): an
 /// agent following the steps as written ran an hour-long `verify` twice.
-//MUTANT workflow-step-restored|s@^    let steps = numbered_steps(\&text, CONTRACT);$@    let steps = [vec![String::from("2. **`mise run verify` green before readying.**")], numbered_steps(\&text, CONTRACT)].concat();@|the_workflow_contract_lands_without_prescribing_its_parts
 #[test]
 fn the_workflow_contract_lands_without_prescribing_its_parts() {
     const CONTRACT: &str = "## Workflow contract";
-    let text = fs::read_to_string(at_root("AGENTS.md")).expect("AGENTS.md is readable");
+    let text =
+        batten::fsio::stream::source_text(at_root("AGENTS.md")).expect("AGENTS.md is readable");
     let steps = numbered_steps(&text, CONTRACT);
     assert!(
         steps.iter().any(|step| step.contains("`mise run land`")),
@@ -561,13 +560,13 @@ fn the_workflow_contract_lands_without_prescribing_its_parts() {
 /// the pre-1050 example it carried taught a format no refusal had used since.
 #[test]
 fn the_skill_carries_the_engines_legend_verbatim() {
-    let text = fs::read_to_string(at_root(&format!("{AUTHORED}/batten/SKILL.md")))
+    let text = batten::fsio::stream::source_text(at_root(&format!("{AUTHORED}/batten/SKILL.md")))
         .expect("the shipped skill is readable");
-    let legend = batten::refusal::LEGEND;
+    let legend = batten::sighting::LEGEND;
     assert!(
         text.lines()
             .any(|line| line.strip_prefix("> ") == Some(legend)),
-        "skills/batten/SKILL.md must quote `refusal::LEGEND` on one `> ` line: {legend}"
+        "skills/batten/SKILL.md must quote `sighting::LEGEND` on one `> ` line: {legend}"
     );
 }
 
@@ -629,7 +628,7 @@ fn a_skill_inside_budget_naming_only_declared_verbs_is_clean() {
     let fixture = conforming("skill-contract-clean", &table);
     let text = fixture.text("batten");
     let path = skill_path("batten");
-    assert!(generic_findings(&fixture.root, MAX_LINES).is_empty());
+    assert!(generic_findings(&fixture.root, MAX_TOKENS).is_empty());
     assert!(verb_findings(&path, &text, &paths, &parents).is_empty());
     assert!(exit_table_findings(&path, &text, &table).is_empty());
 }
@@ -767,27 +766,27 @@ fn prose_naming_the_product_is_not_read_as_a_verb() {
 // --- the budget ------------------------------------------------------------------
 
 #[test]
-fn a_skill_over_the_line_budget_is_refused_and_the_count_is_named() {
+fn a_skill_over_the_token_budget_is_refused_and_the_count_is_named() {
     let fixture = conforming("skill-contract-budget", &exit_table());
-    fixture.append("batten", &"filler\n".repeat(MAX_LINES + 1));
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    fixture.append("batten", &"filler\n".repeat(MAX_TOKENS + 1));
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert!(findings[0].contains("skill-over-budget"), "{findings:?}");
-    let lines = line_count(&fixture.text("batten"));
-    assert!(findings[0].contains(&lines.to_string()), "{findings:?}");
+    let tokens = token_count(&fixture.text("batten"));
+    assert!(findings[0].contains(&tokens.to_string()), "{findings:?}");
 }
 
 #[test]
 fn the_budget_is_a_boundary_not_a_suggestion() {
     // Exactly at the ceiling passes; one past it does not.
     let fixture = conforming("skill-contract-boundary", &exit_table());
-    let lines = line_count(&fixture.text("batten"));
+    let tokens = token_count(&fixture.text("batten"));
     assert!(
-        generic_findings(&fixture.root, lines).is_empty(),
+        generic_findings(&fixture.root, tokens).is_empty(),
         "exactly at the ceiling is inside it"
     );
     assert_eq!(
-        generic_findings(&fixture.root, lines - 1).len(),
+        generic_findings(&fixture.root, tokens - 1).len(),
         1,
         "one past the ceiling is refused"
     );
@@ -831,7 +830,7 @@ fn a_vendor_path_that_is_a_copy_rather_than_a_symlink_is_refused() {
     let link = fixture.root.join(VENDORED).join("batten").join("SKILL.md");
     fs::remove_file(&link).expect("drop the symlink");
     fs::write(&link, fixture.text("batten")).expect("write a copy in its place");
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert!(
         findings[0].contains("skill-vendor-path-not-a-symlink"),
@@ -848,7 +847,7 @@ fn a_symlink_pointing_at_some_other_file_is_refused() {
     let link = fixture.root.join(VENDORED).join("batten").join("SKILL.md");
     fs::remove_file(&link).expect("drop the symlink");
     symlink(&decoy, &link);
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert!(
         findings[0].contains("skill-vendor-path-resolves-elsewhere"),
@@ -867,7 +866,7 @@ fn a_missing_skill_is_could_not_look_rather_than_a_clean_tree() {
         "there is no skill to judge"
     );
     assert!(
-        generic_findings(&fixture.root, MAX_LINES).is_empty(),
+        generic_findings(&fixture.root, MAX_TOKENS).is_empty(),
         "and an empty tree raises no finding, which is why the count above is the \
          assertion that matters"
     );
@@ -885,7 +884,7 @@ fn second_skill(fixture: &Fixture) {
 fn a_second_skill_with_no_vendor_symlink_is_a_violation() {
     let fixture = conforming("skill-contract-second-unlinked", &exit_table());
     second_skill(&fixture);
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert!(
         findings[0].contains(".claude/skills/other/SKILL.md:0 skill-vendor-path-not-a-symlink"),
@@ -910,7 +909,7 @@ fn a_second_skill_is_discovered_while_untracked_because_presence_is_the_predicat
         found.contains(&format!("{AUTHORED}/other/SKILL.md")),
         "{found:?}"
     );
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert!(
         findings
             .iter()
@@ -927,7 +926,7 @@ fn a_well_formed_second_skill_leaves_the_run_clean() {
     let fixture = conforming("skill-contract-second-clean", &exit_table());
     second_skill(&fixture);
     fixture.link_vendor("other");
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert!(findings.is_empty(), "{findings:?}");
 }
 
@@ -941,7 +940,7 @@ fn a_second_skill_over_budget_is_reported_against_its_own_path() {
     assert!(
         findings
             .iter()
-            .any(|finding| finding.starts_with("skills/other/SKILL.md:")
+            .any(|finding| finding.starts_with("skills/other/SKILL.md ")
                 && finding.contains("skill-over-budget")),
         "{findings:?}"
     );
@@ -954,7 +953,7 @@ fn the_skill_contract_is_wired_into_the_hk_gate() {
     // The retired suite asserted `hk.pkl` still carried `mise run skill-check`.
     // The step survives the retirement and its check now names the task that runs
     // THIS file, so the property is unchanged and the literal is not.
-    let hk = fs::read_to_string(at_root("hk.pkl")).expect("read hk.pkl");
+    let hk = batten::fsio::stream::source_text(at_root("hk.pkl")).expect("read hk.pkl");
     let at = hk
         .find("[\"skill-check\"]")
         .expect("hk.pkl declares a skill-check step");

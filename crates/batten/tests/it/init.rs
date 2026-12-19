@@ -70,7 +70,8 @@ fn init_emits_the_committed_starter_verbatim() {
     );
 
     assert_eq!(
-        fs::read_to_string(dir.join("batten.toml")).expect("read the scaffolded config"),
+        batten::fsio::stream::source_text(dir.join("batten.toml"))
+            .expect("read the scaffolded config"),
         batten::init::STARTER
     );
 }
@@ -109,7 +110,7 @@ fn a_second_init_refuses_and_leaves_the_file_untouched() {
         "the refusal must name its rule and its fix: {reason}"
     );
     assert_eq!(
-        fs::read_to_string(dir.join("batten.toml")).expect("read the config"),
+        batten::fsio::stream::source_text(dir.join("batten.toml")).expect("read the config"),
         "version = 1\n",
         "the caller's config was overwritten"
     );
@@ -214,7 +215,8 @@ fn init_is_declared_write_and_stays_off_the_read_only_allowlist() {
     let dir = scratch_outside_tree("init", "effect");
 
     let spec = run(&dir, &["spec"]);
-    let value: serde_json::Value = serde_json::from_slice(&spec.stdout).expect("the spec is JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&spec.stdout).expect("the spec is JSON");
 
     let init = value["subcommands"]
         .as_array()

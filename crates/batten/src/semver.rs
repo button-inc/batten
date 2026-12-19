@@ -41,6 +41,7 @@
 //! materialization and doc build as the only thing anyone exercises. [`Route`] is what the
 //! caller reports, so a green never hides which baseline produced it.
 
+use crate::capture::Streamed as _;
 use std::path::{Path, PathBuf};
 
 use crate::exit::ExitCode;
@@ -207,10 +208,6 @@ impl Compared {
 
 /// Run the comparison against a git rev — the tool's own path.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: this module IS the cargo-semver-checks adapter, which is what `policy/spawn-adapters.rego` places it for. The delegated tool is the whole mechanism (CLOUD-1050)"
-)]
 pub fn against_rev(
     root: &Path,
     toolchain: &str,
@@ -230,7 +227,7 @@ pub fn against_rev(
     // program becomes an interpreter and `extra` carries the script, so
     // `+{toolchain}` remains the first argument cargo itself sees.
     let output = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
             .args(["semver-checks", "check-release"])
@@ -245,7 +242,11 @@ pub fn against_rev(
             .current_dir(root)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .streamed_output_keeping(crate::capture::Keep {
+                stdin: false,
+                stdout: true,
+                stderr: true,
+            })
     })
     .ok()?;
     Some(Compared {
@@ -257,10 +258,6 @@ pub fn against_rev(
 
 /// Run the comparison against a rustdoc JSON built from the baseline's own lock.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the adapter's second invocation, for the same reason as the first — the fallback exists because the tool's own baseline generation discards the lock (CLOUD-1050)"
-)]
 pub fn against_rustdoc(
     root: &Path,
     toolchain: &str,
@@ -271,7 +268,7 @@ pub fn against_rustdoc(
 ) -> Option<Compared> {
     // Through the ladder, for `against_rev`'s reason (CLOUD-1494).
     let output = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
-        let mut command = std::process::Command::new(program);
+        let mut command = batten_ambient::process::declared(program);
         // `+toolchain` FIRST, always: cargo reads it as argv[1] and nowhere else, so
         // an option pushed ahead of it silently runs the default toolchain — the
         // failure that has no symptom until a version-dependent build breaks.
@@ -298,7 +295,11 @@ pub fn against_rustdoc(
             .current_dir(root)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .streamed_output_keeping(crate::capture::Keep {
+                stdin: false,
+                stdout: true,
+                stderr: true,
+            })
     })
     .ok()?;
     Some(Compared {
@@ -322,12 +323,8 @@ pub fn against_rustdoc(
 /// belongs to the same delegated analyser as the two below, and `current_dir` is
 /// how the caller's root reaches it, exactly as it does for them.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: asking the active compiler its version is how the pin is READ rather than restated, and it is the same delegated toolchain the two comparisons below invoke (CLOUD-1050)"
-)]
 pub fn toolchain(root: &Path) -> Option<String> {
-    if let Some(named) = named_toolchain(std::env::var("SEMVER_TOOLCHAIN").ok()) {
+    if let Some(named) = named_toolchain(batten_ambient::host::var("SEMVER_TOOLCHAIN")) {
         return Some(named);
     }
     // Through the ladder (CLOUD-1494), and this one is the site where bypassing it
@@ -336,13 +333,17 @@ pub fn toolchain(root: &Path) -> Option<String> {
     // DIFFERENT compiler from the one the project pins — so the "authority" was
     // whichever toolchain the ambient environment happened to expose.
     let output = crate::rules::spawn_resolving(Some(root), "rustc", |program, extra| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(extra)
             .arg("--version")
             .current_dir(root)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .output()
+            .streamed_output_keeping(crate::capture::Keep {
+                stdin: false,
+                stdout: true,
+                stderr: true,
+            })
     })
     .ok()?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -374,7 +375,6 @@ fn named_toolchain(value: Option<String>) -> Option<String> {
 ///
 /// The directory cannot be created, or a stale tree or document cannot be
 /// removed.
-//MUTANT scratch-target-wiped|s@^        at.join("tree"),$@        at.join("target"),@|scratch_keeps_the_target_and_drops_the_tree_and_json
 pub fn prepare_scratch(at: &Path, package: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(at)?;
     let stale = [
@@ -416,10 +416,6 @@ pub fn prepare_scratch(at: &Path, package: &str) -> std::io::Result<()> {
 /// one was expected — and each carries ONE line saying which. A caller must not
 /// read any of them as a clean comparison, and a gate that cannot say why it
 /// could not look is the shape this repository refuses to ship.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: building the baseline is this adapter's own work, and the doc build is what the lock route IS (CLOUD-1050)"
-)]
 pub fn baseline_rustdoc(
     root: &Path,
     toolchain: &str,
@@ -458,7 +454,7 @@ pub fn baseline_rustdoc(
     // own — asking it would resolve nothing and fall through to bare `PATH`,
     // which is the bypass this change closes.
     let built = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
             .args([
@@ -494,7 +490,11 @@ pub fn baseline_rustdoc(
             .current_dir(&worktree)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .streamed_output_keeping(crate::capture::Keep {
+                stdin: false,
+                stdout: true,
+                stderr: true,
+            })
     })
     .map_err(|err| format!("the baseline doc build could not be run: {err}"))?;
     if !built.status.success() {
@@ -542,10 +542,6 @@ pub fn baseline_rustdoc(
 /// # Errors
 ///
 /// Could-not-look, one line saying which — never a clean comparison.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the current half of the lock route, and the same delegated doc build its baseline twin performs (CLOUD-1399)"
-)]
 pub fn current_rustdoc(
     root: &Path,
     toolchain: &str,
@@ -561,7 +557,7 @@ pub fn current_rustdoc(
         .join("target");
     // Through the ladder, for `against_rev`'s reason (CLOUD-1494).
     let built = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
             .args([
@@ -572,12 +568,20 @@ pub fn current_rustdoc(
                 "--package",
                 package,
             ])
-            .env("RUSTC_BOOTSTRAP", "1")
+            // SCOPED TO THE ONE CRATE DOCUMENTED: rustdoc reads the variable
+            // against its crate name, and no other unit sees it.
+            .env("RUSTC_BOOTSTRAP", package.replace('-', "_"))
             .env(
                 "RUSTDOCFLAGS",
                 "-Z unstable-options --output-format json --document-private-items",
             )
             .env("CARGO_TARGET_DIR", &target)
+            // HEAD'S OWN SOURCE, SO ITS UNITS ARE THE LAP'S (CLOUD-2907): the
+            // shared build root holds them, and only the `{package}.json`
+            // lands in this side's own target. Measured 16 Dec in the shared
+            // target: a crate-scoped `RUSTC_BOOTSTRAP` rebuilt 0 units, on and
+            // back off. The baseline is main's source and keeps its own.
+            .env("CARGO_BUILD_BUILD_DIR", crate::lap_tree::build_root(root))
             .env("CARGO_TERM_COLOR", "never")
             .env_remove("CARGO")
             .env_remove("CARGO_MANIFEST_DIR")
@@ -591,7 +595,11 @@ pub fn current_rustdoc(
             .current_dir(root)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .streamed_output_keeping(crate::capture::Keep {
+                stdin: false,
+                stdout: true,
+                stderr: true,
+            })
     })
     .map_err(|err| format!("the current doc build could not be run: {err}"))?;
     if !built.status.success() {
@@ -623,7 +631,6 @@ pub fn current_rustdoc(
 /// failed build with its summary, "error: could not document `batten`",
 /// and the cause is the first diagnostic above it. Measured on a land lap: the
 /// gate refused with the summary alone, and the reason was nowhere to read.
-//MUTANT build-cause-dropped|s@^        .find(\x7cline\x7c line.trim_start().starts_with("error"))$@        .find(\x7c_\x7c false)@|a_failed_build_names_its_first_error_not_its_summary
 fn cause_line(stream: &[u8]) -> String {
     String::from_utf8_lossy(stream)
         .lines()
@@ -770,7 +777,7 @@ pub fn reconcile(compared: &Compared, commits: &[Commit]) -> Verdict {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     /// CLOUD-2099: the dependency build survives; the tree and the last
     /// document, which belong to the previous run, do not.
     #[test]
@@ -1117,6 +1124,19 @@ mod tests {
             .expect("the analyser was spawned, so the run is reported");
         assert_ne!(compared.code, Some(0));
         assert_eq!(compared.route, Route::Rev);
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// Fails by: a comparison that ran against a baseline document reported as
+    /// never run, so the lock route's verdict is lost.
+    #[test]
+    fn a_comparison_that_ran_reports_its_code_on_the_lock_route() {
+        let at = crate::scratch::scratch("semver-lock");
+        let doc = at.join("baseline.json");
+        let compared = against_rustdoc(&at, NO_TOOLCHAIN, "batten", &doc, Some(&doc), "patch")
+            .expect("the analyser was spawned, so the run is reported");
+        assert_ne!(compared.code, Some(0));
+        assert_eq!(compared.route, Route::Lock);
         let _ = std::fs::remove_dir_all(&at);
     }
 

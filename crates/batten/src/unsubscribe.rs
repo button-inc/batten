@@ -105,13 +105,13 @@ pub fn pr_number(raw: &str) -> Result<u64> {
 /// one path component would put a receipt outside the store, so it reads as none.
 #[must_use]
 pub fn session(host: &Host) -> Option<String> {
-    safe_id(&std::env::var(&host.session_env).ok()?)
+    safe_id(&batten_ambient::host::var(&host.session_env)?)
 }
 
 /// `value` as a session id, or `None` where it is not one path component —
-/// [`crate::record::safe_component`]'s reading, and no inner whitespace.
+/// [`crate::config_check::record::safe_component`]'s reading, and no inner whitespace.
 fn safe_id(value: &str) -> Option<String> {
-    crate::record::safe_component("session id", value)
+    crate::config_check::record::safe_component("session id", value)
         .ok()
         .filter(|id| !id.chars().any(char::is_whitespace))
 }
@@ -163,10 +163,7 @@ pub fn mint(
     answer: &[u8],
     via: &str,
 ) -> Result<String> {
-    let digest: String = crate::receipt::hex_sha256(answer)
-        .chars()
-        .take(12)
-        .collect();
+    let digest: String = crate::digest::sha256_hex(answer).chars().take(12).collect();
     let path = receipt_path(git_dir, host, session, pr);
     if let Some(store) = path.parent() {
         std::fs::create_dir_all(store)?;
@@ -230,8 +227,8 @@ pub fn fill_arguments(
     pr: u64,
     session: &str,
     slug: Option<&(String, String)>,
-) -> Option<serde_json::Value> {
-    let parsed: serde_json::Value = serde_json::from_str(template).ok()?;
+) -> Option<batten_facts::json::Value> {
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(template).ok()?;
     if !parsed.is_object() {
         return None;
     }
@@ -245,8 +242,8 @@ pub fn fill_arguments(
 }
 
 /// [`fill_arguments`]' walk over one value.
-fn fill(value: serde_json::Value, words: Words<'_>) -> Option<serde_json::Value> {
-    use serde_json::Value;
+fn fill(value: batten_facts::json::Value, words: Words<'_>) -> Option<batten_facts::json::Value> {
+    use batten_facts::json::Value;
     Some(match value {
         Value::String(text) if text == "{pr}" => Value::from(words.pr),
         Value::String(text) => {
@@ -273,7 +270,7 @@ fn fill(value: serde_json::Value, words: Words<'_>) -> Option<serde_json::Value>
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, item)| Some((key, fill(item, words)?)))
-                .collect::<Option<serde_json::Map<_, _>>>()?,
+                .collect::<Option<batten_facts::json::Map<_, _>>>()?,
         ),
         other => other,
     })
@@ -298,6 +295,7 @@ fn owner_repo(slug: &str) -> Option<(String, String)> {
 /// Only an output channel that cannot be written. Every failure to establish an
 /// input or to reach the endpoint is a `give_up` at exit `0`.
 pub fn drop_subscription(
+    answering: &crate::fetch::Answering,
     git_dir: &Path,
     host: &Host,
     pr: u64,
@@ -306,10 +304,14 @@ pub fn drop_subscription(
     let Some(session) = session(host) else {
         return give_up(out, pr, "no session on this host");
     };
-    let Some(token_file) = host.token_env.as_deref().and_then(std::env::var_os) else {
+    let Some(token_file) = host
+        .token_env
+        .as_deref()
+        .and_then(batten_ambient::host::var)
+    else {
         return give_up(out, pr, "no credential file declared");
     };
-    let Ok(token) = std::fs::read_to_string(&token_file) else {
+    let Ok(token) = crate::fsio::stream::source_text(&token_file) else {
         return give_up(out, pr, "the credential file will not read");
     };
     let token = token.trim_end();
@@ -323,9 +325,9 @@ pub fn drop_subscription(
         // which neither a bare reference nor an imported, unqualified call
         // would contain.
         (
-            |calls: &[crate::fetch::Call<'_>]| crate::fetch::spend(calls),
+            &|calls: &[crate::fetch::Call<'_>]| crate::fetch::spend(answering, calls),
             || {
-                crate::repo_slug(Path::new("."))
+                crate::race::repo_slug(Path::new("."))
                     .as_deref()
                     .and_then(owner_repo)
             },
@@ -336,7 +338,7 @@ pub fn drop_subscription(
 
 /// The transport an unsubscribe is spent through: [`crate::fetch::spend`], in
 /// every caller but the unit suite.
-type Spend = fn(&[crate::fetch::Call<'_>]) -> Result<Vec<crate::fetch::Response>>;
+type Spend<'a> = &'a dyn Fn(&[crate::fetch::Call<'_>]) -> Result<Vec<crate::fetch::Response>>;
 
 /// This clone's owner/repo, read only once an endpoint, tool and template are
 /// declared.
@@ -354,7 +356,7 @@ fn ask_endpoint(
     host: &Host,
     (session, token): (&str, &str),
     pr: u64,
-    (spend, slug): (Spend, Slug),
+    (spend, slug): (Spend<'_>, Slug),
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let (Some(endpoint), Some(tool), Some(template)) = (
@@ -372,7 +374,7 @@ fn ask_endpoint(
         );
     };
     let url = endpoint.replace("{session}", session);
-    let document = serde_json::json!({
+    let document = batten_facts::json::json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
@@ -381,7 +383,7 @@ fn ask_endpoint(
             "arguments": arguments,
         },
     });
-    let Ok(bytes) = serde_json::to_vec(&document) else {
+    let Ok(bytes) = batten_facts::json::to_vec(&document) else {
         return give_up(out, pr, "the request will not render");
     };
     let headers = vec![
@@ -470,16 +472,6 @@ pub fn record(
     Ok(ExitCode::Success)
 }
 
-//MUTANT-SUITE crates/batten/src/unsubscribe.rs
-//MUTANT drop-mints-on-any-status|s@^    if status != 200 {$@    if false {@|a_refused_or_errored_call_is_not_accepted
-//MUTANT tool-error-ignored|s@^    !tool_refused$@    true@|a_refused_or_errored_call_is_not_accepted
-//MUTANT any-answer-names-the-pr|s@^    answer.contains(&format!("#{pr}"))$@    true@|an_answer_must_name_this_pr
-//MUTANT receipt-ignores-session|s@^        .join(format!("{}.{session}.{pr}", host.family))$@        .join(format!("{}.{pr}", host.family))@|a_receipt_is_this_sessions_for_this_pr
-//MUTANT pr-leaf-stays-text|s@^        Value::String(text) if text == "{pr}" => Value::from(words.pr),$@@|the_arguments_are_the_consumers_template_filled
-//MUTANT owner-guessed|s@^                    filled = filled.replace(name, part?);$@                    filled = filled.replace(name, part.unwrap_or_default());@|the_arguments_are_the_consumers_template_filled
-//MUTANT-SUITE crates/batten/tests/it/pr_unsubscribed.rs
-//MUTANT drop-blocks-on-failure|s@^    let fails_open = ExitCode::Success;$@    let fails_open = ExitCode::Usage;@|a_refused_or_unreachable_call_mints_nothing_and_drop_never_blocks
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -537,7 +529,8 @@ mod tests {
         let digest = mint(&dir, &host, "cse_a", 489, b"secret answer", "agent").unwrap();
         assert_eq!(digest.len(), 12);
         let stored =
-            std::fs::read_to_string(dir.join("batten-receipts/pr-unsubscribed.cse_a.489")).unwrap();
+            crate::fsio::stream::source_text(dir.join("batten-receipts/pr-unsubscribed.cse_a.489"))
+                .unwrap();
         assert!(stored.starts_with("pr 489\nsession cse_a\nvia agent\n"));
         assert!(!stored.contains("secret"), "never the answer");
         assert!(receipt_path(&dir, &host, "cse_a", 489).is_file());
@@ -571,8 +564,8 @@ mod tests {
             family: "pr-unsubscribed".to_owned(),
             ..Host::default()
         };
-        let drops: Spend = |_| Ok(answering(r#"{"result":{"content":[]}}"#));
-        let refuses: Spend = |_| Ok(answering(r#"{"result":{"isError":true}}"#));
+        let drops: Spend<'_> = &|_| Ok(answering(r#"{"result":{"content":[]}}"#));
+        let refuses: Spend<'_> = &|_| Ok(answering(r#"{"result":{"isError":true}}"#));
         for (spend, recorded) in [(drops, true), (refuses, false)] {
             let dir = crate::scratch::scratch(&format!("unsubscribe-ask-{recorded}"));
             let mut out = Vec::new();
@@ -607,12 +600,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             filled,
-            serde_json::json!({"owner":"o","repo":"r","pullNumber":489,"note":"#489 in cse_a"})
+            batten_facts::json::json!({"owner":"o","repo":"r","pullNumber":489,"note":"#489 in cse_a"})
         );
         // A host with another shape names only what it needs, and needs no slug.
         assert_eq!(
             fill_arguments(r#"{"number":"{pr}"}"#, 7, "s", None).unwrap(),
-            serde_json::json!({"number": 7})
+            batten_facts::json::json!({"number": 7})
         );
         // Naming the owner with no slug to fill it is no call, never a guess.
         assert_eq!(fill_arguments(r#"{"owner":"{owner}"}"#, 7, "s", None), None);

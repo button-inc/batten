@@ -55,14 +55,15 @@
 
 use crate::common;
 
-/// What the adopted arm sets for WORKSPACE code. Spelled as an integer because
-/// that is how cargo reads it; `debug = true` is `2` and `debug = false` is `0`,
-/// so a later edit spelling it as a bool is judged on the value, not the syntax.
-const ADOPTED_DEBUG: i64 = 1;
+/// What the adopted arm sets for WORKSPACE code, in cargo's named spelling.
+/// `line-tables-only` keeps the file and line in a backtrace and drops variable info,
+/// which was 16G of a 22G `target/debug` (c9802be84). Integers and bools are
+/// normalised to their names, so a respelling is judged on the value.
+const ADOPTED_DEBUG: &str = "line-tables-only";
 
 /// What the adopted arm sets for the DEPENDENCY closure, which is where the
 /// bytes actually were — 124.3 MB to 54.5 MB per linked binary.
-const ADOPTED_DEPENDENCY_DEBUG: i64 = 0;
+const ADOPTED_DEPENDENCY_DEBUG: &str = "none";
 
 /// What CLOUD-1289's adopted arm sets. A STRING, because cargo spells this one
 /// as an enum rather than a number, and `"packed"` and `"off"` are the other two
@@ -77,7 +78,7 @@ const ADOPTED_DEPENDENCY_OPT_LEVEL: i64 = 2;
 const DEPENDENCY_GLOB: &str = "*";
 
 fn manifest() -> toml::Value {
-    let text = std::fs::read_to_string(common::at_root("Cargo.toml"))
+    let text = batten::fsio::stream::source_text(common::at_root("Cargo.toml"))
         .expect("the workspace manifest is where the profiles are declared");
     toml::from_str(&text).expect("Cargo.toml parses as TOML")
 }
@@ -109,16 +110,17 @@ fn dependency_override() -> toml::Value {
 /// `debug` normalised across the two spellings cargo accepts. Panics on an
 /// absent key rather than defaulting, which is the reading
 /// `an_absent_debug_key_is_not_read_as_the_adopted_value` pins.
-fn declared_debug(profile: &toml::Value) -> i64 {
+fn declared_debug(profile: &toml::Value) -> String {
     let value = profile.get("debug").expect(
         "this profile declares `debug` — an absent key is cargo's own default, \
          which is the regression this asserts against",
     );
     match value {
-        toml::Value::Integer(level) => *level,
-        toml::Value::Boolean(true) => 2,
-        toml::Value::Boolean(false) => 0,
-        other => panic!("`debug` is neither an integer nor a bool: {other:?}"),
+        toml::Value::Integer(0) | toml::Value::Boolean(false) => "none".to_owned(),
+        toml::Value::Integer(1) => "limited".to_owned(),
+        toml::Value::Integer(2) | toml::Value::Boolean(true) => "full".to_owned(),
+        toml::Value::String(name) => name.clone(),
+        other => panic!("`debug` is not a level cargo accepts: {other:?}"),
     }
 }
 
@@ -203,7 +205,7 @@ fn no_workspace_member_is_optimised_in_the_dev_loop() {
     let members: Vec<String> = std::fs::read_dir(common::at_root("crates"))
         .expect("crates/ is readable")
         .filter_map(Result::ok)
-        .filter_map(|entry| std::fs::read_to_string(entry.path().join("Cargo.toml")).ok())
+        .filter_map(|entry| batten::fsio::stream::source_text(entry.path().join("Cargo.toml")).ok())
         .filter_map(|text| {
             let member: toml::Value = toml::from_str(&text).ok()?;
             Some(member.get("package")?.get("name")?.as_str()?.to_owned())

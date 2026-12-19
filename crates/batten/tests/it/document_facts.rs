@@ -14,11 +14,8 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::PathBuf;
-
 use batten::facts::{Format, Look, Node};
-use common::{Fixture, stderr, stdout};
+use common::Fixture;
 
 /// One well-formed document per format, each carrying the same shape: a table
 /// `pin` with a `rust` key. Written per format rather than generated, so the
@@ -650,9 +647,9 @@ fn a_document_rule_fails_the_run_and_reports_only_a_pointer() {
         )
         .file("pins.toml", "[pin]\nrust = \"s3cr3t-internal-host\"\n")
         .build();
-    let output = common::run(&dir, &["check"]);
-    assert_eq!(output.status.code(), Some(2), "a divergent node must fail");
-    let both = format!("{}{}", stdout(&output), stderr(&output));
+    let output = common::run_in(&dir, &["check"]);
+    assert_eq!(output.code, 2, "a divergent node must fail");
+    let both = format!("{}{}", output.out, output.err);
     assert!(both.contains("pins.toml"), "the pointer names the file");
     assert!(both.contains("pin-agreement"), "and names the rule");
     assert!(
@@ -683,10 +680,9 @@ fn a_document_that_cannot_be_parsed_fails_the_run_rather_than_passing_it() {
         )
         .file("pins.toml", "[pin\nrust = ")
         .build();
-    let output = common::run(&dir, &["check"]);
+    let output = common::run_in(&dir, &["check"]);
     assert_eq!(
-        output.status.code(),
-        Some(2),
+        output.code, 2,
         "a document that could not be looked at must not read as agreement"
     );
 }
@@ -707,8 +703,8 @@ fn a_matching_node_is_clean() {
         )
         .file("pins.yml", "pin:\n  rust: \"1.97.1\"\n")
         .build();
-    let output = common::run(&dir, &["check"]);
-    assert_eq!(output.status.code(), Some(0));
+    let output = common::run_in(&dir, &["check"]);
+    assert_eq!(output.code, 0);
 }
 
 /// The artifacts this repository's task layer parses by hand, and which
@@ -742,17 +738,30 @@ const STATED_RESIDUE: &[(&str, &str)] = &[
     // A hook envelope names the host's own settings file, because that is the
     // path the host writes and the engine reads back. It is the harness's
     // vocabulary, not an artifact this fact parses.
-    ("src/hook.rs", ".claude/settings.json"),
+    ("crates/batten/src/hook.rs", ".claude/settings.json"),
+    // `wiring reclaim`'s in-process cases (c475b8e1b, a `#[cfg(test)]`
+    // module): a checkout at `$HOME` collides with the host's settings file,
+    // so the fixture writes the harness's own path, as `hook.rs` names it.
+    (
+        "crates/batten/tests/it/wiring_cases.rs",
+        ".claude/settings.json",
+    ),
     // Prose in module docs, recording where a mechanism used to live.
-    ("src/hook.rs", "mise.toml"),
-    ("src/commit.rs", "mise.toml"),
-    ("src/receipt.rs", "mise.toml"),
-    ("src/provision.rs", "mise.lock"),
+    ("crates/batten/src/hook.rs", "mise.toml"),
+    ("crates/batten/src/commit.rs", "mise.toml"),
+    ("crates/batten/src/receipt.rs", "mise.toml"),
+    // Moved with the config model out of `provision.rs` (3e0ea8b9): a doc
+    // comment comparing a declared lock to `mise.lock`, never a path read.
+    ("crates/batten/src/config_model.rs", "mise.lock"),
+    // A `#[cfg(test)]` fixture (task #31): it writes a broken toolchain file
+    // into the owner checkout to prove a lap resolves its tools from its own
+    // commit, so the file must carry the name the resolver reads.
+    ("crates/batten/src/lap_tree.rs", "mise.toml"),
 ];
 
 #[test]
 fn no_artifact_name_reaches_the_core() {
-    // Non-negotiable rule 1, computed. Scans `crates/batten/src` — the core —
+    // Non-negotiable rule 1, computed. Scans every crate's `src` — the core —
     // and not `tests/`, where a fixture legitimately writes a workflow file to
     // prove the walker sees it.
     //
@@ -761,20 +770,22 @@ fn no_artifact_name_reaches_the_core() {
     //
     // Fails by: naming any of the artifacts above in a new core module — which
     // is exactly what a per-artifact document fact would have had to do.
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    //
+    // EVERY WORKSPACE CRATE'S `src/`, recursively (CLOUD-2789): the core was
+    // `crates/batten/src` until the split, and a consumer's artifact named in a
+    // module cut into `batten-base` is the same breach of rule 1. Paths are
+    // repo-relative, so the residue names the crate it grants.
+    let root = common::at_root("");
     let mut offenders = Vec::new();
-    for entry in fs::read_dir(&src).expect("read src") {
-        let path = entry.expect("read entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
-        let relative = format!(
-            "src/{}",
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("")
-        );
-        let source = fs::read_to_string(&path).expect("read source");
+    for path in common::engine_sources() {
+        let relative = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         for (index, line) in source.lines().enumerate() {
             for artifact in CONSUMER_ARTIFACTS {
                 if line.contains(artifact)
@@ -787,7 +798,7 @@ fn no_artifact_name_reaches_the_core() {
     }
     assert!(
         offenders.is_empty(),
-        "a consumer's artifact name reached `crates/batten` (non-negotiable rule 1). The core \
+        "a consumer's artifact name reached the core (non-negotiable rule 1). The core \
          knows formats; which path carries which format is the consumer's `batten.toml` \
          (CLOUD-772):\n  {}",
         offenders.join("\n  ")
@@ -800,9 +811,8 @@ fn the_stated_residue_is_a_ratchet_and_not_a_suppression() {
     // nobody will notice has gone stale, and the list would only ever grow. So
     // each row must still be live: remove the last mention of an artifact from a
     // module and this fails until the row goes too.
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     for (module, artifact) in STATED_RESIDUE {
-        let source = fs::read_to_string(src.join(module.trim_start_matches("src/")))
+        let source = batten::fsio::stream::source_text(common::at_root(module))
             .unwrap_or_else(|_| panic!("{module} is named by the residue but does not exist"));
         assert!(
             source.contains(artifact),

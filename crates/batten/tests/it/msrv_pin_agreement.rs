@@ -45,7 +45,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn msrv_repo(name: &str, manifest: &str, tools: &str, bot: &str) -> PathBuf {
@@ -88,10 +88,10 @@ fn msrv_repo(name: &str, manifest: &str, tools: &str, bot: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/msrv-pin-agreement.rego",
-        &std::fs::read_to_string(common::at_root("policy/msrv-pin-agreement.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/msrv-pin-agreement.rego"))
+            .unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -285,7 +285,7 @@ fn output_is_pointer_only() {
 fn the_real_trees_three_numbers_agree() {
     // The self-consumption case the retiring suite ended on.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "version pin other"],
     );
     assert_eq!(

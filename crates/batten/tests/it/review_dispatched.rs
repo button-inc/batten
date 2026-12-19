@@ -47,7 +47,9 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule, RuleKind, RuleScope};
+use batten::config_model::{Rule, RuleKind};
+use batten::preset_catalog::RuleScope;
+use batten::rules;
 
 const RULE: &str = "prompt run never";
 const REVIEW: &str = "ready-pressure-test";
@@ -63,8 +65,7 @@ fn repo(name: &str, subject: &str, emits: &str, code: i32) -> PathBuf {
     common::git_in(&root, &["config", "user.email", "t@example.com"]);
     common::git_in(&root, &["config", "user.name", "t"]);
     fs::write(root.join(SUBJECT), subject).expect("the subject");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     // `origin/main` at the EMPTY tree, so the subject reads as added — the delta
     // the row's narrowing asks about. A local ref rather than a fetch: the
     // question is entirely local and a network round trip would make every case
@@ -112,7 +113,7 @@ fn stub(root: &Path, emits: &str, code: i32) {
 }
 
 fn calls(root: &Path) -> usize {
-    fs::read_to_string(root.join("calls")).map_or(0, |text| text.lines().count())
+    batten::fsio::stream::source_text(root.join("calls")).map_or(0, |text| text.lines().count())
 }
 
 fn install_module(root: &Path) {
@@ -130,7 +131,7 @@ fn install_module(root: &Path) {
 /// the projection writes `null` rather than a map.
 fn row(root: &Path, declared: bool) -> Rule {
     let reviews = if declared {
-        serde_json::json!([{
+        batten_facts::json::json!([{
             "id": REVIEW,
             "prompt": REVIEW,
             "runner": root.join("runner.sh").display().to_string(),
@@ -139,9 +140,9 @@ fn row(root: &Path, declared: bool) -> Rule {
             "path": SUBJECT,
         }])
     } else {
-        serde_json::json!([])
+        batten_facts::json::json!([])
     };
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": RULE,
         "kind": "policy",
         "scope": "tree",
@@ -320,7 +321,7 @@ fn a_branch_that_did_not_touch_the_subject_owes_no_review() {
     // quiet is that the subject is outside the delta.
     let root = repo("review-dispatched-untouched", "body\n", "", 1);
     // Move `origin/main` up to HEAD, so the subject is no longer in the delta.
-    let head = common::git_in(&root, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&root);
     common::git_in(
         &root,
         &["update-ref", "refs/remotes/origin/main", head.trim()],
@@ -423,9 +424,9 @@ fn an_unchanged_subject_is_a_cache_hit() {
 /// than leaving every case above passing over a module nothing runs.
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
-    let committed = batten::config::load(&common::at_root("batten.toml"))
-        .expect("the committed config loads")
-        .rules;
+    let config = batten::loader::config::load(&common::committed_config_file("review_dispatched"))
+        .expect("the committed config loads");
+    let committed = config.rules();
     let declared = committed
         .iter()
         .find(|rule| rule.id == RULE)
@@ -454,11 +455,11 @@ fn the_committed_row_is_the_one_these_cases_exercise() {
 /// byte-identical to one dispatched with it delivered, which is exactly why the
 /// defect this case exists for survived being tested.
 fn last_call(root: &Path) -> String {
-    fs::read_to_string(root.join("calls")).unwrap_or_default()
+    batten::fsio::stream::source_text(root.join("calls")).unwrap_or_default()
 }
 
-fn row_with(root: &Path, extra: &serde_json::Value) -> Rule {
-    let mut review = serde_json::json!({
+fn row_with(root: &Path, extra: &batten_facts::json::Value) -> Rule {
+    let mut review = batten_facts::json::json!({
         "id": REVIEW,
         "prompt": REVIEW,
         "runner": root.join("runner.sh").display().to_string(),
@@ -472,7 +473,7 @@ fn row_with(root: &Path, extra: &serde_json::Value) -> Rule {
     for (key, value) in more {
         base.insert(key.clone(), value.clone());
     }
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": RULE,
         "kind": "policy",
         "scope": "tree",
@@ -485,7 +486,7 @@ fn row_with(root: &Path, extra: &serde_json::Value) -> Rule {
     .expect("the loader accepts the row")
 }
 
-fn verdicts_with(root: &Path, extra: &serde_json::Value) -> Vec<String> {
+fn verdicts_with(root: &Path, extra: &batten_facts::json::Value) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
         &[row_with(root, extra)],
@@ -522,7 +523,11 @@ fn verdicts_with(root: &Path, extra: &serde_json::Value) -> Vec<String> {
 fn a_positional_runner_is_handed_the_prompt_as_an_argument() {
     let root = repo("review-prompt-positional", "body\n", "", 0);
     assert!(
-        verdicts_with(&root, &serde_json::json!({"prompt_arg": "positional"})).is_empty(),
+        verdicts_with(
+            &root,
+            &batten_facts::json::json!({"prompt_arg": "positional"})
+        )
+        .is_empty(),
         "the dispatch completed"
     );
     // THE POINTER, not a phrase from the prompt: the prose is edited freely and
@@ -567,7 +572,11 @@ fn a_runner_whose_probe_says_it_is_not_ready_is_could_not_look() {
     )
     .expect("the probe answers not-ready");
     assert!(
-        verdicts_with(&root, &serde_json::json!({"probe": ["setup", "--json"]})).is_empty(),
+        verdicts_with(
+            &root,
+            &batten_facts::json::json!({"probe": ["setup", "--json"]})
+        )
+        .is_empty(),
         "an unauthenticated reviewer is unjudgeable, not guilty"
     );
     assert_eq!(calls(&root), 0, "and nothing was dispatched");
@@ -578,7 +587,11 @@ fn a_runner_whose_probe_says_it_is_not_ready_is_could_not_look() {
 fn a_runner_whose_probe_says_it_is_ready_dispatches() {
     let root = repo("review-probe-ready", "body\n", "", 0);
     assert!(
-        verdicts_with(&root, &serde_json::json!({"probe": ["setup", "--json"]})).is_empty(),
+        verdicts_with(
+            &root,
+            &batten_facts::json::json!({"probe": ["setup", "--json"]})
+        )
+        .is_empty(),
         "the dispatch completed"
     );
     assert_eq!(calls(&root), 1, "the probe passed and the review ran");

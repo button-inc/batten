@@ -16,7 +16,7 @@
 //!   [`crate::identity::code_fingerprint`] therefore cannot be handed one — a
 //!   compile error, not a recall obligation. Routing, not hashing, is where an
 //!   offline-guessing oracle would be created (CLOUD-123).
-//! - **The finding has nowhere to put one.** [`crate::rules::Finding`] carries a
+//! - **The finding has nowhere to put one.** [`crate::findings::Finding`] carries a
 //!   rule, a severity, a path, a line and an identity. There is no span field, so
 //!   pointer-only output is structural in text and `-J` alike rather than a
 //!   property of the renderer.
@@ -63,6 +63,8 @@
 //! predicate is [`orphaned_key_ids`], ledger against file, because "the key file is
 //! missing" is indistinguishable from a repository that never scanned.
 
+use crate::capture::Streamed as _;
+use crate::rules::RuleExt as _;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -71,11 +73,12 @@ use anyhow::{Context, Result};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config_model::Provision;
+use crate::config_model::Rule;
 use crate::error::UsageError;
+use crate::findings::Finding;
 use crate::identity::{Fingerprint, IdentityKey, SecretSpan};
-use crate::provision::Provision;
 use crate::refusal::{Fix, Refusal};
-use crate::rules::{Finding, Rule};
 use crate::waiver::Date;
 
 /// The `[[provision]]` entry this kind runs.
@@ -142,9 +145,11 @@ const KEY_BYTES: usize = 32;
 /// Propagates [`crate::state::repo_state_dir`]'s failure to resolve the
 /// out-of-tree state directory.
 pub fn key_path(repo_root: &Path) -> Result<PathBuf> {
-    Ok(crate::state::repo_state_dir(repo_root)?
-        .join(KEY_DIR)
-        .join(KEY_FILE))
+    Ok(
+        crate::state::repo_state_dir(&crate::git::state_checkout(repo_root))?
+            .join(KEY_DIR)
+            .join(KEY_FILE),
+    )
 }
 
 /// The repository's secret-identity key, minting one on first need.
@@ -308,7 +313,9 @@ pub fn custody(repo_root: &Path, today: Date) -> Result<Custody> {
 /// Errors are pointer-only: a malformed file is named by path and by which line
 /// failed, never by its contents, because its contents are key material.
 fn read(path: &Path) -> Result<Option<Custody>> {
-    let text = match fs::read_to_string(path) {
+    // BOUNDED (S1): the key file is four short lines (two generations of id
+    // and hex); a larger one is refused as unreadable, never read whole.
+    let text = match crate::fsio::stream::whole_text(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
@@ -671,7 +678,7 @@ fn append_event(key: &Path, event: &Event) -> Result<()> {
     let path = ledger_beside(key);
     let parent = path.parent().unwrap_or(&path);
     create_dir_private(parent)?;
-    let line = serde_json::to_string(event)?;
+    let line = batten_facts::json::to_string(event)?;
     crate::durable::append_with_mode(&path, &line, KEY_MODE)
         .with_context(|| format!("append to the custody ledger {}", path.display()))
 }
@@ -697,17 +704,17 @@ pub fn events(repo_root: &Path) -> Result<Vec<Event>> {
 ///
 /// As [`events`].
 pub fn events_at(path: &Path) -> Result<Vec<Event>> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
+    let read = || format!("read the custody ledger {}", path.display());
+    let lines = match crate::fsio::stream::lines(path) {
+        Ok(lines) => lines,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => {
-            return Err(err).with_context(|| format!("read the custody ledger {}", path.display()));
-        }
+        Err(err) => return Err(err).with_context(read),
     };
-    Ok(text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Event>(line).ok())
-        .collect())
+    let mut events = Vec::new();
+    for line in lines {
+        events.extend(batten_facts::json::from_str::<Event>(&line.with_context(read)?).ok());
+    }
+    Ok(events)
 }
 
 /// Every rotation pair the ledger holds, oldest first, as fingerprints.
@@ -984,11 +991,19 @@ fn lost_from(events: &[Event], held_witnesses: &[String]) -> Vec<String> {
 /// and no new capability: the bytes move from disk to disk through one `String`
 /// that is never rendered.
 fn generation_lines(path: &Path) -> Result<(String, String)> {
-    let text = fs::read_to_string(path)
-        .with_context(|| format!("read the secret-identity key {}", path.display()))?;
-    let mut lines = text.lines();
-    let id = lines.next().unwrap_or_default().trim().to_owned();
-    let hex = lines.next().unwrap_or_default().trim().to_owned();
+    let read = || format!("read the secret-identity key {}", path.display());
+    let mut lines = crate::fsio::stream::lines(path).with_context(read)?;
+    let mut next = || -> Result<String> {
+        Ok(lines
+            .next()
+            .transpose()
+            .with_context(read)?
+            .unwrap_or_default()
+            .trim()
+            .to_owned())
+    };
+    let id = next()?;
+    let hex = next()?;
     Ok((id, hex))
 }
 
@@ -1112,7 +1127,7 @@ fn resolve_scanner(provisions: &[Provision], root: &Path) -> Result<PathBuf> {
         return Err(UsageError::raise(
             Refusal::declared(
                 SCANNER,
-                crate::verdict::Native::ScannerUnpinned,
+                crate::error::Native::ScannerUnpinned,
                 &[crate::verdict::Subject::Artifact {
                     artifact: SCANNER.to_owned(),
                 }],
@@ -1141,7 +1156,7 @@ fn resolve_scanner(provisions: &[Provision], root: &Path) -> Result<PathBuf> {
         return Err(UsageError::raise(
             Refusal::declared(
                 SCANNER,
-                crate::verdict::Native::ScannerUnprovisioned,
+                crate::error::Native::ScannerUnprovisioned,
                 &[crate::verdict::Subject::Artifact {
                     artifact: SCANNER.to_owned(),
                 }],
@@ -1159,19 +1174,19 @@ fn run_once(rule: &Rule, binary: &Path, root: &Path, batch: &[&str]) -> Result<V
     // matched bytes and is parsed here; stderr can carry a path the tool
     // failed to read, and echoing a child's stream would put output Batten
     // never shaped onto Batten's own (§6).
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the scanner is a pinned third-party binary `provision` installed — adopting a scanner rather than writing one is the decision, and a library form would be writing one"
-    )]
     let spawn = |program: &str, leading: &[&str]| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(leading)
             .args(SCANNER_FLAGS)
             .args(batch)
             .current_dir(root)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .streamed_output_keeping(crate::capture::Keep {
+                stdin: false,
+                stdout: true,
+                stderr: true,
+            })
     };
 
     // THE SAME RESOLUTION EVERY SPAWNING KIND GETS (CLOUD-617), and here for the
@@ -1190,17 +1205,17 @@ fn run_once(rule: &Rule, binary: &Path, root: &Path, batch: &[&str]) -> Result<V
         // the `OsStr` it is and forgo a resolution whose two rungs both need a
         // `str`. Unreachable in practice — `provision` builds this path from the
         // config's own text — and a silent skip would be the worse failure.
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays: the same scanner spawn as above, reached when the install path is not UTF-8 — a silent skip would be the worse failure, so the arm exists and carries the same verdict"
-        )]
-        None => std::process::Command::new(binary)
+        None => batten_ambient::process::declared(binary)
             .args(SCANNER_FLAGS)
             .args(batch)
             .current_dir(root)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .output(),
+            .streamed_output_keeping(crate::capture::Keep {
+                stdin: false,
+                stdout: true,
+                stderr: true,
+            }),
     };
 
     let output =
@@ -1304,7 +1319,7 @@ fn parse_line(line: &str, batch: &[&str]) -> Option<Match> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     fn date() -> Date {
         Date {
             year: 2026,
@@ -1376,7 +1391,7 @@ mod tests {
     fn a_malformed_key_is_refused_rather_than_re_minted() {
         let path = scratch("malformed");
         load_or_mint_at(&path, date()).unwrap();
-        let before = fs::read_to_string(&path).unwrap();
+        let before = crate::fsio::stream::source_text(&path).unwrap();
 
         fs::write(&path, "2026-08-13\nnot-hex\n").unwrap();
         let err = load_or_mint_at(&path, date()).unwrap_err().to_string();
@@ -1403,13 +1418,13 @@ mod tests {
         // the branch under test. Pre-creating the file *is* the other process.
         let path = scratch("race");
         let winner = load_or_mint_at(&path, date()).unwrap();
-        let winner_bytes = fs::read_to_string(&path).unwrap();
+        let winner_bytes = crate::fsio::stream::source_text(&path).unwrap();
 
         let loser = mint(&path, date()).unwrap();
 
         assert_eq!(loser.id(), winner.id());
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
+            crate::fsio::stream::source_text(&path).unwrap(),
             winner_bytes,
             "the loser wrote nothing; a truncating write here would re-identify \
              every finding already emitted under the winner's key"
@@ -1436,10 +1451,16 @@ mod tests {
     fn a_retired_key_with_an_empty_id_is_refused() {
         let path = scratch("retired-empty-id");
         load_or_mint_at(&path, date()).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
+        let text = crate::fsio::stream::source_text(&path).unwrap();
         let hex = text.lines().nth(1).unwrap().to_owned();
         fs::write(&path, format!("{text}\n{hex}\n")).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap().lines().nth(2), Some(""));
+        assert_eq!(
+            crate::fsio::stream::source_text(&path)
+                .unwrap()
+                .lines()
+                .nth(2),
+            Some("")
+        );
         assert!(custody_at(&path, date()).is_err());
     }
 
@@ -1496,8 +1517,8 @@ mod tests {
     fn the_key_bytes_reach_no_rendering() {
         let path = scratch("redaction");
         let key = load_or_mint_at(&path, date()).unwrap();
-        let hex = fs::read_to_string(&path).unwrap();
-        let hex = hex.lines().nth(1).unwrap().to_owned();
+        let hex = crate::fsio::stream::lines(&path).unwrap();
+        let hex = hex.map(Result::unwrap).nth(1).unwrap();
 
         let rendered = format!("{key:?}");
         assert!(!rendered.contains(&hex), "no key material in a Debug");
@@ -1683,7 +1704,7 @@ sha256 = "00"
         assert!(err.downcast_ref::<UsageError>().is_some(), "{err}");
         let text = err.to_string();
         assert!(
-            text.contains(crate::verdict::Native::ScannerUnpinned.id()),
+            text.contains(crate::error::Native::ScannerUnpinned.id()),
             "{text}"
         );
         let mut findings = Vec::new();
@@ -1942,7 +1963,7 @@ sha256 = "00"
         .unwrap();
         record_orphan(&path, "2026-08-13", 2).unwrap();
 
-        let text = fs::read_to_string(ledger_beside(&path)).unwrap();
+        let text = crate::fsio::stream::source_text(ledger_beside(&path)).unwrap();
         assert!(!text.contains(&hex), "the ledger carries no key material");
         assert!(text.contains(key.id()), "it does carry the coordinate");
         // And the redacting `Debug` holds for the custody wrapper too, which is a

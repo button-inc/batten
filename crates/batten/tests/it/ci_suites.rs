@@ -17,8 +17,8 @@
 //! base that does not resolve, or keeps the reason off the channel a caller
 //! parses. Those are properties of the compiled binary.
 //
-// carried: mise-tasks/suite-select.sh crates/batten/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
-// carried: tests/suite-select.bats crates/batten/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs
+// carried: mise-tasks/suite-select.sh crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
+// carried: tests/suite-select.bats crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs
 //
 // carried: "A WIDE RUN SEES AN UNTRACKED SUITE, since the narrow path already does" crates/batten/tests/it/ci_suites.rs
 // carried: "A DELETED SUITE IS NOT HANDED TO BATS as a path that does not exist" crates/batten/tests/it/ci_suites.rs
@@ -32,21 +32,21 @@
 // carried: "a program no suite declares runs everything" crates/batten/tests/it/ci_suites.rs
 // carried: "an unresolvable base runs everything rather than guessing" crates/batten/tests/it/ci_suites.rs
 // carried: "every wide run says why, as a pointer" crates/batten/tests/it/ci_suites.rs
-// changed: "the case count of a narrow selection is the selected suites' own" crates/batten/src/suites.rs the verb emits the SELECTED PATHS and nothing else; how many cases they hold is the runner's own count, and a selector that also reported it would be a second authority over a number bats already prints
+// changed: "the case count of a narrow selection is the selected suites' own" crates/batten-base/src/suites.rs the verb emits the SELECTED PATHS and nothing else; how many cases they hold is the runner's own count, and a selector that also reported it would be a second authority over a number bats already prints
 //
-// carried: "a deny-list, never an allow-list" crates/batten/src/suites.rs
-// carried: "a shared input is one that can move a suite whose subject does not name it" crates/batten/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
-// carried: "the match is on a whole field rather than a substring" crates/batten/src/suites.rs
-// carried: "a deleted suite has nothing to run" crates/batten/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
-// carried: "an empty changed set is not nothing to run" crates/batten/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
-// carried: "fail open toward cost: a selector that cannot answer falls back to every suite" crates/batten/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
-// carried: "a path under mise-tasks that no suite declares is could-not-look" crates/batten/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
-// changed: "the reason goes to stderr as a pointer" crates/batten/src/suites.rs the reason is unchanged and still stderr-only, but it is now one sentence built by the engine rather than the program's own `wide()` echo, so the case asserts the channel split rather than the exact bytes
+// carried: "a deny-list, never an allow-list" crates/batten-base/src/suites.rs
+// carried: "a shared input is one that can move a suite whose subject does not name it" crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
+// carried: "the match is on a whole field rather than a substring" crates/batten-base/src/suites.rs
+// carried: "a deleted suite has nothing to run" crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
+// carried: "an empty changed set is not nothing to run" crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
+// carried: "fail open toward cost: a selector that cannot answer falls back to every suite" crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
+// carried: "a path under mise-tasks that no suite declares is could-not-look" crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/ci_suites.rs runs:mise+run+test:bats
+// changed: "the reason goes to stderr as a pointer" crates/batten-base/src/suites.rs the reason is unchanged and still stderr-only, but it is now one sentence built by the engine rather than the program's own `wide()` echo, so the case asserts the channel split rather than the exact bytes
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{Fixture, batten, git_in};
+use crate::common::{Fixture, git_in};
 
 use std::path::{Path, PathBuf};
 
@@ -72,8 +72,7 @@ fn repo(name: &str) -> PathBuf {
         )
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["branch", "base"]);
     dir
 }
@@ -84,16 +83,12 @@ fn change(dir: &Path, path: &str, body: &str) {
         std::fs::create_dir_all(parent).unwrap();
     }
     std::fs::write(dir.join(path), body).unwrap();
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "work"]);
+    crate::common::commit_all(dir, "work");
 }
 
 /// Run the verb and hand back `(code, stdout, stderr)`.
 fn select(dir: &Path, base: &str) -> (Option<i32>, String, String) {
-    let output = batten()
-        .args(["ci", "suites", "--base", base])
-        .current_dir(dir)
-        .output()
+    let output = crate::common::run_in_output(dir, ["ci", "suites", "--base", base])
         .expect("run batten ci suites");
     (
         output.status.code(),
@@ -139,8 +134,7 @@ fn a_subject_is_matched_as_a_whole_field_never_a_prefix() {
         "# subject: mise-tasks/alpha-lock.sh\n@test \"c\" { true; }\n",
     )
     .unwrap();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "longer name"]);
+    crate::common::commit_all(&dir, "longer name");
     git_in(&dir, &["branch", "-f", "base"]);
     change(&dir, "mise-tasks/alpha.sh", "#!/usr/bin/env bash\nexit 1\n");
     let (_, stdout, _) = select(&dir, "base");
@@ -184,8 +178,7 @@ fn a_tree_that_declares_no_shared_input_runs_every_suite() {
         )
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["branch", "base"]);
     change(&dir, "mise-tasks/alpha.sh", "#!/usr/bin/env bash\nexit 1\n");
 
@@ -237,8 +230,7 @@ fn a_deleted_suite_is_not_handed_to_the_runner() {
     let dir = repo("suites-deleted");
     std::fs::remove_file(dir.join("tests/beta.bats")).unwrap();
     std::fs::remove_file(dir.join("mise-tasks/beta.sh")).unwrap();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "retire beta"]);
+    crate::common::commit_all(&dir, "retire beta");
     let (_, stdout, _) = select(&dir, "base");
     let said = named(&stdout);
     assert!(
@@ -322,7 +314,7 @@ fn the_retired_program_is_not_tracked_and_its_caller_moved() {
             "{path} is retired and must not be back"
         );
     }
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     assert!(
         !tasks.contains("suite-select.sh"),
         "no caller resolves the retired program by path"

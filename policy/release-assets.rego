@@ -41,15 +41,15 @@
 # forge's facts alone now, so the refusal moved to the one place that reads the
 # list.
 #
-#MUTANT-SUITE crates/batten/tests/it/release_assets.rs
-#MUTANT missing-archive-passes|s@^\tnot archived(target)$@\tfalse@|a_release_with_only_the_schema_is_refused
-#MUTANT missing-extra-passes|s@^\tnot name in assets$@\tfalse@|every_non_target_asset_is_demanded_from_both_sources
-#MUTANT called-workflow-unread|s@^\t\tis_object(input.tree.documents\[callee\].jobs)$@\t\ttrue@|a_called_workflow_that_cannot_be_read_is_partial_never_complete
-#MUTANT unreadable-list-passes|s@^\tnot expectations_readable$@\tfalse@|a_list_that_cannot_be_derived_is_partial_never_complete
-#MUTANT cross-leg-sbom-demanded|s@^\tleg\["build-tool"\] != "cross"$@\ttrue@|a_cross_leg_is_never_demanded_a_binary_sbom
-#MUTANT sbom-document-name-drifts|s@^sbom_documents := {"batten.spdx.json", @sbom_documents := {"batten.sbom.json", @|the_names_the_module_demands_are_the_names_the_producers_write
-#MUTANT stem-binary-drifts|s@^binary := "batten"$@binary := "batten-cli"@|the_names_the_module_demands_are_the_names_the_producers_write
-#MUTANT sbom-suffix-drifts|s@sprintf("%s-%s-%s.spdx.json", @sprintf("%s-%s-%s.sbom.json", @|the_names_the_module_demands_are_the_names_the_producers_write
+#MUTANT-SUITE policy:policy/release-assets.rego
+#MUTANT missing-archive-passes|s@^\tnot archived(target)$@\tfalse@|test_a_complete_release_is_clean
+#MUTANT missing-extra-passes|s@^\tnot name in assets$@\tfalse@|test_the_legs_and_the_rest_are_read_from_both_documents
+#MUTANT called-workflow-unread|s@^\t\tis_object(input.tree.documents\[callee\].jobs)$@\t\ttrue@|test_a_complete_release_is_clean
+#MUTANT unreadable-list-passes|s@^\tnot expectations_readable$@\tfalse@|test_a_complete_release_is_clean
+#MUTANT cross-leg-sbom-demanded|s@^\tleg\["build-tool"\] != "cross"$@\ttrue@|test_a_cross_leg_publishes_no_binary_sbom
+#MUTANT sbom-document-name-drifts|s@^sbom_documents := {"batten.spdx.json", @sbom_documents := {"batten.sbom.json", @|test_the_legs_and_the_rest_are_read_from_both_documents
+#MUTANT stem-binary-drifts|s@^binary := "batten"$@binary := "batten-cli"@|test_the_legs_and_the_rest_are_read_from_both_documents
+#MUTANT sbom-suffix-drifts|s@sprintf("%s-%s-%s.spdx.json", @sprintf("%s-%s-%s.sbom.json", @|test_the_legs_and_the_rest_are_read_from_both_documents
 
 # METADATA
 # description: |
@@ -97,7 +97,7 @@ of(kind) := {columns[1] |
 assets := of("release-asset")
 
 tag := name if {
-	tags := of("release-tag")
+	tags = of("release-tag")
 	count(tags) == 1
 	some name in tags
 }
@@ -114,13 +114,13 @@ tag := name if {
 # schema's and checksums' uploads. The expectations are the union of both.
 workflows contains document if {
 	path := ".github/workflows/release-artifacts.yml"
-	document := input.tree.documents[path]
+	document = input.tree.documents[path]
 	is_object(document.jobs)
 }
 
 workflows contains document if {
 	some path in called
-	document := input.tree.documents[path]
+	document = input.tree.documents[path]
 	is_object(document.jobs)
 }
 
@@ -171,7 +171,7 @@ literal contains name if {
 	some token in upload_operand
 	regex.match(data.batten.patterns["release-upload-operand"], token)
 	parts := split(trim(token, "\""), "/")
-	name := parts[count(parts) - 1]
+	name = parts[count(parts) - 1]
 }
 
 reference := input.tree.documents["mise.toml"].env.BATTEN_CLI_REFERENCE
@@ -180,7 +180,7 @@ reference := input.tree.documents["mise.toml"].env.BATTEN_CLI_REFERENCE
 # (CLOUD-2554: `dist.yml`), as the key its document is held under.
 called contains callee if {
 	some job in input.tree.documents[".github/workflows/release-artifacts.yml"].jobs
-	ref := job.uses
+	ref = job.uses
 	startswith(ref, "./")
 	callee := substring(ref, 2, -1)
 }

@@ -149,11 +149,10 @@ fn consumer(name: &str) -> (PathBuf, PathBuf) {
     write(
         &dir,
         "policy/branch-age.rego",
-        &std::fs::read_to_string(at_root("policy/branch-age.rego"))
+        &batten::fsio::stream::source_text(at_root("policy/branch-age.rego"))
             .expect("the module this tier exists for"),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     (dir, scratch(&format!("branch-age-{name}-forge")))
 }
 
@@ -215,12 +214,12 @@ fn forge_answers(
 }
 
 fn against(dir: &Path, forge: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
@@ -312,7 +311,7 @@ fn the_tip_age_is_the_producers_count_of_days() {
     );
     produce(&dir, &forge);
     let branch = git_in(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let tips = std::fs::read_to_string(batten::recorder::record_path(
+    let tips = batten::fsio::stream::source_text(batten::recorder::record_path(
         &dir.join(".git"),
         "branch-tips",
         &branch,
@@ -323,7 +322,7 @@ fn the_tip_age_is_the_producers_count_of_days() {
     assert!(tips.contains("\"age\":"), "{tips}");
     assert!(!tips.contains("nobody declared"), "rule 4: {tips}");
     assert!(tips.contains("\tmembers=2\t"), "{tips}");
-    let asked = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+    let asked = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
     assert!(
         asked.contains(&format!("repos/{REPO}/commits?page=1&sha=s&per_page=1")),
         "the tip read is bound to the recorded sha: {asked}"

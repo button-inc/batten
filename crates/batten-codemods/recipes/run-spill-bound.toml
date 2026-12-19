@@ -1,0 +1,51 @@
+requires = "^1.2"
+summary = "every tree run's options and tables carry the spill bound, so the `spills` fact judges each declared file against the configured threshold (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/src/"]
+steps = [
+  { primitive = "add-struct-field", ty = "RunOptions", after = "keyed_bases", field = "spill_bound", value = "crate::capture::DEFAULT_RESULT_MAX_TOKENS" },
+  { primitive = "add-struct-field", ty = "RunTables", after = "traversals", field = "spill_bound", value = "crate::capture::DEFAULT_RESULT_MAX_TOKENS" },
+]
+fixtures = [
+  { before = """
+// RunOptions { keyed_bases: &[] }
+fn f() {
+    let s = "RunOptions { keyed_bases: &[] }";
+    let RunOptions {
+        keyed_bases: _,
+    } = opts;
+    let o = OtherOptions {
+        keyed_bases: &[],
+    };
+    let r = RunOptions {
+        half: None,
+        keyed_bases: &[],
+    };
+    let t = super::RunTables {
+        traversals: Value::Null,
+        shell: None,
+    };
+}
+""", after = """
+// RunOptions { keyed_bases: &[] }
+fn f() {
+    let s = "RunOptions { keyed_bases: &[] }";
+    let RunOptions {
+        keyed_bases: _,
+    } = opts;
+    let o = OtherOptions {
+        keyed_bases: &[],
+    };
+    let r = RunOptions {
+        half: None,
+        keyed_bases: &[],
+        spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+    };
+    let t = super::RunTables {
+        traversals: Value::Null,
+        spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+        shell: None,
+    };
+}
+""" },
+]

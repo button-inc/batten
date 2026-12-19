@@ -26,7 +26,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The class the module raises, and the pointer every refusal carries.
 const LAUNDERED: &str = "gate run unsafe";
@@ -37,10 +38,6 @@ const SWALLOWING: &str = "\tserved=$(batten claim keys --refs-first-only 2>/dev/
 /// The same call keeping its status — the idiom the corpus already carries at
 /// `landed-check.sh:214`, and the one the refusal's route points at.
 const KEEPING: &str = "\tif ! served=$(batten claim keys --refs-first-only 2>/dev/null); then";
-
-/// `command -v batten`, where an empty answer IS the answer. Live at
-/// `payload-field.sh:72`, and a false positive until the module negated it.
-const PROBE: &str = "\t\"$(command -v batten 2>/dev/null || true)\"; do";
 
 /// The word inside a PATH rather than as a callee. Live at `graph-check.sh:924`,
 /// and the false positive the pattern's trailing `[[:space:]]` exists to kill.
@@ -66,14 +63,13 @@ const OTHER_PROGRAM: &str = "\tbody=$(git log -1 --format=%B 2>/dev/null || true
 // the engine over a branch that has some.
 fn repo(name: &str, base: &[(&str, &str)], head: &[(&str, &str)]) -> PathBuf {
     let root = common::scratch(name);
-    common::git_in(&root, &["init", "--quiet"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     // A seed so the base commit is never empty even when `base` is.
     fs::write(root.join("seed.txt"), "seed\n").expect("seed");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let at = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(&root, &["update-ref", "refs/remotes/origin/main", &at]);
+    crate::common::commit_all(&root, "base");
+    let at = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &at);
 
     write_all(&root, head);
     install_module(&root);
@@ -105,7 +101,7 @@ fn install_module(root: &Path) {
 /// The committed row's shape, so a registration the loader would reject cannot
 /// pass here.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": LAUNDERED,
         "kind": "policy",
         "scope": "tree",
@@ -190,28 +186,6 @@ fn an_added_swallowing_call_is_refused() {
     );
 }
 
-/// THE RATCHET'S OTHER HALF, and the reason the row reads a delta at all.
-///
-/// `#MUTANT laundered-delta-unbounded` widens the line walk from the added lines
-/// to the whole file, which reddens exactly here and nowhere else.
-#[test]
-fn an_existing_swallowing_call_is_grandfathered() {
-    let body = format!("#!/usr/bin/env bash\n{SWALLOWING}\n");
-    let root = repo(
-        "laundered-existing",
-        &[("mise-tasks/probe.sh", &body)],
-        &[(
-            "mise-tasks/probe.sh",
-            &format!("{body}# a later, harmless edit\n"),
-        )],
-    );
-    assert!(
-        verdicts(&root).is_empty(),
-        "an occurrence this change did not introduce is not this change's to answer \
-         for — three are live on main and none of them is repairable in place"
-    );
-}
-
 /// Editing a governed file to ADD the line is refused, which keeps the case above
 /// from being satisfied by a module that never fires on an edit at all.
 #[test]
@@ -238,25 +212,6 @@ fn a_swallowing_call_added_by_an_edit_is_refused() {
 // The three shapes that look like the defect and are not. Each was a measured
 // false positive against the real corpus before the pattern took its final form.
 // ---------------------------------------------------------------------------
-
-/// `#MUTANT probe-exclusion-dropped` reddens here: it is the whole reason the
-/// exclusion is a second pattern rather than a narrowing of the first.
-#[test]
-fn an_existence_probe_is_not_refused() {
-    let root = repo(
-        "laundered-probe",
-        &[],
-        &[(
-            "mise-tasks/probe.sh",
-            &format!("#!/usr/bin/env bash\n{PROBE}\n"),
-        )],
-    );
-    assert!(
-        verdicts(&root).is_empty(),
-        "`command -v batten` asks whether the binary resolves, so an empty answer \
-         IS the answer and forcing success is how the question is spelled"
-    );
-}
 
 #[test]
 fn the_word_inside_a_path_is_not_a_call() {

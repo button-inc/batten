@@ -7,16 +7,14 @@
 //! always loaded — which is why anything always-loaded is counted together, as
 //! one set, against one budget.
 //!
-//! ## Why an estimate, and why this estimate
+//! ## Tokens, by the counter the spill uses — never lines, never bytes
 //!
-//! Tokens are estimated at [`BYTES_PER_TOKEN`] bytes per token over the content
-//! that actually loads. That is an approximation on purpose. An exact count
-//! needs a tokenizer, a model-specific vocabulary, and in practice a network
-//! fetch — and a budget gate that can fail because a download failed is worse
-//! than one that is ten percent out. The estimate is **stable, offline and
-//! monotone**, which is all a budget needs, and monotonicity is what makes the
-//! predicate decidable in the house-style §0.3 sense: a count against a constant
-//! guard.
+//! Prose an agent reads is measured in `o200k` tokens by [`crate::o200k`]'s
+//! compile-time table, the counter the capture spill judges a tool result by:
+//! offline, exact for that vocabulary, and the one measure of what a reader
+//! pays. A set carries one ceiling, `max_tokens`; there is no line or byte
+//! ceiling, and whether one document arrives whole when read is the `doctrine`
+//! preset's rule over `prospective.spills`, not a number here.
 //!
 //! "The content that actually loads" is load-bearing rather than fussy.
 //! [`loaded`] strips YAML frontmatter and block-level HTML comments before
@@ -38,8 +36,7 @@
 //! This module replaces `mise-tasks/context-budget.sh`, deleted in the same change.
 //! Two gates counting the same surface by different rules is the drift a policy
 //! engine must not model, so the shell task's `hk` wiring moved onto this verb
-//! rather than running beside it. Its optional line predicate came along as
-//! [`BudgetSet::max_lines`] so the deletion orphaned nothing.
+//! rather than running beside it.
 //!
 //! # Sets are named by the consumer, and `check` is where they bite
 //!
@@ -55,107 +52,24 @@
 //! when asked is a gate nobody runs.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
+#[cfg(test)]
+use crate::config_check::budget::validate;
+use crate::config_model::{Budget, BudgetSet, EmbeddedDecl};
 use crate::error::UsageError;
+use crate::findings::Finding;
+use crate::git::tree_files;
 use crate::identity::{self, FindingKind, StoredIdentity};
-use crate::rules::{Finding, glob_match, tree_files};
+use crate::selector::glob_match;
 use crate::severity::RuleSeverity;
-
-/// Bytes per estimated token. A convention-level constant, not a
-/// literature-backed claim — see the module docs for why an approximation is the
-/// right shape here.
-const BYTES_PER_TOKEN: usize = 4;
-
-/// The `[budget]` table: **named** file sets and what each may cost.
-///
-/// A map, not a struct with a field per set. The set name is the *consumer's*
-/// — `[budget.instructions]` is this repository's name for its always-loaded
-/// context, and an engine type carrying that name would be a consumer-specific
-/// identifier in `crates/batten` (non-negotiable rule 1). A second consumer
-/// budgeting a different surface declares `[budget.<their-name>]` and needs no
-/// engine change; before this it needed a new field.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(transparent)]
-pub struct Budget(pub BTreeMap<String, BudgetSet>);
-
-impl Budget {
-    /// The declared sets, in name order — the fixed evaluation and report order.
-    pub fn sets(&self) -> impl Iterator<Item = (&String, &BudgetSet)> {
-        self.0.iter()
-    }
-
-    /// Whether the table declares nothing.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-/// One `[budget.<name>]` table.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BudgetSet {
-    /// The counted file set, as globs over repo-relative `/`-separated paths.
-    /// Every entry must match at least one file — see the module docs. Defaulted
-    /// because a set may count only `embedded` entries; the two being empty
-    /// *together* is what `measure` refuses.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-    /// The ceiling on estimated tokens over the whole set. The boundary is
-    /// `<=`: exactly at budget passes.
-    pub max_tokens: usize,
-    /// The optional ceiling on loaded lines, the second predicate the shell gate
-    /// this replaces carried. Absent means unenforced — a threshold nobody
-    /// declared is not a threshold of zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_lines: Option<usize>,
-    /// The optional ceiling on ONE file's loaded bytes (CLOUD-1934).
-    ///
-    /// **A different question from `max_tokens`, not a finer one.** The total
-    /// bounds what a set costs when all of it loads, which is the right question
-    /// for an always-loaded surface. A file that is read ON DEMAND, one call at a
-    /// time, costs nothing until it is read and then fails whole if it is larger
-    /// than one read can return — so its ceiling is per file, and a set total can
-    /// be comfortably under budget while every read of its largest member fails.
-    ///
-    /// Bytes rather than estimated tokens because the ceiling it stands for is
-    /// MEASURED in bytes: the largest file a host returned whole. Absent means
-    /// unenforced, and the boundary is `<=` like every other one here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_bytes_per_file: Option<usize>,
-    /// Always-loaded strings carried *inside* a config file rather than in a
-    /// file of their own. Empty by default: a repository with no such surface
-    /// declares nothing (CLOUD-298).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub embedded: Vec<EmbeddedDecl>,
-}
-
-/// One `[[budget.<name>.embedded]]` entry: a string inside a config file that a
-/// host loads on every session.
-///
-/// Both fields are the **consumer's**. A host that always injects a key from its
-/// own config — Serena's project file, an editor's workspace settings — is a
-/// property of the repository using that host, not of Batten, so naming either
-/// one in `crates/batten` would be the consumer-specific identifier
-/// non-negotiable rule 1 forbids. The engine knows only "parse this file, read
-/// this key, count the string".
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EmbeddedDecl {
-    /// The repo-relative, `/`-separated path of the config file to read. A
-    /// literal path and never a glob: a key is read from one document, and a
-    /// pattern would leave "which file's key" unanswered.
-    pub path: String,
-    /// The key whose string value is counted. Dotted for a nested key
-    /// (`a.b.c`); the engine walks maps only, so a key under a sequence is a
-    /// miss rather than a guess.
-    pub key: String,
+/// `o200k` tokens in already-[`loaded`] text, the spill's own counter.
+#[must_use]
+pub fn tokens(loaded: &str) -> usize {
+    usize::try_from(crate::o200k::tokens(loaded)).unwrap_or(usize::MAX)
 }
 
 /// One measured file. Pointer-only: a path and its counts, never a byte of the
@@ -165,12 +79,8 @@ pub struct EmbeddedDecl {
 pub struct FileCount {
     /// The repo-relative path, `/`-separated.
     pub path: String,
-    /// Estimated tokens over the loaded content.
+    /// `o200k` tokens over the loaded content.
     pub tokens: usize,
-    /// Lines of loaded content.
-    pub lines: usize,
-    /// Bytes of loaded content, which [`BudgetSet::max_bytes_per_file`] judges.
-    pub bytes: usize,
 }
 
 /// What [`measure`] found: the per-file counts, the totals, and the budgets they
@@ -188,108 +98,28 @@ pub struct Report {
     pub name: String,
     /// The measured files, sorted by path.
     pub files: Vec<FileCount>,
-    /// Estimated tokens over the whole set.
+    /// `o200k` tokens over the whole set.
     pub tokens: usize,
-    /// Loaded lines over the whole set.
-    pub lines: usize,
     /// The token ceiling this run was judged against.
     pub max_tokens: usize,
-    /// The line ceiling, when one is configured.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_lines: Option<usize>,
-    /// The per-file byte ceiling, when one is configured (CLOUD-1934).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_bytes_per_file: Option<usize>,
-}
-
-/// Whether one file's loaded bytes exceed a per-file ceiling.
-///
-/// Its own function so the boundary is stated once and a mutation of it has one
-/// place to land: `<=` passes, exactly as every other ceiling in this module.
-//MUTANT-SUITE crates/batten/tests/it/memories.rs
-//MUTANT memory-ceiling-off-by-one|s@    bytes > ceiling@    bytes >= ceiling@|a_memory_exactly_at_the_ceiling_passes
-const fn over_file_ceiling(bytes: usize, ceiling: usize) -> bool {
-    bytes > ceiling
 }
 
 impl Report {
-    /// Whether either predicate failed.
-    ///
-    /// Both boundaries are `<=`, so exactly at budget passes. The line predicate
-    /// is skipped entirely when no ceiling is configured — an absent key is not
-    /// a ceiling of zero.
+    /// Whether the set is over its token ceiling. The boundary is `<=`, so
+    /// exactly at budget passes.
     #[must_use]
     pub fn over_budget(&self) -> bool {
-        self.tokens > self.max_tokens || self.max_lines.is_some_and(|max| self.lines > max)
+        self.tokens > self.max_tokens
     }
 
-    /// Whether the set total OR any one file breaches (CLOUD-1934): the verdict
-    /// `policy budget` reports, so a per-file breach is never read as green.
-    #[must_use]
-    pub fn breached(&self) -> bool {
-        self.over_budget()
-            || self.max_bytes_per_file.is_some_and(|ceiling| {
-                self.files
-                    .iter()
-                    .any(|f| over_file_ceiling(f.bytes, ceiling))
-            })
-    }
-
-    /// One finding per file over the per-file byte ceiling (CLOUD-1934).
-    ///
-    /// Beside [`Report::finding`] rather than folded into it, because the two
-    /// point at different things: the set total is a property of the set, so
-    /// that finding points at the set's name, and a per-file breach is a
-    /// property of ONE file, so each points at that file. Its identity is
-    /// `(rule, path)`, stable across the edits that move the count.
-    ///
-    /// Pointer-only: the path, and the count and ceiling as numbers.
-    #[must_use]
-    pub fn file_findings(&self) -> Vec<Finding> {
-        let Some(ceiling) = self.max_bytes_per_file else {
-            return Vec::new();
-        };
-        let rule = self.rule_id();
-        self.files
-            .iter()
-            .filter(|file| over_file_ceiling(file.bytes, ceiling))
-            .map(|file| Finding {
-                carried: Vec::new(),
-                owner: None,
-                rule: rule.clone(),
-                severity: RuleSeverity::Deny,
-                path: file.path.clone(),
-                line: None,
-                identity: StoredIdentity::new(
-                    FindingKind::Scope,
-                    identity::scope_fingerprint(&rule, &file.path),
-                ),
-                check: crate::findings::Check::Reevaluate,
-                // The count and the ceiling ride the remedy, as numbers: `reason`
-                // is a closed vocabulary of engine tokens, never a formatted value.
-                remediation: Some(crate::findings::Remediation::NoFix(format!(
-                    "{} bytes of {ceiling}: split the file along its headings",
-                    file.bytes
-                ))),
-                reason: None,
-            })
-            .collect()
-    }
-
-    /// The one-line summary: the totals and the budgets they were judged
-    /// against. Counts only.
+    /// The one-line summary: the total and the budget it was judged against.
+    /// Counts only.
     #[must_use]
     pub fn summary(&self) -> String {
-        match self.max_lines {
-            Some(max_lines) => format!(
-                "policy-budget {}: ~{} tokens of {}, {} lines of {max_lines}",
-                self.name, self.tokens, self.max_tokens, self.lines
-            ),
-            None => format!(
-                "policy-budget {}: ~{} tokens of {}, {} lines",
-                self.name, self.tokens, self.max_tokens, self.lines
-            ),
-        }
+        format!(
+            "policy-budget {}: {} tokens of {}",
+            self.name, self.tokens, self.max_tokens
+        )
     }
 
     /// The rule id a violation of this budget is reported under.
@@ -362,7 +192,7 @@ impl FileCount {
     /// The per-file report line: a pointer and its counts.
     #[must_use]
     pub fn line(&self) -> String {
-        format!("{} ~{} tokens {} lines", self.path, self.tokens, self.lines)
+        format!("{} {} tokens", self.path, self.tokens)
     }
 }
 
@@ -494,7 +324,7 @@ fn find_line_anchored(haystack: &str, needle: &str) -> Option<usize> {
 /// one, which is the same false green a dead glob produced (CLOUD-298).
 fn embedded_value(root: &Path, name: &str, decl: &EmbeddedDecl) -> Result<Option<String>> {
     let full = root.join(&decl.path);
-    let text = match fs::read_to_string(&full) {
+    let text = match crate::fsio::stream::source_text(&full) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(UsageError::raise(format!(
@@ -549,8 +379,8 @@ fn embedded_value(root: &Path, name: &str, decl: &EmbeddedDecl) -> Result<Option
             Ok(node.as_str().map(ToOwned::to_owned))
         }
         "json" => {
-            let value: serde_json::Value =
-                serde_json::from_str(&text).map_err(|_| unreadable("JSON"))?;
+            let value: batten_facts::json::Value =
+                batten_facts::json::from_str(&text).map_err(|_| unreadable("JSON"))?;
             let mut node = &value;
             for key in keys {
                 match node.get(key) {
@@ -566,32 +396,6 @@ fn embedded_value(root: &Path, name: &str, decl: &EmbeddedDecl) -> Result<Option
             decl.path
         ))),
     }
-}
-
-/// Estimated tokens over already-[`loaded`] content.
-#[must_use]
-pub fn estimate_tokens(loaded: &str) -> usize {
-    loaded.len() / BYTES_PER_TOKEN
-}
-
-/// Estimated tokens over a byte count whose content is not held (CLOUD-417).
-///
-/// The same divisor as [`estimate_tokens`], reached from the other side: a
-/// session transcript's size is known while its bytes deliberately are not, and
-/// a second divisor invented at that call site would make hook cost and
-/// instruction cost two incommensurable numbers over one window.
-#[must_use]
-pub fn estimate_tokens_over(bytes: usize) -> usize {
-    bytes / BYTES_PER_TOKEN
-}
-
-/// Lines of already-[`loaded`] content.
-///
-/// A final line with no trailing newline still counts: it is content an agent
-/// reads.
-#[must_use]
-pub fn count_lines(loaded: &str) -> usize {
-    loaded.lines().count()
 }
 
 /// Measure the configured instruction set under `root`.
@@ -629,20 +433,15 @@ pub fn measure(root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
     }
 
     let mut files = Vec::with_capacity(selected.len());
-    let mut tokens = 0;
-    let mut lines = 0;
+    let mut total = 0;
     // `BTreeSet` iterates in sorted order, which is the fixed reporting order.
     for path in selected {
-        let text = fs::read_to_string(root.join(&path))?;
-        let loaded = loaded(&text);
+        let text = crate::fsio::stream::source_text(root.join(&path))?;
         let file = FileCount {
             path,
-            tokens: estimate_tokens(&loaded),
-            lines: count_lines(&loaded),
-            bytes: loaded.len(),
+            tokens: tokens(&loaded(&text)),
         };
-        tokens += file.tokens;
-        lines += file.lines;
+        total += file.tokens;
         files.push(file);
     }
 
@@ -662,12 +461,9 @@ pub fn measure(root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
             // a surface that IS counted names itself, and one that is not cannot
             // hide behind the total.
             path: format!("{}#{}", decl.path, decl.key),
-            tokens: estimate_tokens(&loaded),
-            lines: count_lines(&loaded),
-            bytes: loaded.len(),
+            tokens: tokens(&loaded),
         };
-        tokens += file.tokens;
-        lines += file.lines;
+        total += file.tokens;
         files.push(file);
     }
 
@@ -678,11 +474,8 @@ pub fn measure(root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
     Ok(Report {
         name: name.to_owned(),
         files,
-        tokens,
-        lines,
+        tokens: total,
         max_tokens: budget.max_tokens,
-        max_lines: budget.max_lines,
-        max_bytes_per_file: budget.max_bytes_per_file,
     })
 }
 
@@ -709,29 +502,12 @@ pub fn measure_all(root: &Path, budget: Option<&Budget>) -> Result<Vec<Report>> 
         .collect()
 }
 
-/// Validate the `[budget]` table at load.
-///
-/// # Errors
-///
-/// Returns a [`UsageError`] (→ exit `1`) for a `[budget]` table declaring no
-/// budget. A table that parses and gates nothing is the half-change
-/// non-negotiable rule 2 exists to refuse.
-pub fn validate(budget: Option<&Budget>) -> Result<()> {
-    let Some(budget) = budget else {
-        return Ok(());
-    };
-    if budget.is_empty() {
-        return Err(UsageError::raise(
-            "budget: the table declares no set; remove it or declare [budget.<name>]".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
+    use std::fs;
 
     #[test]
     fn frontmatter_is_stripped_only_as_a_leading_fence() {
@@ -806,28 +582,23 @@ mod tests {
     }
 
     #[test]
-    fn the_estimate_is_monotone_in_loaded_bytes() {
-        let short = estimate_tokens("12345678");
-        let long = estimate_tokens("123456789012");
-        assert!(
-            short < long,
-            "more loaded bytes must never estimate fewer tokens"
-        );
-        assert_eq!(short, 2);
-        assert_eq!(long, 3);
+    fn the_count_is_the_spills_own_counter() {
+        // The budget counts with the counter the spill judges by, so a set
+        // within budget and a file under the spill threshold agree on the
+        // number: never a bytes/4 estimate beside an `o200k` count.
+        for text in ["", "kept\n", "fn main() { println!(\"hi\"); }\n"] {
+            assert_eq!(
+                tokens(text),
+                usize::try_from(crate::o200k::tokens(text)).unwrap()
+            );
+        }
+        assert!(tokens("one two") < tokens("one two three four five"));
     }
 
     #[test]
     fn stripped_constructs_cost_nothing() {
         let padded = format!("<!--\n{}\n-->\nkept\n", "x".repeat(10_000));
-        assert_eq!(estimate_tokens(&loaded(&padded)), estimate_tokens("kept\n"));
-    }
-
-    #[test]
-    fn a_final_line_without_a_newline_still_counts() {
-        assert_eq!(count_lines("a\nb\nc"), 3);
-        assert_eq!(count_lines("a\nb\nc\n"), 3);
-        assert_eq!(count_lines(""), 0);
+        assert_eq!(tokens(&loaded(&padded)), tokens("kept\n"));
     }
 
     #[test]
@@ -836,32 +607,11 @@ mod tests {
             name: "instructions".to_owned(),
             files: Vec::new(),
             tokens: 100,
-            lines: 10,
             max_tokens: 100,
-            max_lines: Some(10),
-            max_bytes_per_file: None,
         };
         assert!(!at.over_budget(), "exactly at budget is within budget");
-
-        let over_tokens = Report {
-            tokens: 101,
-            ..at.clone()
-        };
-        assert!(over_tokens.over_budget());
-
-        let over_lines = Report {
-            lines: 11,
-            ..at.clone()
-        };
-        assert!(over_lines.over_budget());
-
-        // An absent line ceiling is unenforced, not a ceiling of zero.
-        let unenforced = Report {
-            lines: 10_000,
-            max_lines: None,
-            ..at
-        };
-        assert!(!unenforced.over_budget());
+        let over = Report { tokens: 101, ..at };
+        assert!(over.over_budget());
     }
 
     fn budget_of(name: &str) -> Budget {
@@ -871,8 +621,6 @@ mod tests {
                 BudgetSet {
                     files: vec!["AGENTS.md".to_owned()],
                     max_tokens: 1,
-                    max_lines: None,
-                    max_bytes_per_file: None,
                     embedded: Vec::new(),
                 },
             )]
@@ -910,10 +658,7 @@ mod tests {
             name: "instructions".to_owned(),
             files: Vec::new(),
             tokens: 10,
-            lines: 1,
             max_tokens: 100,
-            max_lines: None,
-            max_bytes_per_file: None,
         };
         assert!(
             within.finding().is_none(),
@@ -954,132 +699,42 @@ mod tests {
     }
 
     #[test]
-    fn a_file_over_the_per_file_ceiling_is_its_own_finding() {
-        // The per-file ceiling judges each file on its own, points at that file,
-        // and is silent where no ceiling is declared.
-        let file = |path: &str, bytes: usize| FileCount {
-            path: path.to_owned(),
-            tokens: bytes / 4,
-            lines: 1,
-            bytes,
-        };
-        let report = Report {
-            name: "memories".to_owned(),
-            files: vec![file("a.md", 100), file("b.md", 101), file("c.md", 5_000)],
-            tokens: 1,
-            lines: 3,
-            max_tokens: 1_000_000,
-            max_lines: None,
-            max_bytes_per_file: Some(100),
-        };
-        let found = report.file_findings();
-        let paths: Vec<&str> = found.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["b.md", "c.md"], "exactly at the ceiling passes");
-        assert_eq!(found[0].rule, "budget.memories");
-        assert_eq!(found[0].severity, RuleSeverity::Deny);
-        assert_eq!(
-            found[0].remediation,
-            Some(crate::findings::Remediation::NoFix(
-                "101 bytes of 100: split the file along its headings".to_owned()
-            ))
-        );
-        assert_ne!(found[0].identity, found[1].identity);
-        assert!(
-            report.finding().is_none(),
-            "the set total is its own question"
-        );
-
-        let unenforced = Report {
-            max_bytes_per_file: None,
-            ..report
-        };
-        assert!(unenforced.file_findings().is_empty());
-    }
-
-    #[test]
     fn measuring_no_declared_budget_is_empty_for_check_and_never_an_error() {
         // `check`'s reading of the absent table: a repository that declares no
         // budget has no budget to fail. `policy budget` reads the same absence
         // as a usage error, because a report that measured nothing must not
         // print `0` — two callers, two honest readings.
-        assert!(measure_all(Path::new("."), None).unwrap().is_empty());
+        assert!(
+            measure_all(
+                &crate::fixture_root::fixture_root(
+                    "measuring_no_declared_budget_is_empty_for_check_and_never_an_error"
+                ),
+                None
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
-    /// The verdict `policy budget` reports is the total OR any one file.
-    ///
-    /// Fails by: `breached` answering a constant, or `||` read as `&&` — a
-    /// per-file breach under a set total within budget then reads green.
-    #[test]
-    fn a_breach_is_the_total_or_any_one_file() {
-        let file = |bytes: usize| FileCount {
-            path: "a.md".to_owned(),
-            tokens: 1,
-            lines: 1,
-            bytes,
-        };
-        let within = Report {
-            name: "memories".to_owned(),
-            files: vec![file(100)],
-            tokens: 10,
-            lines: 1,
-            max_tokens: 100,
-            max_lines: None,
-            max_bytes_per_file: Some(100),
-        };
-        assert!(!within.breached(), "everything at its ceiling passes");
-        let one_file = Report {
-            files: vec![file(101)],
-            ..within.clone()
-        };
-        assert!(one_file.breached(), "one file over its ceiling breaches");
-        let total = Report {
-            tokens: 101,
-            ..within.clone()
-        };
-        assert!(total.breached(), "the set total over budget breaches");
-        let unenforced = Report {
-            files: vec![file(1_000_000)],
-            max_bytes_per_file: None,
-            ..within
-        };
-        assert!(!unenforced.breached(), "an absent ceiling is unenforced");
-    }
-
-    /// Fails by: either summary arm, or either `Line` forward, rendering
-    /// anything but its exact bytes.
+    /// Fails by: the summary, or either `Line` forward, rendering anything
+    /// but its exact bytes.
     #[test]
     fn the_report_lines_render_their_exact_bytes() {
         let report = Report {
             name: "instructions".to_owned(),
             files: Vec::new(),
             tokens: 12,
-            lines: 3,
             max_tokens: 100,
-            max_lines: Some(40),
-            max_bytes_per_file: None,
         };
-        let with_lines = "policy-budget instructions: ~12 tokens of 100, 3 lines of 40";
-        assert_eq!(report.summary(), with_lines);
-        assert_eq!(crate::output::Line::line(&report), with_lines);
-        let no_lines = Report {
-            max_lines: None,
-            ..report
-        };
-        assert_eq!(
-            no_lines.summary(),
-            "policy-budget instructions: ~12 tokens of 100, 3 lines"
-        );
+        let summary = "policy-budget instructions: 12 tokens of 100";
+        assert_eq!(report.summary(), summary);
+        assert_eq!(crate::output::Line::line(&report), summary);
         let file = FileCount {
             path: "AGENTS.md".to_owned(),
             tokens: 7,
-            lines: 2,
-            bytes: 28,
         };
-        assert_eq!(FileCount::line(&file), "AGENTS.md ~7 tokens 2 lines");
-        assert_eq!(
-            crate::output::Line::line(&file),
-            "AGENTS.md ~7 tokens 2 lines"
-        );
+        assert_eq!(FileCount::line(&file), "AGENTS.md 7 tokens");
+        assert_eq!(crate::output::Line::line(&file), "AGENTS.md 7 tokens");
     }
 
     /// A comment opener mid-line is skipped and the search resumes just past
@@ -1097,9 +752,9 @@ mod tests {
     /// Fails by: the byte divisor replaced, or the estimate a constant.
     #[test]
     fn a_byte_count_estimates_by_the_same_divisor() {
-        assert_eq!(estimate_tokens_over(0), 0);
-        assert_eq!(estimate_tokens_over(9), 2);
-        assert_eq!(estimate_tokens_over(12), 3);
+        assert_eq!(crate::token_estimate::estimate_tokens_over(0), 0);
+        assert_eq!(crate::token_estimate::estimate_tokens_over(9), 2);
+        assert_eq!(crate::token_estimate::estimate_tokens_over(12), 3);
     }
 
     /// Both loops sum into the totals, and every embedded format is read.
@@ -1126,8 +781,6 @@ mod tests {
         let set = BudgetSet {
             files: vec!["a.md".to_owned(), "b.md".to_owned()],
             max_tokens: 1_000,
-            max_lines: None,
-            max_bytes_per_file: None,
             embedded: vec![
                 embedded("c.json", "k.v"),
                 embedded("d.toml", "a.b"),
@@ -1135,22 +788,25 @@ mod tests {
             ],
         };
         let report = measure(&dir, "set", &set).unwrap();
-        let rows: Vec<(&str, usize, usize, usize)> = report
+        let rows: Vec<(&str, usize)> = report
             .files
             .iter()
-            .map(|f| (f.path.as_str(), f.tokens, f.lines, f.bytes))
+            .map(|f| (f.path.as_str(), f.tokens))
             .collect();
+        // Each row is the counter over exactly the text that member loads.
+        let expected = [
+            ("a.md", tokens("12345678\n")),
+            ("b.md", tokens("abcdefghijkl\nx\n")),
+            ("c.json#k.v", tokens("line one\nline two\n")),
+            ("d.toml#a.b", tokens("abcdefgh")),
+            ("e.yaml#x.y", tokens("abcdefghijkl")),
+        ];
+        assert_eq!(rows, expected);
+        assert!(expected.iter().all(|&(_, counted)| counted > 0));
         assert_eq!(
-            rows,
-            [
-                ("a.md", 2, 1, 9),
-                ("b.md", 3, 2, 15),
-                ("c.json#k.v", 4, 2, 18),
-                ("d.toml#a.b", 2, 1, 8),
-                ("e.yaml#x.y", 3, 1, 12),
-            ]
+            report.tokens,
+            expected.iter().map(|&(_, counted)| counted).sum::<usize>()
         );
-        assert_eq!((report.tokens, report.lines), (14, 7));
     }
 
     /// A missing embedded file is a usage error; any other read failure is not.
@@ -1172,4 +828,102 @@ mod tests {
         let directory = embedded_value(&dir, "set", &decl("dir.json")).unwrap_err();
         assert!(directory.downcast_ref::<UsageError>().is_none());
     }
+
+    /// Fails by: a call that holds a measure counted as growing it.
+    #[test]
+    fn only_a_strictly_larger_projection_grew() {
+        assert!(grew(5, 6));
+        assert!(!grew(5, 5));
+        assert!(!grew(5, 4));
+    }
+
+    /// Fails by: any one member, the current text or the projection dropped
+    /// from, or combined other than by sum into, the set's totals.
+    #[test]
+    fn a_projection_totals_every_member_with_each_side_of_the_call() {
+        let set = BudgetSet {
+            files: vec!["a.md".to_owned()],
+            max_tokens: 1_000,
+            embedded: vec![],
+        };
+        let counted = |text: &str| tokens(&loaded(text));
+        let members = BTreeMap::from([
+            ("b.md".to_owned(), "aaaaaaaaaaaa\n".to_owned()),
+            ("c.md".to_owned(), "bbbbbbbbbbbbbbbb\nc\n".to_owned()),
+        ]);
+        let (current, projected) = ("dddddddd\n", "eeeeeeeeeeeeeeeeeeee\nf\ng\n");
+        let parts = [
+            counted("aaaaaaaaaaaa\n"),
+            counted("bbbbbbbbbbbbbbbb\nc\n"),
+            counted(current),
+            counted(projected),
+        ];
+        assert!(parts.iter().all(|&counted| counted > 0));
+        let others = parts[0] + parts[1];
+        let measure = project("set", &set, Some(current), projected, Some(&members));
+        assert_eq!(measure.totals, Some((others + parts[2], others + parts[3])));
+    }
+}
+
+// --- CLOUD-2661: a budget judged at the call --------------------------------
+
+/// Whether a `files` entry names one path rather than a pattern: none of the
+/// characters globset treats as syntax.
+#[must_use]
+pub fn literal_entry(entry: &str) -> bool {
+    !entry.contains(['*', '?', '[', '{', '\\'])
+}
+
+/// Whether a measure grew: a call that holds or shrinks an over-budget set is
+/// its repair, and refusing it would wedge the agent.
+#[must_use]
+pub const fn grew(current: usize, projected: usize) -> bool {
+    projected > current
+}
+
+/// One set's measures before and after a call, as [`project`] counted them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallMeasure {
+    /// The set's name, `<name>` in `[budget.<name>]`.
+    pub name: String,
+    /// The set's tokens at current and projected, or `None` where the totals
+    /// cannot be judged at the call (a glob, an `embedded` entry, or a member
+    /// that could not be read).
+    pub totals: Option<(usize, usize)>,
+    /// The set's token ceiling.
+    pub max_tokens: usize,
+}
+
+/// Measure a set at a call that writes `target`: `current` its text now
+/// (`None` where it does not exist), `projected` the text the call lands, and
+/// `members` every OTHER member's text, or `None` where the totals cannot be
+/// judged. Counted as [`measure`] counts, over [`loaded`] text.
+#[must_use]
+pub fn project(
+    name: &str,
+    set: &BudgetSet,
+    current: Option<&str>,
+    projected: &str,
+    members: Option<&BTreeMap<String, String>>,
+) -> CallMeasure {
+    let counts = |text: &str| tokens(&loaded(text));
+    let before = counts(current.unwrap_or(""));
+    let after = counts(projected);
+    let totals = members.map(|members| {
+        let others: usize = members.values().map(|text| counts(text)).sum();
+        (others + before, others + after)
+    });
+    CallMeasure {
+        name: name.to_owned(),
+        totals,
+        max_tokens: set.max_tokens,
+    }
+}
+
+/// The token ceiling the call breaches AND grows past, as (projected, max).
+#[must_use]
+pub fn breach(measure: &CallMeasure) -> Option<(usize, usize)> {
+    let (current, projected) = measure.totals?;
+    (projected > measure.max_tokens && grew(current, projected))
+        .then_some((projected, measure.max_tokens))
 }

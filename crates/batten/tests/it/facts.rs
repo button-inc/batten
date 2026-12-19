@@ -7,7 +7,6 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::expect_used)]
 
-use std::fs;
 use std::path::PathBuf;
 
 #[test]
@@ -15,11 +14,13 @@ fn a_content_block_envelope_unwraps_to_the_payload_a_bare_one_carries() {
     // CLOUD-1024, measured against the live host: the connector wraps every
     // response, so a reader of the payload's FIELDS sees an array where the
     // fields should be. The two spellings must decode to one value.
-    let bare = serde_json::json!({"id": "CLOUD-1", "updatedAt": "2026-08-25T00:00:00.000Z"});
-    let wrapped = serde_json::json!([
+    let bare =
+        batten_facts::json::json!({"id": "CLOUD-1", "updatedAt": "2026-08-25T00:00:00.000Z"});
+    let wrapped = batten_facts::json::json!([
         {"type": "text", "text": bare.to_string()}
     ]);
-    let nested = serde_json::json!({"content": [{"type": "text", "text": bare.to_string()}]});
+    let nested =
+        batten_facts::json::json!({"content": [{"type": "text", "text": bare.to_string()}]});
 
     assert_eq!(batten::facts::payload_in(&bare), Some(bare.clone()));
     assert_eq!(batten::facts::payload_in(&wrapped), Some(bare.clone()));
@@ -27,19 +28,22 @@ fn a_content_block_envelope_unwraps_to_the_payload_a_bare_one_carries() {
     // And a buffer that says nothing stays nothing, rather than becoming an
     // empty object a caller could read fields off.
     assert_eq!(
-        batten::facts::payload_in(&serde_json::Value::Null),
+        batten::facts::payload_in(&batten_facts::json::Value::Null),
         None,
         "an absent buffer is not a payload"
     );
 }
 
 use batten::facts::{
-    AGENT_SOURCED, BASE_DELTA, CAPTURED, COMMIT_META, Class, Cost, DISPATCH_CLEARED, DOCUMENT,
-    EXTERNAL, EXTRACTED, FORGE, Fact, GIT_CONFIG, GIT_HEAD, GIT_HISTORY, GIT_INDEX, GIT_RANGE,
-    GIT_REF, GIT_REMOTE, GIT_STATUS, GIT_TAGS, GIT_WORKTREES, INSTANT, INVOCATIONS, KEYS, LANDING,
-    LINES, Look, MINTED, PINNED, PLAN, PRODUCED, PROSPECTIVE, RECEIPTS, RECORDS, RECORDS_BLOCKED,
-    RED_HEAD, REVIEW, STAGED, STATE, STOP, SYMBOLS, Surface, TASKS, TOOL_VERDICT, TRACKED,
-    TRAVERSALS, USES, WAIVED,
+    AGENT_SOURCED, BASE, BASE_DELTA, BUDGETED, CAPTURED, COMMIT_META, COUPLING, Class, Cost,
+    DISPATCH_ARCHIVE, DISPATCH_BRIEF, DISPATCH_REVISION, DISPATCH_ROW, DOCUMENT, EXTERNAL,
+    EXTRACTED, FORGE, FRONTMATTER, Fact, GIT_CONFIG, GIT_HEAD, GIT_HISTORY, GIT_INDEX, GIT_RANGE,
+    GIT_REF, GIT_REMOTE, GIT_STATUS, GIT_TAGS, GIT_WORKTREES, INSTALL_PENDING, INSTANT,
+    INVOCATIONS, KEYS, LAND_LIVE, LANDING, LINES, Look, MINTED, OWNER_QUOTE, PATHSPEC_STATUS,
+    PINNED, PLAN, PRODUCED, PROSPECTIVE, RECEIPTS, RECORDS, RECORDS_BLOCKED, RED_HEAD, REVIEW,
+    ROW_RULINGS, SESSION_PARENT, SESSION_READS, SHELL, SHELL_INTRODUCED, SPILLS, STAGED, STATE,
+    STATE_REPO, STOP, SYMBOLS, Surface, TASKS, TOOL_VERDICT, TRACKED, TRAVERSALS, UNITS, USES,
+    WRITTEN,
 };
 
 #[test]
@@ -115,14 +119,17 @@ fn every_fact_returns_its_stated_const() {
             Fact::Receipts => RECEIPTS,
             Fact::Keys => KEYS,
             Fact::Stop => STOP,
-            Fact::Waived => WAIVED,
             Fact::Document => DOCUMENT,
             Fact::Tracked => TRACKED,
             Fact::Traversals => TRAVERSALS,
             Fact::Lines => LINES,
+            Fact::Spills => SPILLS,
             Fact::External => EXTERNAL,
             Fact::AgentSourced => AGENT_SOURCED,
             Fact::Prospective => PROSPECTIVE,
+            Fact::Written => WRITTEN,
+            Fact::SessionReads => SESSION_READS,
+            Fact::Frontmatter => FRONTMATTER,
             Fact::Produced => PRODUCED,
             Fact::GitHead => GIT_HEAD,
             Fact::GitStatus => GIT_STATUS,
@@ -149,10 +156,14 @@ fn every_fact_returns_its_stated_const() {
             Fact::Tasks => TASKS,
             Fact::Extracted => EXTRACTED,
             Fact::Invocations => INVOCATIONS,
+            Fact::Units => UNITS,
+            Fact::Base => BASE,
+            Fact::Coupling => COUPLING,
             Fact::Uses => USES,
             Fact::Symbols => SYMBOLS,
             Fact::Review => REVIEW,
             Fact::BaseDelta => BASE_DELTA,
+            Fact::Shell => SHELL,
             // CLOUD-1126. The same class as `Records` because it is the same
             // read: a file under the branch's receipt store, opened on the check
             // surface. The pairing is stated rather than merged so a later change
@@ -162,18 +173,36 @@ fn every_fact_returns_its_stated_const() {
             Fact::Instant => INSTANT,
             Fact::Pinned => PINNED,
             // CLOUD-1978. Two file stats for this call's own prompt digest.
-            Fact::DispatchCleared => DISPATCH_CLEARED,
+            Fact::DispatchBrief => DISPATCH_BRIEF,
+            Fact::OwnerQuote => OWNER_QUOTE,
+            Fact::DispatchRow => DISPATCH_ROW,
+            Fact::DispatchRevision => DISPATCH_REVISION,
+            Fact::DispatchArchive => DISPATCH_ARCHIVE,
+            Fact::RowRulings => ROW_RULINGS,
+            Fact::LandLive => LAND_LIVE,
+            Fact::InstallPending => INSTALL_PENDING,
+            Fact::SessionParent => SESSION_PARENT,
+            Fact::StateRepo => STATE_REPO,
             // CLOUD-2270. One record read and a stat per failed run.
             Fact::RedHead => RED_HEAD,
+            // CLOUD-2684. One index and status read, only on a checkout/restore.
+            Fact::PathspecStatus => PATHSPEC_STATUS,
+            // CLOUD-2661. The target and a fixed count of literal members.
+            Fact::Budgeted => BUDGETED,
+            // CLOUD-2335. One bounded read of the file the write names.
+            Fact::ShellIntroduced => SHELL_INTRODUCED,
         }
     };
 
     // ANTI-VACUITY, in the same function: a census over an empty `ALL` asserts
     // nothing, and the count is pinned so a DROPPED variant fails here too
     // rather than quietly shrinking the census.
+    // 58 with dispatch-revision (CLOUD-2949); 59 with dispatch-archive (CLOUD-3140);
+    // 60 with written (task #49); 61 with spills; 62 with session-reads;
+    // 63 with frontmatter.
     assert_eq!(
         Fact::ALL.len(),
-        44,
+        63,
         "the census covers every fact; update this count deliberately when the \
          model gains or loses one"
     );
@@ -244,8 +273,9 @@ fn every_class_arm_names_its_own_const() {
     // So this asserts the arm by the NAME it writes, which is the thing that
     // actually has to stay paired. Fails by: pointing any arm of `Fact::class`
     // at any other `const`, value-identical or not.
-    let source = fs::read_to_string(
+    let source = batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../batten-facts")
             .join("src")
             .join("facts.rs"),
     )
@@ -420,8 +450,9 @@ fn no_axis_match_carries_a_wildcard_arm() {
     // wildcard shapes, the way `primitives.rs` scans for a basic-string path.
     //
     // Fails by: replacing any arm in `facts.rs` with `_ =>` or `_ if`.
-    let source_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/facts.rs");
-    let source = fs::read_to_string(&source_path).expect("read src/facts.rs");
+    let source_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../batten-facts/src/facts.rs");
+    let source = batten::fsio::stream::source_text(&source_path).expect("read src/facts.rs");
     // Collected rather than panicked on at the first hit: a wildcard introduced
     // in one axis is usually introduced in both, and one offender per run turns
     // one fix into one CI round trip each.

@@ -23,7 +23,7 @@ fn workflows() -> Vec<(String, String)> {
         .expect("the workflows directory is readable")
         .map(|entry| {
             let path = entry.expect("a workflow entry is readable").path();
-            let text = std::fs::read_to_string(&path).expect("the workflow is readable");
+            let text = batten::fsio::stream::source_text(&path).expect("the workflow is readable");
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             (name, text)
         })

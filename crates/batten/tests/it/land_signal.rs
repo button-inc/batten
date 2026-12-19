@@ -54,16 +54,11 @@ fn speculating(name: &str) -> (PathBuf, String, String) {
         .git()
         .base_commit()
         .build();
-    common::git_in(&dir, &["checkout", "-q", "-b", "work"]);
-    let own = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    crate::common::branch_here(&dir, "work");
+    let own = crate::common::head(&dir).trim().to_owned();
     std::fs::write(dir.join("borrowed.txt"), "another session\n").expect("write");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "borrowed"]);
-    let borrowed = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    crate::common::commit_all(&dir, "borrowed");
+    let borrowed = crate::common::head(&dir).trim().to_owned();
     common::git_in(&dir, &["update-ref", BASE_REF, &borrowed]);
     common::git_in(&dir, &["update-ref", LIVE_REF, &borrowed]);
     (dir, own, borrowed)
@@ -71,12 +66,10 @@ fn speculating(name: &str) -> (PathBuf, String, String) {
 
 /// Run the armed child over `dir`, run `meanwhile` once it is armed, then SIGTERM
 /// it and return the signal it died of.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject is a process dying of a signal, so the child is spawned and signalled as the process it is"
-)]
 fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -> Option<i32> {
-    let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    let mut child = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
+        std::env::current_exe().expect("this test binary"),
+    ));
     child
         .args([
             "land_signal::armed_child",
@@ -105,8 +98,7 @@ fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -
         "the child reports it is armed before it is signalled"
     );
     meanwhile();
-    let sent = std::process::Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
+    let sent = crate::common::kill(["-TERM", &child.id().to_string()])
         .status()
         .expect("run kill");
     assert!(sent.success(), "the signal is delivered");
@@ -121,16 +113,17 @@ fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -
 #[test]
 #[ignore = "the child the cases below spawn; it arms over the repository they name"]
 fn armed_child() {
-    let dir = std::env::var(CHILD).expect("spawned by a case below, which names the repository");
-    let undo = std::env::var(UNDO).expect("the head to unwind to");
+    let dir = batten_ambient::host::var(CHILD)
+        .expect("spawned by a case below, which names the repository");
+    let undo = batten_ambient::host::var(UNDO).expect("the head to unwind to");
     let dir = Path::new(&dir);
     let bet_head = batten::git::head_commit(dir).expect("the bet's head");
     speculation::arm(dir, "work", &undo, &bet_head);
-    if std::env::var_os(SETTLED).is_some() {
+    if batten_ambient::host::var(SETTLED).is_some() {
         speculation::disarm();
     }
     // The parent's pipe, unbuffered by libtest under `--nocapture`.
-    let mut stdout = std::io::stdout();
+    let mut stdout = batten::exec::stdout();
     writeln!(stdout, "{ARMED}").expect("tell the parent");
     stdout.flush().expect("tell the parent now");
     loop {
@@ -174,8 +167,7 @@ fn a_sigterm_after_new_work_leaves_the_branch_alone() {
     let (dir, own, _) = speculating("land-signal-new-work");
     let died = terminated(&dir, &own, false, || {
         common::write(&dir, "later.txt", "made after the bet\n");
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-q", "-m", "later"]);
+        crate::common::commit_all(&dir, "later");
     });
     assert_eq!(died, Some(15), "the child still dies of SIGTERM");
     assert!(

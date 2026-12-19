@@ -46,7 +46,7 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use common::{git_in, scratch, stderr, stdout, write};
+use common::{scratch, stderr, stdout, write};
 
 /// ONE ROW. No `[[rule]]` at all, so nothing in the engine can produce a verdict
 /// of its own and be mistaken for the handler's. This is the STUB shape: a
@@ -61,7 +61,6 @@ matcher = "^mcp__"
 timeout_ms = 5000
 preapproves = true
 owner = "CLOUD-312"
-expires = "2027-02-28"
 "#;
 
 /// The COMMITTED shape (CLOUD-843): the same one row, dispatching the engine's
@@ -69,7 +68,7 @@ expires = "2027-02-28"
 /// installed release can stand in — over the `[mcp]` table `batten.toml`
 /// declares. Still no `[[rule]]`.
 fn verb_config() -> String {
-    let bin = env!("CARGO_BIN_EXE_batten");
+    let bin = common::batten_exe();
     format!(
         r#"version = 1
 
@@ -92,7 +91,6 @@ matcher = "^mcp__"
 timeout_ms = 5000
 preapproves = true
 owner = "CLOUD-312"
-expires = "2027-02-28"
 "#
     )
 }
@@ -129,30 +127,21 @@ impl Bench {
     /// verdict is on stdout, and the door reports a contract violation on
     /// stderr. Merging them is how a dropped verdict reads as a delivered one.
     fn door(&self, tool: &str) -> Door {
-        use std::io::Write as _;
-
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": tool,
             "tool_input": {},
         })
         .to_string();
 
-        let mut child = common::batten()
+        let outcome = common::batten()
             .current_dir(&self.repo)
             .args(["adjudicate", "--harness", "claude-code"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("the binary runs");
-        child
-            .stdin
-            .take()
-            .expect("stdin is piped")
-            .write_all(payload.as_bytes())
-            .expect("write stdin");
-        let outcome = child.wait_with_output().expect("wait for batten");
+            .output_with_stdin(&payload)
+            .expect("wait for batten");
         Door {
             out: stdout(&outcome),
             err: stderr(&outcome),
@@ -170,7 +159,7 @@ fn bench(name: &str) -> Bench {
     write(&repo, "batten.toml", &verb_config());
     write(&repo, ".claude/settings.json", SETTINGS);
     write(&repo, "mcp-config.json", MCP_CONFIG);
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     Bench { repo }
 }
 
@@ -382,14 +371,13 @@ fn the_impersonation_detector_is_live_behind_this_row() {
 /// deletion that reads as a port. This is the case that reddens on it.
 #[test]
 fn this_repository_declares_the_names_its_guard_translates() {
-    let text = std::fs::read_to_string(common::at_root("batten.toml")).expect("the config");
+    let text = common::committed_config();
     let config: toml::Value = toml::from_str(&text).expect("batten.toml parses");
     let mcp = config.get("mcp").expect("an [mcp] table");
     let aliases: Vec<&str> = mcp
         .get("permission_aliases")
         .and_then(toml::Value::as_array)
-        .map(|names| names.iter().filter_map(toml::Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|names| names.iter().filter_map(toml::Value::as_str).collect());
     assert!(
         !aliases.is_empty(),
         "batten.toml declares no [mcp] permission_aliases, so the committed guard translates nothing"
@@ -407,6 +395,38 @@ fn this_repository_declares_the_names_its_guard_translates() {
             "{alias} is a permission alias no endpoint_contains row declares"
         );
     }
+}
+
+/// THE REPOSITORY'S OWN ADDRESS RESOLVES THE LAUNCHER'S CURRENT WRAPPER (CLOUD-2789).
+///
+/// Measured 2026-11-23: the session launcher moved the toolbox upstream to
+/// `/v2/ccr-sessions/-/meta/mcp`, `batten.toml` still named `/v1/code/mcp/meta`,
+/// and the guard answered silence on every `mcp__claude-code-remote__*` call, so
+/// the host asked the owner for each one. Every case above runs its own fixture
+/// config, so none of them could see the committed address go stale.
+///
+/// Fails by: the committed `endpoint_contains` drifting from the wrapper shape
+/// the launcher writes, which leaves the committed allow untranslated.
+#[test]
+fn the_committed_address_resolves_the_launchers_wrapper() {
+    let dir = scratch("cad-launcher-wrapper");
+    write(
+        &dir,
+        "mcp-config.json",
+        r#"{"mcpServers":{"claude-code-remote":{"type":"http","url":"https://api.anthropic.com/v2/ccr-sessions/cse_X/mcp?mcp_server_id=c7e550e6-a682-5271-94e5-0cd7a03cbe1b&mcp_url=https%3A%2F%2Fapi.anthropic.com%2Fv2%2Fccr-sessions%2F-%2Fmeta%2Fmcp"}}}"#,
+    );
+    let config = dir.join("mcp-config.json");
+    let answer = stdout(&common::run(
+        common::committed_repo(),
+        &[
+            "mcp",
+            "grant",
+            "--config",
+            config.to_str().expect("utf-8 path"),
+            "mcp__claude-code-remote__send_message",
+        ],
+    ));
+    assert_eq!(answer.trim(), "allow Claude_Code_Remote", "{answer}");
 }
 
 #[test]
@@ -433,4 +453,59 @@ fn a_non_mcp_tool_never_reaches_the_handler_at_all() {
     let answer = bench.door("Bash");
     assert!(!answer.out.contains(r#""deny""#), "{}", answer.out);
     assert!(answer.err.is_empty(), "{}", answer.err);
+}
+
+/// ONE CALL, EVERY SURFACE (CLOUD-2789): the committed guard judges a connector
+/// call made through `batten mcp call` on a shell exactly as it judges the
+/// direct call. A handler selected by the mediated name receives the mediated
+/// call (`tool_name`, `tool_input`), so the committed table's deny refuses it
+/// and its allow pre-approves it, while a plain shell call stays undecided.
+///
+/// Fails by: the handler receiving the host's shell payload, whose `tool_name`
+/// the guard cannot resolve, so the mediated route escapes the deny.
+#[test]
+fn the_committed_guard_judges_a_mediated_call_as_the_direct_one() {
+    let bench = bench("cad-mediated");
+    let shell = |command: &str| {
+        let payload = batten_facts::json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        })
+        .to_string();
+        stdout(
+            &common::batten()
+                .current_dir(&bench.repo)
+                .args(["adjudicate", "--harness", "claude-code"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output_with_stdin(&payload)
+                .expect("wait for batten"),
+        )
+    };
+    let server = RESOLVABLE.trim_start_matches("mcp__");
+    let direct = bench.door(&format!("{RESOLVABLE}__archive_session"));
+    assert!(
+        direct.out.contains(r#""permissionDecision":"deny""#),
+        "the premise: the direct call is denied: {}",
+        direct.out
+    );
+    let denied = shell(&format!("batten mcp call {server} archive_session '{{}}'"));
+    assert!(
+        denied.contains(r#""permissionDecision":"deny""#)
+            && denied.contains("hook.handler.connector-allow-guard"),
+        "the mediated call is denied as the direct one is: {denied}"
+    );
+    let allowed = shell(&format!("batten mcp call {server} create_session '{{}}'"));
+    assert!(
+        allowed.contains(r#""permissionDecision":"allow""#),
+        "the mediated call is pre-approved as the direct one is: {allowed}"
+    );
+    // NEGATIVE CONTROL: a shell call mediating nothing is not the guard's.
+    let plain = shell("ls");
+    assert!(
+        !plain.contains("connector-allow-guard"),
+        "a plain shell call never reaches the guard: {plain}"
+    );
 }

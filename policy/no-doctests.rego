@@ -72,7 +72,7 @@ fence_info(body) := info if {
 fences contains [path, index, info] if {
 	some path, file_lines in input.tree.lines
 	some index, line in file_lines
-	info := fence_info(doc_body(line))
+	info = fence_info(doc_body(line))
 }
 
 # How many fences precede this one in the same file.
@@ -164,6 +164,6 @@ test_an_attribute_list_names_its_fields if {
 	count(violation) == 0 with input as scan(["/// ```rust,ignore", "/// x", "/// ```"])
 }
 
-#MUTANT-SUITE crates/batten/tests/it/no_doctests.rs
-#MUTANT doctest-parity-unread|s@preceding(path, index) % 2 == 0@true@|a_closing_fence_is_not_read_as_an_unattributed_opener
-#MUTANT doctest-attribute-unread|s@not declares_non_running(info)@true@|a_text_fence_is_not_a_doctest_over_the_binary
+#MUTANT-SUITE policy:policy/no-doctests.rego
+#MUTANT doctest-parity-unread|s@preceding(path, index) % 2 == 0@true@|test_a_closing_fence_is_not_an_unattributed_opener
+#MUTANT doctest-attribute-unread|s@not declares_non_running(info)@true@|test_a_text_fence_is_not_a_doctest

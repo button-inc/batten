@@ -60,7 +60,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use common::{at_root, git_in, init_repo, scratch, write};
+use common::{at_root, init_repo, scratch, write};
 
 /// The repository a case names — deliberately not this one.
 const REPO: &str = "acme/widgets";
@@ -110,8 +110,8 @@ fn reference_name() -> String {
 /// fixture build workflow and the reference's `[env]` declaration.
 fn repo(name: &str, workflow: Option<&str>) -> PathBuf {
     let dir = scratch(&format!("release-assets-{name}"));
-    let module =
-        std::fs::read_to_string(at_root("policy/release-assets.rego")).expect("the module");
+    let module = batten::fsio::stream::source_text(at_root("policy/release-assets.rego"))
+        .expect("the module");
     write(&dir, "policy/release-assets.rego", &module);
     let verdict = |id: &str| {
         format!(
@@ -147,8 +147,7 @@ fn repo(name: &str, workflow: Option<&str>) -> PathBuf {
         write(&dir, WORKFLOW_PATH, workflow);
     }
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 
@@ -210,14 +209,14 @@ fn forge(name: &str, assets: &[String], manifest: Option<&str>) -> PathBuf {
     if let Some(text) = manifest {
         served.push((manifest_name(), text.to_owned()));
     }
-    let listing: Vec<serde_json::Value> = served
+    let listing: Vec<batten_facts::json::Value> = served
         .iter()
         .enumerate()
-        .map(|(index, (asset, _))| serde_json::json!({"id": 10 + index, "name": asset}))
+        .map(|(index, (asset, _))| batten_facts::json::json!({"id": 10 + index, "name": asset}))
         .collect();
     // Published, immutable and tagged at its target, so `release verify` reads
     // it as `record release` does and judges only what the module demands.
-    let body = serde_json::json!({
+    let body = batten_facts::json::json!({
         "tag_name": TAG,
         "assets": listing,
         "draft": false,
@@ -263,12 +262,12 @@ fn forge(name: &str, assets: &[String], manifest: Option<&str>) -> PathBuf {
 
 /// `batten <args>` in `dir` against the fixture forge, naming the repository.
 fn against(dir: &Path, forge: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
@@ -460,7 +459,7 @@ fn no_tag_or_an_empty_tag_falls_back_to_the_latest_release() {
             "{name}: {}",
             said(&produced)
         );
-        let asked = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+        let asked = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
         assert!(asked.contains("/releases/latest"), "{name}: {asked}");
         assert_eq!(check(&dir, &forge).status.code(), Some(0), "{name}");
     }
@@ -593,8 +592,7 @@ fn a_called_workflow_that_cannot_be_read_is_partial_never_complete() {
         let dir = repo(name, Some(&calling));
         if let Some(legs) = legs {
             write(&dir, LEGS_PATH, legs);
-            git_in(&dir, &["add", "-A"]);
-            git_in(&dir, &["commit", "-qm", "the callee"]);
+            crate::common::commit_all(&dir, "the callee");
         }
         let (code, text) = decide(&dir, &forge);
         let flagged = text
@@ -694,7 +692,7 @@ fn a_release_record_without_its_census_is_torn_rather_than_clean() {
 // --- the committed tasks and workflow -------------------------------------------
 
 fn committed(path: &str) -> String {
-    std::fs::read_to_string(at_root(path)).expect("committed file")
+    batten::fsio::stream::source_text(at_root(path)).expect("committed file")
 }
 
 #[test]
@@ -812,8 +810,7 @@ fn real_repo(name: &str) -> PathBuf {
     let workflow = committed(WORKFLOW_PATH);
     let dir = repo(name, Some(workflow.as_str()));
     write(&dir, LEGS_PATH, &committed(LEGS_PATH));
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "the release legs"]);
+    crate::common::commit_all(&dir, "the release legs");
     dir
 }
 
@@ -912,7 +909,8 @@ fn the_names_the_module_demands_are_the_names_the_producers_write() {
         "Cargo.toml",
         &format!(
             "[package]\nname = \"batten\"\nversion = \"{}\"\nedition = \"2021\"\n\n[[bin]]\nname = \"batten\"\npath = \"src/main.rs\"\n\n[workspace]\n",
-            TAG.trim_start_matches('v')
+            batten::version::Tag::parse(TAG)
+                .map_or_else(String::new, |tag| tag.version.to_string())
         ),
     );
     write(&crate_dir, "src/main.rs", "fn main() {}\n");
@@ -930,7 +928,11 @@ fn the_names_the_module_demands_are_the_names_the_producers_write() {
             .args(args)
             .current_dir(&crate_dir)
             .stdin(Stdio::null())
-            .output()
+            .streamed_output_keeping(batten::capture::Keep {
+                stdin: true,
+                stdout: false,
+                stderr: false,
+            })
             .expect("the producer runs");
         assert!(out.status.success(), "{args:?}: {}", said(&out));
         String::from_utf8_lossy(&out.stdout).into_owned()

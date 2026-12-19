@@ -124,20 +124,18 @@ pub struct Capabilities {
 /// the filesystem, so `show agent` cannot become a writer by accident.
 #[must_use]
 pub fn capabilities(resolved: Option<&Resolved>) -> Capabilities {
-    let mut gates: Vec<Gate> = resolved
-        .map(|resolved| {
-            resolved
-                .rules
-                .iter()
-                .map(|rule| Gate {
-                    id: rule.id.clone(),
-                    severity: rule
-                        .severity
-                        .map_or_else(|| String::from("default"), |sev| sev.as_str().to_owned()),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut gates: Vec<Gate> = resolved.map_or_default(|resolved| {
+        resolved
+            .rules
+            .iter()
+            .map(|rule| Gate {
+                id: rule.id.clone(),
+                severity: rule
+                    .severity
+                    .map_or_else(|| String::from("default"), |sev| sev.as_str().to_owned()),
+            })
+            .collect()
+    });
     // Sorted, so the document is a function of what is declared rather than
     // of the order it was typed in (§6 byte-stability).
     gates.sort();
@@ -212,7 +210,7 @@ impl crate::output::Line for Capabilities {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     #[test]
     fn projecting_no_config_lists_no_gates() {
         // THIS IS A PROJECTION CASE, NOT A REPOSITORY STATE, and saying so is the
@@ -249,8 +247,8 @@ mod tests {
     fn the_reading_is_byte_stable_across_two_calls() {
         // §6. No clock, no filesystem, no map iteration order reaches the
         // document, so two calls over one input are identical.
-        let first = serde_json::to_string(&capabilities(None)).unwrap();
-        let second = serde_json::to_string(&capabilities(None)).unwrap();
+        let first = batten_facts::json::to_string(&capabilities(None)).unwrap();
+        let second = batten_facts::json::to_string(&capabilities(None)).unwrap();
         assert_eq!(first, second);
     }
 
@@ -280,7 +278,7 @@ mod tests {
             severity: String::from("deny"),
         };
         assert_eq!(gate.line(), "gate no-secrets deny");
-        let json = serde_json::to_string(&gate).unwrap();
+        let json = batten_facts::json::to_string(&gate).unwrap();
         assert_eq!(json, r#"{"id":"no-secrets","severity":"deny"}"#);
     }
 
@@ -295,7 +293,11 @@ mod tests {
         assert!(!capabilities(Some(&resolved)).configured);
 
         let present = crate::scratch::scratch("agent-configured-present");
-        std::fs::write(present.join(crate::config::CONFIG_FILE), "version = 1\n").unwrap();
+        std::fs::write(
+            present.join(crate::config_model::CONFIG_FILE),
+            "version = 1\n",
+        )
+        .unwrap();
         let resolved =
             crate::resolve::resolve(&present, &crate::resolve::Overrides::default()).unwrap();
         assert_eq!(resolved.authority, Authority::Present, "the premise");

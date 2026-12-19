@@ -36,8 +36,6 @@ use crate::common;
 
 use std::collections::BTreeSet;
 
-use common::batten;
-
 // THE FILE-GRANULARITY RETIREMENT ARMS (CLOUD-1059). Two paths die, so two arms:
 // a program and its suite are separate subjects, and one arm covering both would
 // claim a conservation nobody checked. Their grammar is disjoint from the case
@@ -71,32 +69,36 @@ use common::batten;
 /// Ids rather than long names: a positional has no `--long`, and a reference that
 /// omitted one would otherwise be invisible here.
 fn spec_flag_ids() -> BTreeSet<String> {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["spec", "--format", "json"])
-        .output()
+        .streamed_output()
         .expect("run batten spec --format json");
     assert_eq!(
         output.status.code(),
         Some(0),
         "the binary could not emit its spec, so there is nothing to compare against"
     );
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the spec is JSON");
     let mut ids = BTreeSet::new();
     collect_flag_ids(&spec, &mut ids);
     ids
 }
 
-fn collect_flag_ids(node: &serde_json::Value, into: &mut BTreeSet<String>) {
-    if let Some(flags) = node.get("flags").and_then(serde_json::Value::as_array) {
+fn collect_flag_ids(node: &batten_facts::json::Value, into: &mut BTreeSet<String>) {
+    if let Some(flags) = node
+        .get("flags")
+        .and_then(batten_facts::json::Value::as_array)
+    {
         for flag in flags {
-            if let Some(name) = flag.get("name").and_then(serde_json::Value::as_str) {
+            if let Some(name) = flag.get("name").and_then(batten_facts::json::Value::as_str) {
                 into.insert(name.to_owned());
             }
         }
     }
     if let Some(children) = node
         .get("subcommands")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
     {
         for child in children {
             collect_flag_ids(child, into);
@@ -111,9 +113,9 @@ fn collect_flag_ids(node: &serde_json::Value, into: &mut BTreeSet<String>) {
 /// gate judging a stale render would answer about a surface that no longer
 /// exists.
 fn rendered_reference() -> String {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "markdown"])
-        .output()
+        .streamed_output()
         .expect("run batten generate markdown");
     assert_eq!(
         output.status.code(),
@@ -297,10 +299,7 @@ fn rendering_the_reference_leaves_nothing_behind_in_the_tree_it_judges() {
     // refuses, and this one has no business leaving an artifact behind at all:
     // `generate markdown` writes to stdout, so there is nothing to clean up.
     let dir = common::scratch_outside_tree("reference-coverage", "render");
-    let output = batten()
-        .args(["generate", "markdown"])
-        .current_dir(&dir)
-        .output()
+    let output = crate::common::run_in_output(&dir, ["generate", "markdown"])
         .expect("run batten generate markdown");
     assert_eq!(output.status.code(), Some(0));
     assert!(!output.stdout.is_empty(), "the render went to stdout");
@@ -322,9 +321,9 @@ fn a_render_that_did_not_happen_is_never_read_as_coverage() {
     // binary refuses to perform: it must exit non-zero and emit no table, and the
     // empty reading that leaves must report as missing coverage rather than as a
     // clean tree.
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "markdown", "--no-such-flag"])
-        .output()
+        .streamed_output()
         .expect("run batten generate markdown with a bad flag");
     assert_ne!(
         output.status.code(),

@@ -47,7 +47,7 @@ use crate::common;
 use std::fs;
 use std::path::Path;
 
-use common::{Fixture, batten, git_in, scratch};
+use common::{Fixture, git_in, scratch};
 
 /// A repository with one commit and an `origin/main` pointing at it.
 ///
@@ -72,7 +72,7 @@ fn repo(name: &str) -> std::path::PathBuf {
         .git()
         .base_commit()
         .build();
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
@@ -90,10 +90,7 @@ fn out_of(dir: &Path, args: &[&str]) -> String {
 /// writer/reader pair rather than of my guess at their format, which is the same
 /// argument `land.rs`'s tier makes for driving `land::record`.
 fn record(dir: &Path, check: &str) {
-    let output = batten()
-        .args(["receipt", "record", check])
-        .current_dir(dir)
-        .output()
+    let output = crate::common::run_in_output(dir, ["receipt", "record", check])
         .expect("run batten receipt record");
     assert!(
         output.status.success(),
@@ -103,10 +100,7 @@ fn record(dir: &Path, check: &str) {
 }
 
 fn verified(dir: &Path) -> (i32, String) {
-    let output = batten()
-        .args(["receipt", "verified"])
-        .current_dir(dir)
-        .output()
+    let output = crate::common::run_in_output(dir, ["receipt", "verified"])
         .expect("run batten receipt verified");
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
@@ -167,7 +161,7 @@ fn repo_with_worktree(name: &str, main_set: &str, worktree_set: &str) -> std::pa
         .git()
         .base_commit()
         .build();
-    git_in(&main, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&main, "refs/remotes/origin/main", "HEAD");
     // Branched before this branch's own set lands, so the worktree carries its
     // own authority rather than inheriting one.
     git_in(&main, &["branch", "sibling"]);
@@ -191,8 +185,7 @@ fn repo_with_worktree(name: &str, main_set: &str, worktree_set: &str) -> std::pa
             "version = 1\nmust_land_on = \"origin/main\"\n\n[receipt]\nverified_by = {worktree_set}\n"
         ),
     );
-    git_in(&linked, &["add", "-A"]);
-    git_in(&linked, &["commit", "-q", "-m", "this branch's own set"]);
+    crate::common::commit_all(&linked, "this branch's own set");
     linked
 }
 
@@ -284,7 +277,7 @@ fn a_moved_trunk_expires_the_receipt_taken_against_the_old_one() {
     fs::write(dir.join("other.rs"), "fn other() {}\n").expect("seed a second file");
     git_in(&dir, &["add", "other.rs"]);
     git_in(&dir, &["commit", "-q", "-m", "chore: trunk moves"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     git_in(&dir, &["reset", "-q", "--hard", &head]);
 
     let (code, text) = verified(&dir);
@@ -293,6 +286,62 @@ fn a_moved_trunk_expires_the_receipt_taken_against_the_old_one() {
         "a receipt taken against a moved trunk is stale: {text}"
     );
     assert!(text.contains("NOT verified"), "got {text}");
+}
+
+/// Record `check` under a lap's speculation on `base` (CLOUD-2253 A3).
+fn record_speculating(dir: &Path, check: &str, base: &str) {
+    let output = crate::common::in_process()
+        .args(["receipt", "record", check])
+        .env("BATTEN_SPEC_BASE", base)
+        .current_dir(dir)
+        .streamed_output()
+        .expect("run batten receipt record");
+    assert!(
+        output.status.success(),
+        "recording {check} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A commit on HEAD touching `name`, and its sha.
+fn commit(dir: &Path, name: &str) -> String {
+    fs::write(dir.join(name), "fn x() {}\n").expect("write the file");
+    git_in(dir, &["add", name]);
+    git_in(dir, &["commit", "-q", "-m", &format!("chore: {name}")]);
+    out_of(dir, &["rev-parse", "HEAD"])
+}
+
+/// **A WON SPECULATION RE-VERIFIES NOTHING** (CLOUD-2253 A3). A gate run over a
+/// head replayed onto the lease holder's head judged that head as its base, and
+/// the receipt says so: while the bet is pending the trunk it was taken against
+/// still answers, once the holder lands the receipt is current, and a trunk
+/// that went anywhere else expires it.
+///
+/// Fails by: the receipt recording the tracking ref it happened to read, so the
+/// trunk reaching the judged base reads as stale and the gate runs again over
+/// byte-identical inputs; or only one (head, base) slot kept, so the pending
+/// bet's own laps re-run the gate.
+#[test]
+fn a_won_speculation_is_answered_from_the_receipt_its_gate_minted() {
+    let dir = repo("receipt-verified-speculation");
+    let holder = commit(&dir, "holder.rs");
+    let _head = commit(&dir, "mine.rs");
+    record_speculating(&dir, "verify", &holder);
+    record_speculating(&dir, "linear-check", &holder);
+    let (code, text) = verified(&dir);
+    assert_eq!(code, 0, "the bet is pending and the trunk stood: {text}");
+
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", &holder);
+    let (code, text) = verified(&dir);
+    assert_eq!(code, 0, "the holder landed on the judged base: {text}");
+
+    let elsewhere = out_of(&dir, &["rev-parse", "HEAD~2"]);
+    git_in(&dir, &["checkout", "-q", "-b", "other", &elsewhere]);
+    let moved = commit(&dir, "other.rs");
+    git_in(&dir, &["checkout", "-q", "-"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", &moved);
+    let (code, text) = verified(&dir);
+    assert_eq!(code, 2, "a trunk that took something else is stale: {text}");
 }
 
 /// An amend expires the receipt, because it produces a new HEAD.
@@ -344,8 +393,9 @@ fn a_checkout_that_cannot_be_judged_is_not_reported_as_an_unverified_head() {
     // created. The lane keeps runs on one machine apart and the pid keeps the
     // processes within a lane apart; both are needed, since a lane is reused.
     // Found in review.
-    let lane = std::env::var("BATTEN_TEST_SCRATCH_LANE").unwrap_or_else(|_| String::from("0"));
-    let dir = std::env::temp_dir().join(format!(
+    let lane =
+        batten_ambient::host::var("BATTEN_TEST_SCRATCH_LANE").unwrap_or_else(|| String::from("0"));
+    let dir = crate::common::outside_tmp().join(format!(
         "batten-receipt-verified-not-a-repo-{lane}-{}",
         std::process::id()
     ));

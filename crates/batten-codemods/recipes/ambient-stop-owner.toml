@@ -1,0 +1,12 @@
+requires = "^1.2"
+summary = "`stop` and `lock_wait` move to `batten_ambient`, the one owner of ambient authority (CLOUD-3135)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-ambient/"]
+roots = ["crates/"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "batten_facts::stop", to = "batten_ambient::stop" },
+  { primitive = "rewrite-token-paths", from = "batten_facts::lock_wait", to = "batten_ambient::lock_wait" },
+]
+fixtures = [
+  { before = "fn f() { batten_facts::stop::now(); }\n", after = "fn f() { batten_ambient::stop::now(); }\n" },
+]

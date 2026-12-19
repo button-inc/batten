@@ -122,7 +122,7 @@ const RESPONSES: &str = "response";
 pub fn reduce(
     root: &Path,
     declared: &[CaptureQuery],
-) -> Option<BTreeMap<String, serde_json::Value>> {
+) -> Option<BTreeMap<String, batten_facts::json::Value>> {
     // ABSOLUTE, because `state::derive_repo_name` refuses a relative root and
     // `check` does not promise one. A failure here is a store that could not be
     // addressed, which is could-not-look and never an empty answer.
@@ -207,7 +207,7 @@ pub fn reduce(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use crate::facts::{Format, Look, Node, Reduction, TOKEN_MAX};
-
+    #[cfg(test)]
     fn node(text: &str) -> Node {
         match Format::Json.read(text) {
             Look::Is(node) => node,
@@ -228,7 +228,7 @@ mod tests {
         );
         assert_eq!(
             Reduction::Token.apply(&parsed.at("state")),
-            Some(serde_json::json!("todo")),
+            Some(batten_facts::json::json!("todo")),
             "a bounded whitespace-free value is a token"
         );
     }
@@ -250,19 +250,19 @@ mod tests {
         let parsed = node(r#"{"labels": ["a", "b"]}"#);
         assert_eq!(
             Reduction::Present.apply(&parsed.at("nothing")),
-            Some(serde_json::json!(false))
+            Some(batten_facts::json::json!(false))
         );
         assert_eq!(
             Reduction::Count.apply(&parsed.at("nothing")),
-            Some(serde_json::json!(0))
+            Some(batten_facts::json::json!(0))
         );
         assert_eq!(
             Reduction::Count.apply(&parsed.at("labels")),
-            Some(serde_json::json!(2))
+            Some(batten_facts::json::json!(2))
         );
         assert_eq!(
             Reduction::Present.apply(&parsed.at("labels")),
-            Some(serde_json::json!(true))
+            Some(batten_facts::json::json!(true))
         );
     }
 
@@ -283,15 +283,16 @@ mod tests {
         let dir = crate::scratch::scratch("captured-reduce");
         crate::testing::contain_state(&dir.join("state"));
         std::fs::create_dir_all(dir.join("repo")).unwrap();
-        // The store is keyed under the resolved spelling, as the hook writes it,
-        // and `reduce` is handed an unresolved one, so resolving it is its own
-        // job on every platform, not only where the temp dir is a symlink.
+        // `reduce` is handed an unresolved spelling of the root the hook wrote
+        // under. The store is named from the canonical root, so both spellings
+        // address one store, on every platform, not only where the temp dir is a
+        // symlink.
         let given = dir.join("repo").join("..").join("repo");
         let root = crate::git::canonical(&given);
-        assert_ne!(
+        assert_eq!(
             crate::state::repo_state_dir(&root).unwrap(),
             crate::state::repo_state_dir(&given).unwrap(),
-            "the unresolved spelling addresses another store"
+            "an unresolved spelling must name the store its resolved one does"
         );
         let stored = crate::capture::store(
             &root,
@@ -359,8 +360,8 @@ mod tests {
         assert_eq!(
             found,
             std::collections::BTreeMap::from([
-                ("by-path".to_owned(), serde_json::json!("todo")),
-                ("by-text".to_owned(), serde_json::json!("todo")),
+                ("by-path".to_owned(), batten_facts::json::json!("todo")),
+                ("by-text".to_owned(), batten_facts::json::json!("todo")),
             ])
         );
     }

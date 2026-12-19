@@ -46,14 +46,14 @@
 # The mutation accepts any declared value, dropping the floor comparison. The
 # host default 30000 IS a declared value, so a gate that only checks presence
 # passes the exact state CLOUD-668 was filed about.
-#MUTANT presence-is-not-a-budget|s@^\tdeclared < floor_ms$@\tfalse@|the_host_default_is_refused_although_it_is_declared
+#MUTANT presence-is-not-a-budget|s@^\tdeclared < floor_ms$@\tfalse@|test_the_host_default_is_refused_although_it_is_declared
 # And the floor may not be moved without the measurement that justifies it.
-#MUTANT floor-without-basis|s@^floor_ms := 105494$@floor_ms := 60000@|the_floor_agrees_with_its_declared_basis
+#MUTANT floor-without-basis|s@^floor_ms := 105494$@floor_ms := 60000@|test_the_floor_agrees_with_its_declared_basis
 # A non-numeric declaration must not read as absent: the two have different
 # remedies, and collapsing them sends the reader to add a key that is already
 # there.
-#MUTANT unparsable-reads-as-absent|s@^\tnot numeric_string$@\tfalse@|a_non_numeric_budget_is_named_as_such
-#MUTANT-SUITE crates/batten/tests/it/mcp_timeout_budget.rs
+#MUTANT unparsable-reads-as-absent|s@^\tnot numeric_string$@\tfalse@|test_a_non_numeric_budget_is_named_as_such
+#MUTANT-SUITE policy:policy/mcp-timeout-budget.rego
 
 package batten
 

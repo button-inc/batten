@@ -86,9 +86,9 @@ fn stream(fixture: &str) -> transcript::Stream {
     match transcript::resolve(
         &dir,
         Some("transcript.jsonl"),
-        Some(batten::hook::Harness::ClaudeCode),
+        Some(batten::config_model::Harness::ClaudeCode),
     ) {
-        Capability::Present(stream) => stream,
+        Capability::Present(stream) => *stream,
         other => panic!("fixture did not parse: {}", other.as_str()),
     }
 }
@@ -220,7 +220,7 @@ fn an_empty_census_and_an_unsupported_host_are_distinguishable() {
 /// bodies this would catch it.
 #[test]
 fn no_delivered_document_body_reaches_a_record() {
-    let raw = fs::read_to_string(common::at_root(
+    let raw = batten::fsio::stream::source_text(common::at_root(
         "crates/batten/tests/fixtures/transcripts/memory-injection.jsonl.in",
     ))
     .expect("read the committed fixture");

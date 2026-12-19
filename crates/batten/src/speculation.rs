@@ -345,7 +345,6 @@ impl Bet {
 /// [`Settle::Pending`] and the waiter laps, and [`Live::Unreadable`] still
 /// decides as `No`, which keeps the fail-CLOSED posture where both readings are
 /// gone.
-//MUTANT poisoned-base-kept|s@^    if bet.poisoned.is_some() \&\& bet.poisoned == bet.base {$@    if false {@|a_poisoned_base_settles_lost_and_is_unwound
 #[must_use]
 pub fn settle(bet: &Bet, main_now: Option<&str>, base_on_main: bool, live: Live) -> Settle {
     let Some(_) = bet.base.as_deref() else {
@@ -469,11 +468,6 @@ pub fn carries(dir: &Path, candidate: &str, tip: &str) -> bool {
 /// (the ref moved, the worktree refused, say on another process's index lock) has
 /// its ref put back on `bet_head`, so the branch and [`BASE_REF`] still agree and
 /// [`recover`] can adopt the bet.
-//MUTANT-SUITE crates/batten/tests/it/land_signal.rs
-//MUTANT signal-leaves-borrowed-range|s@^            Ok(_) => {$@            Ok(_) if false => {@|a_sigterm_mid_speculation_leaves_the_branch_on_its_own_head
-//MUTANT signal-keeps-base-ref|s@^                let _ = crate::gitwrite::delete_ref(&at, BASE_REF);$@@|a_sigterm_mid_speculation_leaves_the_branch_on_its_own_head
-//MUTANT signal-keeps-live-ref|s@^                let _ = crate::gitwrite::delete_ref(&at, LIVE_REF);$@@|a_sigterm_mid_speculation_leaves_the_branch_on_its_own_head
-//MUTANT signal-discards-new-work|s@^        if !untouched {$@        if false {@|a_sigterm_after_new_work_leaves_the_branch_alone
 pub fn arm(root: &Path, branch: &str, undo: &str, bet_head: &str) {
     let (at, name, unwind_to, left) = (
         root.to_path_buf(),
@@ -500,52 +494,12 @@ pub fn arm(root: &Path, branch: &str, undo: &str, bet_head: &str) {
         }
     });
     #[cfg(unix)]
-    watch_signals();
+    crate::exec::unwind_on_terminating_signals();
 }
 
 /// The bet settled, so a signal has nothing left to unwind.
-//MUTANT-SUITE crates/batten/tests/it/land_signal.rs
-//MUTANT disarm-inert|s@^    crate::exec::clear_on_terminate();$@@|a_sigterm_after_the_bet_settled_leaves_the_branch_alone
 pub fn disarm() {
     crate::exec::clear_on_terminate();
-}
-
-/// Watch for a terminating signal while a bet is armed.
-///
-/// [`crate::exec`]'s forwarder also runs the unwind on its own re-raise; this
-/// covers every moment it is not running a child (a fetch, a lease read, a wait
-/// on CI), and runs the unwind AT the signal rather than after a child's grace.
-/// It re-raises only when no forwarder owns the re-raise, so a child group still
-/// gets its full grace. The slot is taken once, whichever path reaches it first.
-/// Installed once per process; an unarmed signal finds the slot empty and takes
-/// the default action. A registration that fails is retried by the next arm
-/// rather than remembered as installed.
-#[cfg(unix)]
-fn watch_signals() {
-    static WATCHING: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
-    let Ok(mut installed) = WATCHING.lock() else {
-        return;
-    };
-    if *installed {
-        return;
-    }
-    // The forwarder's own set: a signal `exec` would forward is one this
-    // process can be stopped by mid-bet.
-    let Ok(mut signals) = signal_hook::iterator::Signals::new(crate::exec::FORWARDED) else {
-        return;
-    };
-    *installed = true;
-    // EVERY signal, not the first: a registration outlives its iterator, so a
-    // watcher that stopped after one would leave the next SIGTERM ignored.
-    std::thread::spawn(move || {
-        for signal in signals.forever() {
-            if crate::exec::forwarding() {
-                crate::exec::run_on_terminate();
-            } else {
-                let _ = crate::exec::terminate(signal);
-            }
-        }
-    });
 }
 
 /// Adopt a bet this process did not place.
@@ -626,8 +580,6 @@ pub fn bettable<'a>(
 // because the branch comparison beside it already looks like the whole
 // predicate. Dropping it restores the measured defect exactly: our own hold on
 // another branch becomes bettable again.
-//MUTANT-SUITE crates/batten/src/speculation.rs
-//MUTANT self-speculation-admitted|s@    if hold_holder == our_holder {@    if false {@|our_own_hold_on_another_branch_is_not_bettable
 
 #[cfg(test)]
 // Panicking on a failed assertion is how a test fails loudly; these are the

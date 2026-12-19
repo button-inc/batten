@@ -14,8 +14,8 @@ fn a_landed_branch_leaves_the_tracking_ref_at_the_landed_head() {
         .git()
         .base_commit()
         .build();
-    common::git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    common::git_in(&root, &["checkout", "-qb", "feature"]);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", "HEAD");
+    crate::common::branch_here(&root, "feature");
     common::write(&root, "a.txt", "two\n");
     common::git_in(&root, &["commit", "-qam", "the landed change"]);
 

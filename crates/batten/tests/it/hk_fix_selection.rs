@@ -55,17 +55,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "gate select wrong",
         "kind": "policy",
         "scope": "tree",
@@ -80,7 +82,7 @@ fn row() -> Rule {
 /// A scratch tree carrying a hook config, a manifest and the rules file, plus
 /// the committed module.
 fn tree(name: &str, config: &str, manifest: &str, rules_doc: &str) -> PathBuf {
-    let root = common::scratch(&format!("hk-fix-selection-{name}"));
+    let root = common::scratch_repo(&format!("hk-fix-selection-{name}"));
     common::write(&root, "hk.pkl", config);
     common::write(&root, "mise.toml", manifest);
     common::write(&root, "rules/toolchain.md", rules_doc);
@@ -190,7 +192,7 @@ fn this_repository_is_clean_today() {
     // reason `findings` states; the scratch name is this case's own, because
     // nextest runs each case in its own process and a shared name is a wipe under
     // another process's read.
-    let only = common::scratch("hk-fix-selection-vocabulary-real-tree");
+    let only = common::scratch_repo("hk-fix-selection-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(
@@ -317,7 +319,7 @@ fn a_tree_with_no_hook_config_is_not_judged() {
     // `task bind undefined`'s measured lesson, one row over: an unguarded module
     // reported seven findings against a fixture that copies this config without
     // its subject. A repository that runs no hk hooks has no selection to judge.
-    let root = common::scratch("hk-fix-selection-foreign");
+    let root = common::scratch_repo("hk-fix-selection-foreign");
     common::write(&root, "mise.toml", SOUND_MANIFEST);
     common::write(&root, "rules/toolchain.md", SOUND_RULES);
     install_module(&root);
@@ -386,23 +388,17 @@ const PKL_ROUTE: &str = "  [\"deno-fmt\"] = gate[\"deno-fmt\"]\n";
 /// Evaluate the committed predicate beside `config`: whether it passed, and
 /// everything it printed.
 fn fix_selection(name: &str, config: &str) -> (bool, String) {
-    let pkl = common::require_tool("pkl");
-    let root = common::scratch(&format!("hk-fix-selection-pkl-{name}"));
+    let root = common::scratch_repo(&format!("hk-fix-selection-pkl-{name}"));
     common::write(&root, "hk.pkl", config);
     fs::copy(
         common::at_root("hk-fix-selection.pkl"),
         root.join("hk-fix-selection.pkl"),
     )
     .expect("install the committed predicate");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — CLOUD-1991: the predicate is evaluated by `pkl`, which the engine does not host; this is the task's own spawn"
-    )]
-    let output = std::process::Command::new(pkl)
-        .arg("eval")
+    let output = common::pkl_command()
         .arg(root.join("hk-fix-selection.pkl"))
         .current_dir(&root)
-        .output()
+        .streamed_output()
         .expect("pkl runs the predicate");
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
@@ -504,7 +500,8 @@ fn the_pkl_predicate_refuses_a_check_only_step_in_the_fix_hook() {
 /// `stash` on another hook would answer for this one.
 #[test]
 fn this_repositorys_hk_pkl_declares_stash_on_the_pre_commit_hook() {
-    let source = fs::read_to_string(common::at_root("hk.pkl")).expect("read the committed gate");
+    let source = batten::fsio::stream::source_text(common::at_root("hk.pkl"))
+        .expect("read the committed gate");
     let mut inside = false;
     let mut declared = false;
     for line in source.lines() {
@@ -536,8 +533,8 @@ fn this_repositorys_hk_pkl_declares_stash_on_the_pre_commit_hook() {
 /// real fixers, and a fixer confined to the staged list cannot exhibit the defect
 /// at all.
 fn staging_fixture(name: &str, stashing: bool) -> PathBuf {
-    let dir = common::scratch(&format!("pre-commit-staging-{name}"));
-    common::git_in(&dir, &["init", "-q", "-b", "main"]);
+    let dir = common::scratch_repo(&format!("pre-commit-staging-{name}"));
+    crate::common::init_main(&dir);
     common::git_in(&dir, &["config", "user.name", "Fixture"]);
     common::git_in(&dir, &["config", "user.email", "fixture@example.test"]);
     let stash = if stashing {
@@ -598,12 +595,9 @@ fn staging_fixture(name: &str, stashing: bool) -> PathBuf {
 /// recursion to guard against here; leaving the marker set would make every case
 /// refuse rather than measure.
 fn run_fixture_gate(dir: &Path) {
-    let hk = common::require_tool("hk");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — CLOUD-1268: the subject IS a gate definition, so exercising it means running hk. The retired suite made this same spawn; it moved rather than being added, and it goes when `hk.pkl` does"
-    )]
-    let status = std::process::Command::new(hk)
+    // Skips where hk is absent; the door then resolves the same pinned hk.
+    let _ = common::require_tool("hk");
+    let status = batten_ambient::process::command(&batten_ambient::process::Program::Hk)
         .args(["run", "pre-commit"])
         .current_dir(dir)
         .env_remove("BATTEN_GATE_PID")
@@ -655,7 +649,7 @@ fn the_unstaged_change_survives_the_fixer_byte_for_byte() {
 
     run_fixture_gate(&dir);
     assert_eq!(
-        fs::read_to_string(dir.join("b.txt")).expect("read b.txt"),
+        batten::fsio::stream::source_text(dir.join("b.txt")).expect("read b.txt"),
         "b-changed\n"
     );
     let dirty = common::git_in(&dir, &["diff", "--name-only"]);
@@ -676,7 +670,7 @@ fn shown_able_to_fail_without_the_setting_the_fixer_clobbers_the_unstaged_change
 
     run_fixture_gate(&dir);
     assert_eq!(
-        fs::read_to_string(dir.join("b.txt")).expect("read b.txt"),
+        batten::fsio::stream::source_text(dir.join("b.txt")).expect("read b.txt"),
         "STAMPED b-changed\n",
         "without `stash` the whole-tree fixer stamps a file the author never staged"
     );

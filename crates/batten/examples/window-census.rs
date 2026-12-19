@@ -35,8 +35,8 @@ fn main() -> anyhow::Result<()> {
     );
     // THE COMMITTED AUTHORITY, for `refusal-render-bench`'s reason: a route a
     // refusal is followed by is one this repository actually declares.
-    let config = batten::config::load(Path::new("batten.toml"))?;
-    let registry = batten::policy::registry_for(&config.verdicts)?;
+    let config = batten::loader::config::load(Path::new("batten.toml"))?;
+    let registry = batten::policy::registry_for(config.verdicts())?;
     let routes: BTreeMap<String, Vec<String>> = registry
         .iter()
         .map(|entry| {
@@ -49,16 +49,12 @@ fn main() -> anyhow::Result<()> {
         .collect();
     let mut segments: Vec<Window> = Vec::new();
     for path in &paths {
-        let body = std::fs::read_to_string(path)?;
+        let body = batten::fsio::stream::source_text(path)?;
         let stream = parse(&body, path, RecordShape::Jsonl)?;
         segments.extend(windows(&stream, &routes).segments);
     }
-    #[expect(
-        clippy::print_stdout,
-        reason = "an example target is a binary boundary; the report is its only output"
-    )]
     {
-        print!("{}", report(paths.len(), &segments));
+        _ = write!(batten::exec::stdout(), "{}", report(paths.len(), &segments));
     }
     Ok(())
 }

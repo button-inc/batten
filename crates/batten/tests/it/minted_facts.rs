@@ -123,7 +123,7 @@ fn fixture(name: &str) -> PathBuf {
     let dir = scratch(&format!("minted-facts-{name}"));
     write(&dir, "batten.toml", &config());
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["add", "-A"]);
     dir
 }
@@ -158,7 +158,7 @@ fn now() -> u64 {
 fn check(dir: &Path) -> std::process::Output {
     let mut command = batten();
     command.current_dir(dir).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]

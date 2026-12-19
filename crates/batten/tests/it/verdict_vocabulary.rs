@@ -9,6 +9,7 @@
 //! the commit, and the table is a fixed committed artifact, so its token counts
 //! are a property of the commit rather than of the world.
 
+use batten::verdict::DeclaredVerdictExt as _;
 /// Every word `batten.toml`'s `[vocabulary]` declares, held to one token each.
 ///
 /// **Why a mirrored list rather than a read of the table.** The other five arms
@@ -73,6 +74,7 @@ const CANDIDATES: &[&str] = &[
     "held",
     "hook",
     "input",
+    "install",
     "issue",
     "job",
     "judge",
@@ -80,6 +82,7 @@ const CANDIDATES: &[&str] = &[
     "lane",
     "last",
     "late",
+    "crate",
     "layer",
     "lease",
     "list",
@@ -101,6 +104,7 @@ const CANDIDATES: &[&str] = &[
     "own",
     "parse",
     "partial",
+    "pending",
     "patch",
     "path",
     "pattern",
@@ -218,8 +222,8 @@ fn every_candidate_word_is_one_token_under_the_declared_pin() {
 #[test]
 fn the_measured_list_and_the_declared_table_are_the_same_set() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text =
-        std::fs::read_to_string(root.join("batten.toml")).expect("the authority is readable");
+    let text = batten::fsio::stream::source_text(root.join("batten.toml"))
+        .expect("the authority is readable");
     let config: toml::Value = toml::from_str(&text).expect("the authority parses");
     let vocabulary = config
         .get("vocabulary")
@@ -274,8 +278,8 @@ fn the_measured_list_and_the_declared_table_are_the_same_set() {
 fn the_space_form_is_the_cheapest_spelling_of_a_name() {
     let bpe = tiktoken_rs::o200k_base().expect("the pinned encoding is vendored with the crate");
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text =
-        std::fs::read_to_string(root.join("batten.toml")).expect("the authority is readable");
+    let text = batten::fsio::stream::source_text(root.join("batten.toml"))
+        .expect("the authority is readable");
     let config: toml::Value = toml::from_str(&text).expect("the authority parses");
 
     // Every name the grammar governs: the class tokens and the rule ids, which
@@ -337,11 +341,11 @@ fn the_space_form_is_the_cheapest_spelling_of_a_name() {
 
 /// Every live class this repository loads: the vendored registry merged with
 /// the committed `[[verdict]]` rows.
-fn live_classes() -> Vec<batten::verdict::DeclaredVerdict> {
+fn live_classes() -> Vec<batten::config_model::DeclaredVerdict> {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let config = batten::config::load(&root.join("batten.toml"))
+    let config = batten::loader::config::load(&root.join("batten.toml"))
         .expect("this repository's committed config loads");
-    batten::policy::registry_for(&config.verdicts)
+    batten::policy::registry_for(config.verdicts())
         .expect("the committed registry resolves")
         .into_iter()
         .filter(|class| !class.retired())
@@ -369,7 +373,7 @@ fn every_vendored_and_declared_doc_is_within_160_o200k_tokens() {
         .collect();
     over.sort();
     assert!(over.is_empty(), "first sightings over 160 tokens: {over:?}");
-    let vendored: std::collections::BTreeSet<String> = batten::verdict::vendored()
+    let vendored: std::collections::BTreeSet<String> = batten::config_check::verdict::vendored()
         .into_iter()
         .map(|class| class.id)
         .collect();

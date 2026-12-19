@@ -139,5 +139,5 @@ test_no_stubs_at_all_is_clean if {
 	count(violation) == 0 with input as {"tree": {"documents": {}, "missing": {}}}
 }
 
-#MUTANT-SUITE crates/batten/tests/it/frontmatter_gates.rs
-#MUTANT trigger-absent-unread|s@\tnot triggers_on_something(document)$@\tfalse@|a_rules_stub_without_a_paths_trigger_is_refused
+#MUTANT-SUITE policy:policy/rules-paths-trigger.rego
+#MUTANT trigger-absent-unread|s@\tnot triggers_on_something(document)$@\tfalse@|test_a_stub_with_an_empty_trigger_is_refused

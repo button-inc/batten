@@ -27,14 +27,15 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does and a row the loader would
 /// refuse cannot be smuggled in by hand.
 pub(crate) fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "shell retire partial",
         "kind": "policy",
         "scope": "tree",
@@ -66,19 +67,15 @@ pub(crate) fn row() -> Rule {
 /// resolved a different one would be testing a different question.
 pub(crate) fn repo(name: &str, base: &[(&str, &str)], head: &Head<'_>) -> PathBuf {
     let root = common::scratch(&format!("shell-retirement-{name}"));
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     install_module(&root);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     // The remote-tracking ref the row names, pointed at the base commit. No
     // remote is configured: `base_delta` resolves a rev, and a fetch would make
     // the fixture depend on the network for a question that is local.
-    let base_sha = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(
-        &root,
-        &["update-ref", "refs/remotes/origin/main", &base_sha],
-    );
+    let base_sha = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &base_sha);
 
     for path in head.removed {
         fs::remove_file(root.join(path)).expect("remove at head");
@@ -1283,11 +1280,10 @@ fn a_mise_tasks_file_that_is_not_a_shell_rule_is_not_governed_at_head() {
 #[test]
 fn an_unresolvable_base_reports_nothing_rather_than_clean() {
     let root = common::scratch("shell-retirement-no-base");
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     install_module(&root);
     write_all(&root, &[("mise-tasks/new-gate.sh", GATE)]);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "only commit"]);
+    crate::common::commit_all(&root, "only commit");
     // No `refs/remotes/origin/main` was ever created, so the declared base does
     // not resolve. An added shell rule is present and would fire if the delta
     // had been fabricated as empty-but-present.
@@ -1522,6 +1518,37 @@ fn a_repointing_that_also_changes_the_rest_of_the_line_is_refused() {
     assert!(
         findings(&root).contains(&"shell retire other".to_owned()),
         "dropping ` 2>/dev/null` alongside the repointing is a second edit: {:?}",
+        findings(&root)
+    );
+    // A SUFFIX CHANGED TO ONE OF THE SAME LENGTH, so the span between the kept
+    // prefix and the suffix is exactly the retired path: only the suffix test can
+    // tell this from a clean repointing.
+    let root = repo(
+        "span-drift-same-length",
+        &[
+            ("mise-tasks/old-gate.sh", GATE),
+            (
+                "mise-tasks/caller.sh",
+                "#!/usr/bin/env bash\n\"$(dirname \"$0\")/old-gate.sh\" --qq\n",
+            ),
+        ],
+        &Head {
+            written: &[
+                (
+                    "mise-tasks/caller.sh",
+                    "#!/usr/bin/env bash\nmise run old-gate --zz\n",
+                ),
+                (
+                    "crates/batten/tests/old_gate.rs",
+                    &ledger_running("mise-tasks/old-gate.sh", "mise run old-gate"),
+                ),
+            ],
+            removed: &["mise-tasks/old-gate.sh"],
+        },
+    );
+    assert!(
+        findings(&root).contains(&"shell retire other".to_owned()),
+        "changing the argument alongside the repointing is a second edit: {:?}",
         findings(&root)
     );
 }
@@ -1954,5 +1981,71 @@ fn a_bats_case_spending_a_surviving_binding_is_refused() {
         findings(&root),
         vec![String::from("shell retire other")],
         "the binding is still there, so nothing about this case is going away"
+    );
+    // AND ANOTHER VARIABLE'S BINDING DYING IS NOT THIS ONE'S: the removal drops a
+    // second binding that also names the retired path, and keeps `HOOK`'s, so
+    // only the binding's own name tells the two apart.
+    let two = BIND_SUITE.replacen(
+        "\tHOOK=",
+        "\tOTHER=\"$BATS_TEST_DIRNAME/../mise-tasks/old-gate.sh\"\n\tHOOK=",
+        1,
+    );
+    let root = repo(
+        "bats-bind-other-dies",
+        &[
+            ("mise-tasks/old-gate.sh", GATE),
+            ("mise-tasks/other.sh", GATE),
+            ("tests/binding.bats", &two),
+        ],
+        &Head {
+            written: &[
+                ("tests/binding.bats", BIND_SUITE_BINDING_KEPT),
+                (
+                    "crates/batten/tests/old_gate.rs",
+                    &ledger("mise-tasks/old-gate.sh"),
+                ),
+            ],
+            removed: &["mise-tasks/old-gate.sh"],
+        },
+    );
+    assert_eq!(
+        findings(&root),
+        vec![String::from("shell retire other")],
+        "`HOOK`'s binding survives, so the case spending it is not going away"
+    );
+    // AND THE SAME, WITH THE CASE KEPT: only the spend line goes, beside the
+    // other binding. The two removals above also drop the `@test` block, and
+    // its header is refused by `case_earns_removal` whatever this arm decides —
+    // so neither could observe the binding's name, and #1276's sweep measured
+    // `bats-binding-survives` surviving both. Here the spend line is the only
+    // removal no other arm judges.
+    let spend_moved = two.replacen("\trun grep -q \"$HOOK\" wiring\n", "", 1);
+    let spend_moved = spend_moved.replacen(
+        "\tOTHER=\"$BATS_TEST_DIRNAME/../mise-tasks/old-gate.sh\"\n",
+        "",
+        1,
+    );
+    let root = repo(
+        "bats-bind-spend-moved",
+        &[
+            ("mise-tasks/old-gate.sh", GATE),
+            ("mise-tasks/other.sh", GATE),
+            ("tests/binding.bats", &two),
+        ],
+        &Head {
+            written: &[
+                ("tests/binding.bats", &spend_moved),
+                (
+                    "crates/batten/tests/old_gate.rs",
+                    &ledger("mise-tasks/old-gate.sh"),
+                ),
+            ],
+            removed: &["mise-tasks/old-gate.sh"],
+        },
+    );
+    assert_eq!(
+        findings(&root),
+        vec![String::from("shell retire other")],
+        "`OTHER`'s binding dying buys nothing for a line spending `HOOK`"
     );
 }

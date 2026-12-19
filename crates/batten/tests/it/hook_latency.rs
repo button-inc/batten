@@ -47,6 +47,28 @@ fn a_stop_over_its_budget_is_refused() {
     );
 }
 
+/// A session start measured over its ceiling is refused (CLOUD-2840).
+///
+/// Fails by: the `session-start` path dropped from `perf-assert`'s budgets,
+/// which leaves the arm measured and never gated — the shape the first
+/// response had while every setup step ran inside the hook.
+#[test]
+fn a_session_start_over_its_budget_is_refused() {
+    let dir = perf_assert::repo("session-start-over", Some(&perf_assert::agreeing_readme()));
+    let record = perf_assert::clean_record().replace("session-start 4.1", "session-start 150");
+    assert_ne!(
+        record,
+        perf_assert::clean_record(),
+        "the clean record carries the session-start arm this case overrides"
+    );
+    perf_assert::record(&dir, &record);
+    let answer = perf_assert::findings(&dir);
+    assert!(
+        answer.contains("path measure late"),
+        "a session start over its ceiling is a finding:\n{answer}"
+    );
+}
+
 /// The committed module the fixture's `symbols` row evaluates. Any tree module
 /// serves: the row exists to DECLARE the fact, and what decides is whether
 /// resolving it spawns.
@@ -91,8 +113,7 @@ fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
     fs::copy(common::at_root(MODULE), repo.join(MODULE)).expect("install committed module");
     common::write(&repo, "src/a.rs", "fn main() {}\n");
     common::init_repo(&repo);
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&repo, "chore: base");
     let shims = root.join("shims");
     fs::create_dir_all(&shims).expect("shim dir");
     let log = root.join("spawns.log");
@@ -115,7 +136,7 @@ fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
 /// `args` in `repo` with the shims first on `PATH` and `home` as the state
 /// home, output discarded.
 fn shimmed(repo: &Path, shims: &Path, home: &Path, args: &[&str]) -> common::Batten {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let mut dirs = vec![shims.to_path_buf()];
     dirs.extend(std::env::split_paths(&path));
     let mut command = common::batten();
@@ -124,7 +145,7 @@ fn shimmed(repo: &Path, shims: &Path, home: &Path, args: &[&str]) -> common::Bat
         .current_dir(repo)
         .args(args)
         .env("PATH", std::env::join_paths(dirs).expect("a joinable PATH"))
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
@@ -205,7 +226,7 @@ fn a_drain_finding_another_scanning_does_not_scan() {
 /// The parent pids the shim recorded.
 fn spawners(repo: &Path) -> Vec<u32> {
     let log = repo.parent().expect("fixture root").join("spawns.log");
-    fs::read_to_string(log)
+    batten::fsio::stream::source_text(log)
         .unwrap_or_default()
         .lines()
         .filter_map(|line| line.trim().parse().ok())
@@ -231,7 +252,7 @@ fn the_mediated_verb_spawns_nothing_on_any_event() {
         "claude-code-posttool.json",
         "claude-code-stop.json",
     ] {
-        let payload = fs::read_to_string(hooks.join(event)).expect("read payload");
+        let payload = batten::fsio::stream::source_text(hooks.join(event)).expect("read payload");
         let pid = run(
             &repo,
             &shims,

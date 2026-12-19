@@ -24,6 +24,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::hk::PlanQueryExt as _;
 
 use std::fs;
 
@@ -33,8 +34,8 @@ use batten::hk;
 /// The row `batten.toml` declares, deserialized rather than struct-literalled:
 /// `Rule` carries `deny_unknown_fields`, so this goes through the same column
 /// census a consumer's config does.
-fn row() -> batten::rules::Rule {
-    serde_json::from_value(serde_json::json!({
+fn row() -> batten::config_model::Rule {
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "plan require missing",
         "kind": "policy",
         "scope": "tree",
@@ -55,11 +56,11 @@ fn row() -> batten::rules::Rule {
 fn the_row_declares_the_plan_fact() {
     let row = row();
     assert!(
-        batten::rules::COLUMN_CENSUS.iter().any(|column| {
+        batten::config_check::rules::COLUMN_CENSUS.iter().any(|column| {
             column.field == "plan"
                 && matches!(
                     column.declares,
-                    batten::rules::Declares::Fact(batten::facts::Fact::Plan, declared)
+                    batten::config_check::rules::Declares::Fact(batten::facts::Fact::Plan, declared)
                         if declared(&row)
                 )
         }),
@@ -91,8 +92,8 @@ fn the_plan_is_never_resolvable_on_the_mediated_path() {
 #[test]
 fn the_boundary_acquires_a_plan_the_module_can_read() {
     let root = common::at_root(".");
-    let query: hk::PlanQuery = serde_json::from_value(
-        serde_json::json!({"id": "gate", "hook": "check", "required": ["batten-check"]}),
+    let query: batten::config_model::PlanQuery = batten_facts::json::from_value(
+        batten_facts::json::json!({"id": "gate", "hook": "check", "required": ["batten-check"]}),
     )
     .expect("the query a row declares");
     let Look::Is(planned) = hk::acquire(&root, &query) else {
@@ -112,6 +113,60 @@ fn the_boundary_acquires_a_plan_the_module_can_read() {
             .any(|step| step.name == "batten-check" && step.status == "included"),
         "this repository's gate still runs the step the row requires"
     );
+    // AND THE MODULE READS WHAT THE BOUNDARY COULD NOT ACQUIRE (CLOUD-845's gap,
+    // a suite that never installs the module): the tree's own
+    // `hk-plan-required` over a checkout with no `hk.pkl`, where no plan can be
+    // taken, says so rather than passing over the declared plan.
+    let module = batten::fsio::stream::source_text(root.join("policy/hk-plan-required.rego"))
+        .expect("the module reads");
+    let dir = common::scratch("hk-plan-unacquired");
+    // EVERY VERDICT THE MODULE RAISES IS DECLARED, or the engine refuses the
+    // row at load — and that refusal NAMES `plan read missing`, so a case
+    // reading the output for the token passed over any module at all, the
+    // predicate mutated away included. Measured on #1276's sweep:
+    // `plan-unacquired-silenced` survived exactly that way.
+    let mut declared = String::new();
+    for id in ["step run missing", "plan run refused", "plan read missing"] {
+        std::fmt::Write::write_fmt(
+            &mut declared,
+            format_args!(
+                "\n[[verdict]]\nid = \"{id}\"\ngloss = \"the fixture class {id}\"\n\
+                 class = \"A fixture class raised by the shipping module.\"\n\n\
+                 [[verdict.route]]\nid = \"read the module\"\nkind = \"document\"\n\
+                 target = \"policy/hk-plan-required.rego\"\n"
+            ),
+        )
+        .expect("write to a string");
+    }
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!(
+            "version = 1\n\n[[rule]]\nid = \"plan require missing\"\nkind = \"policy\"\n\
+             scope = \"tree\"\nmodule = \"policy/hk-plan-required.rego\"\nseverity = \"deny\"\n\n\
+             [[rule.plan]]\nid = \"gate\"\nhook = \"check\"\nrequired = [\"batten-check\"]\n\
+             {declared}"
+        ),
+    );
+    common::write(&dir, "policy/hk-plan-required.rego", &module);
+    common::init_repo(&dir);
+    let answer = crate::common::run_in_output(&dir, ["check", "--rule", "plan require missing"])
+        .expect("run batten check");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&answer.stdout),
+        String::from_utf8_lossy(&answer.stderr)
+    );
+    // THE VERDICT, NOT THE TOKEN: exit `2` and the deny line naming the plan.
+    assert_eq!(
+        answer.status.code(),
+        Some(2),
+        "a declared plan the runner could not produce is refused\n{said}"
+    );
+    assert!(
+        said.contains("deny plan read missing at gate"),
+        "the refusal names the plan nobody could acquire\n{said}"
+    );
 }
 
 /// A step the plan carries a reason for keeps the KIND and nothing else.
@@ -121,7 +176,7 @@ fn the_boundary_acquires_a_plan_the_module_can_read() {
 /// have carried through, and the type has no field it could occupy.
 #[test]
 fn a_projected_step_carries_no_prose() {
-    let value = serde_json::json!({"steps": [{
+    let value = batten_facts::json::json!({"steps": [{
         "name": "one",
         "status": "skipped",
         "orderIndex": 0,
@@ -132,7 +187,7 @@ fn a_projected_step_carries_no_prose() {
     let Look::Is(steps) = hk::planned_steps(&value) else {
         panic!("the fixture projects")
     };
-    let rendered = serde_json::to_string(&steps).expect("the steps serialise");
+    let rendered = batten_facts::json::to_string(&steps).expect("the steps serialise");
     assert!(rendered.contains("profile_exclude"), "the kind survives");
     assert!(
         !rendered.contains("files matched"),
@@ -147,11 +202,11 @@ fn a_projected_step_carries_no_prose() {
 #[test]
 fn an_empty_plan_is_never_a_fact() {
     assert_eq!(
-        hk::planned_steps(&serde_json::json!({"steps": []})),
+        hk::planned_steps(&batten_facts::json::json!({"steps": []})),
         Look::CouldNotLook
     );
     assert_eq!(
-        hk::planned_steps(&serde_json::json!({})),
+        hk::planned_steps(&batten_facts::json::json!({})),
         Look::CouldNotLook
     );
 }
@@ -171,7 +226,7 @@ fn a_dirty_edit_with_head_unchanged_moves_the_fingerprint() {
     common::git_in(&dir, &["add", "-A"]);
     common::git_in(&dir, &["commit", "-m", "seed", "--no-verify"]);
 
-    let head = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&dir);
     let Look::Is(clean) = hk::fingerprint(&dir) else {
         panic!("a committed tree fingerprints")
     };
@@ -188,7 +243,7 @@ fn a_dirty_edit_with_head_unchanged_moves_the_fingerprint() {
 
     assert_eq!(
         head,
-        common::git_in(&dir, &["rev-parse", "HEAD"]),
+        crate::common::head(&dir),
         "HEAD did not move, which is the whole premise"
     );
     assert_ne!(clean, dirty, "going dirty moves the fingerprint");
@@ -221,12 +276,13 @@ fn an_untracked_file_moves_the_fingerprint() {
 /// than resolving to could-not-look forever.
 #[test]
 fn a_row_naming_an_unplannable_surface_is_refused() {
-    let known: hk::PlanQuery =
-        serde_json::from_value(serde_json::json!({"id": "gate", "hook": "check"}))
+    let known: batten::config_model::PlanQuery =
+        batten_facts::json::from_value(batten_facts::json::json!({"id": "gate", "hook": "check"}))
             .expect("a query naming a planned surface");
-    let unknown: hk::PlanQuery =
-        serde_json::from_value(serde_json::json!({"id": "gate", "hook": "post-merge"}))
-            .expect("a query naming an unplannable surface");
+    let unknown: batten::config_model::PlanQuery = batten_facts::json::from_value(
+        batten_facts::json::json!({"id": "gate", "hook": "post-merge"}),
+    )
+    .expect("a query naming an unplannable surface");
     assert!(!known.unknown_hook());
     assert!(unknown.unknown_hook());
 }
@@ -237,14 +293,24 @@ fn a_row_naming_an_unplannable_surface_is_refused() {
 /// The case that has to keep passing. `enforce` rather than `check`, because the
 /// fact is `Cost::Effect` and the read verb structurally refuses a rule set that
 /// spawns — which is itself the row's effect claim, asserted by the exit code.
-#[test]
-fn this_repositorys_plan_row_is_clean_today() {
-    let root = common::at_root(".");
-    let output = common::run(&root, &["enforce", "--rule", "plan require missing"]);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "the committed plan row refuses this checkout.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+///
+/// WHOLE-TREE (CLOUD-2904): it judges this checkout, which no per-case 10 ms
+/// budget holds, so the `tree-gates` step runs it once per verify.
+mod over_the_tree {
+    use super::*;
+
+    #[test]
+    #[ignore = "whole-tree: the `tree-gates` step runs it at verify (CLOUD-2904)"]
+    fn this_repositorys_plan_row_is_clean_today() {
+        let root = common::committed_repo().to_path_buf();
+        // PROCESS-BOUNDARY: the row's effect claim is the exit code `enforce`
+        // returns over the committed checkout.
+        let output = common::run(&root, &["enforce", "--rule", "plan require missing"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "the committed plan row refuses this checkout.\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

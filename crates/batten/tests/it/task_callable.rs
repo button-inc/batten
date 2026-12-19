@@ -29,7 +29,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, scratch, write};
+use common::{init_repo, run, scratch, write};
 
 /// The authority every case registers, verbatim in the shape `batten.toml`
 /// carries it — the same `sources`/`line_sources` pair, because the pair is
@@ -89,7 +89,7 @@ severity = "deny"
 /// stand-in would be one more `with input as` wearing a different costume.
 fn repo_with(name: &str, tasks: &[&str], programs: &[&str], workflow: &str) -> std::path::PathBuf {
     let dir = scratch(&format!("task-callable-{name}"));
-    let module = std::fs::read_to_string("../../policy/task-callable.rego")
+    let module = batten::fsio::stream::source_text("../../policy/task-callable.rego")
         .expect("the module this tier exists for");
     write(&dir, "policy/task-callable.rego", &module);
 
@@ -113,8 +113,7 @@ fn repo_with(name: &str, tasks: &[&str], programs: &[&str], workflow: &str) -> s
     write(&dir, "batten.toml", CONFIG);
 
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 
@@ -303,7 +302,7 @@ fn a_comment_naming_an_absent_task_is_not_judged() {
 /// caller populations, which a workflow-shaped fixture cannot reach.
 fn repo_files(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = scratch(&format!("task-callable-{name}"));
-    let module = std::fs::read_to_string("../../policy/task-callable.rego")
+    let module = batten::fsio::stream::source_text("../../policy/task-callable.rego")
         .expect("the module this tier exists for");
     write(&dir, "policy/task-callable.rego", &module);
     write(&dir, "batten.toml", CONFIG);
@@ -311,8 +310,7 @@ fn repo_files(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
         write(&dir, path, body);
     }
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 

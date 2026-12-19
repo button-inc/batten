@@ -37,9 +37,9 @@
 # The record carries two counts and the finding carries two counts; no path, no
 # session id, and no byte of any transcript reaches either.
 #
-#MUTANT-SUITE crates/batten/tests/it/transcript_corpus.rs
-#MUTANT thin-corpus-passes|s@^\tsessions < threshold$@\tfalse@|one_transcript_is_one_session_and_one_is_not_a_corpus
-#MUTANT torn-record-passes|s@^\tcount(values(label)) != 1$@\tfalse@|a_torn_corpus_record_is_reported_rather_than_passing
+#MUTANT-SUITE policy:policy/transcript-corpus.rego
+#MUTANT thin-corpus-passes|s@^\tsessions < threshold$@\tfalse@|test_one_transcript_is_one_session_and_one_is_not_a_corpus
+#MUTANT torn-record-passes|s@^\tcount(values(label)) != 1$@\tfalse@|test_an_absent_record_says_nothing_rather_than_refusing
 
 # METADATA
 # description: |
@@ -93,8 +93,8 @@ violation contains {
 	"verdict": "prose measure partial",
 	"subjects": [{"count": sessions}, {"count": threshold}],
 } if {
-	sessions := counted("sessions")
-	threshold := counted("threshold")
+	sessions = counted("sessions")
+	threshold = counted("threshold")
 	sessions < threshold
 }
 

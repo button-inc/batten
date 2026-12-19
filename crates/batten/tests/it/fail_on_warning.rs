@@ -66,7 +66,7 @@ fn run(dir: &Path, args: &[&str], env: Option<&str>) -> Output {
         Some(value) => command.env("BATTEN_FAIL_ON_WARNING", value),
         None => command.env_remove("BATTEN_FAIL_ON_WARNING"),
     };
-    command.output().expect("run batten")
+    command.streamed_output().expect("run batten")
 }
 
 #[test]
@@ -236,9 +236,10 @@ fn json_records_the_promoted_disposition_and_is_byte_stable() {
 
     let unset = run(&dir, &["check", "-J"], None);
     assert_eq!(unset.status.code(), Some(0));
-    let unset_json: serde_json::Value = serde_json::from_str(&stdout(&unset)).expect("valid JSON");
+    let unset_json: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&unset)).expect("valid JSON");
     assert_eq!(unset_json["fail_on_warning"], false);
-    assert_eq!(unset_json["findings"][0]["severity"], "warn");
+    assert_eq!(unset_json["findings"][0]["severity"], "advise");
     assert_eq!(unset_json["findings"][0]["report"], "warn");
     assert_eq!(unset_json["findings"][0]["rule"], "no-todo");
     assert_eq!(unset_json["findings"][0]["path"], "lib.rs");
@@ -267,11 +268,11 @@ fn json_records_the_promoted_disposition_and_is_byte_stable() {
 
     let promoted = run(&dir, &["check", "--fail-on-warning", "-J"], None);
     assert_eq!(promoted.status.code(), Some(2));
-    let promoted_json: serde_json::Value =
-        serde_json::from_str(&stdout(&promoted)).expect("valid JSON");
+    let promoted_json: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&promoted)).expect("valid JSON");
     assert_eq!(promoted_json["fail_on_warning"], true);
     assert_eq!(
-        promoted_json["findings"][0]["severity"], "warn",
+        promoted_json["findings"][0]["severity"], "advise",
         "the rule's own rating is unchanged by the promotion"
     );
     assert_eq!(
@@ -300,7 +301,8 @@ fn json_records_the_promoted_disposition_and_is_byte_stable() {
     fs::write(clean.join("lib.rs"), "all clear\n").expect("rewrite source");
     let empty = run(&clean, &["check", "-J"], None);
     assert_eq!(empty.status.code(), Some(0));
-    let empty_json: serde_json::Value = serde_json::from_str(&stdout(&empty)).expect("valid JSON");
+    let empty_json: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&empty)).expect("valid JSON");
     assert_eq!(empty_json["findings"].as_array().map(Vec::len), Some(0));
 }
 
@@ -317,7 +319,8 @@ fn config_show_reports_the_setting_and_the_layer_that_won_it() {
 
     let committed = run(&dir, &["config", "show", "--json"], None);
     assert_eq!(committed.status.code(), Some(0));
-    let json: serde_json::Value = serde_json::from_str(&stdout(&committed)).expect("valid JSON");
+    let json: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&committed)).expect("valid JSON");
     // Each key is `{value, source}` — total attribution over the document
     // rather than a parallel map keyed by the overridable subset (CLOUD-30).
     assert_eq!(json["fail_on_warning"]["value"], true);
@@ -329,12 +332,13 @@ fn config_show_reports_the_setting_and_the_layer_that_won_it() {
         &["config", "show", "--json", "--fail-on-warning"],
         None,
     );
-    let json: serde_json::Value = serde_json::from_str(&stdout(&by_flag)).expect("valid JSON");
+    let json: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&by_flag)).expect("valid JSON");
     assert_eq!(json["fail_on_warning"]["source"], "flag");
 
     let unset = repo("fow-config-show-unset", &warn_only(), None);
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout(&run(&unset, &["config", "show", "--json"], None)))
+    let json: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&run(&unset, &["config", "show", "--json"], None)))
             .expect("valid JSON");
     assert_eq!(json["fail_on_warning"]["value"], false);
     assert_eq!(json["fail_on_warning"]["source"], "default");
@@ -342,7 +346,11 @@ fn config_show_reports_the_setting_and_the_layer_that_won_it() {
 
 /// Walk an emitted `batten spec` tree, collecting every command path that
 /// declares a `fail_on_warning` flag and every command path in the surface.
-fn walk_spec(node: &serde_json::Value, promotion_flags: &mut Vec<String>, verbs: &mut Vec<String>) {
+fn walk_spec(
+    node: &batten_facts::json::Value,
+    promotion_flags: &mut Vec<String>,
+    verbs: &mut Vec<String>,
+) {
     let path = node["path"].as_str().unwrap_or_default().to_owned();
     for flag in node["flags"].as_array().into_iter().flatten() {
         if flag["name"] == "fail_on_warning" {
@@ -370,8 +378,9 @@ fn there_is_exactly_one_promotion_knob_and_exec_is_not_a_consumer() {
     // code. Predicates are CLOUD-117 and do not exist yet, so the tripwire at the
     // end of this test now watches for their config key instead of for the verb.
     let dir = repo("fow-surface", &warn_only(), None);
-    let spec: serde_json::Value =
-        serde_json::from_str(&stdout(&run(&dir, &["spec"], None))).expect("valid spec JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&run(&dir, &["spec"], None)))
+            .expect("valid spec JSON");
 
     let (mut promotion_flags, mut verbs) = (Vec::new(), Vec::new());
     walk_spec(&spec, &mut promotion_flags, &mut verbs);

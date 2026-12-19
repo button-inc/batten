@@ -67,8 +67,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use batten::rules::{self, Rule};
-use serde_json::Value;
+use batten::config_model::Rule;
+use batten::rules;
+use batten_facts::json::Value;
 
 const PIN: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
@@ -190,7 +191,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let dir = common::scratch(&format!("sbom-producer-{name}"));
+        let dir = common::scratch_repo(&format!("sbom-producer-{name}"));
         let repo = dir.join("repo");
         common::write(
             &repo,
@@ -207,8 +208,7 @@ impl Fixture {
             "package fixture.inventory\n\nimport rego.v1\n\nrules contains \"manifest list wrong\"\n",
         );
         common::init_repo(&repo);
-        common::git_in(&repo, &["add", "-A"]);
-        common::git_in(&repo, &["commit", "-qm", "fixture"]);
+        crate::common::commit_all(&repo, "fixture");
         fs::create_dir_all(dir.join(CACHE)).expect("cache");
         fs::create_dir_all(dir.join("bin")).expect("bin");
         executable(&dir.join("bin/syft"), SYFT);
@@ -262,7 +262,7 @@ impl Fixture {
     /// `cargo metadata`'s packages, and an unpacked cache dir for each sourced one.
     fn metadata(&self, packages: &str) {
         self.metadata_uncached(packages);
-        let parsed: Value = serde_json::from_str(packages).expect("packages parse");
+        let parsed: Value = batten_facts::json::from_str(packages).expect("packages parse");
         for package in parsed.as_array().expect("an array") {
             if package["source"].is_null() {
                 continue;
@@ -313,7 +313,8 @@ impl Fixture {
 
     /// The compiled binary, in the fixture repository, with the stubs first.
     fn batten(&self, args: &[&str]) -> Output {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let inherited =
+            std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )
@@ -325,7 +326,11 @@ impl Fixture {
             .env("FIXTURE", &self.dir)
             .env("CARGO_HOME", self.dir.join("cargo-home"))
             .stdin(Stdio::null())
-            .output()
+            .streamed_output_keeping(batten::capture::Keep {
+                stdin: true,
+                stdout: false,
+                stderr: false,
+            })
             .expect("run the producer")
     }
 
@@ -345,8 +350,9 @@ impl Fixture {
     }
 
     fn read(&self, name: &str) -> Value {
-        let text = fs::read_to_string(self.repo().join("out").join(name)).expect("a document");
-        serde_json::from_str(&text).expect("the document parses")
+        let text = batten::fsio::stream::source_text(self.repo().join("out").join(name))
+            .expect("a document");
+        batten_facts::json::from_str(&text).expect("the document parses")
     }
 }
 
@@ -538,7 +544,7 @@ fn names_answer_without_scanning() {
 fn the_scan_passes_the_declared_exclusions_subject_and_version() {
     let fixture = Fixture::new("argv");
     fixture.documents_produced();
-    let args = fs::read_to_string(fixture.dir.join("syft.args")).expect("syft ran");
+    let args = batten::fsio::stream::source_text(fixture.dir.join("syft.args")).expect("syft ran");
     assert!(
         args.starts_with(
             "scan dir:. --exclude ./tests/bats --exclude ./target --source-name batten --source-version 9.9.9 --output spdx-json="
@@ -970,7 +976,7 @@ fn no_sbom_table_is_a_usage_error_never_a_guess() {
 fn recorded(fixture: &Fixture) -> Option<Vec<String>> {
     let store = fixture.repo().join(".git/batten-tools");
     let entry = fs::read_dir(&store).ok()?.next()?.ok()?;
-    let text = fs::read_to_string(entry.path()).ok()?;
+    let text = batten::fsio::stream::source_text(entry.path()).ok()?;
     Some(text.lines().map(str::to_owned).collect())
 }
 
@@ -1040,7 +1046,7 @@ fn record_takes_no_other_flag() {
 const TABLE: &str = "mise-tasks/sbom-actions.tsv";
 
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "pin parse other",
         "kind": "policy",
         "scope": "tree",
@@ -1052,7 +1058,8 @@ fn row() -> Rule {
 }
 
 fn patterns() -> Vec<batten::pattern::NamedPattern> {
-    let config = fs::read_to_string(common::at_root("batten.toml")).expect("the committed config");
+    let config = batten::fsio::stream::source_text(common::committed_config_file("sbom_producer"))
+        .expect("the committed config");
     let parsed: toml::Value = toml::from_str(&config).expect("batten.toml parses");
     let found: Vec<_> = parsed["pattern"]
         .as_array()
@@ -1070,7 +1077,7 @@ fn patterns() -> Vec<batten::pattern::NamedPattern> {
 
 /// `(verdict, line)` for every finding over a table carrying `rows`.
 fn judged(name: &str, rows: &[&str]) -> Vec<(String, Option<usize>)> {
-    let root = common::scratch(&format!("sbom-actions-{name}"));
+    let root = common::scratch_repo(&format!("sbom-actions-{name}"));
     common::write(&root, TABLE, &format!("{}\n", rows.join("\n")));
     fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
     fs::copy(
@@ -1112,7 +1119,8 @@ fn judged(name: &str, rows: &[&str]) -> Vec<(String, Option<usize>)> {
 
 #[test]
 fn the_committed_table_is_whole_and_pinned() {
-    let committed = fs::read_to_string(common::at_root(TABLE)).expect("the committed table");
+    let committed =
+        batten::fsio::stream::source_text(common::at_root(TABLE)).expect("the committed table");
     let rows: Vec<&str> = committed.lines().collect();
     assert_eq!(judged("committed", &rows), vec![]);
 }

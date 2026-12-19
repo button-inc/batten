@@ -28,7 +28,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The predicate id the module declares.
 const UNGUARDED: &str = "check read never";
@@ -61,7 +62,7 @@ jobs:
 /// `body` is `None` — which is what makes the declared glob match nothing, so
 /// the path reaches neither `lines` nor `missing`.
 fn repo(name: &str, body: Option<&str>) -> PathBuf {
-    let root = common::scratch(name);
+    let root = common::scratch_repo(name);
     let dir = root.join(".github/workflows");
     fs::create_dir_all(&dir).expect("scratch workflow dir");
     // A SIBLING WORKFLOW IS ALWAYS PRESENT, because the real tree always has 27
@@ -91,7 +92,7 @@ fn install_module(root: &Path) {
 /// The committed row's shape, so a registration the loader would reject cannot
 /// pass here.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "check read never",
         "kind": "policy",
         "scope": "tree",
@@ -140,7 +141,7 @@ fn rules_fired(root: &Path) -> Vec<String> {
 /// this refuses.
 #[test]
 fn the_committed_landing_workflow_is_guarded() {
-    let committed = fs::read_to_string(common::at_root(LANDING))
+    let committed = batten::fsio::stream::source_text(common::at_root(LANDING))
         .expect("the committed landing workflow is where the row says it is");
     let root = repo("landing-roster-committed", Some(&committed));
     assert!(

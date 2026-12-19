@@ -36,9 +36,17 @@
 
 use batten::race::{self, Keys, Pull};
 
-use crate::common::{
-    Fixture, batten, declared_patterns, git_in, run, scratch, stderr, stdout, write,
-};
+use crate::common::{Fixture, GixRepo, Ran, Said, declared_patterns, run, scratch, write};
+
+/// The answer channel, from a spawned process or an in-process [`Ran`].
+fn stdout(output: &impl Said) -> String {
+    output.channels().0
+}
+
+/// The other channel, from a spawned process or an in-process [`Ran`].
+fn stderr(output: &impl Said) -> String {
+    output.channels().1
+}
 
 /// A [`Keys`] double, for `race.rs`'s own reason: `ready::Grammar` resolves ~18
 /// declared patterns, and a tier that had to build one would assert the
@@ -77,9 +85,28 @@ fn pull(number: &str, head_ref: &str, head_sha: &str) -> Pull {
         head_ref: head_ref.to_owned(),
         head_sha: head_sha.to_owned(),
         title: String::new(),
+        base_ref: "main".to_owned(),
         body: String::new(),
-        log: String::new(),
+        commits: Vec::new(),
     }
+}
+
+/// A competitor's commit messages, joined — what `with_logs` used to store.
+fn log_of(pull: &Pull) -> String {
+    pull.commits
+        .iter()
+        .map(|commit| commit.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A forge answer of one commit carrying `message`.
+fn one(message: String) -> Vec<race::Commit> {
+    vec![race::Commit {
+        sha: String::new(),
+        identity: None,
+        message,
+    }]
 }
 
 /// THE DEFECT, as the case the retired suite had no way to write.
@@ -95,9 +122,18 @@ fn a_branch_identified_by_head_sha_does_not_race_its_own_pull_request() {
         ..pull("793", "user/proj-843-campaign", "e97703b2")
     }];
     let me = race::identify(&pulls, "e97703b2").expect("the listing carries this head");
-    let mine = race::claimed(&me.head_ref, &me.title, &me.log, &me.body, &Fake);
+    let mine = race::claimed(&me.head_ref, &me.title, &log_of(me), &me.body, &Fake);
     assert_eq!(mine, vec!["PROJ-1170".to_owned()]);
-    assert!(race::races(&mine, &pulls, Some(&me.number), &Fake).is_empty());
+    assert!(
+        race::races(
+            &mine,
+            &pulls,
+            Some(&me.number),
+            &race::Ours::default(),
+            &Fake
+        )
+        .is_empty()
+    );
 }
 
 /// The other half of the pair: the identical input with the subject
@@ -112,7 +148,10 @@ fn the_same_listing_with_no_resolved_self_is_what_produced_the_defect() {
         ..pull("793", "user/proj-843-campaign", "e97703b2")
     }];
     let mine = vec!["PROJ-1170".to_owned()];
-    assert_eq!(race::races(&mine, &pulls, None, &Fake).len(), 1);
+    assert_eq!(
+        race::races(&mine, &pulls, None, &race::Ours::default(), &Fake).len(),
+        1
+    );
 }
 
 // carried: "a key claimed by a different open PR is refused" crates/batten/tests/it/claim_race.rs
@@ -121,7 +160,13 @@ fn the_same_listing_with_no_resolved_self_is_what_produced_the_defect() {
 #[test]
 fn a_key_claimed_by_a_different_open_pull_request_is_refused() {
     let pulls = vec![pull("306", "user/proj-49-someone-else", "aaaa")];
-    let races = race::races(&["PROJ-49".to_owned()], &pulls, Some("471"), &Fake);
+    let races = race::races(
+        &["PROJ-49".to_owned()],
+        &pulls,
+        Some("471"),
+        &race::Ours::default(),
+        &Fake,
+    );
     assert_eq!(races.len(), 1);
     assert_eq!(races[0].key, "PROJ-49");
     assert_eq!(races[0].number, "306");
@@ -138,7 +183,13 @@ fn a_refusal_carries_no_title_and_no_body() {
         body: "a body nobody else should read".to_owned(),
         ..pull("306", "user/proj-49-someone-else", "aaaa")
     }];
-    let races = race::races(&["PROJ-49".to_owned()], &pulls, Some("471"), &Fake);
+    let races = race::races(
+        &["PROJ-49".to_owned()],
+        &pulls,
+        Some("471"),
+        &race::Ours::default(),
+        &Fake,
+    );
     let rendered = format!("{races:?}");
     assert!(!rendered.contains("codename"), "{rendered}");
     assert!(!rendered.contains("nobody else should read"), "{rendered}");
@@ -155,7 +206,16 @@ fn a_competitor_that_merely_cites_the_key_is_allowed() {
         body: "Prior measurement in PROJ-49 said otherwise.".to_owned(),
         ..pull("306", "user/proj-268-attribution", "aaaa")
     }];
-    assert!(race::races(&["PROJ-49".to_owned()], &pulls, Some("471"), &Fake).is_empty());
+    assert!(
+        race::races(
+            &["PROJ-49".to_owned()],
+            &pulls,
+            Some("471"),
+            &race::Ours::default(),
+            &Fake
+        )
+        .is_empty()
+    );
 }
 
 // carried: "our own PR is not a competitor" crates/batten/tests/it/claim_race.rs
@@ -163,7 +223,16 @@ fn a_competitor_that_merely_cites_the_key_is_allowed() {
 #[test]
 fn our_own_pull_request_is_not_a_competitor() {
     let pulls = vec![pull("471", "user/proj-49-the-work", "aaaa")];
-    assert!(race::races(&["PROJ-49".to_owned()], &pulls, Some("471"), &Fake).is_empty());
+    assert!(
+        race::races(
+            &["PROJ-49".to_owned()],
+            &pulls,
+            Some("471"),
+            &race::Ours::default(),
+            &Fake
+        )
+        .is_empty()
+    );
 }
 
 // carried: "a branch claiming nothing is not judged" crates/batten/tests/it/claim_race.rs
@@ -172,7 +241,7 @@ fn our_own_pull_request_is_not_a_competitor() {
 #[test]
 fn a_branch_claiming_nothing_is_not_judged() {
     let pulls = vec![pull("306", "user/proj-49-someone-else", "aaaa")];
-    assert!(race::races(&[], &pulls, Some("471"), &Fake).is_empty());
+    assert!(race::races(&[], &pulls, Some("471"), &race::Ours::default(), &Fake).is_empty());
     assert!(race::claimed("a-branch", "a title", "", "", &Fake).is_empty());
 }
 
@@ -193,7 +262,16 @@ fn a_body_closing_a_different_key_overrides_the_branch_name() {
 #[test]
 fn a_shorter_key_does_not_match_a_longer_one() {
     let pulls = vec![pull("306", "user/proj-49-someone-else", "aaaa")];
-    assert!(race::races(&["PROJ-4".to_owned()], &pulls, Some("471"), &Fake).is_empty());
+    assert!(
+        race::races(
+            &["PROJ-4".to_owned()],
+            &pulls,
+            Some("471"),
+            &race::Ours::default(),
+            &Fake
+        )
+        .is_empty()
+    );
 }
 
 // carried: "outside a checkout there is nothing to judge" crates/batten/tests/it/claim_race.rs
@@ -206,7 +284,7 @@ fn outside_a_checkout_there_is_nothing_to_judge() {
     let dir = crate::common::scratch_outside_tree("claim-race", "no-repo");
     let output = run(&dir, &["claim", "race"]);
     assert_ne!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "not a checkout is not a verdict: {}",
         stderr(&output)
@@ -231,7 +309,7 @@ fn a_forge_that_cannot_be_reached_is_could_not_look_and_allows() {
         .build();
     let output = run(&dir, &["claim", "race"]);
     assert!(
-        output.status.success(),
+        output.exit() == 0,
         "could-not-look allows: {}",
         stderr(&output)
     );
@@ -289,35 +367,18 @@ fn the_retired_variable_no_longer_decides_anything() {
         .base_commit()
         .build();
     let plain = run(&dir, &["claim", "race"]);
-    let spent = batten()
+    let spent = crate::common::in_process()
         .args(["claim", "race"])
         .current_dir(&dir)
         .env("BATTEN_CLAIM_RACE_BYPASS", "1")
-        .output()
+        .streamed_output()
         .expect("run batten");
     assert_eq!(
-        (plain.status.code(), stdout(&plain)),
-        (spent.status.code(), stdout(&spent)),
+        (Some(plain.exit()), stdout(&plain)),
+        (Some(spent.exit()), stdout(&spent)),
         "the retired variable must not steer the verb: {}",
         stderr(&spent)
     );
-}
-
-/// What the `fetch` double records, behind one lock (CLOUD-2382).
-#[derive(Default)]
-struct Seen {
-    /// Every number asked for, in arrival order — so a SECOND ask for one pull
-    /// shows up as a duplicate rather than being absorbed by a set.
-    asked: Vec<String>,
-    /// Calls inside `fetch` right now, and the most there ever were.
-    in_flight: usize,
-    peak: usize,
-    /// Calls that have returned, which is the condition `"2"` waits on.
-    done: usize,
-    /// Raised once `FETCH_WIDTH` calls were in flight together — or once the
-    /// first waiter gave up, so that only one call ever pays the deadline and a
-    /// sequential implementation fails rather than hanging once per pull.
-    opened: bool,
 }
 
 /// The listing the concurrency case drives, and the numbers it expects fetched.
@@ -360,89 +421,42 @@ fn listing() -> (Vec<Pull>, Vec<String>) {
     (pulls, eligible)
 }
 
-/// The competitor fill is concurrent, bounded at `FETCH_WIDTH`, once per
-/// eligible pull, and in listing order (CLOUD-2382).
+/// The competitor fill asks for every eligible log in ONE batch, once each, in
+/// listing order (CLOUD-2692): the forge answers a batch as one runtime's
+/// requests at once (`rest::get_many`, at most `FETCH_WIDTH` in flight), never
+/// a thread per competitor. Whatever order the answers took, the fill returns
+/// the input's listing with each pull carrying its own log.
 ///
-/// # How each clause discriminates
-///
-/// The double imposes two conditions, neither of them a duration. Every call
-/// parks until `FETCH_WIDTH` of them are inside together, and `"2"` parks again
-/// until some other call has completed:
-///
-/// * today's sequential `.map` never gets a second call in flight, so the first
-///   gives up at the deadline and the peak reads 1;
-/// * a pool narrower than the bound it claims never fills the barrier either,
-///   and the peak comes out below `FETCH_WIDTH`;
-/// * a collect in COMPLETION order puts `"2"` after the pulls that finished
-///   while it waited, which breaks the returned order;
-/// * dropping the key predicate fetches the two pulls whose titles name one,
-///   and dropping the `mine` arm fetches `"1"`.
-///
-/// **What the peak equality does NOT discriminate is a spawn-per-item**, and
-/// saying so is the point: the implementation spawns `FETCH_WIDTH.min(len)`
-/// threads, so the upper bound is structural rather than behavioural, and a
-/// per-item spawn retires early threads before the late ones are created — the
-/// peak then reads a handful rather than the whole set. The equality is kept
-/// because it catches a future refactor that makes the width a soft target,
-/// but the bound itself is held by construction, not by this case.
-///
-/// **Nothing here asserts on the clock.** The ten-second deadline is an input:
-/// it turns a serial implementation's hang into a failure instead of a hung
-/// suite. A passing run never reaches it. A regression pays it TWICE — once at
-/// the barrier, which the first waiter then opens for everyone, and once at
-/// `"2"`'s order wait, whose condition a sequential fill never satisfies either
-/// — so expect roughly twenty seconds, not ten, when this case is failing.
+/// Fails by: a second batch, a competitor asked twice or out of order, `mine`
+/// or a keyed pull asked at all, an answer placed on the wrong pull, or the
+/// listing reordered.
 #[test]
 fn competitor_logs_are_fetched_concurrently_once_each_and_returned_in_listing_order() {
     let (pulls, eligible) = listing();
-    let seen = std::sync::Mutex::new(Seen::default());
-    let bell = std::sync::Condvar::new();
-    let deadline = std::time::Duration::from_secs(10);
-    let fetch = |number: &str| -> Option<String> {
-        {
-            // THE WIDTH BARRIER. Every call parks until `FETCH_WIDTH` of them
-            // are inside at once, so the peak the case asserts is reached
-            // deliberately rather than observed by luck. With the width honoured
-            // exactly that many workers exist, all arrive, and the barrier
-            // opens; with a narrower pool nobody ever arrives and the first
-            // waiter gives up, leaving a peak below the width.
-            let mut state = seen.lock().expect("the fixture lock");
-            state.asked.push(number.to_owned());
-            state.in_flight += 1;
-            state.peak = state.peak.max(state.in_flight);
-            state.opened |= state.in_flight >= race::FETCH_WIDTH;
-            if !state.opened {
-                let (reopened, timeout) = bell
-                    .wait_timeout_while(state, deadline, |state| !state.opened)
-                    .expect("the fixture lock");
-                state = reopened;
-                state.opened |= timeout.timed_out();
-            }
-        }
-        bell.notify_all();
-        // AND THE ORDER HALF, which the barrier does not cover: `"2"` must not
-        // be among the first to finish, or a collect in COMPLETION order could
-        // still come out in listing order by luck.
-        if number == "2" {
-            let waiting = seen.lock().expect("the fixture lock");
-            drop(
-                bell.wait_timeout_while(waiting, deadline, |state| state.done == 0)
-                    .expect("the fixture lock"),
-            );
-        }
-        {
-            let mut state = seen.lock().expect("the fixture lock");
-            state.in_flight -= 1;
-            state.done += 1;
-        }
-        bell.notify_all();
-        Some(format!("Refs: CLOUD-{number}"))
+    // ONE BATCH, EVERY ELIGIBLE PULL ONCE (CLOUD-2692): the logs are asked for
+    // together, which the forge answers as one runtime's requests at once
+    // (`rest::get_many`), never a thread per competitor. Answered in the order
+    // asked; the fill must still place each on its own pull.
+    let asked = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+    let fetch = |numbers: &[&str]| -> Vec<Option<Vec<race::Commit>>> {
+        asked
+            .borrow_mut()
+            .push(numbers.iter().map(|number| (*number).to_owned()).collect());
+        numbers
+            .iter()
+            .map(|number| Some(one(format!("Refs: CLOUD-{number}"))))
+            .collect()
     };
 
     let race::Filled {
         pulls: filled,
         unanswered,
-    } = race::with_logs(pulls.clone(), "1", &[], &Fake, fetch);
+    } = race::with_logs_batched(pulls.clone(), "1", &[], &Fake, fetch);
+    assert_eq!(
+        asked.into_inner(),
+        std::slice::from_ref(&eligible),
+        "one batch, every eligible competitor once, in listing order"
+    );
 
     assert!(
         unanswered.is_empty(),
@@ -462,36 +476,19 @@ fn competitor_logs_are_fetched_concurrently_once_each_and_returned_in_listing_or
     for pull in &filled {
         if eligible.contains(&pull.number) {
             assert_eq!(
-                pull.log,
+                log_of(pull),
                 format!("Refs: CLOUD-{}", pull.number),
                 "each fetched pull carries its own answer"
             );
         } else {
             assert!(
-                pull.log.is_empty(),
+                log_of(pull).is_empty(),
                 "#{} was not eligible and must keep its empty log, not {:?}",
                 pull.number,
-                pull.log
+                log_of(pull)
             );
         }
     }
-
-    let state = seen.lock().expect("the fixture lock");
-    let mut asked = state.asked.clone();
-    asked.sort();
-    let mut once_each = eligible.clone();
-    once_each.sort();
-    assert_eq!(
-        asked, once_each,
-        "exactly the eligible pulls, exactly once each — never `mine`, never a keyed one"
-    );
-    assert_eq!(
-        state.peak,
-        race::FETCH_WIDTH,
-        "the width is used and not exceeded: a lower peak is a narrower pool \
-         than the bound claims (1 being a sequential fill), a higher one is a \
-         spawn that ignores the bound"
-    );
 }
 
 /// A fill that lost a worker names it in `unanswered`, so the verb reads it as
@@ -519,14 +516,16 @@ fn a_fill_that_lost_a_worker_is_not_complete_and_keeps_the_answers_it_got() {
         pull("2", "user/branch-two", "sha2"),
         pull("3", "user/branch-three", "sha3"),
     ];
-    // `"2"` is fetched by a worker that unwinds; `"3"` is fetched by another
-    // that does not, which is what pins "keeps the answers it got".
     let race::Filled {
         pulls: filled,
         unanswered,
-    } = race::with_logs(pulls, "1", &[], &Fake, |number| {
-        assert!(number != "2", "a deliberate panic inside one worker");
-        Some(format!("Refs: CLOUD-{number}"))
+    } = race::with_logs_batched(pulls, "1", &[], &Fake, |numbers| {
+        // `"2"` GOES UNANSWERED while `"3"` answers, which is what pins
+        // "keeps the answers it got".
+        numbers
+            .iter()
+            .map(|number| (*number != "2").then(|| one(format!("Refs: CLOUD-{number}"))))
+            .collect()
     });
 
     assert_eq!(
@@ -535,12 +534,9 @@ fn a_fill_that_lost_a_worker_is_not_complete_and_keeps_the_answers_it_got() {
         "the competitor that was never answered is named, not just counted"
     );
     assert_eq!(
-        filled
-            .iter()
-            .map(|pull| pull.log.as_str())
-            .collect::<Vec<_>>(),
+        filled.iter().map(log_of).collect::<Vec<_>>(),
         ["", "", "Refs: CLOUD-3"],
-        "the lost worker costs its own fetch and nothing else, and the order holds"
+        "the unanswered read costs its own fetch and nothing else, and the order holds"
     );
 }
 
@@ -576,11 +572,11 @@ fn a_read_that_failed_is_not_a_competitor_that_claims_nothing() {
         "a read that failed leaves the fill a could-not-look, never a verdict"
     );
     assert!(
-        refused.pulls.iter().all(|pull| pull.log.is_empty()),
+        refused.pulls.iter().all(|pull| log_of(pull).is_empty()),
         "and nothing is invented for the competitor that was not read"
     );
 
-    let answered = race::with_logs(pulls, "1", &[], &Fake, |_| Some(String::new()));
+    let answered = race::with_logs(pulls, "1", &[], &Fake, |_| Some(Vec::new()));
     assert!(
         answered.unanswered.is_empty(),
         "an empty log is an ANSWER — a competitor whose commits name no key reads \
@@ -622,7 +618,7 @@ fn a_competitor_whose_cheap_key_collides_is_fetched_and_one_that_collides_with_n
             .lock()
             .expect("the fixture lock")
             .push(number.to_owned());
-        Some(format!("Closes PROJ-{number}0"))
+        Some(one(format!("Closes PROJ-{number}0")))
     });
 
     assert_eq!(
@@ -640,7 +636,14 @@ fn a_competitor_whose_cheap_key_collides_is_fetched_and_one_that_collides_with_n
     // the cheap sources would have reported against PROJ-7 does not survive the
     // answer the widening went and got.
     assert!(
-        race::races(&["PROJ-7".to_owned()], &filled.pulls, Some("1"), &Fake).is_empty(),
+        race::races(
+            &["PROJ-7".to_owned()],
+            &filled.pulls,
+            Some("1"),
+            &race::Ours::default(),
+            &Fake
+        )
+        .is_empty(),
         "a competitor the cheap sources misread must not refuse this branch once its log is in"
     );
 }
@@ -675,7 +678,7 @@ fn a_collider_whose_body_closes_the_key_is_settled_and_not_fetched() {
             .lock()
             .expect("the fixture lock")
             .push(number.to_owned());
-        Some(String::new())
+        Some(Vec::new())
     });
 
     assert_eq!(
@@ -687,9 +690,15 @@ fn a_collider_whose_body_closes_the_key_is_settled_and_not_fetched() {
     // happens to `"3"`, so `!is_empty()` would pass without `"3"` in the list
     // at all — an assertion that cannot fail for the reason its message gives.
     assert!(
-        race::races(&["PROJ-7".to_owned()], &filled.pulls, Some("1"), &Fake)
-            .iter()
-            .any(|race| race.number == "3"),
+        race::races(
+            &["PROJ-7".to_owned()],
+            &filled.pulls,
+            Some("1"),
+            &race::Ours::default(),
+            &Fake
+        )
+        .iter()
+        .any(|race| race.number == "3"),
         "and the settled one still races, on evidence no round trip could improve"
     );
 }
@@ -723,7 +732,7 @@ fn a_body_closing_a_key_nobody_claims_settles_nothing_and_its_commits_are_read()
             .lock()
             .expect("the fixture lock")
             .push(number.to_owned());
-        Some("fix: the real work\n\nCloses PROJ-7".to_owned())
+        Some(one("fix: the real work\n\nCloses PROJ-7".to_owned()))
     });
 
     assert_eq!(
@@ -732,9 +741,15 @@ fn a_body_closing_a_key_nobody_claims_settles_nothing_and_its_commits_are_read()
         "a body closing an unrelated key is not a settled competitor"
     );
     assert!(
-        race::races(&["PROJ-7".to_owned()], &filled.pulls, Some("1"), &Fake)
-            .iter()
-            .any(|race| race.number == "4"),
+        race::races(
+            &["PROJ-7".to_owned()],
+            &filled.pulls,
+            Some("1"),
+            &race::Ours::default(),
+            &Fake
+        )
+        .iter()
+        .any(|race| race.number == "4"),
         "and the log it answered with is what refuses"
     );
 }
@@ -768,7 +783,7 @@ fn a_body_closing_an_unclaimed_key_before_a_claimed_one_is_still_settled() {
             .lock()
             .expect("the fixture lock")
             .push(number.to_owned());
-        Some(String::new())
+        Some(Vec::new())
     });
 
     assert!(
@@ -777,9 +792,15 @@ fn a_body_closing_an_unclaimed_key_before_a_claimed_one_is_still_settled() {
         asked.lock().expect("the fixture lock")
     );
     assert!(
-        race::races(&["PROJ-7".to_owned()], &filled.pulls, Some("1"), &Fake)
-            .iter()
-            .any(|race| race.number == "5"),
+        race::races(
+            &["PROJ-7".to_owned()],
+            &filled.pulls,
+            Some("1"),
+            &race::Ours::default(),
+            &Fake
+        )
+        .iter()
+        .any(|race| race.number == "5"),
         "and it still races, on the body alone"
     );
 }
@@ -812,25 +833,52 @@ fn answer(status: u16, body: &str) -> String {
 /// Returns the repository, its HEAD — which a listing must carry as some pull
 /// request's head SHA or [`race::identify`] finds no subject — and the forge.
 fn checkout(name: &str) -> (std::path::PathBuf, String, std::path::PathBuf) {
+    // WRITTEN IN PROCESS (CLOUD-3129): gix lays out the repository, its one
+    // commit and `origin`, where `git init`, `add`, `commit` and `remote add`
+    // were four processes a case.
     let root = scratch(name);
-    let repo = Fixture::at(root.join("repo"))
-        .config("version = 1\n")
-        .config_append(&declared_patterns())
-        .git()
-        .base_commit()
-        .build();
-    git_in(
-        &repo,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &format!("https://github.com/{REPO}.git"),
-        ],
+    let repo = root.join("repo");
+    let config = format!(
+        "must_land_on = \"origin/main\"\nversion = 1\n\n{}",
+        declared_patterns()
     );
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    write(&repo, "batten.toml", &config);
+    let git = GixRepo::init(&repo);
+    let head = git.commit(None, &[("batten.toml", config.as_str())], "base policy\n");
+    git.point("refs/remotes/origin/main", head);
+    git.checkout("main", head);
+    let git_config = repo.join(".git/config");
+    let mut text = batten::fsio::stream::source_text(&git_config).expect("the fixture's config");
+    {
+        use std::fmt::Write as _;
+        let _ = write!(
+            text,
+            "[remote \"origin\"]\n\turl = https://github.com/{REPO}.git\n"
+        );
+    }
+    std::fs::write(&git_config, text).expect("origin");
+    crate::common::index_head(&repo);
     let forge = root.join("forge");
-    (repo, head, forge)
+    (repo, head.to_string(), forge)
+}
+
+/// `git commit --allow-empty -m <message>` on the checked-out `main`, written
+/// in process: the new commit's id.
+fn commit_empty(repo: &std::path::Path, message: &str) -> String {
+    let git = GixRepo {
+        repo: gix::open(repo).expect("open the fixture"),
+    };
+    let parent = git.repo.head_id().expect("HEAD").detach();
+    let tree = git
+        .repo
+        .find_commit(parent)
+        .expect("HEAD's commit")
+        .tree_id()
+        .expect("its tree")
+        .detach();
+    let id = git.commit_tree(Some(parent), tree, message);
+    git.point("refs/heads/main", id);
+    id.to_string()
 }
 
 /// A checkout that IS pull request #7, and a forge answering the three
@@ -1011,10 +1059,8 @@ fn speculating(name: &str) -> (std::path::PathBuf, std::path::PathBuf, String) {
     // it by accident rather than by the bound under test — and one that took
     // the base at HEAD would exclude everything, which is the empty range a
     // mutant answering `Some("")` is indistinguishable from.
-    git_in(&repo, &["commit", "--allow-empty", "-m", HOLDER]);
-    let base = git_in(&repo, &["rev-parse", "HEAD"]);
-    git_in(&repo, &["commit", "--allow-empty", "-m", OURS]);
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = commit_empty(&repo, HOLDER);
+    let head = commit_empty(&repo, OURS);
     write(
         &forge,
         "routes",
@@ -1059,7 +1105,7 @@ fn speculating(name: &str) -> (std::path::PathBuf, std::path::PathBuf, String) {
 /// caller that took only the head could assert the right row carries the mark
 /// and never see a second row carrying it too — so the count is the assertion,
 /// and the caller makes it.
-fn unconfirmed_lines(output: &std::process::Output) -> Vec<String> {
+fn unconfirmed_lines(output: &impl Said) -> Vec<String> {
     stderr(output)
         .lines()
         .filter(|line| line.contains("unconfirmed"))
@@ -1068,29 +1114,36 @@ fn unconfirmed_lines(output: &std::process::Output) -> Vec<String> {
 }
 
 /// Run `batten claim race` in `repo` against `forge`.
-fn raced(repo: &std::path::Path, forge: &std::path::Path) -> std::process::Output {
-    batten()
-        .args(["claim", "race"])
-        .current_dir(repo)
-        .env("BATTEN_REST_FIXTURE", forge)
-        .output()
-        .expect("the compiled binary runs")
+fn raced(repo: &std::path::Path, forge: &std::path::Path) -> Ran {
+    race_in(repo, forge, None)
+}
+
+/// `batten claim race` in process (CLOUD-3129): the verb under the forge
+/// fixture `rest::with_fixture` scopes to this thread, as
+/// `BATTEN_REST_FIXTURE` naming `forge` would answer it, and the speculative
+/// base handed in as the dispatch hands in `BATTEN_SPEC_BASE`.
+fn race_in(repo: &std::path::Path, forge: &std::path::Path, published: Option<&str>) -> Ran {
+    std::env::set_current_dir(repo).expect("enter the fixture");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let answered = {
+        let fixture = batten::rest::Fixture::at(forge);
+        batten::run_claim_race(
+            &fixture,
+            repo,
+            published,
+            batten::Mode::default(),
+            &batten::Overrides::default(),
+            &mut out,
+            &mut err,
+        )
+    };
+    Ran::of(answered, &out, &err)
 }
 
 /// The same run inside a speculative `land` lap, which exports the base it
 /// borrowed.
-fn raced_speculating(
-    repo: &std::path::Path,
-    forge: &std::path::Path,
-    base: &str,
-) -> std::process::Output {
-    batten()
-        .args(["claim", "race"])
-        .current_dir(repo)
-        .env("BATTEN_REST_FIXTURE", forge)
-        .env("BATTEN_SPEC_BASE", base)
-        .output()
-        .expect("the compiled binary runs")
+fn raced_speculating(repo: &std::path::Path, forge: &std::path::Path, base: &str) -> Ran {
+    race_in(repo, forge, Some(base))
 }
 
 /// A speculative lap judges this branch on ITS OWN commits, not on the lease
@@ -1123,7 +1176,7 @@ fn a_speculative_lap_does_not_race_the_branch_it_borrowed_its_base_from() {
     let output = raced_speculating(&repo, &forge, &base);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "this branch's own CLOUD-3 commit still claims CLOUD-3: {} {}",
         stdout(&output),
@@ -1155,7 +1208,7 @@ fn a_speculative_lap_without_the_variable_reads_the_whole_pull_request() {
     let output = raced(&repo, &forge);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "the holder's CLOUD-2 is in #7's commit list and resolves into `mine`: {} {}",
         stdout(&output),
@@ -1188,7 +1241,7 @@ fn a_blank_speculative_base_is_no_base_and_the_forge_still_answers() {
     let output = raced_speculating(&repo, &forge, "   ");
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "a blank base leaves the forge as the source, as it does for the range: {} {}",
         stdout(&output),
@@ -1215,7 +1268,7 @@ fn a_key_closed_by_this_branch_s_commits_alone_still_races() {
     let output = raced(&repo, &forge);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "CLOUD-2 is claimed twice and the log says so: {}",
         stderr(&output)
@@ -1255,7 +1308,7 @@ fn a_self_log_that_could_not_be_read_is_not_a_clean_board() {
     let output = raced(&repo, &forge);
 
     assert!(
-        output.status.success(),
+        output.exit() == 0,
         "a forge this cannot reach is never the reason a branch fails `verify`: {}",
         stderr(&output)
     );
@@ -1299,7 +1352,7 @@ fn a_silent_body_behind_an_unreadable_self_log_judges_nothing() {
     let output = raced(&repo, &forge);
 
     assert!(
-        output.status.success(),
+        output.exit() == 0,
         "could-not-look allows, on this arm as on the others: {}",
         stderr(&output)
     );
@@ -1330,7 +1383,7 @@ fn a_race_whose_confirming_read_failed_refuses_and_says_it_is_unconfirmed() {
     let output = raced(&repo, &forge);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "a collision the cheap sources see still refuses: {} {}",
         stdout(&output),
@@ -1370,7 +1423,7 @@ fn a_mixed_listing_reports_both_races_and_marks_only_the_unconfirmed_one() {
     let output = raced(&repo, &forge);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "a listing with any confirmed collision refuses: {} {}",
         stdout(&output),

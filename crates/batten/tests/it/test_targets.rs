@@ -32,7 +32,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The predicate id the module declares.
 const TARGET_ADDED: &str = "test place duplicate";
@@ -45,15 +46,14 @@ const TARGET_ADDED: &str = "test place duplicate";
 /// a rev, and configuring a remote would make every case here depend on the
 /// network for an entirely local question. Same shape as `filed_here.rs`.
 fn repo(name: &str, added: &[&str]) -> PathBuf {
-    let root = common::scratch(name);
-    common::git_in(&root, &["init", "--quiet"]);
-    common::git_in(&root, &["config", "user.email", "t@example.com"]);
-    common::git_in(&root, &["config", "user.name", "t"]);
-    fs::write(root.join("seed.txt"), "seed\n").expect("seed");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let base = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(&root, &["update-ref", "refs/remotes/origin/main", &base]);
+    // IN PROCESS (CLOUD-2904): the template copy and the gix commit
+    // `Fixture` builds, in place of seven `git` processes. `base_commit` pins
+    // `origin/main` to the seed commit, as the `update-ref` did.
+    let root = common::Fixture::new(name)
+        .file("seed.txt", "seed\n")
+        .git()
+        .base_commit()
+        .build();
 
     for path in added {
         let full = root.join(path);
@@ -81,7 +81,7 @@ fn install_module(root: &Path) {
 /// The committed row's shape, so a registration the loader would reject cannot
 /// pass here.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "test place wrong",
         "kind": "policy",
         "scope": "tree",
@@ -330,13 +330,35 @@ fn every_added_target_is_named() {
 #[test]
 fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
     let group = common::at_root("crates/batten/tests/it");
-    let main = fs::read_to_string(group.join("main.rs")).expect("the group harness");
+    let main = batten::fsio::stream::source_text(group.join("main.rs")).expect("the group harness");
 
     let declared: std::collections::BTreeSet<String> = main
         .lines()
         .filter_map(|line| line.trim().strip_prefix("mod ")?.strip_suffix(';'))
         .map(str::to_owned)
         .collect();
+    // A FILE ANOTHER TEST BINARY COMPILES IS COMPILED (CLOUD-2904): a case
+    // that needs its own process-wide state — `shell_retirement_cost`'s
+    // counting global allocator — lives in a sibling binary that includes it
+    // by `#[path = "it/<name>.rs"]`. Declaring it in `main.rs` as well would
+    // compile it twice and tax every `it` case with that allocator. Kept apart
+    // from `declared`, so it excuses a file only from "undeclared" and never
+    // satisfies the check that each `main.rs` line resolves.
+    let mut compiled_elsewhere = std::collections::BTreeSet::new();
+    for entry in
+        fs::read_dir(group.parent().expect("the tests directory")).expect("the tests directory")
+    {
+        let path = entry.expect("a tests entry").path();
+        if path.extension().is_none_or(|ext| ext != "rs") {
+            continue;
+        }
+        let text = batten::fsio::stream::source_text(&path).expect("a sibling test binary");
+        compiled_elsewhere.extend(text.lines().filter_map(|line| {
+            let inner = line.trim().strip_prefix("#[path = \"it/")?;
+            let module = inner.strip_suffix(".rs\"]")?;
+            Some(module.strip_suffix("/mod").unwrap_or(module).to_owned())
+        }));
+    }
 
     let mut present = std::collections::BTreeSet::new();
     for entry in fs::read_dir(&group).expect("the group directory") {
@@ -356,14 +378,40 @@ fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
         }
     }
 
-    let undeclared: Vec<&String> = present.difference(&declared).collect();
+    let undeclared: Vec<&String> = present
+        .difference(&declared)
+        .filter(|name| !compiled_elsewhere.contains(*name))
+        .collect();
     assert!(
         undeclared.is_empty(),
         "a file in the group with no `mod` line is never compiled and its cases \
          never run — add it to `crates/batten/tests/it/main.rs`: {undeclared:?}"
     );
 
-    let unresolved: Vec<&String> = declared.difference(&present).collect();
+    // A `mod` WITH A `#[path]` RESOLVES WHERE THE PATH POINTS (CLOUD-3129):
+    // `tree_checks` is the `tree-gates` example's own file, shared rather than
+    // copied. It resolves when that file exists, and is unresolved when not.
+    let mut pathed = std::collections::BTreeSet::new();
+    let mut lines = main.lines().map(str::trim).peekable();
+    while let Some(line) = lines.next() {
+        let Some(target) = line
+            .strip_prefix("#[path = \"")
+            .and_then(|rest| rest.strip_suffix("\"]"))
+        else {
+            continue;
+        };
+        if let Some(module) = lines
+            .peek()
+            .and_then(|next| next.strip_prefix("mod ")?.strip_suffix(';'))
+            && group.join(target).is_file()
+        {
+            pathed.insert(module.to_owned());
+        }
+    }
+    let unresolved: Vec<&String> = declared
+        .difference(&present)
+        .filter(|name| !pathed.contains(*name))
+        .collect();
     assert!(
         unresolved.is_empty(),
         "a `mod` line naming nothing that resolves: {unresolved:?}"
@@ -382,6 +430,5 @@ fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
 /// The file stem, or the directory name for a `mod.rs` module.
 fn name_of(path: &Path) -> String {
     path.file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|stem| stem.to_string_lossy().into_owned())
 }

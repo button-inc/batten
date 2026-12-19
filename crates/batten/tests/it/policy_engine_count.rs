@@ -1,14 +1,9 @@
 //! One assertion, in its own binary: **a bundle of N modules constructs one
 //! engine** (CLOUD-837).
 //!
-//! # Why this is not in `policy_modules.rs`
-//!
-//! `policy::engines_constructed()` is a process-global counter, and cargo runs
-//! the tests inside one binary concurrently. A delta measured beside seventeen
-//! other cases that each compile a bundle would race every one of them — it
-//! would pass or fail on scheduling, which is the least useful shape a gate can
-//! have. Cargo runs each integration test FILE as its own process, so a file
-//! containing this case alone measures exactly what it intends to.
+//! The count is the bundle's own (`Bundle::engines`, AU26): a process-wide
+//! counter read as a delta raced every case compiling beside it, so the case
+//! needed a process to itself. On the bundle it reads only what it built.
 //!
 //! # Why a counter and not a clock
 //!
@@ -40,10 +35,8 @@ fn a_bundle_of_n_modules_constructs_exactly_one_engine() {
         .map(module)
         .collect();
 
-    let before = policy::engines_constructed();
-    let bundle = policy::compile("policy-many", &sources, &serde_json::json!({}))
+    let bundle = policy::compile("policy-many", &sources, &batten_facts::json::json!({}))
         .expect("five modules, one bundle");
-    let after = policy::engines_constructed();
 
     assert_eq!(
         bundle.modules().len(),
@@ -51,7 +44,7 @@ fn a_bundle_of_n_modules_constructs_exactly_one_engine() {
         "all five are in the bundle, so the count below is over five modules"
     );
     assert_eq!(
-        after - before,
+        bundle.engines(),
         1,
         "five modules must construct ONE engine. Restoring `Engine::new()` to \
          the per-module loop makes this five, which is the shape CLOUD-837 \

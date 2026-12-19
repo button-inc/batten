@@ -21,7 +21,7 @@
 //!
 //! It does **not** assert the prose is a good explanation, and it cannot: that
 //! is a judgement, and non-negotiable rule 3 says a gate resolves to a command
-//! and an exit code, never a model verdict. It catches the specific, checkable
+//! and an exit code, never a gated-model verdict. It catches the specific, checkable
 //! thing that went wrong — a description naming a narrower command than the one
 //! that runs.
 
@@ -29,8 +29,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-
-use std::fs;
 
 use common::at_root;
 
@@ -64,8 +62,8 @@ fn fmt_body(manifest: &str) -> String {
 /// paragraph and specific enough to have caught the defect it was written for.
 #[test]
 fn the_rules_file_names_the_command_fmt_runs() {
-    let manifest = fs::read_to_string(at_root(TASKS)).unwrap();
-    let prose = fs::read_to_string(at_root(RULES)).unwrap();
+    let manifest = batten::fsio::stream::source_text(at_root(TASKS)).unwrap();
+    let prose = batten::fsio::stream::source_text(at_root(RULES)).unwrap();
     let body = fmt_body(&manifest);
 
     assert_eq!(
@@ -99,7 +97,7 @@ fn the_rules_file_names_the_command_fmt_runs() {
 /// it is the half a reader sees.
 #[test]
 fn fmt_is_described_as_the_formatters_only_subset_it_now_is() {
-    let prose = fs::read_to_string(at_root(RULES)).unwrap();
+    let prose = batten::fsio::stream::source_text(at_root(RULES)).unwrap();
     assert!(
         prose.contains("formatters-only subset"),
         "{RULES} stopped calling `fmt` the formatters-only subset; it IS one since \

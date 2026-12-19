@@ -26,11 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    common::batten()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("run batten")
+    crate::common::run_in_output(dir, args).expect("run batten")
 }
 
 fn stdout(output: &Output) -> String {
@@ -61,7 +57,8 @@ fn completions_are_the_bytes_generate_emits() {
     );
     for shell in ["bash", "zsh", "fish"] {
         assert_eq!(
-            fs::read(dir.join(format!("out/batten.{shell}"))).expect("the script was written"),
+            batten::fsio::stream::source_bytes(dir.join(format!("out/batten.{shell}")))
+                .expect("the script was written"),
             generated(&dir, &["generate", "completions", "--shell", shell]),
             "the {shell} script is byte-identical to `generate completions`"
         );
@@ -81,7 +78,8 @@ fn every_schema_surface_is_the_bytes_generate_emits() {
         ("policy-call.schema.json", "policy-call"),
     ] {
         assert_eq!(
-            fs::read(dir.join("out").join(file)).expect("the schema was written"),
+            batten::fsio::stream::source_bytes(dir.join("out").join(file))
+                .expect("the schema was written"),
             generated(&dir, &["generate", "schema", "--surface", surface]),
             "{file} is byte-identical to `generate schema --surface {surface}`"
         );
@@ -89,7 +87,7 @@ fn every_schema_surface_is_the_bytes_generate_emits() {
 }
 
 /// Every root-relative command path the spec declares, depth first.
-fn spec_paths(node: &serde_json::Value, into: &mut Vec<String>) {
+fn spec_paths(node: &batten_facts::json::Value, into: &mut Vec<String>) {
     for sub in node["subcommands"].as_array().into_iter().flatten() {
         into.push(sub["path"].as_str().expect("a path").to_owned());
         spec_paths(sub, into);
@@ -102,8 +100,9 @@ fn one_page_per_command_plus_the_root_and_each_is_generates_bytes() {
     let output = run(&dir, &["artifacts", "write", "--man", "out"]);
     assert!(output.status.success(), "{}", stdout(&output));
 
-    let spec: serde_json::Value =
-        serde_json::from_slice(&generated(&dir, &["spec", "--format", "json"])).expect("spec");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&generated(&dir, &["spec", "--format", "json"]))
+            .expect("spec");
     let mut paths = Vec::new();
     spec_paths(&spec, &mut paths);
     let mut expected: Vec<String> = std::iter::once(String::from("batten.1"))
@@ -133,11 +132,12 @@ fn one_page_per_command_plus_the_root_and_each_is_generates_bytes() {
 
     // Byte identity, sampled at the root and at a nested command.
     assert_eq!(
-        fs::read(dir.join("out/batten.1")).expect("root page"),
+        batten::fsio::stream::source_bytes(dir.join("out/batten.1")).expect("root page"),
         generated(&dir, &["generate", "man"]),
     );
     assert_eq!(
-        fs::read(dir.join("out/batten-config-show.1")).expect("a nested page"),
+        batten::fsio::stream::source_bytes(dir.join("out/batten-config-show.1"))
+            .expect("a nested page"),
         generated(&dir, &["generate", "man", "config show"]),
     );
 }
@@ -172,7 +172,8 @@ fn the_reference_is_written_and_named_on_one_line() {
         "reference=reference/cli.md\n",
         "the KEY=VALUE line is the only thing on stdout"
     );
-    let written = fs::read(dir.join("reference/cli.md")).expect("the reference");
+    let written =
+        batten::fsio::stream::source_bytes(dir.join("reference/cli.md")).expect("the reference");
     assert!(!written.is_empty(), "the reference is not empty");
     assert_eq!(written, generated(&dir, &["generate", "markdown"]));
 }

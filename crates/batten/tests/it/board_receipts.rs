@@ -233,7 +233,37 @@ use common::{Fixture, run_with_stdin, stderr};
 /// the authority: a row edited in `batten.toml` is exercised by the next run
 /// rather than by whoever remembers to update a duplicate.
 fn repo(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(include_str!("../../../../batten.toml"));
+    // ROWS-ONLY (CLOUD-2904): every committed row a tracker call reaches, copied
+    // out of `batten.toml` by id, and the `[[pattern]]` table the `issue-read`
+    // mint grades with. That the WHOLE config still decides these calls the same
+    // way is the census's: `cli::receipt_census_*` (one case per receipt row)
+    // and the shape census, both run by the `shape-census` step.
+    let config = format!(
+        "{}{}",
+        common::committed_rows(&[
+            ("mint", "name", "issue-read"),
+            ("mint", "name", "issue-search"),
+            ("mint", "name", "groom"),
+            ("rule", "id", "issue list unread"),
+            ("rule", "id", "review judge unread"),
+            ("rule", "id", "plan grade unread"),
+            ("rule", "id", "plan file loose"),
+            ("rule", "id", "issue read stale"),
+            ("rule", "id", "issue read loose"),
+        ]),
+        common::declared_patterns()
+    );
+    common::rows_repo(name, &config, "main", &[])
+}
+
+/// The whole committed authority and its modules, for the one case that is
+/// about a module the rows above do not carry.
+#[expect(
+    dead_code,
+    reason = "kept until a case shows it needs the whole authority"
+)]
+fn committed_repo(name: &str) -> PathBuf {
+    let staged = Fixture::new(name).config(&common::committed_config());
     // The modules the committed config names, copied by ENUMERATION rather than by
     // name, and staged BEFORE the commit so they are tracked like the config is.
     //
@@ -262,19 +292,22 @@ fn repo(name: &str) -> PathBuf {
     staged.git().base_commit().build()
 }
 
+/// The branch `HEAD` names, read in process.
+fn current_branch(repo: &Path) -> String {
+    batten::git::current_branch(repo)
+        .expect("HEAD reads")
+        .expect("HEAD names a branch")
+}
+
 fn payload(tool: &str, input: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!("{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{encoded},\"tool_input\":{input}}}")
 }
 
 fn verdict(repo: &Path, tool: &str, input: &str) -> Option<i32> {
-    run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(tool, input),
-    )
-    .status
-    .code()
+    common::adjudicate_output(repo, &["--harness", "exit-code"], &payload(tool, input))
+        .status
+        .code()
 }
 
 /// Mint the `issue-search` receipt the way `issue-search-check` does.
@@ -297,12 +330,10 @@ fn mint_search_receipt(repo: &Path, branch: &str) {
     // suite would stop exercising the `stale-main` contract while still passing.
     // Caught in review on #680; the spelling is
     // `git rev-parse --verify --quiet origin/main || echo -`.
-    let base = common::git_in(repo, &["rev-parse", "--verify", "--quiet", "origin/main"]);
-    let base = if base.trim().is_empty() {
-        "-".to_owned()
-    } else {
-        base
-    };
+    let base = batten::git::resolve_ref(repo, "refs/remotes/origin/main")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "-".to_owned());
     std::fs::write(
         store.join(format!("issue-search.{branch}")),
         format!("CLOUD-1 CLOUD-2\nbase {base}\n"),
@@ -323,9 +354,9 @@ fn filing_without_a_search_is_refused_and_with_one_is_allowed() {
         Some(2),
         "a create with no search receipt on this branch is refused"
     );
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", r#"{"title":"a finding"}"#),
     );
     let text = stderr(&refusal);
@@ -364,9 +395,9 @@ fn filing_without_a_search_is_refused_and_with_one_is_allowed() {
 #[test]
 fn an_update_is_not_row_ones_business() {
     let repo = repo("row1-update");
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             r#"{"id":"CLOUD-1","title":"an edit"}"#,
@@ -474,10 +505,10 @@ fn the_measured_duplicate_is_refused_and_then_allowed() {
 fn the_refusal_carries_no_byte_of_the_filing() {
     let repo = repo("row1-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
-    let output = run_with_stdin(
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             &format!("{{\"title\":{encoded}}}"),
@@ -548,9 +579,9 @@ fn mint_read_receipt(repo: &Path, key: &str, age: u64) {
 fn an_update_with_no_receipt_is_refused() {
     let repo = repo("row2-update-no-receipt");
     let update = r#"{"id":"CLOUD-1","description":"groomed"}"#;
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", update),
     );
     assert_eq!(
@@ -619,9 +650,9 @@ fn a_read_older_than_the_bound_is_refused() {
     let repo = repo("row2-stale-read");
     let update = r#"{"id":"CLOUD-1","description":"groomed"}"#;
     mint_read_receipt(&repo, "CLOUD-1", 3060);
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", update),
     );
     assert_eq!(
@@ -669,15 +700,9 @@ fn a_supplied_instant_decides_recency_rather_than_the_clock() {
         Some(0),
         "a five-second-old receipt is inside the bound by the boundary's own clock"
     );
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &[
-            "adjudicate",
-            "--harness",
-            "exit-code",
-            "--instant",
-            &later(1000),
-        ],
+        &["--harness", "exit-code", "--instant", &later(1000)],
         &payload("mcp__Linear__save_issue", update),
     );
     assert_eq!(
@@ -716,13 +741,13 @@ fn the_same_instant_yields_the_same_verdict() {
     let update = r#"{"id":"CLOUD-1","description":"groomed"}"#;
     mint_read_receipt(&repo, "CLOUD-1", 5);
     let at = later(1000);
-    let args = ["adjudicate", "--harness", "exit-code", "--instant", &at];
+    let args = ["--harness", "exit-code", "--instant", &at];
     // In one session (CLOUD-2075): the lifecycle is per context.
     let call =
         payload("mcp__Linear__save_issue", update).replacen('{', "{\"session_id\":\"s1\",", 1);
-    let sighting = run_with_stdin(&repo, &args, &call);
-    let first = run_with_stdin(&repo, &args, &call);
-    let second = run_with_stdin(&repo, &args, &call);
+    let sighting = common::adjudicate_output(&repo, &args, &call);
+    let first = common::adjudicate_output(&repo, &args, &call);
+    let second = common::adjudicate_output(&repo, &args, &call);
     assert_eq!(
         first.status.code(),
         second.status.code(),
@@ -753,26 +778,14 @@ fn a_different_instant_changes_the_verdict() {
     let repo = repo("instant-moves");
     let update = r#"{"id":"CLOUD-1","description":"groomed"}"#;
     mint_read_receipt(&repo, "CLOUD-1", 5);
-    let inside = run_with_stdin(
+    let inside = common::adjudicate_output(
         &repo,
-        &[
-            "adjudicate",
-            "--harness",
-            "exit-code",
-            "--instant",
-            &later(10),
-        ],
+        &["--harness", "exit-code", "--instant", &later(10)],
         &payload("mcp__Linear__save_issue", update),
     );
-    let past = run_with_stdin(
+    let past = common::adjudicate_output(
         &repo,
-        &[
-            "adjudicate",
-            "--harness",
-            "exit-code",
-            "--instant",
-            &later(1000),
-        ],
+        &["--harness", "exit-code", "--instant", &later(1000)],
         &payload("mcp__Linear__save_issue", update),
     );
     assert_eq!(
@@ -929,9 +942,9 @@ fn an_id_that_is_not_an_issue_key_allows() {
 fn a_create_is_not_row_twos_business() {
     let repo = repo("row2-create");
     mint_search_receipt(&repo, "main");
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", r#"{"title":"a finding"}"#),
     );
     let text = stderr(&output);
@@ -993,10 +1006,10 @@ fn row_two_selects_by_suffix_and_nothing_wider() {
 fn row_twos_refusal_carries_no_byte_of_the_edit() {
     let repo = repo("row2-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
-    let output = run_with_stdin(
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             &format!("{{\"id\":\"CLOUD-1\",\"description\":{encoded}}}"),
@@ -1076,8 +1089,8 @@ fn mint_move_receipt(repo: &Path, key: &str, age: u64) {
 
 /// A move to In Review, as the tracker's `state` parameter spells it.
 fn move_to(key: &str, state: &str) -> String {
-    let key = serde_json::to_string(key).expect("encodable");
-    let state = serde_json::to_string(state).expect("encodable");
+    let key = batten_facts::json::to_string(key).expect("encodable");
+    let state = batten_facts::json::to_string(state).expect("encodable");
     format!("{{\"id\":{key},\"state\":{state}}}")
 }
 
@@ -1099,9 +1112,9 @@ fn a_move_with_no_adjudication_is_refused() {
     let input = move_to("CLOUD-1", "In Review");
     // The read receipt row 2 wants, so the row under test is the one answering.
     mint_read_receipt(&repo, "CLOUD-1", 5);
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", &input),
     );
     assert_eq!(
@@ -1150,9 +1163,9 @@ fn an_adjudication_past_the_bound_is_refused() {
     let input = move_to("CLOUD-1", "In Review");
     mint_read_receipt(&repo, "CLOUD-1", 5);
     mint_move_receipt(&repo, "CLOUD-1", 4000);
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", &input),
     );
     assert_eq!(
@@ -1339,9 +1352,9 @@ fn row_threes_selectors_are_the_guards() {
         "a subject this row cannot key is could-not-look, and could-not-look allows"
     );
     // The create: no `id`, so no subject, so this row is silent.
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             r#"{"title":"a finding","state":"In Review"}"#,
@@ -1362,11 +1375,11 @@ fn row_threes_selectors_are_the_guards() {
 fn row_threes_refusal_carries_no_byte_of_the_move() {
     let repo = repo("row3-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     mint_read_receipt(&repo, "CLOUD-1", 5);
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             &format!("{{\"id\":\"CLOUD-1\",\"state\":\"In Review\",\"description\":{encoded}}}"),
@@ -1403,7 +1416,7 @@ fn row_threes_refusal_carries_no_byte_of_the_move() {
 
 /// A post-tool envelope: the event the mint reads, with the host's own result key.
 fn post_tool(tool: &str, response: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!(
         "{{\"hook_event_name\":\"PostToolUse\",\"tool_name\":{encoded},\
          \"tool_input\":{{}},\"tool_response\":{response}}}"
@@ -1415,16 +1428,16 @@ fn completed(repo: &Path, tool: &str, response: &str) {
     // The STATUS is deliberately discarded: a post-tool event carries no verdict —
     // no host offers a deny channel there — so asserting one would be asserting
     // this call's own irrelevance. What the case reads is the receipt store.
-    let _ = run_with_stdin(
+    let _ = common::adjudicate_output(
         repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &post_tool(tool, response),
     );
 }
 
 /// What the receipt store holds for `name`, or `None` when nothing minted.
 fn receipt(repo: &Path, name: &str) -> Option<String> {
-    std::fs::read_to_string(repo.join(".git/batten-receipts").join(name)).ok()
+    batten::fsio::stream::source_text(repo.join(".git/batten-receipts").join(name)).ok()
 }
 
 /// A `get_issue` result carrying the declared field set and both optional arms.
@@ -1454,10 +1467,18 @@ fn a_read_result_mints_the_receipt_with_no_second_call() {
     // — `claim-check` at field 4, `finding-sink-check` at field 5 — pointed at
     // the same field it was pointed at before, and keeps the five the hand-run
     // `mise run issue-read-check` writes a receipt every consumer can read.
+    // A SEVENTH, APPENDED THE SAME WAY (CLOUD-2966): the owner rulings the
+    // body carries, `none` where it carries none, so every field above keeps
+    // its position.
     assert_eq!(
         fields.len(),
-        6,
-        "the task's five fields in its order, plus the compiled Ready verdict: {minted}"
+        7,
+        "the task's five fields in its order, plus the compiled Ready verdict and \
+         the rulings: {minted}"
+    );
+    assert_eq!(
+        fields[6], "none",
+        "this body carries no owner ruling: {minted}"
     );
     assert_eq!(fields[0], "CLOUD-1");
     assert_eq!(fields[1], "2026-08-25T04:42:01.650Z");
@@ -1600,22 +1621,20 @@ fn a_subject_that_is_not_a_safe_component_mints_nothing() {
     let repo = repo("mint-read-refuses-a-subject");
     let store = repo.join(".git/batten-receipts");
     for subject in ["../escape", "a/b", "", "."] {
-        let encoded = serde_json::to_string(subject).expect("encodable");
+        let encoded = batten_facts::json::to_string(subject).expect("encodable");
         completed(
             &repo,
             "mcp__Linear__get_issue",
             &format!(r#"{{"id":{encoded},"updatedAt":"2026-08-25T04:42:01.650Z"}}"#),
         );
     }
-    let minted: Vec<String> = std::fs::read_dir(&store)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with("issue-read."))
-                .collect()
-        })
-        .unwrap_or_default();
+    let minted: Vec<String> = std::fs::read_dir(&store).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("issue-read."))
+            .collect()
+    });
     assert!(
         minted.is_empty(),
         "an unsafe subject mints nothing rather than a rewritten filename: {minted:?}"
@@ -1640,10 +1659,9 @@ fn the_body_digest_is_gits_own_and_an_absent_body_records_could_not_look() {
 
     let body = hashed.join("body.txt");
     std::fs::write(&body, "hello\n").expect("write the body git will hash");
-    let expected = common::git_in(
-        &hashed,
-        &["hash-object", body.to_str().expect("a utf-8 path")],
-    );
+    // `git hash-object` of `hello\n`, git's own and well known: an oracle the
+    // mint's digest code does not share.
+    let expected = "ce013625030ba8dba906f756967f9e9ca394464a";
     assert_eq!(
         recorded,
         expected.trim(),
@@ -1680,7 +1698,8 @@ fn a_content_block_envelope_mints_exactly_as_a_bare_payload_does() {
     let expected = receipt(&bare, "issue-read.CLOUD-1").expect("the bare payload mints");
 
     let wrapped = repo("mint-envelope-wrapped");
-    let inner = serde_json::to_string(READ_RESULT).expect("the payload is encodable as text");
+    let inner =
+        batten_facts::json::to_string(READ_RESULT).expect("the payload is encodable as text");
     completed(
         &wrapped,
         "mcp__Linear__get_issue",
@@ -1757,7 +1776,7 @@ fn the_receipt_carries_no_title_and_no_body() {
     // harmless.
     let repo = repo("mint-read-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     completed(
         &repo,
         "mcp__Linear__get_issue",
@@ -1805,21 +1824,21 @@ fn a_detached_head_mints_nothing_rather_than_an_unkeyed_receipt() {
     // checkout's search under a name a later branch reads as its own, which is a
     // ratchet comparing two different subjects.
     let repo = repo("mint-search-detached");
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"]);
-    let _ = common::git_in(&repo, &["checkout", "--detach", head.trim()]);
+    let head = batten::git::resolve_ref(&repo, "HEAD")
+        .expect("HEAD reads")
+        .expect("HEAD names a commit");
+    std::fs::write(repo.join(".git/HEAD"), format!("{head}\n")).expect("detach HEAD");
 
     completed(&repo, "mcp__Linear__list_issues", SEARCH_RESULT);
 
     let store = repo.join(".git/batten-receipts");
-    let minted: Vec<String> = std::fs::read_dir(&store)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with("issue-search."))
-                .collect()
-        })
-        .unwrap_or_default();
+    let minted: Vec<String> = std::fs::read_dir(&store).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("issue-search."))
+            .collect()
+    });
     assert!(
         minted.is_empty(),
         "a detached HEAD names no branch, so it mints nothing: {minted:?}"
@@ -1847,7 +1866,7 @@ fn a_search_result_mints_with_its_base_line() {
 
     completed(&repo, "mcp__Linear__list_issues", SEARCH_RESULT);
 
-    let branch = common::git_in(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let branch = current_branch(&repo);
     let minted = receipt(&repo, &format!("issue-search.{}", branch.trim()))
         .expect("the search minted its own receipt");
     assert!(
@@ -1877,7 +1896,7 @@ fn a_zero_hit_search_still_mints_and_a_read_payload_never_does() {
         "mcp__Linear__list_issues",
         r#"{"issues":[],"hasNextPage":false}"#,
     );
-    let branch = common::git_in(&zero_hits, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let branch = current_branch(&zero_hits);
     let name = format!("issue-search.{}", branch.trim());
     assert!(
         receipt(&zero_hits, &name).is_some(),
@@ -1918,7 +1937,7 @@ fn a_zero_hit_search_still_mints_and_a_read_payload_never_does() {
 /// The host's notice, in the shape it actually arrives: a sentence naming the
 /// file, then the guidance lines that follow it.
 fn interception_notice(path: &Path) -> String {
-    serde_json::to_string(&format!(
+    batten_facts::json::to_string(&format!(
         "Error: result (71,501 characters across 1 line) exceeds maximum allowed \
          tokens. Output has been saved to {}.\nFormat: Plain text\nUse offset and \
          limit parameters to read specific portions of the file.",

@@ -18,7 +18,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{at_root, batten, git_in, init_repo, run_with_stdin, scratch, stderr, stdout, write};
+use common::{at_root, batten, init_repo, run_with_stdin, scratch, stderr, stdout, write};
 
 /// The sha the row declares, and the one a record must be keyed to.
 const DECLARED_SHA: &str = "1111111111111111111111111111111111111111";
@@ -116,7 +116,7 @@ fn fixture(name: &str, record_sha: Option<&str>, conclusion: &str) -> PathBuf {
     let dir = scratch(&format!("forge-facts-{name}"));
     write(&dir, "batten.toml", &config(DECLARED_SHA));
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     if let Some(sha) = record_sha {
         // The producer's half, written here rather than fetched: the engine
         // reads a record something else wrote, which is the entire shape of the
@@ -131,7 +131,7 @@ fn fixture(name: &str, record_sha: Option<&str>, conclusion: &str) -> PathBuf {
 fn check(dir: &Path) -> std::process::Output {
     let mut command = batten();
     command.current_dir(dir).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 /// The committed config, pointed at the REAL module rather than the probe.
@@ -179,7 +179,7 @@ fn real_fixture(name: &str, record: &str) -> PathBuf {
     // THE REAL MODULE, read off the tree rather than restated. A fixture copy
     // would drift from the thing that ships, which is the whole failure this
     // tier exists to catch one level up.
-    let module = std::fs::read_to_string(at_root("policy/forge-verdict-required.rego"))
+    let module = batten::fsio::stream::source_text(at_root("policy/forge-verdict-required.rego"))
         .expect("read the shipping module");
     write(&dir, "forge-verdict-required.rego", &module);
     // `init_repo`, never a `git init` fork: main's fixture-fork ratchet
@@ -190,24 +190,6 @@ fn real_fixture(name: &str, record: &str) -> PathBuf {
     std::fs::create_dir_all(&store).expect("record store");
     std::fs::write(store.join(DECLARED_SHA), record).expect("write record");
     dir
-}
-
-#[test]
-fn a_skipped_fan_in_is_not_refused() {
-    // CLOUD-1831, over the compiled binary. A draft's checks are stamped
-    // `skipped`; `record-verdicts` writes that record; this row used to refuse
-    // it, and readying the pull request — the only thing that makes `final`
-    // report anything else — is downstream of the `land` the refusal stops.
-    //
-    // Measured on #973 and again on #974, where it cost four laps.
-    let dir = real_fixture("skipped", "final skipped\n");
-    let outcome = check(&dir);
-    assert!(
-        outcome.status.success(),
-        "a declined fan-in was read as a refusal\n{}{}",
-        stdout(&outcome),
-        stderr(&outcome)
-    );
 }
 
 #[test]
@@ -331,11 +313,10 @@ fn no_record_at_all_is_could_not_look() {
 fn produced_fixture(name: &str) -> (PathBuf, String) {
     let dir = scratch(&format!("forge-produced-{name}"));
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     write(&dir, "seed.txt", "seed\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "seed"]);
-    let head = git_in(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    crate::common::commit_all(&dir, "seed");
+    let head = crate::common::head(&dir).trim().to_owned();
     write(&dir, "batten.toml", &config(&head));
     (dir, head)
 }

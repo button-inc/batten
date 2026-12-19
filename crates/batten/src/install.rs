@@ -308,10 +308,13 @@ pub fn committed_binaries(root: &Path, tracked: &BTreeSet<String>) -> Vec<String
     tracked
         .iter()
         .filter(|path| {
-            let Ok(bytes) = std::fs::read(root.join(path)) else {
+            // THE HEAD ALONE (S1): a magic number is the first bytes, and no
+            // magic holds a newline, so the first line up to the longest one
+            // answers without reading a committed binary of any size.
+            let Ok(head) = crate::fsio::stream::first_line(root.join(path), 8) else {
                 return false;
             };
-            is_executable(&bytes)
+            is_executable(&head)
         })
         .cloned()
         .collect()
@@ -331,6 +334,9 @@ pub const TARGETS: &[&str] = &[
     "aarch64-unknown-linux-musl",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
+    // Git Bash on a Windows runner: the action runs this script there too, so
+    // the bootstrap serves dist's Windows zip (CLOUD-3135).
+    "x86_64-pc-windows-gnu",
 ];
 
 /// The programs the bootstrap may run, and nothing else (CLOUD-2203). Its
@@ -344,16 +350,25 @@ pub const BOOTSTRAP_PROGRAMS: &[&str] = &[
     "shasum",
     "tar",
     "rm",
+    // Windows only: Git Bash's `tar` cannot read a zip, so the archive is
+    // expanded by the PowerShell every Windows image ships, at the native path
+    // `cygpath` spells.
+    "powershell.exe",
+    "cygpath",
 ];
 
 /// What the bootstrap asks the release for: `dist`'s own stem and extension,
-/// with the version left as the shell expression that carries it.
+/// with the TAG left as the shell variable that carries it, verbatim — the
+/// download URL beside it already requires the tag as written, so nothing strips
+/// its `v` (CLOUD-2906).
 #[must_use]
 pub fn bootstrap_asset(name: &str) -> String {
     format!(
         "{}{}",
-        crate::dist::archive_stem(name, "${tag#v}", "$target"),
-        crate::dist::archive_ext("x86_64-unknown-linux-gnu")
+        crate::dist::tag_archive_stem(name, "$tag", "$target"),
+        // The extension is the platform's, set beside `$target`: `.tar.gz`, or
+        // `.zip` for Windows (`dist::archive_ext`).
+        "$ext"
     )
 }
 
@@ -386,10 +401,15 @@ impl Lock {
     /// no line for: a bootstrap baked without it would refuse that platform.
     pub fn from_sums(name: &str, tag: &str, sums: &str) -> Result<Self> {
         let mut lines = Vec::new();
+        let version = crate::version::Tag::parse(tag)
+            .map(|tag| tag.version.to_string())
+            .ok_or_else(|| {
+                UsageError::raise(format!("release bake: {tag} is not a release tag"))
+            })?;
         for target in TARGETS {
             let asset = format!(
                 "{}{}",
-                crate::dist::archive_stem(name, tag.trim_start_matches('v'), target),
+                crate::dist::archive_stem(name, &version, target),
                 crate::dist::archive_ext(target)
             );
             let digest = crate::engine::published_digest(sums, &asset).ok_or_else(|| {
@@ -412,9 +432,27 @@ impl Lock {
     ///
     /// A [`UsageError`] for a file with no `tag` line or a line of neither shape.
     pub fn parse(text: &str) -> Result<Self> {
+        Self::from_lines(text.lines().map(|line| Ok(line.to_owned())))
+    }
+
+    /// Read the `install.lock` under `root` as a stream of lines.
+    ///
+    /// # Errors
+    ///
+    /// A file that will not open or read, or one [`Lock::parse`] refuses.
+    pub fn read(root: &Path) -> Result<Self> {
+        use std::io::BufRead as _;
+        let file = std::fs::File::open(root.join(LOCK_FILE))?;
+        Self::from_lines(std::io::BufReader::new(file).lines())
+    }
+
+    /// [`Lock::parse`] over a stream of lines.
+    fn from_lines(lines: impl Iterator<Item = std::io::Result<String>>) -> Result<Self> {
         let mut tag = None;
         let mut sums = Vec::new();
-        for line in text.lines().map(str::trim) {
+        for line in lines {
+            let line = line?;
+            let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -487,8 +525,51 @@ impl Lock {
 /// own reading of `CURL_CA_BUNDLE`, then `SSL_CERT_FILE`. `BATTEN_RELEASES`
 /// exists so a suite can serve the release from a fixture; nothing else is
 /// configurable here.
-//MUTANT-SUITE crates/batten/tests/it/install_web.rs
-//MUTANT bootstrap-skips-its-baked-hash|s@^\[ "${{sum%% \*}}" = "$want" \] \x7c\x7c fail@true \x7c\x7c fail@|a_served_archive_disagreeing_with_the_lock_installs_nothing
+///
+/// **NO LIBC CHOICE EITHER (CLOUD-2595).** Linux always takes the static musl
+/// build, the one that runs on every Linux, so the script never probes the host.
+/// Choosing gnu — about 15× faster per hook — where it runs is work for the
+/// binary: `engine install` fetches the same tag's gnu build, verifies it, runs
+/// it, and keeps it only if it answered. The script used to guess from a
+/// `/lib/ld-musl-*` loader, which handed a gnu binary to every host with no libc
+/// or too old a glibc.
+/// `batten release render` (CLOUD-2904): `install.sh` re-rendered from the
+/// committed `install.lock`, offline, by this engine's generator; its path is
+/// printed. Exit 0, or 3 when the lock will not read or parse or the file will
+/// not write.
+///
+/// The regenerate command a replay runs: `install.sh` is never merged, so a
+/// replay conflicting on it renders it from the merged lock with the replayed
+/// generator (`[land.generated]`), and the replay commits it only when a byte
+/// differs.
+///
+/// # Errors
+///
+/// Only a failed write to `out` or `err`.
+pub fn run_render(
+    here: &Path,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> Result<crate::ExitCode> {
+    let written = crate::git::worktree_root(here).and_then(|root| {
+        let lock = Lock::read(&root)?;
+        let script = render_bootstrap(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_REPOSITORY"), &lock);
+        let path = root.join(BOOTSTRAP_FILE);
+        batten_facts::durable::replace(&path, &script)?;
+        batten_facts::durable::make_executable(&path)?;
+        Ok(())
+    });
+    if let Err(why) = written {
+        writeln!(err, "batten: release render: {why:#}")?;
+        return Ok(crate::ExitCode::Internal);
+    }
+    writeln!(out, "{BOOTSTRAP_FILE}")?;
+    Ok(crate::ExitCode::Success)
+}
+
+/// The script generated beside its lock.
+pub const BOOTSTRAP_FILE: &str = "install.sh";
+
 #[must_use]
 pub fn render_bootstrap(name: &str, repository: &str, lock: &Lock) -> String {
     let asset = bootstrap_asset(name);
@@ -524,14 +605,9 @@ aarch64 | arm64) arch=aarch64 ;;
 *) fail "no release for $os/$arch" 1 ;;
 esac
 case "$os" in
-Linux)
-	libc=gnu
-	for loader in /lib/ld-musl-*; do
-		[ -e "$loader" ] && libc=musl
-	done
-	target="$arch-unknown-linux-$libc"
-	;;
-Darwin) target="$arch-apple-darwin" ;;
+Linux) target="$arch-unknown-linux-musl" ext=.tar.gz exe={name} ;;
+Darwin) target="$arch-apple-darwin" ext=.tar.gz exe={name} ;;
+MINGW* | MSYS*) target="$arch-pc-windows-gnu" ext=.zip exe={name}.exe ;;
 *) fail "no release for $os/$arch" 1 ;;
 esac
 tmp=$(mktemp -d)
@@ -567,8 +643,11 @@ else
 	sum=$(shasum -a 256 "$tmp/$asset")
 fi
 [ "${{sum%% *}}" = "$want" ] || fail "$asset does not match the sha256 $tag published" 1
-tar -xzf "$tmp/$asset" -C "$tmp" {name}
-"$tmp/{name}" engine install "$@"
+case "$ext" in
+.zip) powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -Path '$(cygpath -w "$tmp/$asset")' -DestinationPath '$(cygpath -w "$tmp")' -Force" ;;
+*) tar -xzf "$tmp/$asset" -C "$tmp" {name} ;;
+esac
+"$tmp/$exe" engine install "$@"
 "#
     )
 }
@@ -590,8 +669,6 @@ pub const SYSTEM_BIN_DIRS: &[&str] = &["/usr/local/bin", "/opt/homebrew/bin"];
 /// directory, so the runner a setup provisions follows the same PATH fallback
 /// rather than landing where the same shell cannot resolve it.
 /// `BATTEN_INSTALL_DIR` and `XDG_BIN_HOME` steer only `engine install`.
-//MUTANT-SUITE crates/batten/src/install.rs
-//MUTANT self-install-ignores-path|s@^        if on_path.iter().any(\x7centry\x7c entry == dir) && writable(dir) {$@        if false {@|a_writable_system_directory_on_path_is_chosen
 #[must_use]
 pub fn destination(
     named: Option<std::path::PathBuf>,
@@ -620,7 +697,7 @@ pub fn destination(
 pub(crate) fn on_path_dirs(dir: &Path, on_path: &[std::path::PathBuf]) -> bool {
     on_path
         .iter()
-        .any(|entry| entry == dir || crate::wiring::same_file(entry, dir))
+        .any(|entry| entry == dir || crate::fsio::same_file(entry, dir))
 }
 
 /// Every program the script runs, read as the first word of each command: a
@@ -681,11 +758,15 @@ pub fn programs_in(script: &str) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     /// A `SHA256SUMS` body naming `digest` for every bootstrap target at v1.2.3.
     fn sums_of(digest: &str) -> String {
         TARGETS.iter().fold(String::new(), |mut sums, target| {
-            let _ = writeln!(sums, "{digest}  batten-v1.2.3-{target}.tar.gz");
+            let _ = writeln!(
+                sums,
+                "{digest}  batten-v1.2.3-{target}{}",
+                crate::dist::archive_ext(target)
+            );
             sums
         })
     }
@@ -891,7 +972,7 @@ mod tests {
         assert!(
             script
                 .trim_end()
-                .ends_with("\"$tmp/batten\" engine install \"$@\""),
+                .ends_with("\"$tmp/$exe\" engine install \"$@\""),
             "{script}"
         );
         assert!(!script.contains("api.github.com"), "the API is never asked");
@@ -900,11 +981,13 @@ mod tests {
     #[test]
     fn the_bootstrap_asset_is_dists_name_with_the_tags_version() {
         let asset = bootstrap_asset("batten");
-        assert_eq!(asset, "batten-v${tag#v}-$target.tar.gz");
+        assert_eq!(asset, "batten-$tag-$target$ext");
         for target in TARGETS {
+            // `$target` first: `$tag` is a prefix of it.
             let concrete = asset
-                .replace("${tag#v}", "1.2.3")
-                .replace("$target", target);
+                .replace("$target", target)
+                .replace("$tag", "v1.2.3")
+                .replace("$ext", crate::dist::archive_ext(target));
             assert_eq!(
                 concrete,
                 format!(

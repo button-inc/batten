@@ -33,8 +33,6 @@ pub struct Facts {
 }
 
 /// Every item still owed, each a pointer; empty when the server gate holds.
-//MUTANT-SUITE crates/batten/tests/it/release_verify.rs
-//MUTANT bypass-actor-admitted|s@^            .map(\x7cname\x7c format!("the ruleset {name} has a bypass actor")),$@            .take(0).map(\x7cname\x7c format!("the ruleset {name} has a bypass actor")),@|settings_name_every_owed_item
 #[must_use]
 pub fn owed(facts: &Facts) -> Vec<String> {
     let mut owed = Vec::new();
@@ -60,7 +58,7 @@ pub fn owed(facts: &Facts) -> Vec<String> {
 
 /// The forge's answer at `path` parsed as JSON, `Ok(None)` on a 404, or the
 /// could-not-look pointer.
-fn json_at(get: Get<'_>, path: &str) -> Result<Option<serde_json::Value>, String> {
+fn json_at(get: Get<'_>, path: &str) -> Result<Option<batten_facts::json::Value>, String> {
     let answer = get(path).ok_or_else(|| format!("{path} did not answer"))?;
     if answer.status == 404 {
         return Ok(None);
@@ -68,20 +66,20 @@ fn json_at(get: Get<'_>, path: &str) -> Result<Option<serde_json::Value>, String
     if !answer.is_reading() {
         return Err(format!("{path} answered {}", answer.status));
     }
-    serde_json::from_str(&answer.body)
+    batten_facts::json::from_str(&answer.body)
         .map(Some)
         .map_err(|_| format!("{path} is not JSON"))
 }
 
 /// Whether `conditions` target `refs/heads/<branch>` (or the default branch,
 /// when `branch` is the trunk) by an include pattern.
-fn targets(ruleset: &serde_json::Value, wanted: &[String]) -> bool {
+fn targets(ruleset: &batten_facts::json::Value, wanted: &[String]) -> bool {
     ruleset
         .pointer("/conditions/ref_name/include")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(serde_json::Value::as_str)
+        .filter_map(batten_facts::json::Value::as_str)
         .any(|pattern| wanted.iter().any(|want| want == pattern))
 }
 
@@ -99,34 +97,39 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
         format!("refs/heads/{trunk}"),
     ];
     for summary in listed.as_array().into_iter().flatten() {
-        let Some(id) = summary.get("id").and_then(serde_json::Value::as_u64) else {
+        let Some(id) = summary
+            .get("id")
+            .and_then(batten_facts::json::Value::as_u64)
+        else {
             continue;
         };
         let path = format!("repos/{slug}/rulesets/{id}");
         let ruleset = json_at(get, &path)?.ok_or_else(|| format!("{path} answered 404"))?;
         if ruleset
             .get("enforcement")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             != Some("active")
         {
             continue;
         }
         let name = ruleset
             .get("name")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or("unnamed")
             .to_owned();
         let target = ruleset
             .get("target")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or("branch");
         let has = |kind: &str| {
             ruleset
                 .get("rules")
-                .and_then(serde_json::Value::as_array)
+                .and_then(batten_facts::json::Value::as_array)
                 .into_iter()
                 .flatten()
-                .any(|rule| rule.get("type").and_then(serde_json::Value::as_str) == Some(kind))
+                .any(|rule| {
+                    rule.get("type").and_then(batten_facts::json::Value::as_str) == Some(kind)
+                })
         };
         let guards_trunk = target == "branch" && targets(&ruleset, &trunk_names);
         let guards_tags = target == "tag" && targets(&ruleset, &[String::from("refs/tags/v*")]);
@@ -138,7 +141,7 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
         }
         let bypassed = ruleset
             .get("bypass_actors")
-            .and_then(serde_json::Value::as_array)
+            .and_then(batten_facts::json::Value::as_array)
             .is_none_or(|actors| !actors.is_empty());
         if (guards_trunk || guards_tags) && bypassed {
             facts.bypassed.push(name);
@@ -146,7 +149,10 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
     }
     let immutable = format!("repos/{slug}/immutable-releases");
     facts.immutable_releases = json_at(get, &immutable)?.is_some_and(|value| {
-        value.get("enabled").and_then(serde_json::Value::as_bool) != Some(false)
+        value
+            .get("enabled")
+            .and_then(batten_facts::json::Value::as_bool)
+            != Some(false)
     });
     Ok(facts)
 }
@@ -161,11 +167,12 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_settings(
+    fixture: &crate::rest::Fixture,
     last_run: Option<&str>,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let Some(slug) = crate::repo_slug(std::path::Path::new(".")) else {
+    let Some(slug) = crate::race::repo_slug(std::path::Path::new(".")) else {
         writeln!(
             err,
             "batten: release settings: could not look: no forge remote names the repository"
@@ -187,7 +194,7 @@ pub fn run_settings(
             return Ok(crate::ExitCode::Internal);
         }
     };
-    let get = |path: &str| crate::rest::get(path, None);
+    let get = |path: &str| crate::rest::get(fixture, path, None);
     if let Some(workflow) = last_run {
         return match crate::release_state::settings_green(&slug, &trunk, workflow, &get) {
             Ok(true) => {
@@ -231,7 +238,7 @@ pub fn run_settings(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     fn answer(status: u16, body: &str) -> crate::rest::Answer {
         crate::rest::Answer {
             status,
@@ -261,7 +268,7 @@ mod tests {
     fn a_forge_read_is_json_none_on_404_or_could_not_look() {
         assert_eq!(
             json_at(&|_: &str| Some(answer(200, r#"{"a":1}"#)), "p").unwrap(),
-            Some(serde_json::json!({"a": 1}))
+            Some(batten_facts::json::json!({"a": 1}))
         );
         assert_eq!(
             json_at(&|_: &str| Some(answer(404, "x")), "p").unwrap(),
@@ -274,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_ruleset_targets_a_branch_only_by_an_include_pattern() {
-        let ruleset = serde_json::json!({"conditions": {"ref_name": {
+        let ruleset = batten_facts::json::json!({"conditions": {"ref_name": {
             "include": ["refs/heads/main"], "exclude": ["refs/heads/other"]}}});
         assert!(targets(&ruleset, &[String::from("refs/heads/main")]));
         assert!(!targets(&ruleset, &[String::from("refs/heads/other")]));
@@ -283,7 +290,7 @@ mod tests {
     #[test]
     fn the_settings_are_read_from_every_active_ruleset_and_the_release_setting() {
         let slug = "o/r";
-        let ruleset = |id: u64, body: serde_json::Value| {
+        let ruleset = |id: u64, body: batten_facts::json::Value| {
             (format!("repos/{slug}/rulesets/{id}"), body.to_string())
         };
         let routes = vec![
@@ -293,27 +300,27 @@ mod tests {
             ),
             ruleset(
                 1,
-                serde_json::json!({"name": "trunk", "enforcement": "active", "target": "branch",
+                batten_facts::json::json!({"name": "trunk", "enforcement": "active", "target": "branch",
                     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
                     "rules": [{"type": "non_fast_forward"}],
                     "bypass_actors": []}),
             ),
             ruleset(
                 2,
-                serde_json::json!({"name": "admins", "enforcement": "active",
+                batten_facts::json::json!({"name": "admins", "enforcement": "active",
                     "conditions": {"ref_name": {"include": ["refs/heads/main"]}},
                     "rules": [{"type": "deletion"}],
                     "bypass_actors": [{"actor_id": 1}]}),
             ),
             ruleset(
                 3,
-                serde_json::json!({"name": "tags", "enforcement": "active", "target": "tag",
+                batten_facts::json::json!({"name": "tags", "enforcement": "active", "target": "tag",
                     "conditions": {"ref_name": {"include": ["refs/tags/v*"]}},
                     "rules": [{"type": "update"}], "bypass_actors": []}),
             ),
             ruleset(
                 4,
-                serde_json::json!({"name": "off", "enforcement": "disabled", "target": "branch",
+                batten_facts::json::json!({"name": "off", "enforcement": "disabled", "target": "branch",
                     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
                     "rules": [], "bypass_actors": [{"actor_id": 2}]}),
             ),
@@ -353,7 +360,7 @@ mod tests {
             ),
             (
                 format!("repos/{slug}/rulesets/1"),
-                serde_json::json!({"name": "tag", "enforcement": "active", "target": "tag",
+                batten_facts::json::json!({"name": "tag", "enforcement": "active", "target": "tag",
                     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
                     "rules": [{"type": "non_fast_forward"}],
                     "bypass_actors": [{"actor_id": 1}]})
@@ -361,7 +368,7 @@ mod tests {
             ),
             (
                 format!("repos/{slug}/rulesets/2"),
-                serde_json::json!({"name": "branch", "enforcement": "active", "target": "branch",
+                batten_facts::json::json!({"name": "branch", "enforcement": "active", "target": "branch",
                     "conditions": {"ref_name": {"include": ["refs/tags/v*"]}},
                     "rules": [{"type": "update"}], "bypass_actors": [{"actor_id": 1}]})
                 .to_string(),

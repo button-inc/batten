@@ -46,7 +46,8 @@ use std::process::Output;
 use common::{batten, git_in, scratch, stderr, stdout, write};
 
 /// The shipped predicate, never a copy of it.
-const MODULE: &str = include_str!("../../../../policy/harness-grant.rego");
+static MODULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("harness-grant.rego"));
 
 /// Registers the shipped module over the dotfile, with the one class it raises.
 ///
@@ -81,11 +82,11 @@ target = "harness-grant.rego"
 fn fixture(name: &str, body: Option<&str>) -> PathBuf {
     let repo = scratch(&format!("harness-grant-{name}"));
     write(&repo, "batten.toml", CONFIG);
-    write(&repo, "harness-grant.rego", MODULE);
+    write(&repo, "harness-grant.rego", MODULE.as_str());
     if let Some(body) = body {
         write(&repo, ".claude/settings.json", body);
     }
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     // Tracked, because a consumer's settings file is committed and a suite that
     // only ever judged an untracked one would not be asking this repository's
     // question.
@@ -96,7 +97,7 @@ fn fixture(name: &str, body: Option<&str>) -> PathBuf {
 fn check(repo: &Path) -> Output {
     let mut command = batten();
     command.current_dir(repo).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]

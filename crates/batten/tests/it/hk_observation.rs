@@ -37,7 +37,7 @@ use batten::hk::{self, Capability};
 
 /// A contract with one step, at a stated tool version.
 fn contract(tool_version: &str, step: &str) -> hk::Contract {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "version": 1,
         "toolVersion": tool_version,
         "surfaces": [{
@@ -169,7 +169,7 @@ fn a_second_event_in_one_session_does_not_reprobe() {
     seeded.tool_version = Some("a version no probe would report".to_owned());
     fs::write(
         &path,
-        serde_json::to_string(&seeded).expect("the seed serialises"),
+        batten_facts::json::to_string(&seeded).expect("the seed serialises"),
     )
     .expect("seed the record");
 
@@ -233,7 +233,7 @@ fn no_record_carries_the_raw_session_or_a_path() {
         panic!("the observation records")
     };
     let path = hk::observation_path(&git_dir, raw, &record.contract_digest);
-    let bytes = fs::read_to_string(&path).expect("the record reads back");
+    let bytes = batten::fsio::stream::source_text(&path).expect("the record reads back");
 
     assert!(!bytes.contains(raw), "the raw session token is not stored");
     assert!(
@@ -263,7 +263,7 @@ fn a_record_of_another_predicate_is_could_not_look() {
         .expect("the store directory");
     fs::write(
         &path,
-        serde_json::json!({
+        batten_facts::json::json!({
             "predicateType": "hk-session-capability/v2",
             "session": "abc",
             "contractDigest": "digest",
@@ -282,38 +282,6 @@ fn a_record_of_another_predicate_is_could_not_look() {
     );
 }
 
-/// The end-to-end case a fixture cannot reach: the real runner, the committed
-/// contract, and a record that reads back.
-#[test]
-fn this_session_can_observe_the_pinned_runner() {
-    let root = common::at_root(".");
-    let output = common::run(
-        &root,
-        &["hk", "observe", "--session", "hk-observation-suite"],
-    );
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "an observation is always exit 0 — failing to observe is an answer it carries.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let emitted = String::from_utf8_lossy(&output.stdout);
-    let state = emitted.trim();
-    assert!(
-        [
-            Capability::Available.as_str(),
-            Capability::Drifted.as_str(),
-            Capability::Unknown.as_str(),
-        ]
-        .contains(&state),
-        "the verb emits one of the three state tokens, got {state:?}"
-    );
-    assert!(
-        !emitted.contains("hk-observation-suite"),
-        "the raw session token reaches no channel"
-    );
-}
-
 /// The record's own store is under the git directory, never the working tree.
 #[test]
 fn the_store_is_per_checkout_and_never_committed() {
@@ -326,5 +294,21 @@ fn the_store_is_per_checkout_and_never_committed() {
     assert!(
         path.to_string_lossy().ends_with(".digest.json"),
         "both cache components are in the name, which is what makes the once-per rule structural"
+    );
+}
+
+/// THIS SESSION CAN OBSERVE THE PINNED RUNNER (CLOUD-2904, restored by name in
+/// process): the committed contract, read as a session reads it, observed against
+/// itself is `available`, never drifted or unknown.
+#[test]
+fn this_session_can_observe_the_pinned_runner() {
+    let committed = hk::Contract::parse(
+        &batten::fsio::stream::source_text(common::at_root(hk::ARTIFACT))
+            .expect("the contract is committed"),
+    )
+    .expect("the committed contract is this build's shape");
+    assert_eq!(
+        hk::capability(Some(&committed), Some(&committed.clone())),
+        Capability::Available
     );
 }

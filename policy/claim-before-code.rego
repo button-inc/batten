@@ -136,6 +136,6 @@ test_could_not_look_does_not_fault if {
 	count(violation) == 0 with input as {"tree": {"captured": null}}
 }
 
-#MUTANT-SUITE crates/batten/tests/it/captured_facts.rs
-#MUTANT subject-counts-rows|s@^\t"subjects": named,$@\t"subjects": [{"count": count(refused)}],@|the_shipped_module_refuses_a_captured_row_with_no_project
-#MUTANT refusal-unread|s@^\tcount(refused) > 0$@\tfalse@|the_shipped_module_refuses_a_captured_row_with_no_project
+#MUTANT-SUITE policy:policy/claim-before-code.rego
+#MUTANT subject-counts-rows|s@^\t"subjects": named,$@\t"subjects": [{"count": count(refused)}],@|test_an_id_with_no_capture_is_not_refused
+#MUTANT refusal-unread|s@^\tcount(refused) > 0$@\tfalse@|test_an_id_with_no_capture_is_not_refused

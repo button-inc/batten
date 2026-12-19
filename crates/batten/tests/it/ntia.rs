@@ -141,14 +141,14 @@ fn config(standards: &str, checker: &str) -> String {
 
 fn repo(name: &str) -> PathBuf {
     let dir = scratch(&format!("ntia-{name}"));
-    let module = std::fs::read_to_string(at_root("policy/ntia.rego")).expect("the module");
+    let module =
+        batten::fsio::stream::source_text(at_root("policy/ntia.rego")).expect("the module");
     write(&dir, "policy/ntia.rego", &module);
     write(&dir, "batten.toml", &config("\"ntia\"", "sbomcheck"));
     write(&dir, "Cargo.toml", "version = \"9.9.9\"\n");
     write(&dir, ".gitignore", "bin/\n.receipts\n");
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     let stubs = dir.join("bin");
     executable(&stubs, "syft", SYFT);
     executable(&stubs, "cargo", CARGO);
@@ -163,7 +163,7 @@ fn declare(dir: &Path, standards: &str, checker: &str) {
 
 /// A `PATH` with the fixture's stubs first.
 fn stubbed_path(dir: &Path) -> std::ffi::OsString {
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     std::env::join_paths(std::iter::once(dir.join("bin")).chain(std::env::split_paths(&inherited)))
         .expect("a PATH entry carries no separator")
 }
@@ -179,7 +179,7 @@ fn produce(dir: &Path, knobs: &[(&str, &str)]) -> Output {
     for (name, value) in knobs {
         command.env(name, value);
     }
-    command.output().expect("run the producer")
+    command.streamed_output().expect("run the producer")
 }
 
 fn said(output: &Output) -> String {
@@ -216,7 +216,7 @@ fn a_conformant_document_passes() {
 fn the_default_standards_set_is_satisfiable() {
     // The committed authority's list, read rather than restated: it must not ask
     // the SPDX-3-only standard a 2.3 document can never satisfy.
-    let committed = std::fs::read_to_string(at_root("batten.toml")).expect("the authority");
+    let committed = common::committed_config();
     let parsed: toml::Value = toml::from_str(&committed).expect("batten.toml parses");
     let standards: Vec<String> = parsed["sbom"]["conformance"]["standards"]
         .as_array()
@@ -280,7 +280,7 @@ fn recorded(dir: &Path) -> Option<String> {
             if let Some(found) = recorded(&path) {
                 return Some(found);
             }
-        } else if let Ok(text) = std::fs::read_to_string(&path)
+        } else if let Ok(text) = batten::fsio::stream::source_text(&path)
             && text.starts_with("document\t")
         {
             return Some(text);
@@ -410,13 +410,13 @@ fn a_record_missing_a_reading_is_torn() {
 /// entries in order and stops at the first that fails, with its code. The
 /// wrapper below replays exactly that, which is the property these cases assert.
 fn check_sequence() -> Vec<String> {
-    let manifest = std::fs::read_to_string(at_root("mise.toml")).expect("the manifest");
+    let manifest = batten::fsio::stream::source_text(at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
     parsed["tasks"]["ntia-check"]["run"]
         .as_array()
         .expect("[tasks.ntia-check] is an argv sequence")
         .iter()
-        .map(|entry| entry.as_str().expect("a string entry").to_owned())
+        .map(|entry| crate::common::rendered(entry.as_str().expect("a string entry")))
         .collect()
 }
 
@@ -430,7 +430,7 @@ fn check_sequence() -> Vec<String> {
 /// So the stub dispatches on its first word: `run` drops the five words and hands
 /// the rest to the real binary, and `fetch`/`metadata` answer as `CARGO` does.
 fn wrapper(dir: &Path, knobs: &[(&str, &str)]) -> Output {
-    let real = env!("CARGO_BIN_EXE_batten");
+    let real = common::batten_exe();
     executable(
         dir,
         "bin/cargo",
@@ -450,7 +450,12 @@ fn wrapper(dir: &Path, knobs: &[(&str, &str)]) -> Output {
         for (name, value) in knobs {
             command.env(name, value);
         }
-        let out = command.output().expect("run one entry");
+        let out = command
+            .streamed_output_keeping(batten::capture::Keep {
+                stdin: true,
+                ..batten::capture::Keep::NONE
+            })
+            .expect("run one entry");
         let failed = !out.status.success();
         last = Some(out);
         if failed {
@@ -478,7 +483,7 @@ fn a_conformant_document_records_the_receipt() {
     let dir = repo("wrap-pass");
     let out = wrapper(&dir, &[]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
-    let log = std::fs::read_to_string(dir.join(".receipts")).expect("a receipt call");
+    let log = batten::fsio::stream::source_text(dir.join(".receipts")).expect("a receipt call");
     assert_eq!(log.trim(), "receipt record sbom-ntia");
 }
 

@@ -18,7 +18,9 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use batten::mcp::{self, McpConfig, Unresolved};
+use batten::config_model::McpConfig;
+use batten::mcp;
+use batten::mcp::Unresolved;
 use common::Fixture;
 
 /// A repository whose one source reads `wiring.json` beside it.
@@ -54,14 +56,14 @@ node = "mcpServers"
 
 /// A wiring file declaring `tools` with the given postures.
 fn wiring_with(postures: &[&str]) -> String {
-    let tools: Vec<serde_json::Value> = postures
+    let tools: Vec<batten_facts::json::Value> = postures
         .iter()
         .enumerate()
         .map(|(at, posture)| {
-            serde_json::json!({ "name": format!("tool_{at}"), "permission_policy": posture })
+            batten_facts::json::json!({ "name": format!("tool_{at}"), "permission_policy": posture })
         })
         .collect();
-    serde_json::json!({
+    batten_facts::json::json!({
         "mcpServers": {
             "tracker": { "url": "https://example.test/mcp", "tools": tools }
         }
@@ -156,7 +158,7 @@ fn a_tool_declaring_no_posture_does_not_count_as_asking() {
     // `always_ask` in the first draft, which would make every wiring that omits
     // the field read as mandatory-approval. The absent key is the host saying
     // nothing.
-    let raw = serde_json::json!({
+    let raw = batten_facts::json::json!({
         "mcpServers": {
             "tracker": {
                 "url": "https://example.test/mcp",
@@ -177,7 +179,7 @@ fn a_tool_declaring_no_posture_does_not_count_as_asking() {
 /// A settings file at `path` granting `rules`.
 fn settings(dir: &std::path::Path, name: &str, rules: &[&str]) -> PathBuf {
     let at = dir.join(name);
-    let body = serde_json::json!({ "permissions": { "allow": rules } });
+    let body = batten_facts::json::json!({ "permissions": { "allow": rules } });
     std::fs::write(&at, body.to_string()).expect("the settings file writes");
     at
 }
@@ -393,7 +395,7 @@ fn a_selector_resolves_an_upstream_the_wrapper_carries_encoded() {
     // CLOUD-843: the toolbox's address is a query parameter of the launcher's
     // proxy URL, percent-encoded, so a needle naming its path only matches once
     // the wrapper is decoded.
-    let wiring = serde_json::json!({
+    let wiring = batten_facts::json::json!({
         "mcpServers": {
             "0f0f0f0f-aaaa-bbbb-cccc-dddddddddddd": {
                 "url": "https://proxy.example.test/p?mcp_url=https%3A%2F%2Fupstream.example.test%2Fv1%2Fmeta",

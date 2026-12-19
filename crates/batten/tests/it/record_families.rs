@@ -26,7 +26,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{git_in, init_repo, run, run_with_stdin, scratch, stdout, write};
+use common::{init_repo, run, run_with_stdin, scratch, stdout, write};
 
 /// A repository with a git directory for the stores to live under.
 fn repo(name: &str) -> std::path::PathBuf {
@@ -37,8 +37,7 @@ fn repo(name: &str) -> std::path::PathBuf {
     // pays a process for what the copy already has, and the trace that motivated
     // the ratchet counted 1,819 of them in one run.
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     dir
 }
 
@@ -127,7 +126,7 @@ fn a_half_written_append_is_not_a_record() {
         .map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
         .expect("one shard");
-    let mut text = std::fs::read_to_string(&shard).expect("readable shard");
+    let mut text = batten::fsio::stream::source_text(&shard).expect("readable shard");
     text.push_str("x 1001 boot-a");
     std::fs::write(&shard, &text).expect("writable shard");
 
@@ -279,8 +278,7 @@ fn family_repo(name: &str, declares: bool) -> std::path::PathBuf {
     let dir = repo(name);
     write(&dir, "batten.toml", &family_config(declares));
     write(&dir, "policy/reads-a-family.rego", READS_A_FAMILY);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 

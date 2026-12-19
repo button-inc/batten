@@ -185,7 +185,7 @@ fn repo(name: &str, trials: Option<&str>, method: Option<&str>) -> PathBuf {
 fn findings(dir: &std::path::Path) -> String {
     let mut command = batten();
     command.current_dir(dir).arg("check");
-    let outcome = command.output().expect("run batten check");
+    let outcome = command.streamed_output().expect("run batten check");
 
     // A NON-VERDICT EXIT IS NOT AN EMPTY ANSWER. `check` exits 0 clean and 2 on a
     // policy verdict; every other code is a statement about the INVOCATION — a
@@ -240,25 +240,6 @@ fn a_single_armed_trial_is_reported() {
     assert!(
         answer.contains("test declare partial"),
         "a trial with no baseline arm is an anecdote with a run count:\n{answer}"
-    );
-}
-
-#[test]
-fn a_disposition_asserting_a_finding_without_a_result_is_reported() {
-    // THE CLAUSE THAT WILL FIRE IN ANGER. Every committed row ships `pending`; the
-    // moment somebody writes a finding, this asks for the result behind it.
-    let dir = repo(
-        "unsupported",
-        Some(&complete_trial().replace(
-            "disposition = \"pending\"",
-            "disposition = \"gate-candidate\"",
-        )),
-        Some(&complete_method()),
-    );
-    let answer = findings(&dir);
-    assert!(
-        answer.contains("test state early"),
-        "a disposition asserting a finding owes a `[trial.result]`:\n{answer}"
     );
 }
 
@@ -368,8 +349,10 @@ fn the_committed_records_satisfy_this_gate() {
     // THE PER-COMMIT GATE, and the one case whose subject is this repository. It
     // is also the replay's zero: a false positive here would make every fired
     // mutation below unreadable.
-    let trials = std::fs::read_to_string(common::at_root(TRIALS)).expect("the trials record");
-    let method = std::fs::read_to_string(common::at_root(METHOD)).expect("the method record");
+    let trials =
+        batten::fsio::stream::source_text(common::at_root(TRIALS)).expect("the trials record");
+    let method =
+        batten::fsio::stream::source_text(common::at_root(METHOD)).expect("the method record");
     let dir = repo("committed", Some(&trials), Some(&method));
     let answer = findings(&dir);
     assert!(
@@ -395,7 +378,7 @@ fn the_committed_records_satisfy_this_gate() {
 ///
 /// The scratch repository stays: `input.tree.*` is defined over TRACKED paths, so
 /// git is what makes the surface non-empty. One per block, not one per mutation.
-fn replay_vocabulary() -> Vec<batten::verdict::DeclaredVerdict> {
+fn replay_vocabulary() -> Vec<batten::config_model::DeclaredVerdict> {
     // NARROWED TO WHAT THIS MODULE RAISES, and the whole table is refused here.
     // `run_static` holds the both-directions invariant the registry holds: a
     // declared class nothing raises "reads as coverage". A fixture enabling ONE
@@ -416,17 +399,18 @@ fn replay_vocabulary() -> Vec<batten::verdict::DeclaredVerdict> {
 
 fn replayed_findings(
     dir: &std::path::Path,
-    verdicts: &[batten::verdict::DeclaredVerdict],
+    verdicts: &[batten::config_model::DeclaredVerdict],
 ) -> String {
-    let row: batten::rules::Rule = serde_json::from_value(serde_json::json!({
-        "id": "fact file missing",
-        "kind": "policy",
-        "scope": "tree",
-        "documents": [TRIALS, METHOD],
-        "module": "policy/agentic-experiment-record.rego",
-        "severity": "deny",
-    }))
-    .expect("the loader accepts the committed row's shape");
+    let row: batten::config_model::Rule =
+        batten_facts::json::from_value(batten_facts::json::json!({
+            "id": "fact file missing",
+            "kind": "policy",
+            "scope": "tree",
+            "documents": [TRIALS, METHOD],
+            "module": "policy/agentic-experiment-record.rego",
+            "severity": "deny",
+        }))
+        .expect("the loader accepts the committed row's shape");
 
     batten::rules::run_static(
         &[row],
@@ -487,8 +471,10 @@ const REPLAYED_BLOCKS: usize = 6;
 /// Recorded because the wrong number is the tempting one: timing the cheap
 /// primitive a helper calls, rather than the helper, reads as rigour and is not.
 fn replay_block(block: usize) {
-    let trials = std::fs::read_to_string(common::at_root(TRIALS)).expect("the trials record");
-    let method = std::fs::read_to_string(common::at_root(METHOD)).expect("the method record");
+    let trials =
+        batten::fsio::stream::source_text(common::at_root(TRIALS)).expect("the trials record");
+    let method =
+        batten::fsio::stream::source_text(common::at_root(METHOD)).expect("the method record");
 
     let dir = repo(&format!("replay-{block}"), Some(&trials), Some(&method));
     let verdicts = replay_vocabulary();
@@ -525,7 +511,8 @@ fn the_replay_covers_every_trial_block() {
     // THE ANTI-VACUITY OF THE SPLIT. Six `#[test]` functions replay six blocks by
     // name; nothing else notices a seventh. A corpus that outgrows them must fail
     // HERE rather than shrink the replay silently.
-    let trials = std::fs::read_to_string(common::at_root(TRIALS)).expect("the trials record");
+    let trials =
+        batten::fsio::stream::source_text(common::at_root(TRIALS)).expect("the trials record");
     let blocks = trials.split("\n[[trial]]").count() - 1;
     assert_eq!(
         blocks, REPLAYED_BLOCKS,

@@ -133,7 +133,7 @@ fn the_fixture_declares_exactly_the_documents_it_was_asked_for() {
     batten::perf::sweep_fixture(&tree, 3).expect("the sweep's own fixture builder");
 
     let authority =
-        std::fs::read_to_string(tree.join("batten.toml")).expect("the fixture authority");
+        batten::fsio::stream::source_text(tree.join("batten.toml")).expect("the fixture authority");
     assert_eq!(authority.matches("[[rule]]").count(), 1, "{authority}");
     assert!(
         authority.contains(r#"documents = ["config0.toml", "config1.toml", "config2.toml"]"#),
@@ -154,7 +154,7 @@ fn the_floor_arm_carries_neither_a_rule_nor_the_verdict_it_would_raise() {
     batten::perf::sweep_fixture(&tree, 0).expect("the sweep's own fixture builder");
 
     let authority =
-        std::fs::read_to_string(tree.join("batten.toml")).expect("the fixture authority");
+        batten::fsio::stream::source_text(tree.join("batten.toml")).expect("the fixture authority");
     assert!(!authority.contains("[[rule]]"), "{authority}");
     assert!(
         !authority.contains("acquisition bench probe"),

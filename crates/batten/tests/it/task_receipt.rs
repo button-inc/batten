@@ -25,7 +25,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{StateHome as _, batten, git_in, scratch, write};
+use common::{StateHome as _, batten, scratch, write};
 
 /// A manifest whose one task wraps a tool a call might reach for directly.
 const MANIFEST: &str = r#"[tasks]
@@ -157,7 +157,7 @@ fn contested(name: &str) -> (PathBuf, PathBuf) {
     write(&dir, "batten.toml", &contested_config());
     write(&dir, "probe.rego", PROBE);
     write(&dir, "manifest.toml", MANIFEST);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     (dir, home)
 }
 
@@ -173,13 +173,13 @@ fn with_manifest(name: &str, manifest: &str) -> (PathBuf, PathBuf) {
     write(&dir, "batten.toml", &config());
     write(&dir, "probe.rego", PROBE);
     write(&dir, "manifest.toml", manifest);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     (dir, home)
 }
 
 /// The envelope a host sends for one event.
 fn envelope(event: &str, command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": event,
         "tool_name": "Bash",
         "tool_input": {"command": command},
@@ -209,7 +209,7 @@ fn hook(dir: &Path, home: &Path, event: &str, command: &str) -> std::process::Ou
         sink.write_all(envelope(event, command).as_bytes())
             .expect("write the envelope");
     }
-    child.wait_with_output().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// Mint the receipt the way a session does, then return the fixture.
@@ -354,7 +354,7 @@ fn a_call_with_no_receipt_is_could_not_look() {
 /// never rendered.
 ///
 /// Measured on this repository's own policy: `cargo test -p batten` selects
-/// `cargo run loose`, whose reason names both sanctioned routes, and
+/// `pin table other`, whose reason names both sanctioned routes, and
 /// `task run loose`, whose subject is whichever declared task leads with
 /// `cargo` — 13 do. The reader was told to run `attribution-identity`, a task
 /// that has nothing to do with running tests: a remedy that does not do the job,

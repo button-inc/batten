@@ -1,0 +1,39 @@
+requires = "^1.2"
+summary = "a case whose subject is what the store holds reaches it in memory: `https_host` becomes `crate::common::state_host::memory_host`, the same repositories, log, faults and traffic answered by `fetch::stand_in` with no socket and no TLS (CLOUD-3135). A case whose subject is a killed process or a held socket keeps the real host"
+edition = "2024"
+skip = ["tests/it/common/state_host.rs"]
+roots = [
+  "crates/batten/tests/it/receipt_publish.rs",
+  "crates/batten/tests/it/receipt_conformance.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "https_host",
+    "crate::common::state_host::https_host",
+  ], to = "crate::common::state_host::memory_host", within = [
+    # receipt_publish.rs: no case there spawns or holds.
+    "the_compiled_verbs_publish_and_pull_through_a_real_remote",
+    "the_compiled_publish_refuses_a_state_repo_that_is_origin",
+    "a_deleted_claim_stays_deleted",
+    "a_second_container_hits_the_step_the_first_ran",
+    "no_publish_of_any_ref_reaches_origin",
+    "the_advisory_pull_never_stops_a_session_that_cannot_reach_the_state_repo",
+    "a_start_pushes_what_a_killed_process_left_unexported",
+    # receipt_conformance.rs: every lap in process, no kill, no held reply.
+    "case_p8b",
+    "case_t4",
+    "case_t5",
+    "case_g5",
+    "scenario_a2_over",
+    "stopped_push",
+    "off_target_over",
+    "torn_store_refetched",
+    "torn_store_unreachable",
+    "remote_kind",
+    "local_kind",
+  ] },
+]
+fixtures = [
+  { before = "fn case_t4() { let host = https_host(case, vec![]); }\n", after = "fn case_t4() { let host = crate::common::state_host::memory_host(case, vec![]); }\n" },
+  { before = "fn killed_mid_put() { let host = https_host(case, vec![]); }\n", after = "fn killed_mid_put() { let host = https_host(case, vec![]); }\n" },
+]

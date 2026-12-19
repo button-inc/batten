@@ -138,7 +138,7 @@ fn manifest(tools: &str) -> String {
 /// token no row declares.
 fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = scratch(name);
-    let module = std::fs::read_to_string(
+    let module = batten::fsio::stream::source_text(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("policy/lock-complete.rego"),
@@ -149,9 +149,8 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
     for (path, body) in files {
         write(&dir, path, body);
     }
-    git_in(&dir, &["init", "--initial-branch=main"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-m", "fixture"]);
+    crate::common::init_main(&dir);
+    crate::common::commit_all(&dir, "fixture");
     dir
 }
 
@@ -408,6 +407,20 @@ fn re_enabled_lockfile_writes_are_reported() {
         said.contains("lock write unsafe"),
         "the finding names its rule\n{said}"
     );
+}
+
+#[test]
+fn a_locked_lockfile_permits_no_write() {
+    // CLOUD-2881: mise gates every install-time lock write on `locked`, so the
+    // lockfile read under locked mode — the setting this repository holds —
+    // writes no residue and is not refused.
+    let (code, said) = judge_repo(
+        "lock-complete-locked-mode-unread",
+        &complete_lock(),
+        "[settings]\nlockfile = true\nlocked = true\n\n[tools]\n\"t\" = \"1.0.0\"\n",
+        &[],
+    );
+    assert_eq!(code, Some(0), "a locked read writes nothing\n{said}");
 }
 
 #[test]

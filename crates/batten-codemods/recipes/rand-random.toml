@@ -1,0 +1,7 @@
+requires = "^1.2"
+summary = "rand 0.9: `.gen()` becomes `.random()` (CLOUD-1580)"
+edition = "2021"
+steps = [{ primitive = "rename-method-calls", from = "gen", to = "random" }]
+fixtures = [
+  { before = "fn f(r: R) { let x: u8 = r.gen(); }\n", after = "fn f(r: R) { let x: u8 = r.random(); }\n" },
+]

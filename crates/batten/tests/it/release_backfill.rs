@@ -67,8 +67,7 @@ fn sweep(name: &str, tags: &[&str], forge: Forge, dispatches: usize) -> (PathBuf
     let dir = scratch(&format!("release-backfill-{name}"));
     init_repo(&dir);
     write(&dir, "README", "fixture\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "a commit to tag"]);
+    crate::common::commit_all(&dir, "a commit to tag");
     for tag in tags {
         git_in(&dir, &["tag", tag]);
     }
@@ -129,7 +128,7 @@ fn sweep(name: &str, tags: &[&str], forge: Forge, dispatches: usize) -> (PathBuf
 
 /// `batten release backfill` with the declared workflow, branch and pattern.
 fn backfill(dir: &Path, forge: &Path, extra: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args([
             "release",
             "backfill",
@@ -148,7 +147,7 @@ fn backfill(dir: &Path, forge: &Path, extra: &[&str]) -> Output {
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
@@ -161,7 +160,7 @@ fn said(output: &Output) -> String {
 }
 
 fn requests(forge: &Path) -> Vec<String> {
-    std::fs::read_to_string(forge.join("args"))
+    batten::fsio::stream::source_text(forge.join("args"))
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -213,8 +212,9 @@ fn named_tags_win_over_the_repository_tags() {
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     assert_eq!(recorded(&out), ["v0.0.78"]);
     assert_eq!(dispatched(&forge), 1);
-    let body = std::fs::read_to_string(forge.join("dispatch.request")).expect("the dispatch body");
-    let body: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    let body = batten::fsio::stream::source_text(forge.join("dispatch.request"))
+        .expect("the dispatch body");
+    let body: batten_facts::json::Value = batten_facts::json::from_str(&body).expect("JSON");
     assert_eq!(body["ref"], "main");
     assert_eq!(body["inputs"]["tag"], "v0.0.78");
 }
@@ -247,7 +247,7 @@ fn a_non_tag_argument_is_refused_before_anything_is_dispatched() {
 #[test]
 fn a_dry_run_prints_the_plan_in_order_and_asks_the_forge_nothing() {
     let (dir, forge) = sweep("dry", &["v0.0.110", "v0.0.9"], Forge::Refuses, 0);
-    let out = common::batten()
+    let out = crate::common::in_process()
         .args([
             "release",
             "backfill",
@@ -262,7 +262,7 @@ fn a_dry_run_prints_the_plan_in_order_and_asks_the_forge_nothing() {
         .env_remove("GH_REPO")
         .env("BATTEN_REST_FIXTURE", &forge)
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs");
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     let text = stdout(&out);
@@ -335,7 +335,7 @@ fn a_run_that_never_appears_or_never_finishes_is_bounded() {
 #[test]
 fn no_forge_remote_is_could_not_look_and_dispatches_nothing() {
     let (dir, forge) = sweep("no-remote", &["v0.0.1"], Forge::Concludes("success"), 1);
-    let out = common::batten()
+    let out = crate::common::in_process()
         .args([
             "release",
             "backfill",
@@ -349,7 +349,7 @@ fn no_forge_remote_is_could_not_look_and_dispatches_nothing() {
         .env_remove("GH_REPO")
         .env("BATTEN_REST_FIXTURE", &forge)
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs");
     assert_eq!(out.status.code(), Some(3), "{}", said(&out));
     assert_eq!(dispatched(&forge), 0);
