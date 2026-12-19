@@ -14,13 +14,75 @@ These load when you touch Rust; they do not need to be in context otherwise.
   a precondition that was never created. A test that still depends on such a
   condition asserts its own premise before its conclusion; `tests/primitives.rs`'s
   `every_permission_drop_asserts_its_own_premise` is the gate (CLOUD-249).
+- **The test portfolio is the testing trophy, mapped onto Rust's own test
+  layers; every layer earns its place, the middle is the largest** (Kent C.
+  Dodds, "The Testing Trophy and Testing Classifications"; The Rust Book
+  ch. 11.3 "Test Organization"):
+
+  1. **Static — the base.** The type system first: newtypes and enums that make
+     an illegal state unrepresentable remove whole classes of case before any
+     test is written. Then the workspace lints, clippy's `disallowed-methods`
+     gates and rustfmt, all deny-level. A rule a type or a lint can hold is
+     never left to a test.
+  2. **Unit — `#[cfg(test)] mod tests` beside the code.** Private decision
+     functions tested directly, without the I/O around them (`markers::scannable`
+     above). Invariants over an input space are `proptest` properties, not a
+     handful of picked examples. A public item's example is a doc test, which
+     rustdoc compiles and runs, so the documentation cannot drift from the API.
+  3. **Integration — the heavy middle, where most cases live.** `tests/it/`, one
+     crate (one link) calling the library's PUBLIC interface in process over
+     fixtures. Real collaborators where they are cheap and deterministic (redb's
+     in-memory backend, `gix-testtools` repositories); a double only at a true
+     external boundary (below). Cases are data-driven: one driver, many typed
+     inputs (`rstest` `#[case]`); `insta`/`expect-test` only where a rendered
+     output IS the specification (a message's wording), never to pin whatever
+     the code emits today.
+  4. **End-to-end — the thin top.** The compiled binary only where the process
+     boundary is the subject (below); the real external system only in a
+     recorder, run on purpose, whose recording feeds the middle.
+
+  **Test values are typed values of the interface's own types.** A recording is
+  read through PRODUCTION'S OWN PARSER (`schema::listing`, the forge reply
+  decoder, the config loader), so a case's base is the very value production
+  would hold, proven to be one the real system produced. A case varies it in the
+  type system — struct update `Answer { status: 404, ..recorded() }`, a builder,
+  a constructor, a `proptest` strategy over the type — so the compiler checks
+  every override, a value the type cannot represent cannot be written, and an
+  interface change breaks the cases built on it at compile time instead of
+  leaving them testing a shape that no longer exists. Never a hand-edited copy
+  of a recording's bytes; never an untyped string or map standing in for a type.
+
+  **Test doubles are named by what they do** (Meszaros, via Fowler's
+  "TestDouble"): a _dummy_ is passed and never used; a _stub_ returns canned
+  answers; a _spy_ is a stub that records how it was called; a _mock_ is set
+  with expectations it verifies; a _fake_ is a working, simplified
+  implementation. Prefer, in order: the real thing where cheap; a fake proven by
+  contract (a "verified fake": the same cases run against the real
+  implementation and the fake); a stub or spy; a mock only where the
+  interaction itself is the behaviour, since mocks couple a case to how the code
+  calls, not what it produces. A spy is `autospy`, a mock `mockall`.
+
+  **Each case owns a fresh fixture** (Meszaros's "fresh fixture"): built by a
+  factory (`rstest` `#[fixture]`) per case, never a process-wide counter, slot,
+  directory or memo another case can move. Isolation never depends on the
+  runner: nextest runs each case in its own process, `cargo test` runs them as
+  threads of one, and a case must pass under both. A recording on disk is a
+  shared IMMUTABLE fixture, read-only by construction; writes go to the case's
+  own layer above it.
+
+  **Adequacy is measured, not assumed.** cargo-mutants is the mutation harness:
+  a surviving mutant is a behaviour no case pins. A parser of untrusted input is
+  fuzzed (`fuzz/`). Coverage is a pointer to unexamined code, never a target.
+
+  Within that portfolio:
   An integration case calls the library's public interface IN-PROCESS over a
-  fixture tree. Spawn the compiled binary only at the process boundary, one case
+  fixture. Spawn the compiled binary only at the process boundary, one case
   per boundary behaviour (`crates/batten/tests/it/cli.rs`): where the subject is
   the process boundary itself — argv parsing, exit codes,
   signal handling, stdout framing — and mark that call `// PROCESS-BOUNDARY:
 <reason>`; any other spawn is a defect `binary_spawn_ratchet` counts and
   ratchets down (CLOUD-2904).
+
 - **Every true external boundary is a seam a case swaps for an in-memory
   form; a case never pays for the real one unless the boundary IS its subject
   (CLOUD-3135).** Each boundary is worked as ONE THIN VERTICAL SLICE, carried
@@ -34,12 +96,16 @@ These load when you touch Rust; they do not need to be in context otherwise.
      it leaves on disk — committed under `tests/fixtures/<boundary>/`. This is
      the trophy's thin top: e2e made fast and repeatable, re-recorded when the
      dependency moves so the diff says what moved.
-  3. **Factory = recorded base + overrides.** Every case asks a factory for a
-     FRESH fixture built from the recording, then overrides only what its
-     scenario needs — the error, the empty listing, the huge file, the refusal,
-     the clock past a deadline — the shapes e2e can never reach. Never typed
-     from scratch, never shared between cases. A re-record that moves the base
-     turns the cases built on it red, for a reason the diff names.
+  3. **Factory = the recording, parsed to its type, then typed overrides.**
+     Every case asks a factory for a FRESH fixture: the recording read through
+     production's parser into the interface's own type, then changed in the
+     type system (struct update, builder, constructor, `proptest` strategy)
+     into only what its scenario needs — the error, the empty listing, the huge
+     file, the refusal, the clock past a deadline, the shapes e2e can never
+     reach. Never a hand-edited copy of the recording's bytes, never shared
+     between cases. A re-record that moves the base turns the cases built on it
+     red, for a reason the diff names; an interface change breaks them at
+     compile time.
   4. **Double from the ecosystem, never hand-rolled.** Before any code, the
      slice's task note names what the dependency under test ships for testing
      (its test-utility crate, its in-memory or mock backend, its documented

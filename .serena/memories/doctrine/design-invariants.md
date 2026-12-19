@@ -31,14 +31,27 @@ owed one; say so on the row, never in a comment.
    _Check:_ `ambient_authority_is_waived_nowhere_but_its_one_owner`;
    `crate-allow-batten-ambient` (reaches no internal crate).
 6. **The testing trophy, built from recordings, one boundary slice at a time.**
+   The portfolio is the full trophy on Rust's layers (`rules/rust.md` "The test
+   portfolio"): static (types that make illegal states unrepresentable, deny
+   lints) as the base; unit cases in `#[cfg(test)]` over private decisions,
+   `proptest` properties, doc tests; the integration middle, largest, in
+   process over the public API, data-driven; a thin e2e top; cargo-mutants and
+   fuzzing as adequacy. TEST VALUES ARE TYPED: a recording is parsed by
+   production's own parser into the interface's type, and a case varies that
+   value in the type system (struct update, builder, `proptest` strategy) —
+   never a hand-edited copy of recorded bytes. Doubles by Meszaros's names
+   (dummy, stub, spy, mock, fake); prefer real, then a contract-verified fake,
+   then stub/spy, a mock only where the interaction is the behaviour. Each case
+   owns a fresh fixture; isolation never depends on the runner (nextest
+   per-process and `cargo test` threads both pass).
    Tests run in process; the binary is spawned only where the process is the
    subject. Every true boundary is ONE THIN VERTICAL SLICE, finished (cases
    moved) before the next: (1) a seam the run carries as a value, never a
    process-wide slot or `thread_local!`; (2) a recorded base — the real
    system's answer captured once by an `#[ignore]`d recorder, the thin e2e top;
-   (3) a factory handing each case a FRESH fixture = recorded base + the
-   overrides its scenario needs (shapes e2e never reaches), never typed from
-   scratch, never shared; (4) the double from the ecosystem — first what the
+   (3) a factory handing each case a FRESH fixture = the recording parsed to
+   its type + the typed overrides its scenario needs (shapes e2e never
+   reaches), never typed from scratch, never shared; (4) the double from the ecosystem — first what the
    dependency under test ships for testing, then the idiomatic crate (`vfs`
    OverlayFS/MemoryFS, `assert_fs`, `gix-testtools`, httpmock, `mock_instant`,
    `temp-env`, `mockall`, `autospy`, `rstest`, `#[compio::test]`), hand-written
