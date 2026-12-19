@@ -17,8 +17,10 @@ model identity (CLOUD-274).
   SSH-signed, so the email term alone refuses, and the only value it accepts is
   the one `identity_deny` forbids: two contradictory policies, not a tuning
   problem.
-- **The repository can remove its registration.** Claude Code merges hooks
-  across settings files, so a settings file cannot unregister it, but
+- **Deleting the FILE does not survive, and that is not being unreachable.**
+  The launcher registers it in its own settings and re-provisions them
+  mid-session (measured). Claude Code merges hooks across settings files, so a
+  settings file cannot unregister it, but
   `batten wiring reclaim` removes the registration without touching the file,
   and a `[[hook.handler]] on = "session-start"` row runs it every session. A
   repair that runs every session beats a rewrite that runs every session;

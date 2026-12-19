@@ -4826,7 +4826,12 @@ mod tests {
                 PIN_RECORD,
                 HOOK_HANDLERS,
                 PLAN_SURFACE,
-                HOOK_WIRING
+                HOOK_WIRING,
+                // Task #49 step 7, argued for: `hook-wiring`'s kind — files
+                // batten renders, reported when they drift from what renders
+                // them. A checkout with no declaring document owes none, so a
+                // fixture without frontmatter stays healthy at session start.
+                RULE_LOADERS
             ]
         );
     }

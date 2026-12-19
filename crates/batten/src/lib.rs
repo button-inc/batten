@@ -11779,7 +11779,22 @@ fn run_wiring_register(
         // THE RULE LOADERS (task #49 step 7): each host's native loader,
         // rendered from the `batten.governs` frontmatter of the documents the
         // rows read; a loader batten rendered that no document derives goes.
-        let loaders = rule_loaders::owed_at(files, &repo, check)?;
+        // A CONFIG THAT DOES NOT LOAD DERIVES NO LOADER, AND BLOCKS NO WIRING:
+        // the documents the rows read are unknowable, so nothing is written or
+        // removed, and the reason is said once. The `config` check reports the
+        // config itself; before step 7 this verb registered hooks without one.
+        let loaders = match rule_loaders::owed_at(files, &repo, check) {
+            Ok(loaders) => loaders,
+            Err(why) => {
+                output::message(
+                    mode,
+                    crate::surface_table::Verbosity::Normal,
+                    err,
+                    &format!("wiring register: rule loaders skipped: {why}"),
+                )?;
+                rule_loaders::Owed::default()
+            }
+        };
         let verb = if check { "owed" } else { "written" };
         for (path, what) in loaders
             .written

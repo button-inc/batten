@@ -560,7 +560,7 @@ fn a_healthy_repository_exits_zero() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         stdout(&output),
-        "config ok\ncodemods ok\ngit-repo ok\ncommand-programs ok\npin-record ok\nhook-handlers ok\nplan-surface ok\nhook-wiring ok\ndoctor: 8 check(s), 0 failed\n"
+        "config ok\ncodemods ok\ngit-repo ok\ncommand-programs ok\npin-record ok\nhook-handlers ok\nplan-surface ok\nhook-wiring ok\nrule-loaders ok\ndoctor: 9 check(s), 0 failed\n"
     );
 }
 
@@ -665,7 +665,9 @@ fn every_check_is_reported_not_just_the_first_failure() {
     //
     // `hook-wiring` is the third (CLOUD-2676): a directory with no wiring files
     // is unwired, whatever else it lacks.
-    assert!(text.contains("doctor: 8 check(s), 3 failed"), "got: {text}");
+    //
+    // `rule-loaders` passes: a directory that is no repository owes no loader.
+    assert!(text.contains("doctor: 9 check(s), 3 failed"), "got: {text}");
     // AND EACH FAILURE IS LABELLED ON STDERR (CLOUD-2078), where an agent reads
     // it: the class and the check it names, one finding per failing check.
     let said = common::stderr(&output);
@@ -873,7 +875,8 @@ fn json_is_valid_and_carries_every_check() {
             "pin-record",
             "hook-handlers",
             "plan-surface",
-            "hook-wiring"
+            "hook-wiring",
+            "rule-loaders"
         ]
     );
 }
