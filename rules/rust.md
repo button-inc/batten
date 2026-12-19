@@ -5,28 +5,69 @@ These load when you touch Rust; they do not need to be in context otherwise.
 ## Proudly found elsewhere: evidence before code
 
 **Every design choice starts from what the ecosystem has already proven, and
-is made on evidence, never on recall.** Before writing a pattern, a double, a
-fixture, a harness or a helper, look in this order:
+is made on evidence, never on recall.** A pattern, crate or idiom named from
+memory is a hypothesis until its source is read; a doctrine line that names
+one cites where and when it was read. The methods below are how that is done,
+every time — at a slice's opening, at a dependency bump, and whenever a
+choice is about to be made.
 
-1. **The dependency under test, at the pinned version:** its features, public
-   modules, backends and `#[macro_export]`s, read in
-   `~/.cargo/registry/src/*/<crate>-<version>/` and its docs.rs page.
-2. **Its companion crates:** published from the same repository or
-   organisation for exactly this purpose (gix → `gix-testtools`, rustls →
-   `rcgen`, serde → `serde_test`, insta → `cargo-insta`).
-3. **The ecosystem's established crate for that kind of problem**, judged on
-   evidence: maintenance (latest release), adoption (crates.io dependents and
-   downloads), licence, transitive cost (`cargo tree`; tokio stays out of the
-   shipped closure), and fit with what is already adopted.
-4. **Only then write it here**, with the reason at the code naming what was
-   searched and why none fit.
+### The methods
 
-**Evidence is recorded where the decision is:** the task note or tracker row
-names the source read (crate, version, file or docs page), the alternatives
-looked at, and the reason for the choice. "I know" is not evidence: a pattern
-or crate named from memory is a hypothesis until its source is read at the
-pinned version. A doctrine line that names a tool or idiom cites where it was
-read.
+1. **Source tiers, by authority** — a higher tier settles a conflict:
+   1. **The dependency itself at the pinned version:** its source in
+      `~/.cargo/registry/src/*/<crate>-<version>/` (features, public modules,
+      backends, `#[macro_export]`s, its own tests), its docs.rs page, its
+      companion crates (same repository or organisation, built for exactly
+      this: gix → `gix-testtools`, rustls → `rcgen`, serde → `serde_test`).
+   2. **The Rust project's own documentation:** The Rust Book, the Rust API
+      Guidelines, the Cargo, rustdoc and Clippy books, the Reference.
+   3. **Maintained guideline sets from organisations that ship Rust at
+      scale:** Microsoft's Pragmatic Rust Guidelines (versioned, with an
+      agent-readable `agents/all.txt` and a changelog), Google's Comprehensive
+      Rust, Effective Rust (Drysdale).
+   4. **Published agent skills** (`SKILL.md` repositories and skill
+      marketplaces): a lead to claims, adopted only when tier 1–3 corroborates.
+   5. **Community posts and answers:** leads only, never a source.
+2. **Discovery — the concrete steps:**
+   - the pinned source: read the crate directory above; `cargo info <crate>`
+     for features, licence and repository;
+   - the crates.io API (`https://crates.io/api/v1/crates/<c>` for version,
+     last release, total and 90-day downloads; `/<c>/<v>/dependencies` for
+     what it pulls in — tokio, async-std, smol), one request a second, a
+     generic User-Agent;
+   - the ecosystem by pattern: crates.io's `development-tools::testing`
+     category and its lib.rs listing; the "alternatives" sections the
+     candidates' own docs give (e.g. `expect-test` names insta and k9);
+   - the skill marketplace and a web search for published `SKILL.md` files
+     and guideline sets on the topic;
+   - every lead read in full (a fetched page, not a search snippet) before a
+     claim is taken from it.
+3. **Evaluation — the criteria, written per candidate:** maintenance (release
+   within the last 12 months, open-issue response); adoption RELATIVE to its
+   alternatives (90-day downloads); licence (`deny.toml` allows it);
+   transitive cost (`cargo tree -e normal`: no tokio in the shipped closure,
+   a test-only dependency stated as such); fit (async without a runtime for
+   compio; works from `tests/it/`, not only `#[cfg(test)]`); `unsafe` (the
+   workspace forbids it, so a crate whose mechanism is unsafe patching is
+   out). A candidate that fails one is recorded with the failing criterion.
+4. **Corroboration — what may enter doctrine:** a claim from tier 1 or 2
+   alone; otherwise two independent sources from tiers 3–4 that agree. A
+   single skill's claim, a post, or recall stays a hypothesis.
+5. **Recording:** the evidence tables below (each row: crate and version,
+   date read, numbers, source, decision, rejected alternatives with the
+   reason); the research note on the tracker row (AGENTS.md rule 7). The
+   decision's code carries a one-line pointer to its row.
+6. **Keeping it current:**
+   - a row whose crate's version moves in `Cargo.lock` is re-read; a gate
+     compares each tabled version with `Cargo.lock` (owed);
+   - a tier-3 set is re-read when its version or changelog moves;
+   - each boundary slice opens with this search for its pattern, and its
+     findings extend the tables;
+   - the evidence collection is a repeatable task, not a one-off script
+     (owed: `research:crate`, the crates.io query above as a mise task).
+
+When the search finds nothing that fits, the code written here names what was
+searched and why each candidate failed.
 
 **Read, 19 Dec 2026, at the pinned versions** (each row from the crate's own
 source or `cargo info`; extend this table as each slice's search reads more):
@@ -43,11 +84,29 @@ source or `cargo info`; extend this table as each slice's search reads more):
 | `clap` 4.6.10    | features `unstable-derive-ui-tests`; `snapbox`/`trycmd` 1.2 (assert-rs/snapbox)                 | not used — judge in the process-boundary slice                |
 | `insta` 1.49.0   | companion `cargo-insta`                                                                         | `insta` a dependency                                          |
 
-**A crate named anywhere else in this file and absent from this table is a
-CANDIDATE, not a decision** — `rstest`, `proptest`, `mockall`, `autospy`,
-`temp-env`, `mock_instant`, `assert_fs`, `tempfile`, `expect-test`,
-`trybuild` among them — until its slice reads it and adds its row with the
-evidence.
+**The testing-pattern catalogue, read 19 Dec 2026** (numbers from the
+crates.io API: latest version, last release, 90-day downloads, async runtime
+among normal dependencies; behaviour from each crate's docs.rs page):
+
+| Pattern                          | Chosen, and why                                                                                                                                                                                                           | Evaluated, not chosen                                                                                                                                                                                                                                             |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mock and spy over a trait        | `mockall` 0.15.0 (2026-06, 39.5M/90d, no runtime): `#[automock]`; native `async fn` in traits, `async_trait`, `trait_variant`; a SPY is an expectation whose `returning`/`withf` closure records its arguments            | `autospy` 1.6.1 (838/90d — adoption); `unimock` 0.6.8 (54k/90d, optional tokio); `faux` 0.1.13 ("liberal use of unsafe" — forbidden); `mry` 0.17.0 (13k/90d, "still being developed"); `mocktopus` 0.8.0 (nightly only, 2022); `double`, `mockers` (unmaintained) |
+| Async test runner                | `#[compio::test]` (compio feature `macros`; `compio-macros` 0.2.2, 219k/90d) — our runtime                                                                                                                                | any tokio/async-std attribute (wrong runtime)                                                                                                                                                                                                                     |
+| Fixtures and parameterised cases | `rstest` 0.29.1 (2026-11, 48.3M/90d): `#[fixture]`, `#[case]`, `#[values]`; runtime-agnostic — an attribute whose path ends in `test` is the test attribute; `#[once]` never dropped, not async — no per-case state in it | `test-case` 3.4.1 (15.3M/90d; no fixtures); `test-strategy` 0.4.5 (proptest attribute, 1.7M/90d)                                                                                                                                                                  |
+| Snapshot                         | `insta` 1.49.0 (50.7M/90d, a dependency): file and inline snapshots, `cargo insta review`, redactions; for rendered output and recordings, not to pin whatever the code emits                                             | `expect-test` 1.5.1 (11.5M/90d; inline, data-driven `check` driver, rust-analyzer's); `snapbox` 1.2.2 (3.5M/90d; CLI and directory snapshots)                                                                                                                     |
+| Property                         | `proptest` 1.12.0 (104M/90d): strategies, `Arbitrary`, shrinking, regressions committed under `proptest-regressions/`                                                                                                     | `quickcheck` 1.1.0 (17.4M/90d); `bolero` 0.13.7 (1.8M/90d)                                                                                                                                                                                                        |
+| Fuzzing                          | `libfuzzer-sys` 0.4.13 (27.9M/90d) with `arbitrary` 1.5.0 (66.2M/90d) — `fuzz/`                                                                                                                                           | `afl` 0.19.2 (0.6M/90d)                                                                                                                                                                                                                                           |
+| Compile-fail (static gates)      | `trybuild` 1.0.128 (2026-12, 23.8M/90d) — owed, AU32                                                                                                                                                                      | `ui_test` 0.30.7 (0.8M/90d)                                                                                                                                                                                                                                       |
+| HTTP record/replay               | `httpmock` 0.9.0 (6.9M/90d), admitted test-only; record and playback                                                                                                                                                      | `wiremock` 0.6.5 (46.1M/90d, last release 2025-08), `mockito` 1.7.2 (11.6M/90d) — all three depend on tokio                                                                                                                                                       |
+| Filesystem                       | `vfs` 0.13.0 `MemoryFS`/`OverlayFS` (1.5M/90d; runtimes optional, off) for the seam; `tempfile` 3.27.0 (323M/90d) where real disk is the subject                                                                          | `assert_fs` 1.1.4 (4.2M/90d) — judged in the slice that needs its predicates                                                                                                                                                                                      |
+| CLI at the process boundary      | `assert_cmd` 2.2.2 (23.3M/90d) with `predicates` 3.1.4 (54.1M/90d) — judged in the process-boundary slice                                                                                                                 | `trycmd` 1.2.1 (2.0M/90d; "a lot of blunt tests")                                                                                                                                                                                                                 |
+| Environment                      | a value on the run (owed); no crate                                                                                                                                                                                       | `temp-env` 0.3.6 (last release 2023-09; mutates the process environment); `serial_test` 4.0.1 (serialises cases — isolation by locking, refused)                                                                                                                  |
+| Clock                            | a value on the run; `mock_instant` 0.6.1 (5.7M/90d) judged in the clock slice                                                                                                                                             | `fake-clock` 0.3.1 (2020)                                                                                                                                                                                                                                         |
+| Concurrency model checking       | judged where a synchronisation primitive of our own is the subject                                                                                                                                                        | `loom` 0.7.3 (25.5M/90d), `shuttle` 0.9.12 (3.5M/90d)                                                                                                                                                                                                             |
+
+**A crate named anywhere else in this file and absent from these tables is a
+CANDIDATE, not a decision**, until its slice reads it and adds its row with
+the evidence.
 
 Not yet read (each read in the slice that touches it, never filled from
 recall): `regorus`, `toml`/`toml_edit`, `jsonschema`, `schemars`, `json5`,
@@ -149,8 +208,9 @@ remaining `compio-*` crates.
     integration or unit case that reaches a real external boundary is a
     defect, whatever it would prove — that is e2e cost in the middle.
   - **Which double, by what the case asserts:** a fake where the case needs the
-    boundary's behaviour; a stub for a canned answer; a spy (`autospy`) where
-    the case asserts what was called; a mock (`mockall`) only where the
+    boundary's behaviour; a stub for a canned answer; a spy (a `mockall`
+    expectation whose closure records its arguments) where the case asserts
+    what was called; a mock (`mockall` expectations) only where the
     interaction itself is the behaviour, since a mock couples a case to how the
     code calls, not what it produces.
 
@@ -203,8 +263,7 @@ remaining `compio-*` crates.
      (its test-utility crate, its in-memory or mock backend, its documented
      test pattern), then the ecosystem's idiomatic tool for that kind of double.
      Only what neither provides is written here, with the reason at the code.
-     A spy is `autospy`, a scripted double `mockall`, a fixture factory
-     `rstest`, async cases `#[compio::test]`.
+     The choices and their evidence are the catalogue above.
   5. **Contract.** One case runs the real implementation and the double over
      the recorded base and compares what each answered; shown red with a
      planted defect before it is trusted; listed in `binary_spawn_ratchet.rs`

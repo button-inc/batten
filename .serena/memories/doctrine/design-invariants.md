@@ -65,8 +65,9 @@ owed one; say so on the row, never in a comment.
    its type + the typed overrides its scenario needs (shapes e2e never
    reaches), never typed from scratch, never shared; (4) the double from the ecosystem — first what the
    dependency under test ships for testing, then the idiomatic crate (`vfs`
-   OverlayFS/MemoryFS, `assert_fs`, `gix-testtools`, httpmock, `mock_instant`,
-   `temp-env`, `mockall`, `autospy`, `rstest`, `#[compio::test]`), hand-written
+   OverlayFS/MemoryFS, `gix-testtools`, httpmock, `mockall` for mocks AND
+   spies, `rstest`, `#[compio::test]` — the catalogue in `rules/rust.md`, each
+   with its evidence; `autospy` was rejected on adoption), hand-written
    only with the reason at the code; (5) one contract case, real against
    double over the recording, shown red with a planted defect, listed in
    `FAKES`; (6) the whole gate stack, one per way the slice can regress:
