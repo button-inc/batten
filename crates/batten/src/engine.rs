@@ -693,7 +693,7 @@ pub(crate) fn shell_word(word: &str) -> String {
 /// Whether the running binary lives inside the tree holding `source`, the
 /// config it was refused over — that tree's own build, not an installed engine.
 fn built_in(source: &str) -> bool {
-    std::env::current_exe().is_ok_and(|exe| built_in_at(&exe, source))
+    crate::own_image::named_image().is_ok_and(|exe| built_in_at(&exe, source))
 }
 
 /// [`built_in`] for the running binary's path as the OS reports it, `exe`.
@@ -985,7 +985,7 @@ fn source_pinned_in(text: &str, resolve: impl FnOnce(&str) -> Option<PathBuf>) -
 /// that engine, wherever it lies; `None` when no candidate is.
 #[must_use]
 pub fn source_engine(root: &Path, digest: &str) -> Option<PathBuf> {
-    let mut candidates = std::env::current_exe().map_or_else(
+    let mut candidates = crate::own_image::named_image().map_or_else(
         |_| Vec::new(),
         |exe| {
             install_targets(
@@ -1021,7 +1021,7 @@ pub fn stamped_engine(
 /// nothing written beside it and no exempting variable.
 #[must_use]
 pub fn running_stamp() -> Option<String> {
-    std::env::current_exe()
+    crate::own_image::named_image()
         .ok()
         .and_then(|exe| stamp_of(&exe))
         .or_else(|| built_digest().map(str::to_owned))

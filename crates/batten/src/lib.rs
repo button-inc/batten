@@ -2946,7 +2946,7 @@ fn engine_install(
     // runs it in an unpinned checkout must leave that checkout as it was
     // (CLOUD-2123) — not dirty every developer's tree with their own version.
     let bootstraps = !engine::is_installed(
-        &std::env::current_exe()?,
+        &crate::own_image::named_image()?,
         host::var("PATH").map(std::ffi::OsString::from).as_deref(),
         root.as_deref(),
     );
@@ -2977,7 +2977,7 @@ fn install_wanted(
     repository: &str,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let exe = std::env::current_exe()?;
+    let exe = crate::own_image::named_image()?;
     let path = host::var("PATH").map(std::ffi::OsString::from);
     let installed = engine::is_installed(&exe, path.as_deref(), root.as_deref());
     if !installed {
