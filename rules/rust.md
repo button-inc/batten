@@ -243,6 +243,42 @@ crate whose soundness rests on an unchecked claim — is a human's decision,
 asked once with the reason (usually performance or feature completeness), and
 never taken on a source's say-so.
 
+**What the RustBelt lineage adds** (peer-reviewed; read in full, safe side
+only):
+
+- **Our 0% is our crate's, not the program's.** Safe code is sound only if
+  every `unsafe` beneath it — std, each dependency, the compiler — meets its
+  obligations (RustBelt, POPL 2018; Jung et al., CACM 2021); unsound _safe_
+  APIs reach `forbid(unsafe_code)` crates (Xu et al., TOSEM 2021: 186
+  memory-safety bugs, all but one needing `unsafe` somewhere; Rudra, SOSP
+  2021: 264 bugs, 76 CVEs, std among them). Choosing a dependency is the
+  memory-safety decision here: its `unsafe` surface and review are criteria
+  beside point 4's.
+- **Owned values and `&mut` keep reasoning local; shared mutation behind
+  `&self` defeats it.** Safe code without interior mutability is functional
+  in essence (Aeneas, ICFP 2022); signatures alone predict information flow
+  in 94% of cases (Flowistry, PLDI 2022); verifiers lean on the same
+  (Prusti, Verus). Qin et al. (PLDI 2020): every blocking bug (59) was in
+  safe code, 55 from lock misuse, chiefly guards held longer than meant; 13
+  non-blocking bugs from interior mutability (check-then-act behind `&self`).
+  So: `Cell`, `RefCell`, `Mutex` and atomics only where sharing is the
+  subject; a guard's scope is a block that ends before the next await or
+  call out; a check and its act are one operation.
+- **Typestate fixes the order, not completion.** Rust's types are affine —
+  a value can be dropped mid-sequence (Ferrite, ECOOP 2022). Where finishing
+  matters, the state is `#[must_use]` and its drop is a defined outcome (an
+  abort recorded, a rollback), never a silent one.
+- **A witness is a `Result`, never a panic.** `RefCell`'s run-time check
+  reports misuse only by panicking (Qin, Insight 9), and a panic breaks a
+  protocol's guarantees (Ferrite).
+- **Invariants in types make proof cheap** (Prusti: most failed overflow
+  proofs hid an assumption about an argument's range — a parsed newtype at
+  the boundary states it; Flux, PLDI 2023: refinements cut annotations to
+  zero) — the empirical case for items 1 and 4 above.
+- Excluded: writing a GhostCell-, Arc- or branded-index primitive ourselves,
+  and every rule for writing `unsafe` (Stacked/Tree Borrows, RefinedRust,
+  Rudra's patterns) — they apply only inside `unsafe`.
+
 **Limits, in the sources' own words.** These are "ideals to strive for, not
 strict requirements" (King); "avoid complex type-hackery" (Minsky); "some
 properties are difficult or impossible to express using types" (C-VALIDATE).
