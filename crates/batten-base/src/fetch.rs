@@ -681,7 +681,7 @@ impl Answering {
     /// No stand-in: the network. Every production run, and each call that
     /// holds no forge value.
     #[must_use]
-    pub const fn process() -> Self {
+    pub const fn network() -> Self {
         Self {
             #[cfg(any(test, debug_assertions))]
             remote: None,
@@ -1580,7 +1580,7 @@ mod tests {
 
     #[test]
     fn a_url_that_will_not_parse_is_a_usage_error_rather_than_a_panic() {
-        let answer = get(&crate::fetch::Answering::process(), "not a url", &[]);
+        let answer = get(&crate::fetch::Answering::network(), "not a url", &[]);
         assert!(answer.is_err(), "an unparseable URL must be reported");
     }
 
@@ -1592,7 +1592,7 @@ mod tests {
         // would tell an operator to fix their manifest about a network that
         // hung — and it did, until this case was written: every arm of this
         // module raised `UsageError`, so a timed-out fetch reported as usage.
-        let malformed = get(&crate::fetch::Answering::process(), "not a url", &[])
+        let malformed = get(&crate::fetch::Answering::network(), "not a url", &[])
             .expect_err("an unparseable URL is refused");
         assert!(
             malformed.downcast_ref::<UsageError>().is_some(),
@@ -1603,7 +1603,7 @@ mod tests {
         // test can reach without a listener. A build whose provider cannot
         // serve TLS is not the caller's mistake.
         let scheme = get(
-            &crate::fetch::Answering::process(),
+            &crate::fetch::Answering::network(),
             "ftp://example.invalid/x",
             &[],
         )

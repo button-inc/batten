@@ -884,7 +884,7 @@ impl Fixture {
         Self {
             dir: None,
             forge: None,
-            answering: fetch::Answering::process(),
+            answering: fetch::Answering::network(),
         }
     }
 
@@ -895,7 +895,7 @@ impl Fixture {
         Self {
             dir: Some(dir.into()),
             forge: None,
-            answering: fetch::Answering::process(),
+            answering: fetch::Answering::network(),
         }
     }
 

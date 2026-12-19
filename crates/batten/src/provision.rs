@@ -1166,7 +1166,7 @@ pub fn launched(argv: impl Iterator<Item = std::ffi::OsString>) -> Option<anyhow
     let script = PathBuf::from(argv.next()?);
     let rest: Vec<std::ffi::OsString> = argv.collect();
     Some(
-        match exec_launcher(&crate::fetch::Answering::process(), &script, &rest) {
+        match exec_launcher(&crate::fetch::Answering::network(), &script, &rest) {
             Err(failure) => failure,
             // Unreachable by type: `Infallible` has no value, so the success arm
             // cannot be constructed. Spelled out rather than `unreachable!()`, which
@@ -2671,7 +2671,7 @@ mod tests {
             dir: shared.clone(),
             shared: true,
         };
-        let live = crate::fetch::Answering::process();
+        let live = crate::fetch::Answering::network();
         assert!(apply_with(&live, &entry, &cache, true, Some(&link)).is_err());
         assert!(
             link_record(&cache, &entry).exists(),
@@ -3419,7 +3419,7 @@ mod tests {
             "ftp://example.com/x",
             "example.com/x",
         ] {
-            let err = fetch(&crate::fetch::Answering::process(), url).unwrap_err();
+            let err = fetch(&crate::fetch::Answering::network(), url).unwrap_err();
             assert!(
                 err.downcast_ref::<UsageError>().is_some(),
                 "{url} must be refused as bad input"
@@ -3520,7 +3520,7 @@ mod tests {
         assert_eq!(freshness(&entry).entries[0].freshness, Freshness::Missing);
         assert_eq!(
             apply(
-                &crate::fetch::Answering::process(),
+                &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
                 true,
@@ -3531,7 +3531,7 @@ mod tests {
         );
         assert_eq!(
             apply(
-                &crate::fetch::Answering::process(),
+                &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
                 false,
@@ -3555,7 +3555,7 @@ mod tests {
         assert_eq!(freshness(&entry).entries[0].freshness, Freshness::Fresh);
         assert_eq!(
             apply(
-                &crate::fetch::Answering::process(),
+                &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
                 false,
@@ -3570,7 +3570,7 @@ mod tests {
         fs::remove_file(&artifact).unwrap();
         assert_eq!(
             apply(
-                &crate::fetch::Answering::process(),
+                &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
                 false,
@@ -3590,7 +3590,7 @@ mod tests {
         fs::write(&artifact, &body).unwrap();
         let cache = dir.join("other-cache");
         let err = apply(
-            &crate::fetch::Answering::process(),
+            &crate::fetch::Answering::network(),
             &wrong,
             &cache,
             false,
@@ -3630,7 +3630,7 @@ mod tests {
 
         assert_eq!(
             apply(
-                &crate::fetch::Answering::process(),
+                &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
                 false,
@@ -3689,7 +3689,7 @@ mod tests {
 
         assert_eq!(
             apply(
-                &crate::fetch::Answering::process(),
+                &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
                 false,
@@ -3707,7 +3707,7 @@ mod tests {
         assert_eq!(freshness(&entry), Freshness::Fresh);
         assert_eq!(
             apply(
-                &crate::fetch::Answering::process(),
+                &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
                 false,
@@ -3863,13 +3863,13 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         let probe = "https://batten-provision-test.invalid/";
         fs::write(&receipt, "live\n").unwrap();
         assert!(credential_usable(
-            &crate::fetch::Answering::process(),
+            &crate::fetch::Answering::network(),
             &value,
             probe
         ));
         fs::write(&receipt, "unusable\n").unwrap();
         assert!(!credential_usable(
-            &crate::fetch::Answering::process(),
+            &crate::fetch::Answering::network(),
             &value,
             probe
         ));
@@ -3898,7 +3898,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
             .set_modified(aged)
             .unwrap();
         let usable = credential_usable(
-            &crate::fetch::Answering::process(),
+            &crate::fetch::Answering::network(),
             &value,
             "https://batten-provision-test.invalid/",
         );

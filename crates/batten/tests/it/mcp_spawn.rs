@@ -140,7 +140,7 @@ fn spawn_in(
 ) -> anyhow::Result<batten::ExitCode> {
     let command: Vec<String> = command.iter().map(|s| (*s).to_owned()).collect();
     batten::mcp_spawn_with(
-        &batten::fetch::Answering::process(),
+        &batten::fetch::Answering::network(),
         dir,
         server,
         &command,

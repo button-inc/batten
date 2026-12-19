@@ -1087,7 +1087,7 @@ mod tests {
             handlers: &[],
             fire: &mut no_actions,
             mcp: None,
-            answering: &crate::fetch::Answering::process(),
+            answering: &crate::fetch::Answering::network(),
         };
         let mut findings = Vec::new();
         assert!(steps.health(&[row("passes", "true")], &mut findings));
@@ -1125,7 +1125,7 @@ mod tests {
                         handlers: &[],
                         fire: &mut no_actions,
                         mcp: None,
-                        answering: &crate::fetch::Answering::process(),
+                        answering: &crate::fetch::Answering::network(),
                     },
                 )
             };

@@ -589,7 +589,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // never silent). A verb still reports the error.
     let followed = match words.as_deref().filter(|_| may_follow).map(|args| {
         follow_pin(
-            &crate::fetch::Answering::process(),
+            &crate::fetch::Answering::network(),
             Path::new("."),
             hook_path,
             &overrides,

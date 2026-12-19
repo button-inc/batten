@@ -839,7 +839,7 @@ mod tests {
     #[test]
     fn a_dispatch_that_fails_reads_as_could_not_look() {
         let mut source = Mcp::new(
-            crate::fetch::Answering::process(),
+            crate::fetch::Answering::network(),
             crate::mcp::Wiring {
                 source: "s".to_owned(),
                 endpoint: "https://mcp.invalid/mcp".to_owned(),
