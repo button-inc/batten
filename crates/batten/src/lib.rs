@@ -26529,9 +26529,11 @@ fn grant_rewrite(
         .flatten()
 }
 
-/// The advice a pre-approval carries in its own document (CLOUD-1949), taken
-/// out of `advice` and marked seen at this emission (CLOUD-2075), or `None`
-/// when the decision is not a pre-approval or there is nothing to carry.
+/// The advice a pre-approval or an ask carries in its own document
+/// (CLOUD-1949), taken out of `advice` and marked seen at this emission
+/// (CLOUD-2075), or `None` when the decision is neither or there is nothing to
+/// carry. An ask is one document on stdout as a grant is, so advice left for
+/// the channel beside it would be a second document the host discards.
 fn preapproval_context(
     harness: crate::config_model::Harness,
     decision: &hook::Decision,
@@ -26539,7 +26541,11 @@ fn preapproval_context(
     advice: &mut Vec<advisory::Advice>,
     ceiling: Option<&crate::config_model::Channel>,
 ) -> Option<String> {
-    if !matches!(decision, hook::Decision::Preapproved(_)) || advice.is_empty() {
+    if !matches!(
+        decision,
+        hook::Decision::Preapproved(_) | hook::Decision::Ask(_)
+    ) || advice.is_empty()
+    {
         return None;
     }
     let taken = std::mem::take(advice);
@@ -36131,7 +36137,13 @@ fn render(
             // of the earlier firings and will not run a lookup to answer the
             // question in front of them.
             let asked = refusal.render_finding(refusal::Arm::Full);
-            match hook::encode_ask_rewritten(harness, &envelope.raw_event, &asked, updated_input)? {
+            match hook::encode_ask_rewritten(
+                harness,
+                &envelope.raw_event,
+                &asked,
+                context,
+                updated_input,
+            )? {
                 Some(body) => {
                     writeln!(out, "{body}")?;
                     Ok(ExitCode::Success)

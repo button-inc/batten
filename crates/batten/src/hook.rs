@@ -15314,13 +15314,15 @@ pub fn encode_ask(
     event: &str,
     reason: &str,
 ) -> batten_facts::json::Result<Option<String>> {
-    encode_ask_rewritten(harness, event, reason, None)
+    encode_ask_rewritten(harness, event, reason, None, None)
 }
 
 /// [`encode_ask`] carrying the call's input as the engine rewrote it, where the
 /// host applies it beside an ask (18 Dec, CLOUD-2904): Claude Code shows the
 /// person the rewritten call, so a bare pinned call on a line no row granted
-/// still runs under the pin without the rewrite pre-approving the line.
+/// still runs under the pin without the rewrite pre-approving the line. The
+/// call's advice (`context`) rides beside the ask, as it does beside a
+/// pre-approval (CLOUD-1949): an advisory is never lost because the call asked.
 ///
 /// # Errors
 ///
@@ -15329,6 +15331,7 @@ pub fn encode_ask_rewritten(
     harness: Harness,
     event: &str,
     reason: &str,
+    context: Option<&str>,
     updated_input: Option<&Value>,
 ) -> batten_facts::json::Result<Option<String>> {
     // The table, consulted before the shape — and asked about THIS EVENT, which
@@ -15347,7 +15350,7 @@ pub fn encode_ask_rewritten(
                 hook_event_name: event,
                 permission_decision: "ask",
                 permission_decision_reason: reason,
-                additional_context: None,
+                additional_context: context,
                 updated_input,
             },
         })

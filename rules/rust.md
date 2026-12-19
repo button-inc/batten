@@ -5,19 +5,36 @@ These load when you touch Rust; they do not need to be in context otherwise.
 ## Proudly found elsewhere: evidence before code
 
 Decide on evidence, never recall: before a pattern, double, fixture or helper,
-find what the ecosystem already proved. This file is complete for deciding —
-what a reader of the Rust literature already knows is named in a line; what
-only this repository measured or read is stated here in full, because a rule
-whose reason lives elsewhere is one the next session argues itself out of.
+find what is already proven. This file is complete for deciding — what a
+reader of the Rust literature already knows is named in a line; what only this
+repository measured or read is stated here in full, because a rule whose reason
+lives elsewhere is one the next session argues itself out of.
+
+**Three questions, three kinds of source — never one standing in for another.**
+
+- **What to build (the principle):** proven, language-agnostic engineering —
+  the recognised practitioners' canon and peer-reviewed work (King, Minsky,
+  Fowler, Beck, Meszaros, Feathers, Freeman and Pryce, Winters). The best
+  inspiration is not tied to a language.
+- **How to build it in Rust (the implementation):** grounded Rust expertise —
+  the Rust Project's books, the API Guidelines, Effective Rust, Rust for
+  Rustaceans, Programming Rust, and recognised Rust practitioners (Gjengset,
+  matklad, Tolnay, Palmieri, Biffle). A principle reaches code through these,
+  never through a guess at how Rust "probably" does it.
+- **What to depend on, and how to use it:** choose great dependencies (point 4)
+  and read each at its pin for its own API and what it ships for testing. A
+  dependency's internals show how its authors solved their problem; they are
+  never evidence for a principle or a pattern, and copying them is cargo cult.
 
 **Method.**
 
-1. **Source tiers, the higher settling a conflict:** (1) the dependency at its
-   pinned version — `~/.cargo/registry/src/*/<crate>-<ver>/`, docs.rs, and its
-   companion crates (gix → `gix-testtools`, rustls → `rcgen`, serde →
-   `serde_test`); (2) the Rust Project's books and the API Guidelines; (3)
-   maintained guideline sets (Microsoft Pragmatic Rust Guidelines
-   `agents/all.txt`; Comprehensive Rust; Effective Rust); (4) measured
+1. **Source tiers, the higher settling a conflict within a question:** (1) the
+   dependency at its pinned version, for how to use THAT dependency only —
+   `~/.cargo/registry/src/*/<crate>-<ver>/`, docs.rs, and its companion crates
+   (gix → `gix-testtools`, rustls → `rcgen`, serde → `serde_test`); (2) the
+   Rust Project's books and the API Guidelines; (3) maintained guideline
+   sets (Microsoft Pragmatic Rust Guidelines `agents/all.txt`; Comprehensive
+   Rust; Effective Rust); (4) measured
    communities and literature, each counted only with its signal recorded —
    recognised practitioners read in their own canon (Fowler, Beck, Meszaros,
    Feathers, Freeman and Pryce, Winters; Gjengset, matklad, Tolnay, Palmieri),
@@ -40,9 +57,9 @@ whose reason lives elsewhere is one the next session argues itself out of.
    a test-only dependency stated as one); compio fit (async without a runtime);
    no unsafe mechanism (the workspace forbids `unsafe`). A candidate failing one
    is recorded with the criterion. **Download counts judge a crate, never a
-   pattern.** A pattern is proven by production use in `std` and in our pinned
-   dependencies (read at the pin, cited at `path:line`) and by tier 1–4
-   sources; a popular crate that implements a pattern is evidence only for
+   pattern.** A pattern is proven by its principle's sources and its Rust
+   implementation's sources (the three questions above); a popular crate, or a
+   dependency's internals, that implements a pattern is evidence only for
    adopting that crate.
 5. **A source that will not load is recovered, never dropped.** A denial is
    temporary; agents run on least privilege; absence from this agent's search is
@@ -150,15 +167,95 @@ reopen them):
 - **`#[cfg(test)]` banned from `src/` (one skill):** the higher tiers keep it.
 - **Hand-written state machines everywhere (sans-IO):** adopted for logic over
   byte streams only; async already writes the sequential ones.
-- **Parse, don't validate / typestate:** at boundaries and for SETTLED
-  lifecycles only — contextual checks ("not yet in the store") stay runtime;
-  typestate's own advocate (Biffle) warns against over-investing when states
-  multiply.
+- **Parse, don't validate / typestate:** adopted as the default wherever the
+  compiler can hold the rule (see "Compile time first"). Biffle's warning about
+  states multiplying is answered with an enum of states carrying typed data,
+  never with strings; only a fact the program cannot know until it runs ("not
+  yet in the store") is checked at run time, and that check returns a proof
+  value.
 - **Microsoft's guidelines:** unreviewed by practitioners (HN 3 points, no
   forum thread, no TWIR pick) — a claim of theirs enters only with a second
   source. Effective Rust's panic-vs-`Result` advice is disputed on HN — not
   adopted alone. Agent skills generally: selection by blurb, skipped steps —
   tier 5.
+
+## Compile time first: make the wrong program fail to build
+
+**The principle (language-agnostic).** Make illegal states unrepresentable
+(Minsky, "Effective ML": a tagged record of optional fields becomes one variant
+per state, each carrying its own data). Parse, don't validate (King): check
+input once, at the boundary, into a type that carries the proof; push the
+burden of proof upward "as far as possible, but no further". A check whose
+result can be dropped can be deleted without a type error — a validator
+returning `()` is that check.
+
+**Its Rust implementation, in this order** (API Guidelines C-VALIDATE ranks the
+first two; the rest follow Effective Rust and Programming Rust):
+
+1. **The type holds it.** An enum where there are alternatives (C-CUSTOM-TYPE,
+   never `bool` or a sentinel — Effective Rust Item 1); a newtype with a
+   private field and a `TryFrom` constructor where a primitive has a rule
+   (C-NEWTYPE; Effective Rust Items 5–6; Programming Rust ch. 9 and 22's
+   module-guarded newtype). A comment saying when a field is valid is the
+   sign the type is missing (Effective Rust Item 1).
+2. **The order is a type (typestate).** Where our own code fixes the order of
+   operations, the step is a type parameter and each transition consumes
+   `self` (Biffle; Hobden; Teller): a skipped or repeated step does not
+   compile. States are sealed (C-SEALED); methods that do not change the state
+   take `&mut self`; state data is held in the state, not in an `Option`.
+3. **The match is exhaustive** over our own enums, no `_` (Minsky's "code for
+   exhaustiveness"; Effective Rust Item 1; Programming Rust ch. 10): a new
+   variant is a compile error at every site that must decide it.
+4. **Only then a run-time check, and it returns a witness.** A fact the
+   program cannot know until it runs (the store's contents, a remote's
+   answer, a value only an integer range can describe) is checked once, and
+   the check returns a value whose construction proves it (King; Crichton's
+   witnesses). Run-time panics in production are for broken internal
+   invariants only; errors from the environment are `Result` (Effective Rust
+   Item 18; Programming Rust ch. 7), and hidden panics (`unwrap`, `expect`,
+   `unreachable!`, indexing) are found by a gate, not by vigilance (Item 18).
+
+**State machines: typestate where our code fixes the order, an enum where
+the state is chosen at run time — strings never.** A typestate value cannot be
+stored in a field and switched, or reassigned in a loop, without an enum
+wrapper, and that wrapper cost about 50 lines for three states (Wuyts, "State
+Machines" I–III); a parent holding a typestate machine needs the same wrapper
+(Hobden). So: a lifecycle driven step by step by our code is typestate; a
+state read back from a store, a receipt, a board, or decided by an outside
+answer is an enum whose variants carry their own data, with transitions as
+methods that return the next variant or an error. A run-time enum with only a
+tag and checks in every method is the shape Hobden calls awful; a string tag
+is worse than that.
+
+**External strings are parsed at the edge, once** (King; Crichton: a separate
+`parse` into an enum, never `match` on strings in the logic; Effective Rust
+Item 5: `TryFrom`). An open set from outside keeps what it could not name in a
+variant holding the original text, because a parser that discards what it
+could not parse hides data (the recurring practitioner objection to King,
+HN). Past the parser the program matches variants; wire formats keep their
+text through `serde` renames on the enum.
+
+**Inside provable correctness only.** `unsafe` is 0% of this codebase and
+stays banned (`unsafe_code = "forbid"`). A pattern is adopted only where safe
+Rust's own guarantees carry it; the conservative, provably correct form comes
+first. Anything outside provable correctness — `unsafe`, a transmute trick, a
+crate whose soundness rests on an unchecked claim — is a human's decision,
+asked once with the reason (usually performance or feature completeness), and
+never taken on a source's say-so.
+
+**Limits, in the sources' own words.** These are "ideals to strive for, not
+strict requirements" (King); "avoid complex type-hackery" (Minsky); "some
+properties are difficult or impossible to express using types" (C-VALIDATE).
+Stop where the type needs type-level computation to say what comes next
+(Crichton) or where a refactor costs more than the invariant it removes — and
+then document the invariant at the check (King).
+
+**Gate.** A ratchet counts, in `crates/*/src`: comparisons with string
+literals outside a parser module, `String`-typed state fields, `match` on
+`as_str()`, validators returning `bool` or `Result<()>`, and hidden panics;
+each count only goes down. A typestate's gate is shown red by a `trybuild`
+case where the skipped step fails to compile (this repository's rule that a
+gate is shown red, applied to a type).
 
 ## Testing: the trophy, on Rust's layers
 
@@ -207,7 +304,8 @@ What the sources said that this repository rests on, and is easy to lose:
 
 The layers, here:
 
-- **Static base:** a rule a type or lint can hold is never a test. Adopted
+- **Static base:** a rule a type or lint can hold is never a test (see
+  "Compile time first" for the order). Adopted
   from the API Guidelines (read): C-NEWTYPE, C-CUSTOM-TYPE, C-BUILDER,
   C-VALIDATE, C-DTOR-FAIL, C-SEALED (a seam's implementers are its real one and
   its double), C-STRUCT-PRIVATE, C-NEWTYPE-HIDE; parse-don't-validate and
