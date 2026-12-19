@@ -84,7 +84,11 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> Hooked {
     let Ok(root) = git::repo_root(Path::new(".")) else {
         return Hooked::Exit(ExitCode::Success);
     };
-    let config = match resolve::resolve(&root, &resolve::Overrides::default()) {
+    let config = match resolve::resolve(
+        crate::config::ParseCache::process(),
+        &root,
+        &resolve::Overrides::default(),
+    ) {
         Ok(config) => config,
         // A NAME THE TABLE DOES NOT DECLARE OWES NOTHING, LOADABLE OR NOT
         // (5 Dec): a rebase across a pin bump checks out a tree pinning the

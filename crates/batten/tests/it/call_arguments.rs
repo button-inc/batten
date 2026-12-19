@@ -710,9 +710,12 @@ reason = "publishing needs a key"
 "#,
     )
     .expect("write config");
-    let resolved =
-        batten::loader::resolve::resolve(&dir, &batten::loader::resolve::Overrides::default())
-            .expect("the config resolves");
+    let resolved = batten::loader::resolve::resolve(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &batten::loader::resolve::Overrides::default(),
+    )
+    .expect("the config resolves");
     let policy = batten::hook::Policy::from_resolved(
         &resolved,
         batten::config_model::Harness::ExitCode,

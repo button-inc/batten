@@ -27,6 +27,9 @@ cargo-fuzz = true
 # generates against.
 libfuzzer-sys = "0.4"
 batten = { path = "../crates/batten" }
+# The in-memory filesystem the properties hand a parse, so no property reads
+# the disk (AU31).
+batten-fsio = { path = "../crates/batten-fsio", features = ["memory"] }
 # The properties read the payload back to state the decoder's contract
 # exactly — "the host's spelling, or the assumed default when it named no
 # event". Asserting that without parsing would mean substring-matching a key

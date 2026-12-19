@@ -39,9 +39,12 @@ fn payload(command: &str) -> String {
 #[ignore = "whole-tree: the `tree-gates` step runs it at verify (CLOUD-2904)"]
 fn every_committed_module_decides_alike_over_the_lazy_document_over_the_tree() {
     let root = common::at_root(".");
-    let resolved =
-        batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
-            .expect("the committed config resolves");
+    let resolved = batten::loader::resolve::resolve(
+        &batten::loader::config::ParseCache::off(),
+        &root,
+        &batten::loader::resolve::Overrides::default(),
+    )
+    .expect("the committed config resolves");
     let rows: Vec<batten::config_model::Rule> = resolved
         .rules
         .iter()

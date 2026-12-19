@@ -218,12 +218,16 @@ mod reclaim {
             )
             .expect("a SessionStart envelope");
             batten::expire_wiring_record_at(&envelope, &self.repo);
-            let rows: Vec<_> = batten::loader::resolve::resolve(&self.repo, &Overrides::default())
-                .expect("the authority resolves")
-                .startup
-                .into_iter()
-                .filter(|row| row.preset.is_none())
-                .collect();
+            let rows: Vec<_> = batten::loader::resolve::resolve(
+                &batten::loader::config::ParseCache::off(),
+                &self.repo,
+                &Overrides::default(),
+            )
+            .expect("the authority resolves")
+            .startup
+            .into_iter()
+            .filter(|row| row.preset.is_none())
+            .collect();
             let env = environment(kind);
             let mut runner = |root: &Path, argv: &[String], _: batten::config_model::Decided| {
                 let (program, rest) = argv.split_first()?;

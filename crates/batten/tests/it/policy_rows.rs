@@ -19,9 +19,12 @@ pub(crate) const SLOTS: usize = 160;
 pub(crate) fn resolved() -> (std::path::PathBuf, Resolved) {
     crate::common::scratch_state_root();
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resolved =
-        batten::loader::resolve::resolve(&repo, &batten::loader::resolve::Overrides::default())
-            .expect("this repository's config resolves");
+    let resolved = batten::loader::resolve::resolve(
+        &batten::loader::config::ParseCache::off(),
+        &repo,
+        &batten::loader::resolve::Overrides::default(),
+    )
+    .expect("this repository's config resolves");
     (repo, resolved)
 }
 

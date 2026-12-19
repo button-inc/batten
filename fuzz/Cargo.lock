@@ -336,6 +336,7 @@ name = "batten-fsio"
 version = "0.0.225"
 dependencies = [
  "compio",
+ "vfs",
  "workspace-hack",
 ]
 
@@ -344,6 +345,7 @@ name = "batten-fuzz"
 version = "0.0.0"
 dependencies = [
  "batten",
+ "batten-fsio",
  "libfuzzer-sys",
  "serde_json",
 ]
@@ -3219,6 +3221,7 @@ name = "regorus"
 version = "0.15.0"
 dependencies = [
  "anyhow",
+ "globset",
  "indexmap",
  "lazy_static",
  "lru",
@@ -4128,6 +4131,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "vfs"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69d33cbe2ac48f2a446f04c33aef4906078ffd224888df5ae60b7ed401ded771"
+dependencies = [
+ "filetime",
 ]
 
 [[package]]

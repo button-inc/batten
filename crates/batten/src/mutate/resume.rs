@@ -2246,17 +2246,21 @@ pub fn declared_env(tools: &[Vec<String>]) -> Option<DeclaredEnv> {
 /// readable.
 #[must_use]
 pub fn journal_env(root: &Path) -> DeclaredEnv {
-    crate::resolve::committed(root, &crate::resolve::Overrides::default())
-        .ok()
-        .and_then(|config| {
-            config
-                .steps()
-                .iter()
-                .find(|row| row.journal == Some(crate::step_table::Journal::Nextest))
-                .cloned()
-        })
-        .and_then(|row| declared_env(row.tools()))
-        .unwrap_or_else(DeclaredEnv::fallback)
+    crate::resolve::committed(
+        crate::config::ParseCache::process(),
+        root,
+        &crate::resolve::Overrides::default(),
+    )
+    .ok()
+    .and_then(|config| {
+        config
+            .steps()
+            .iter()
+            .find(|row| row.journal == Some(crate::step_table::Journal::Nextest))
+            .cloned()
+    })
+    .and_then(|row| declared_env(row.tools()))
+    .unwrap_or_else(DeclaredEnv::fallback)
 }
 
 /// The digest of every variable of `vars` that `declared` keys.

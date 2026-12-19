@@ -215,8 +215,12 @@ fn each_refusal_names_its_own_remedy() {
             .unwrap_or_else(|| panic!("{verb}: a deny labels its rule: {text}"));
         // The row's own text, as the resolved authority carries it (what
         // `policy rule <id>` prints), read in process.
-        let resolved = batten::loader::resolve::resolve(&repo, &batten::Overrides::default())
-            .expect("the fixture resolves");
+        let resolved = batten::loader::resolve::resolve(
+            &batten::loader::config::ParseCache::off(),
+            &repo,
+            &batten::Overrides::default(),
+        )
+        .expect("the fixture resolves");
         let explained_text = resolved
             .rules
             .iter()

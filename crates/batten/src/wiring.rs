@@ -1230,10 +1230,14 @@ pub fn link_git_hooks(dir: &Path, check: bool) -> Result<GateReport> {
     };
     let exe = crate::own_image::named_image()
         .map_err(|error| anyhow::anyhow!("wiring gate: the running binary: {error}"))?;
-    let declared = crate::resolve::resolve(&root, &crate::resolve::Overrides::default())
-        .ok()
-        .and_then(|config| config.hook.map(|hook| hook.git))
-        .unwrap_or_default();
+    let declared = crate::resolve::resolve(
+        crate::config::ParseCache::process(),
+        &root,
+        &crate::resolve::Overrides::default(),
+    )
+    .ok()
+    .and_then(|config| config.hook.map(|hook| hook.git))
+    .unwrap_or_default();
     // The clone's own hooks directory: under its common dir or its work tree.
     let common = git::common_dir(&root).map(PathBuf::from).ok();
     let canonical_hooks = git::canonical(&hooks);

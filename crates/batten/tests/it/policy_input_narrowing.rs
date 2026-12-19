@@ -67,9 +67,12 @@ fn module_policy(dir: &Path) -> Policy {
          severity = \"deny\"\n",
     )
     .expect("write config");
-    let resolved =
-        batten::loader::resolve::resolve(dir, &batten::loader::resolve::Overrides::default())
-            .expect("the config resolves");
+    let resolved = batten::loader::resolve::resolve(
+        &batten::loader::config::ParseCache::off(),
+        dir,
+        &batten::loader::resolve::Overrides::default(),
+    )
+    .expect("the config resolves");
     Policy::from_resolved(&resolved, Harness::ExitCode, dir, None, &|server| {
         resolved
             .mcp

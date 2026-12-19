@@ -128,10 +128,12 @@ pub fn exercise_config_parse(data: &[u8]) {
 
     // The override surface is a SECOND type, not a second reading of `Config`
     // (CLOUD-239), so it is a second decision and gets its own exercise.
-    let overridden = batten::loader::config::parse_override(text, "fuzz");
+    // An empty in-memory tree: the parse reads no disk (AU31).
+    let files = batten::fsio::files::Memory::new();
+    let overridden = batten::loader::config::parse_override(&files, text, "fuzz");
     assert_eq!(
         overridden.is_ok(),
-        batten::loader::config::parse_override(text, "fuzz").is_ok(),
+        batten::loader::config::parse_override(&files, text, "fuzz").is_ok(),
         "parse_override is not a function of its input"
     );
 

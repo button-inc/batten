@@ -207,11 +207,15 @@ fn declared_mutate() -> Option<&'static crate::config_model::Mutate> {
     let here = std::env::current_dir().ok()?;
     let mut held = DECLARED.get_or_init(Default::default).lock().ok()?;
     *held.entry(here).or_insert_with(|| {
-        crate::resolve::committed(Path::new("."), &crate::resolve::Overrides::default())
-            .ok()?
-            .mutate()
-            .clone()
-            .map(|table| &*Box::leak(Box::new(table)))
+        crate::resolve::committed(
+            crate::config::ParseCache::process(),
+            Path::new("."),
+            &crate::resolve::Overrides::default(),
+        )
+        .ok()?
+        .mutate()
+        .clone()
+        .map(|table| &*Box::leak(Box::new(table)))
     })
 }
 
@@ -4520,17 +4524,19 @@ fn registered_modules(root: &Path) -> std::collections::BTreeSet<String> {
     if let Some(found) = index.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return found;
     }
-    let modules: std::collections::BTreeSet<String> =
-        crate::resolve::resolve(root, &crate::resolve::Overrides::default()).map_or_default(
-            |config| {
-                config
-                    .rules
-                    .iter()
-                    .filter(|rule| rule.kind == crate::config_model::RuleKind::Policy)
-                    .filter_map(|rule| rule.module.clone())
-                    .collect()
-            },
-        );
+    let modules: std::collections::BTreeSet<String> = crate::resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &crate::resolve::Overrides::default(),
+    )
+    .map_or_default(|config| {
+        config
+            .rules
+            .iter()
+            .filter(|rule| rule.kind == crate::config_model::RuleKind::Policy)
+            .filter_map(|rule| rule.module.clone())
+            .collect()
+    });
     if let Ok(mut held) = index.lock() {
         held.insert(key, modules.clone());
     }

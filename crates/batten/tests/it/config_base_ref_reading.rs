@@ -159,8 +159,13 @@ fn a_consumer_requires_the_trusted_reading_from_the_type() {
     let repo = same_bytes("base-ref-from-the-type", CONFIG);
     let no_env = |_: &str| None;
 
-    let plain = resolve::resolve_with_env(&repo, &Overrides::default(), &no_env)
-        .expect("the working tree resolves");
+    let plain = resolve::resolve_with_env(
+        &batten::loader::config::ParseCache::off(),
+        &repo,
+        &Overrides::default(),
+        &no_env,
+    )
+    .expect("the working tree resolves");
     assert_eq!(plain.authority_origin(), Origin::Committed);
     assert!(
         plain.base.is_none(),
@@ -172,8 +177,13 @@ fn a_consumer_requires_the_trusted_reading_from_the_type() {
     // flag is then an additive field rather than a major break.
     let mut overrides = Overrides::default();
     overrides.config_from = Some("origin/main".to_owned());
-    let trusted =
-        resolve::resolve_with_env(&repo, &overrides, &no_env).expect("the base ref resolves");
+    let trusted = resolve::resolve_with_env(
+        &batten::loader::config::ParseCache::off(),
+        &repo,
+        &overrides,
+        &no_env,
+    )
+    .expect("the base ref resolves");
     assert_eq!(trusted.authority_origin(), Origin::BaseRef);
     assert!(
         trusted.base.is_some(),

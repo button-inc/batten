@@ -402,9 +402,10 @@ pub fn committed_trunk(
     if overrides.config_from.is_none() && overrides.config_in.is_none() {
         return declared_trunk(root);
     }
-    let declared = crate::resolve::committed(root, overrides)?
-        .must_land_on()
-        .clone();
+    let declared =
+        crate::resolve::committed(crate::config::ParseCache::process(), root, overrides)?
+            .must_land_on()
+            .clone();
     land_trunk(root, declared.as_deref())
 }
 

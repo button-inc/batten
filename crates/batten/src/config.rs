@@ -824,7 +824,11 @@ pub struct OverrideConfig {
 /// `version`, a table that fails its own validator, or **any key outside the
 /// override surface** — including one that is perfectly valid in the file it was
 /// copied from, which is the case this type exists to catch.
-pub fn parse_override(text: &str, source: &str) -> Result<OverrideConfig> {
+pub fn parse_override(
+    files: &dyn crate::fsio::files::Files,
+    text: &str,
+    source: &str,
+) -> Result<OverrideConfig> {
     // THE SAME PRUNE THE AUTHORITY GETS, for the same measured reason. A key
     // this build predates in `batten.local.toml` used to fail the whole
     // resolution — and `resolve` is upstream of every verb, so exit `1` there
@@ -840,11 +844,9 @@ pub fn parse_override(text: &str, source: &str) -> Result<OverrideConfig> {
         // `toml::Table` parse of the authority AND a whole schemars
         // derivation on EVERY invocation — measured at 1.77x on
         // `passthrough`, the path that does the least work of any.
-        // The disk, named: the override layer is read through `resolve`,
-        // which carries no run filesystem yet (AU31's resolve slice).
         let pruned = prune_unresolvable::<OverrideConfig>(
             text,
-            binary_is_behind_the_config(&crate::fsio::files::Disk, source, text),
+            binary_is_behind_the_config(files, source, text),
         );
         let config = match pruned.config {
             Some(config) => config,
@@ -4718,17 +4720,26 @@ pub fn authority_site(anchor: &Path, config_in: Option<&Path>) -> AuthoritySite 
 /// file is not there — the could-not-look answer §5 asks for, never a clean
 /// verdict — and otherwise exactly as [`load_authority`].
 pub fn load_site(site: &AuthoritySite) -> Result<(Config, Authority)> {
-    load_site_shared(site)
+    load_site_shared(ParseCache::process(), site)
         .map(|(config, present)| (std::sync::Arc::unwrap_or_clone(config), present))
 }
 
-/// [`load_site`], sharing the remembered parse: for a caller that only reads it.
+/// [`load_site`], sharing the remembered parse: for a caller that only reads it,
+/// through `cache` — the run's — and so through the run's filesystem (AU26,
+/// AU31).
 ///
 /// # Errors
 ///
 /// As [`load_site`].
-pub fn load_site_shared(site: &AuthoritySite) -> Result<(std::sync::Arc<Config>, Authority)> {
-    if site.required && !site.path.is_file() {
+pub fn load_site_shared(
+    cache: &ParseCache,
+    site: &AuthoritySite,
+) -> Result<(std::sync::Arc<Config>, Authority)> {
+    let is_file = cache
+        .files()
+        .meta(&site.path)
+        .is_ok_and(|meta| !meta.is_dir);
+    if site.required && !is_file {
         return Err(UsageError::raise(format!(
             "no {} in the named config directory ({}), so the committed authority \
              could not be read at all — which is not the same as reading one that \
@@ -4737,7 +4748,7 @@ pub fn load_site_shared(site: &AuthoritySite) -> Result<(std::sync::Arc<Config>,
             site.path.parent().unwrap_or(&site.path).display()
         )));
     }
-    load_authority_shared(ParseCache::process(), &site.path)
+    load_authority_shared(cache, &site.path)
 }
 
 /// Load an *override* layer, without the [`Config::min_batten_version`] gate.
@@ -4747,14 +4758,14 @@ pub fn load_site_shared(site: &AuthoritySite) -> Result<(std::sync::Arc<Config>,
 /// # Errors
 ///
 /// As [`load`], minus the version gate.
-pub fn load_override(path: &Path) -> Result<OverrideConfig> {
-    parse_override(&read(path)?, &path.display().to_string())
+pub fn load_override(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<OverrideConfig> {
+    parse_override(files, &read(files, path)?, &path.display().to_string())
 }
 
-/// Read a config file, mapping a missing file to a [`UsageError`] and any other
-/// I/O failure to an internal error (→ exit `3`).
-fn read(path: &Path) -> Result<String> {
-    match crate::fsio::stream::source_text(path) {
+/// Read a config file through the run's filesystem, mapping a missing file to
+/// a [`UsageError`] and any other I/O failure to an internal error (→ exit `3`).
+fn read(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<String> {
+    match files.source_text(path) {
         Ok(text) => Ok(text),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Err(UsageError::raise(format!(
             "no config found at {}",
@@ -5330,13 +5341,13 @@ mod tests {
         assert!(matches!(load_site(&present), Ok((_, Authority::Present))));
         // Could-not-look is never defaults, and never a usage error either.
         assert!(load_authority(&dir).is_err());
-        let unreadable = load_override(&dir).unwrap_err();
+        let unreadable = load_override(&crate::fsio::files::Disk, &dir).unwrap_err();
         assert!(
             unreadable.downcast_ref::<UsageError>().is_none(),
             "{unreadable:#}"
         );
         assert!(
-            load_override(&dir.join("absent.toml"))
+            load_override(&crate::fsio::files::Disk, &dir.join("absent.toml"))
                 .unwrap_err()
                 .downcast_ref::<UsageError>()
                 .is_some()
@@ -6371,9 +6382,18 @@ mod tests {
                 prose(len)
             )
         };
-        parse_override(&pattern(SENTENCE_MAX), "local")
-            .expect("an override reason at its cap loads");
-        let err = parse_override(&pattern(SENTENCE_MAX + 1), "local").expect_err("one over");
+        parse_override(
+            &crate::fsio::files::Memory::new(),
+            &pattern(SENTENCE_MAX),
+            "local",
+        )
+        .expect("an override reason at its cap loads");
+        let err = parse_override(
+            &crate::fsio::files::Memory::new(),
+            &pattern(SENTENCE_MAX + 1),
+            "local",
+        )
+        .expect_err("one over");
         let message = prose_refusal(&err);
         assert!(
             message.contains(&format!(

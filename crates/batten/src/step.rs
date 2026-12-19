@@ -486,14 +486,14 @@ pub(crate) const PASSED_UNKEYED: [&str; 28] = [
 ];
 
 fn declared(root: &Path, step: &str) -> Option<Step> {
-    let config = crate::resolve::committed_here(root).ok()?;
+    let config = crate::resolve::committed_here(crate::config::ParseCache::process(), root).ok()?;
     config.steps().iter().find(|row| row.id == step).cloned()
 }
 
 /// `[receipt] runner_config`: the runner files a traced read of is not
 /// undeclared. Empty where the config does not resolve, which lifts nothing.
 fn runner_config(root: &Path) -> Vec<String> {
-    crate::resolve::committed_here(root)
+    crate::resolve::committed_here(crate::config::ParseCache::process(), root)
         .ok()
         .and_then(|config| config.receipt().clone())
         .map_or_default(|receipt| receipt.runner_config)
@@ -1143,7 +1143,7 @@ fn cheaper_than_keyed(steps: &[Step], receipts: impl Fn(&str) -> Vec<String>) ->
 /// `out` or `err` cannot be written.
 pub fn run_costs(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     let (Ok(config), Some(units)) = (
-        crate::resolve::committed_here(root),
+        crate::resolve::committed_here(crate::config::ParseCache::process(), root),
         crate::record::open_units(root),
     ) else {
         writeln!(
@@ -1484,7 +1484,7 @@ fn base_answer(
     if let Some(here) = records.get(&at.head) {
         return answer_at_head(root, &row, (step, args), command, here, err);
     }
-    let config = crate::resolve::committed_here(root).ok()?;
+    let config = crate::resolve::committed_here(crate::config::ParseCache::process(), root).ok()?;
     let target = crate::worktree::land_target(root, config.must_land_on().as_deref())
         .ok()
         .flatten();
@@ -3610,7 +3610,7 @@ fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<S
         return None;
     }
     let said = config_said(root, &ConfigAsk::Parts(&parts))?;
-    let loads = crate::resolve::committed_here(root).is_ok();
+    let loads = crate::resolve::committed_here(crate::config::ParseCache::process(), root).is_ok();
     Some(format!("{said}\nconfig loads {loads}"))
 }
 
@@ -4878,7 +4878,9 @@ pub fn resolve_command(root: &Path, step: &str, command: &[String]) -> Result<Re
         if command.is_empty() {
             // A config that failed to load reads as "no row", so name the load
             // error rather than blaming the row (CLOUD-2974).
-            if let Err(error) = crate::resolve::committed_here(root) {
+            if let Err(error) =
+                crate::resolve::committed_here(crate::config::ParseCache::process(), root)
+            {
                 return Err(crate::error::UsageError::raise(format!(
                     "step run {step}: the committed config did not load: {error:#}"
                 )));
@@ -5346,8 +5348,8 @@ pub fn run_cover(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resul
     // A TARGET THAT NAMES A GROUP COVERS ITS CHECK ONLY WHEN EVERY ROW OF THE
     // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
     // loads it. A target that names no group is one row, as before.
-    let steps =
-        crate::resolve::committed_here(root).map_or_default(|config| config.steps().clone());
+    let steps = crate::resolve::committed_here(crate::config::ParseCache::process(), root)
+        .map_or_default(|config| config.steps().clone());
     let passed = |target: &str| {
         let members: Vec<&Step> = steps
             .iter()
@@ -6437,7 +6439,7 @@ fn run_graph_over(
             return Ok(ExitCode::Usage);
         }
     };
-    let steps = match crate::resolve::committed_here(root) {
+    let steps = match crate::resolve::committed_here(crate::config::ParseCache::process(), root) {
         Ok(config) => config.steps().clone(),
         Err(error) => {
             writeln!(err, "step graph: the step table did not load: {error}")?;

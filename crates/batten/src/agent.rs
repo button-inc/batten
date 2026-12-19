@@ -287,8 +287,12 @@ mod tests {
     #[test]
     fn configured_follows_the_authority_not_the_resolution() {
         let absent = crate::scratch::scratch("agent-configured-absent");
-        let resolved =
-            crate::resolve::resolve(&absent, &crate::resolve::Overrides::default()).unwrap();
+        let resolved = crate::resolve::resolve(
+            &crate::config::ParseCache::off(),
+            &absent,
+            &crate::resolve::Overrides::default(),
+        )
+        .unwrap();
         assert_eq!(resolved.authority, Authority::Absent, "the premise");
         assert!(!capabilities(Some(&resolved)).configured);
 
@@ -298,8 +302,12 @@ mod tests {
             "version = 1\n",
         )
         .unwrap();
-        let resolved =
-            crate::resolve::resolve(&present, &crate::resolve::Overrides::default()).unwrap();
+        let resolved = crate::resolve::resolve(
+            &crate::config::ParseCache::off(),
+            &present,
+            &crate::resolve::Overrides::default(),
+        )
+        .unwrap();
         assert_eq!(resolved.authority, Authority::Present, "the premise");
         assert!(capabilities(Some(&resolved)).configured);
     }

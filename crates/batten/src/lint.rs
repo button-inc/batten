@@ -924,7 +924,7 @@ pub fn host_drift(
             crate::UsageError::raise(format!("cannot read host rules from {source}: {err}"))
         })?
     };
-    let resolved = crate::resolve::resolve(dir, overrides)?;
+    let resolved = crate::resolve::resolve(crate::config::ParseCache::process(), dir, overrides)?;
 
     // WHICH PROJECTION IS DECIDED BY THE PAYLOAD'S SHAPE (CLOUD-380), not by a
     // flag. The branch-rules endpoint returns an ARRAY and the repository

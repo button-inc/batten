@@ -132,7 +132,7 @@ fn store(root: &Path, path: &Path, body: &str) -> Result<()> {
 /// config author's business, and an id is unique across the whole table because
 /// `validate_tool_rows` already refuses a duplicate at load.
 fn declared(root: &Path, overrides: &Overrides) -> Result<Vec<ToolQuery>> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     Ok(config
         .rules
         .iter()
@@ -994,7 +994,7 @@ pub fn run_closes(
         ));
     }
 
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let grammar = crate::ready::Grammar::resolve(&config.patterns)?;
     let keys: Vec<String> = grammar
         .keys_closed_in(&body)
@@ -1958,7 +1958,7 @@ fn turn_reading(
         family,
         &["citation", "key", "fields", "receipt", "field"],
     )?;
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let citation = declared_pattern(
         &config.patterns,
         family,
@@ -2101,7 +2101,7 @@ pub fn derive_reading(
         // composed board gate, read in process. A terminal on stdin is the
         // retired body's `[[ -t 0 ]]`: no payloads, so the tag's refs alone.
         crate::released::FAMILY => {
-            let config = resolve::resolve(root, overrides)?;
+            let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
             let stdin = match document {
                 Some(given) => given.to_owned(),
                 None if input.is_terminal() => String::new(),
@@ -2116,7 +2116,7 @@ pub fn derive_reading(
             )?
         }
         tracker if crate::tracker_reading::is_family(tracker) => {
-            let config = resolve::resolve(root, overrides)?;
+            let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
             let stdin = document_or_stdin(input, document)?;
             crate::tracker_reading::reading(tracker, inputs, &config.patterns, root, &stdin)?
         }
@@ -2156,7 +2156,7 @@ fn evaluator_closure_reading(
     document: Option<&str>,
 ) -> Result<String> {
     only_these_inputs(inputs, family, &["roots", "bears", "resolve"])?;
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let evaluator = declared_pattern(
         &config.patterns,
         family,
@@ -2282,7 +2282,7 @@ fn macos_link_reading(
     document: Option<&str>,
 ) -> Result<String> {
     only_these_inputs(inputs, family, &["framework", "vendored", "resolve"])?;
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let framework = declared_pattern(
         &config.patterns,
         family,

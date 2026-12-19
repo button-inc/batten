@@ -8930,7 +8930,7 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
     } else {
         crate::resolve::Overrides::default()
     };
-    let config = crate::resolve::resolve(root, &overrides)?;
+    let config = crate::resolve::resolve(crate::config::ParseCache::process(), root, &overrides)?;
     let Some(rule) = config.rules.iter().find(|rule| {
         rule.kind == crate::config_model::RuleKind::Policy && rule.module.as_deref() == Some(module)
     }) else {
@@ -9063,7 +9063,11 @@ pub(crate) fn policy_rule_verdict(
         let bundle = compile(module, &sources, &batten_facts::json::json!({}))?;
         return Ok(test_rule(&bundle, "{}", module, rule));
     }
-    let config = crate::resolve::resolve(root, &crate::resolve::Overrides::default())?;
+    let config = crate::resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &crate::resolve::Overrides::default(),
+    )?;
     let bundles = load(
         root,
         &config.rules,

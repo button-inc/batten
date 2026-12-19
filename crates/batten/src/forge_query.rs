@@ -702,7 +702,11 @@ pub fn run(
     overrides: &crate::resolve::Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = crate::resolve::committed(Path::new("."), overrides)?;
+    let config = crate::resolve::committed(
+        crate::config::ParseCache::process(),
+        Path::new("."),
+        overrides,
+    )?;
     let Some(query) = config
         .forge()
         .as_ref()

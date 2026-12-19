@@ -1,0 +1,11 @@
+requires = "^1.3"
+summary = "Every integration case calling the resolve layer hands it a parse cache of its own (AU26, AU31), never the process-wide one"
+edition = "2024"
+roots = ["crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::loader::resolve::resolve",
+    "batten::loader::resolve::resolve_with_env",
+    "resolve::resolve_with_env",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

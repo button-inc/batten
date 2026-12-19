@@ -5273,9 +5273,12 @@ pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
         // there, and every case compiled every module cold (~430 ms).
         share_compiled_policy();
         let root = at_root(".");
-        let resolved =
-            batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
-                .expect("the committed config resolves");
+        let resolved = batten::loader::resolve::resolve(
+            &batten::loader::config::ParseCache::off(),
+            &root,
+            &batten::loader::resolve::Overrides::default(),
+        )
+        .expect("the committed config resolves");
         policy_in_session(
             &resolved,
             batten::config_model::Harness::ClaudeCode,
@@ -5410,9 +5413,12 @@ pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(Stri
     // checkout holding this build, which the discovery guard refuses.
     let dir = scratch_outside_tree("decided-under", name);
     write(&dir, "batten.toml", config);
-    let resolved =
-        batten::loader::resolve::resolve(&dir, &batten::loader::resolve::Overrides::default())
-            .expect("the config resolves");
+    let resolved = batten::loader::resolve::resolve(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &batten::loader::resolve::Overrides::default(),
+    )
+    .expect("the config resolves");
     let policy = policy_in_session(
         &resolved,
         batten::config_model::Harness::ClaudeCode,
@@ -5475,8 +5481,12 @@ fn policy_with_config(config: fn() -> String) -> &'static batten::hook::Policy {
         write(&dir, "batten.toml", &config());
         let mut overrides = batten::loader::resolve::Overrides::default();
         overrides.config_in = Some(dir.to_string_lossy().into_owned());
-        let resolved =
-            batten::loader::resolve::resolve(&root, &overrides).expect("the config resolves");
+        let resolved = batten::loader::resolve::resolve(
+            &batten::loader::config::ParseCache::off(),
+            &root,
+            &overrides,
+        )
+        .expect("the config resolves");
         policy_in_session(
             &resolved,
             batten::config_model::Harness::ClaudeCode,
@@ -6167,8 +6177,12 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
         write(&dir, "batten.toml", &committed_rows(&selected));
         let mut overrides = batten::loader::resolve::Overrides::default();
         overrides.config_in = Some(dir.to_string_lossy().into_owned());
-        let resolved =
-            batten::loader::resolve::resolve(&root, &overrides).expect("the rows resolve");
+        let resolved = batten::loader::resolve::resolve(
+            &batten::loader::config::ParseCache::off(),
+            &root,
+            &overrides,
+        )
+        .expect("the rows resolve");
         assert_eq!(
             resolved
                 .rules

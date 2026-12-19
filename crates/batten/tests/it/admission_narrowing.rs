@@ -253,9 +253,12 @@ fn bundles_over_the_tree() {
     common::scratch_state_root();
     let root = common::committed_config_file("admission_narrowing");
     let root = root.parent().expect("the committed config has a parent");
-    let config =
-        batten::loader::resolve::resolve(root, &batten::loader::resolve::Overrides::default())
-            .expect("the committed config resolves");
+    let config = batten::loader::resolve::resolve(
+        &batten::loader::config::ParseCache::off(),
+        root,
+        &batten::loader::resolve::Overrides::default(),
+    )
+    .expect("the committed config resolves");
     let policy_rows: Vec<_> = config
         .rules
         .iter()

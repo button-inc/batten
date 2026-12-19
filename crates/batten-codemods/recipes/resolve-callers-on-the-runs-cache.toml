@@ -1,0 +1,13 @@
+requires = "^1.3"
+summary = "Every call of the resolve layer in the crate passes the run's parse cache (AU26, AU31); the definitions are `resolve-on-the-runs-cache.toml`'s"
+edition = "2024"
+roots = ["crates/batten/src"]
+skip = ["crates/batten/src/resolve.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "resolve::resolve",
+    "resolve::resolve_with_env",
+    "resolve::committed",
+    "resolve::committed_here",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

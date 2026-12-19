@@ -1597,7 +1597,11 @@ pub fn diagnose_config(dir: &Path) -> Check {
         Ok(config) if !config.unresolvable().is_empty() => {
             Check::failed(CONFIG, "config-rows-dropped")
         }
-        Ok(_) => match resolve::resolve(dir, &crate::Overrides::default()) {
+        Ok(_) => match resolve::resolve(
+            crate::config::ParseCache::process(),
+            dir,
+            &crate::Overrides::default(),
+        ) {
             Ok(_) => Check::passed(CONFIG),
             Err(_) => Check::failed(CONFIG, "config-unresolvable"),
         },
@@ -1675,9 +1679,13 @@ pub fn diagnose_commit_gate(dir: &Path) -> Check {
 /// The reason ids are `Capability`'s own labels rather than new spellings, so a
 /// reader who has seen one in a `-J` document sees the same token here.
 fn transcript_reason(root: &Path) -> Option<Check> {
-    let declared = resolve::resolve(root, &crate::Overrides::default())
-        .ok()?
-        .transcript?;
+    let declared = resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &crate::Overrides::default(),
+    )
+    .ok()?
+    .transcript?;
     let configured = declared.path.clone()?;
     Some(
         match crate::transcript::resolve(root, Some(configured.as_str()), declared.harness) {
@@ -1828,8 +1836,12 @@ pub fn diagnose(dir: &Path) -> Report {
     // covered too — those are gates a run actually applies. A config that did
     // not load reports no rules rather than a second failure: `config` above
     // already named that, and repeating it would double-count one problem.
-    let rules = resolve::resolve(dir, &crate::Overrides::default())
-        .map_or_default(|resolved| resolved.rules);
+    let rules = resolve::resolve(
+        crate::config::ParseCache::process(),
+        dir,
+        &crate::Overrides::default(),
+    )
+    .map_or_default(|resolved| resolved.rules);
     //
     // NAMED rather than counted (CLOUD-1317). `any()` answered whether SOME
     // declared program was unreachable, which is true or false and actionable
@@ -1924,10 +1936,14 @@ pub fn diagnose(dir: &Path) -> Report {
 
     // The handler table, off the same resolved config. No date decides a
     // handler's standing (CLOUD-2973): its owner names the issue retiring it.
-    let handlers = resolve::resolve(dir, &crate::Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.hook.map(|hook| hook.handlers))
-        .unwrap_or_default();
+    let handlers = resolve::resolve(
+        crate::config::ParseCache::process(),
+        dir,
+        &crate::Overrides::default(),
+    )
+    .ok()
+    .and_then(|resolved| resolved.hook.map(|hook| hook.handlers))
+    .unwrap_or_default();
     checks.push(
         handlers
             .iter()
@@ -2987,7 +3003,12 @@ pub fn diagnose_hooks_in(
     // disarm targets come off the same load, because a second `resolve` here
     // could observe a different config than the first and the report would then
     // be describing two trees.
-    let resolved = resolve::resolve(dir, &crate::Overrides::default()).ok();
+    let resolved = resolve::resolve(
+        crate::config::ParseCache::process(),
+        dir,
+        &crate::Overrides::default(),
+    )
+    .ok();
     let exclusive = resolved
         .as_ref()
         .and_then(|resolved| resolved.hook.as_ref().map(|hook| hook.exclusive))
@@ -3362,7 +3383,12 @@ pub fn diagnose_session(dir: &Path) -> SessionReport {
     // whose start chain never ran typically has no readable store EITHER, so
     // computing this only on the readable path would hide it in exactly the
     // container it exists to report.
-    let resolved = resolve::resolve(dir, &crate::Overrides::default()).ok();
+    let resolved = resolve::resolve(
+        crate::config::ParseCache::process(),
+        dir,
+        &crate::Overrides::default(),
+    )
+    .ok();
     let unminted = unminted_facts(dir, resolved.as_ref());
     let unreadable = SessionReport {
         version: config::VERSION,

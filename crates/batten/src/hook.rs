@@ -19321,8 +19321,12 @@ deny contains "refused by themodule" if {
             std::fs::write(dir.join("guard.rego"), module).expect("write module");
             std::fs::write(dir.join("batten.toml"), format!("{head}{row}"))
                 .expect("write authority");
-            let resolved = crate::resolve::resolve(&dir, &crate::resolve::Overrides::default())
-                .expect("the authority resolves");
+            let resolved = crate::resolve::resolve(
+                &crate::config::ParseCache::off(),
+                &dir,
+                &crate::resolve::Overrides::default(),
+            )
+            .expect("the authority resolves");
             let policy =
                 Policy::from_resolved(&resolved, Harness::ExitCode, &dir, None, &|_| false)
                     .expect("policy loads");
@@ -24331,8 +24335,12 @@ deny contains "refused by themodule" if {
              regex = \"x\"\nseverity = \"deny\"\n",
         )
         .expect("write authority");
-        let resolved = crate::resolve::resolve(&dir, &crate::resolve::Overrides::default())
-            .expect("the authority resolves");
+        let resolved = crate::resolve::resolve(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &crate::resolve::Overrides::default(),
+        )
+        .expect("the authority resolves");
         let policy = Policy::from_resolved(&resolved, Harness::ExitCode, &dir, None, &|_| false)
             .expect("loads");
         let ids: Vec<&str> = policy.shapes.iter().map(|rule| rule.id.as_str()).collect();
@@ -24348,8 +24356,12 @@ deny contains "refused by themodule" if {
     fn a_read_route_no_declared_source_resolves_is_dropped() {
         let dir = scratch_root("redirect-unreachable");
         std::fs::write(dir.join("batten.toml"), "version = 1\n").expect("write authority");
-        let mut resolved = crate::resolve::resolve(&dir, &crate::resolve::Overrides::default())
-            .expect("the authority resolves");
+        let mut resolved = crate::resolve::resolve(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &crate::resolve::Overrides::default(),
+        )
+        .expect("the authority resolves");
         resolved.redirects = vec![crate::config_model::Redirect {
             glob: String::from(".serena/memories/**"),
             mutation: String::from("use Serena's memory tools"),

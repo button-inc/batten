@@ -1441,7 +1441,7 @@ pub fn run(
         // retirement package's worktree reported its base's census unchanged.
         Some(Command::Census { command }) => match command {
             cli::CensusCommand::Shell { json } => {
-                let resolved = resolve::resolve(Path::new("."), &overrides)?;
+                let resolved = resolve::resolve(cache, Path::new("."), &overrides)?;
                 // The WORKTREE's tree: what a branch counts is what it carries,
                 // and a linked worktree rooted on the repository would count the
                 // main checkout's shell instead (CLOUD-843).
@@ -1752,7 +1752,7 @@ fn forge_round(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     use forge_event::write_cursor;
-    let config = resolve::committed(root, overrides)?;
+    let config = resolve::committed(crate::config::ParseCache::process(), root, overrides)?;
     let forge = config.forge().clone().unwrap_or_default();
     let Ok(common) = git::common_dir(root) else {
         writeln!(err, "forge poll: the git common dir does not resolve")?;
@@ -4185,9 +4185,13 @@ fn run_release(
     // override stays for the suite, which points the verb at a fixture.
     let declared = match host::var("BATTEN_RELEASE_WORKFLOW") {
         Some(path) => Some(path),
-        None => resolve::resolve(Path::new("."), overrides)?
-            .ci
-            .and_then(|ci| ci.release_workflow),
+        None => resolve::resolve(
+            crate::config::ParseCache::process(),
+            Path::new("."),
+            overrides,
+        )?
+        .ci
+        .and_then(|ci| ci.release_workflow),
     };
     let Some(workflow_path) = declared else {
         writeln!(
@@ -4325,7 +4329,7 @@ fn run_design_audit(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     // `[design]` is authority-only, so there is no local layer to clamp against
     // today; the tighten-only call is the semantics, stated where it applies.
     let cap = design::effective_cap(
@@ -4438,7 +4442,7 @@ fn run_session_setup(
     let dot = root;
     let recorded = session_setup_home(root);
     let here = recorded.as_deref().unwrap_or(dot);
-    let resolved = resolve::resolve(here, overrides)?;
+    let resolved = resolve::resolve(crate::config::ParseCache::process(), here, overrides)?;
     // THE HOOK'S OWN RESOLUTION, so the task and every reader of it name one
     // directory: the hook started this task where `git_dir_of` answered.
     let git_dir = match session_setup::git_dir_of(here) {
@@ -4496,7 +4500,7 @@ fn run_startup(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let here = root;
     // THE BUILT-IN STEP FIRST, with or without a `batten.toml` (CLOUD-2953).
     let (registration, warnings) = startup::registration(here, repair);
@@ -4613,7 +4617,7 @@ fn path_dirs() -> Vec<PathBuf> {
 ///
 /// A config that will not resolve, or no repository or cache root.
 fn provision_site(root: &Path, overrides: &Overrides) -> Result<ProvisionSite> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let repo = git::repo_root(root)?;
     let cache = provision::cache_root(&repo)?;
     // ONLY AN INSTALLED ENGINE PROVISIONS THE HOST (CLOUD-2124): a build of
@@ -4954,7 +4958,7 @@ fn run_baseline(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let root = anchor(Path::new("."));
-    let config = resolve::resolve(&root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), &root, overrides)?;
     // AN INSTANT, for `filed_here_pointers`' reason at its own site: this runs
     // the WHOLE rule set, so a `[[rule.minted]]` `max_age` bound evaluated here
     // against epoch 0 would record a baseline over findings `check` does not
@@ -5095,7 +5099,7 @@ fn run_worktree_status(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let target = config.must_land_on.as_deref();
     // The repo root, not the process directory: the three categories are
     // properties of the repository, and answering from a subdirectory would
@@ -5126,7 +5130,7 @@ fn declared_ledger(
     root: &Path,
     overrides: &Overrides,
 ) -> Result<(crate::config_model::Defects, PathBuf)> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let declared = config.defects.ok_or_else(|| {
         UsageError::raise(format!(
             "no [defects] in {}; there is no ledger to read",
@@ -5518,7 +5522,7 @@ fn run_state_record(
     let context = findings::Context::new(format!("refs/heads/{branch}"));
     let commit = git::head_commit(root)?;
 
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     // `run_recorded`, not `run_static`: a spawning kind is WITHHELD here rather
     // than refused. The refusal is right for `check`, whose silence reaches a
     // human as an exit code and nothing else, and wrong for this verb — it
@@ -6132,7 +6136,7 @@ fn run_mcp(
         ));
     };
     let repo = git::repo_root(root)?;
-    let resolved = resolve::resolve(root, overrides)?;
+    let resolved = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let config = resolved.mcp.clone().unwrap_or_default();
 
     // The arguments are the CALLER's document and are parsed before anything is
@@ -6263,7 +6267,7 @@ fn run_session(
         cli::SessionCommand::Verify { session } => return run_session_verify(root, session, out),
     };
     let repo = git::repo_root(root)?;
-    let resolved = resolve::resolve(root, overrides)?;
+    let resolved = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let config = resolved.mcp.clone().unwrap_or_default();
     // The same two exit classes `mcp call` keeps apart: a repository declaring
     // nowhere to dispatch is a statement about the invocation (1); a root this
@@ -6442,7 +6446,8 @@ fn run_mcp_grant(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let loaded = git::repo_root(root).and_then(|repo| {
-        resolve::resolve(root, overrides).map(|resolved| (repo, resolved.mcp.unwrap_or_default()))
+        resolve::resolve(crate::config::ParseCache::process(), root, overrides)
+            .map(|resolved| (repo, resolved.mcp.unwrap_or_default()))
     });
     let (repo, config) = match loaded {
         Ok(loaded) => loaded,
@@ -6487,7 +6492,9 @@ fn run_mcp_posture(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
-    let config = resolve::resolve(root, overrides)?.mcp.unwrap_or_default();
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?
+        .mcp
+        .unwrap_or_default();
     let settings = mcp_settings(&repo, settings);
     let inputs = mcp_grant::Inputs {
         config: &config,
@@ -6602,7 +6609,11 @@ pub fn mint_dispatched_for_test(
     params: &batten_facts::json::Value,
     payload: &batten_facts::json::Value,
 ) -> Result<()> {
-    let resolved = resolve::resolve(start, &Overrides::default())?;
+    let resolved = resolve::resolve(
+        crate::config::ParseCache::process(),
+        start,
+        &Overrides::default(),
+    )?;
     mint_dispatched(
         &resolved.mints,
         &resolved.patterns,
@@ -6745,7 +6756,7 @@ fn run_target(
     // see `prune::declared_alone` — so this reaches only a refusal about some
     // OTHER table; anything the committed file cannot yield keeps the original
     // error.
-    let declared = match resolve::resolve(here, overrides) {
+    let declared = match resolve::resolve(crate::config::ParseCache::process(), here, overrides) {
         Ok(resolved) => resolved.prune,
         Err(problem) => {
             let Some(alone) = prune::declared_alone(here) else {
@@ -7503,7 +7514,7 @@ fn gather_evidence(
 ) -> Result<std::result::Result<Gathered, String>> {
     let mut gathered = Gathered::default();
     if ask.claimed.is_none() {
-        let config = resolve::resolve(root, overrides)?;
+        let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
         let Some(trunk) = worktree::land_target(root, config.must_land_on.as_deref())? else {
             return Ok(Err(
                 "no trunk to read: `must_land_on` is not declared and the remote records no \
@@ -9218,7 +9229,7 @@ fn run_pr(
 /// engine defaults would file a row asserting a bump nobody configured, which is
 /// the class this whole surface exists to refuse.
 fn bot_lane(root: &Path, overrides: &Overrides) -> Result<crate::config_model::BotLane> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     config.bot_lane.ok_or_else(|| {
         UsageError::raise(
             "bot lane: this repository declares no [bot_lane] table, so there is no lane to file \
@@ -10422,7 +10433,7 @@ fn render_findings(findings: &[checks_green::Finding]) -> String {
 /// told which one rather than being silently measured against this
 /// repository's own words.
 fn board_columns(root: &Path, overrides: &Overrides) -> Result<board::Columns> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     Ok(board::Columns::resolve(config.board.as_ref()))
 }
 
@@ -10439,7 +10450,7 @@ fn board_columns(root: &Path, overrides: &Overrides) -> Result<board::Columns> {
 /// byte-identical on the decision surface, and that is the one failure the whole
 /// module exists to avoid.
 fn board_grammar(root: &Path, overrides: &Overrides) -> Result<ready::Grammar> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     Ok(ready::Grammar::resolve(&config.patterns)?
         .with_prose_threshold(
             config
@@ -10526,7 +10537,7 @@ pub fn board_check_over(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let grammar = board_grammar(root, overrides)?;
     let root = board_root(root);
     board_check::run(
@@ -10864,7 +10875,7 @@ fn run_board_sweep(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let gates = config
         .board
         .as_ref()
@@ -11977,7 +11988,7 @@ pub fn wiring_reclaim_on(
     // Measured while writing this: with the error swallowed, a `path` outside
     // `$HOME` — the one thing the validator exists to refuse — produced
     // `removed 0 … across 0 surfaces read` and exit 0.
-    let declared = resolve::resolve(repo, overrides)?
+    let declared = resolve::resolve(crate::config::ParseCache::process(), repo, overrides)?
         .wiring
         .unwrap_or_default();
     let disarmed = wiring::disarm_in(home, &declared.disarm, dry_run, env)?;
@@ -12206,7 +12217,7 @@ fn run_budget(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let declared = config.budget.as_ref().ok_or_else(|| {
         UsageError::raise(format!(
             "no [budget.<name>] in {}; there is no budget to judge",
@@ -12328,7 +12339,7 @@ fn run_policy_tools(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     // A `BTreeSet` rather than a sort at the end: the dedupe and the order are one
     // decision, and §6's byte-stability is what both are for.
     let names: std::collections::BTreeSet<&str> = config
@@ -12413,7 +12424,7 @@ fn run_policy_explain(
     // binary's vendored classes and engine ids where it does not. A `[[rule]]`
     // row and a `[[redirect]]` remedy are the consumer's, and neither is
     // answered from a config nobody could read.
-    let config = resolve::resolve(root, overrides).ok();
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides).ok();
     let registry = match &config {
         Some(config) => policy::registry_for(&config.verdicts)?,
         None => crate::config_check::verdict::vendored(),
@@ -12812,7 +12823,7 @@ fn run_policy_hooks(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let path = transcript::configured_path(config.transcript.as_ref()).ok_or_else(|| {
         UsageError::raise(format!(
             "no [transcript] path in {}; there is no session to measure",
@@ -13523,7 +13534,7 @@ fn run_override_request(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let registry = policy::registry_for(&config.verdicts)?;
     let Some((resolved, _)) = verdict::resolve(&registry, token) else {
         return Err(error::UsageError::raise(format!(
@@ -13713,7 +13724,7 @@ fn run_policy_test(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let bundles = policy::load(
         root,
         &config.rules,
@@ -13903,7 +13914,7 @@ fn carry_attribution(
     root: &Path,
     overrides: &Overrides,
 ) -> Result<crate::config_model::Attribution> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     Ok(config
         .attribution
         .clone()
@@ -13921,7 +13932,7 @@ fn attribution_policy(
     root: &Path,
     overrides: &Overrides,
 ) -> Result<crate::config_model::Attribution> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     config.attribution.clone().ok_or_else(|| {
         UsageError::raise(format!(
             "no [attribution] in {}; there is no attribution policy to judge by",
@@ -13968,7 +13979,7 @@ struct Expectation {
 /// commit convention" and "these subjects are conventional" are different
 /// answers, and collapsing them would report green over a gate that never ran.
 fn commit_policy(root: &Path, overrides: &Overrides) -> Result<crate::config_model::Commit> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     config.commit.clone().ok_or_else(|| {
         UsageError::raise(format!(
             "no [commit] in {}; there is no subject convention to judge by",
@@ -14108,7 +14119,7 @@ fn run_perf_latency(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let Some(latency) = config.perf.and_then(|perf| perf.latency) else {
         writeln!(
             err,
@@ -15719,9 +15730,13 @@ fn run_land_lap(
     };
     // ONE DISK WATCHER FOR THE WHOLE LANDING (CLOUD-2197): replay, verify, push
     // and the CI wait, every lap. It ends with the landing, on its stop flag.
-    let prune_rules = resolve::resolve(root, &Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.prune);
+    let prune_rules = resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|resolved| resolved.prune);
     land_census_window(root, &beat_note, &stop_note, || {
         // WHAT A LAP THAT NEVER RETURNED LEFT SPENDING, reconciled once after the
         // lock and inside the window, so its forge writes read as in flight
@@ -16421,9 +16436,13 @@ fn announce_the_lap(step: pipeline::Step, this_lap: Asked<'_>, out: &mut dyn Wri
 /// the lap does not start, and the refusal names both numbers.
 fn room_for_a_lap(owner: &Path, out: &mut dyn Write) -> Result<()> {
     use crate::prune::PruneExt as _;
-    let prune = resolve::resolve(owner, &Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.prune);
+    let prune = resolve::resolve(
+        crate::config::ParseCache::process(),
+        owner,
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|resolved| resolved.prune);
     let (min, _) = prune
         .as_ref()
         .and_then(crate::config_model::Prune::free_band)
@@ -18313,7 +18332,14 @@ fn run_step_watched(
     let root = git::worktree_root(root).ok();
     let prune_rules = root
         .as_deref()
-        .and_then(|root| resolve::resolve(root, &Overrides::default()).ok())
+        .and_then(|root| {
+            resolve::resolve(
+                crate::config::ParseCache::process(),
+                root,
+                &Overrides::default(),
+            )
+            .ok()
+        })
         .and_then(|resolved| resolved.prune);
     // A STEP INSIDE A STEP WATCHING THE SAME WORKTREE ARMS NO WATCHER OF ITS
     // OWN (CLOUD-2925): it runs in the outer step's traced command, so its
@@ -18713,10 +18739,13 @@ fn guard_compile(rustc_args: &[std::ffi::OsString]) {
     let Ok(authority) = config::authority_root(&out_dir) else {
         return;
     };
-    let Some(pruning) = resolve::resolve(&authority, &Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.prune)
-    else {
+    let Some(pruning) = resolve::resolve(
+        crate::config::ParseCache::process(),
+        &authority,
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|resolved| resolved.prune) else {
         return;
     };
     let deadline = std::time::Instant::now() + disk_watch::HOOK_COLLECT_DEADLINE;
@@ -18858,14 +18887,17 @@ fn verify_stall(root: &Path, registered: Option<u32>) -> Option<land::Stall> {
 /// collector still runs; under it nothing it may free is left to keep pace.
 fn lap_disk_floor(root: &Path) -> u64 {
     use crate::prune::PruneExt as _;
-    resolve::resolve(root, &Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.prune)
-        .as_ref()
-        .and_then(crate::config_model::Prune::free_band)
-        .unwrap_or(crate::prune::DEFAULT_FREE_BAND)
-        .0
-        / 2
+    resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|resolved| resolved.prune)
+    .as_ref()
+    .and_then(crate::config_model::Prune::free_band)
+    .unwrap_or(crate::prune::DEFAULT_FREE_BAND)
+    .0 / 2
 }
 
 /// The free MiB on the volume holding `path`, or `None` where it cannot be read.
@@ -19061,9 +19093,13 @@ fn land_verify_command(root: &Path) -> Vec<String> {
 
 /// The committed `[land]` table, when the authority loads and declares one.
 fn land_table(root: &Path) -> Option<crate::config_model::Land> {
-    resolve::committed(root, &resolve::Overrides::default())
-        .ok()
-        .and_then(|config| config.land().clone())
+    resolve::committed(
+        crate::config::ParseCache::process(),
+        root,
+        &resolve::Overrides::default(),
+    )
+    .ok()
+    .and_then(|config| config.land().clone())
 }
 
 /// THE LAP AS DATA (CLOUD-3129, CLOUD-2974 Part 5): `[land] groups` run as one
@@ -23215,9 +23251,13 @@ fn run_mutate_sweep(
     let whole_range = change.is_some() && parsed.is_none();
     // THE SWEEP HOSTS THE DISK WATCHER AROUND ITS BUILDS (CLOUD-2197): its
     // inner cargo processes are not tool calls, so no hook sees them.
-    let prune_rules = resolve::resolve(root, &Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.prune);
+    let prune_rules = resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|resolved| resolved.prune);
     let (swept, lines) = disk_watch::around(
         disk_watcher(root, prune_rules.as_ref()),
         || -> Result<ExitCode> {
@@ -23263,10 +23303,13 @@ const MUTANT_DECLARED: &str = "mutant-declared";
 /// Admits where no band is declared or free space cannot be read: the
 /// fail-open direction every disk arm takes.
 fn disk_admits(root: &Path, step: &str, err: &mut dyn Write) -> Result<bool> {
-    let Some(prune) = resolve::resolve(root, &Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.prune)
-    else {
+    let Some(prune) = resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|resolved| resolved.prune) else {
         return Ok(true);
     };
     let Some((min, _)) = prune.free_band() else {
@@ -23730,7 +23773,7 @@ fn commit_admissions(
     // independent sets (`redirect.rs`), and the articulation clause is the one
     // reader that needs both: it demands a block from the first set minus the
     // second (CLOUD-1303).
-    let resolved = resolve::resolve(root, overrides)?;
+    let resolved = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let protected = resolved.protected.clone();
     let redirects = resolved.redirects.clone();
     match (range, message) {
@@ -23889,7 +23932,7 @@ fn commit_arm_sequencing(
     overrides: &Overrides,
     passed: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<commit::Finding>> {
-    let resolved = resolve::resolve(root, overrides)?;
+    let resolved = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let ledgers: Vec<String> = resolved
         .rules
         .iter()
@@ -24317,7 +24360,7 @@ fn receipt_policy_digest(overrides: &Overrides) -> Result<Option<String>> {
             other => Some(other),
         }
     }
-    let resolved = resolve::resolve(Path::new("."), overrides)?;
+    let resolved = resolve::resolve(config::ParseCache::process(), Path::new("."), overrides)?;
     let text = batten_facts::json::to_value(&resolved)
         .ok()
         .and_then(pruned)
@@ -25117,10 +25160,13 @@ fn commit_stamp_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::C
     if sites.is_empty() {
         return hook::CommitStamp::NotJudged;
     }
-    let Some(attribution) = resolve::resolve(hook_authority_root(), &Overrides::default())
-        .ok()
-        .and_then(|config| config.attribution.clone())
-    else {
+    let Some(attribution) = resolve::resolve(
+        crate::config::ParseCache::process(),
+        hook_authority_root(),
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|config| config.attribution.clone()) else {
         return hook::CommitStamp::NotJudged;
     };
     hook::CommitStamp::Placed(
@@ -27227,7 +27273,7 @@ fn config_write_breaks(
     let loaded = durable::replace(&probe, landed.as_bytes()).ok().map(|()| {
         let mut moved = overrides.clone();
         moved.config_in = Some(scratch.to_string_lossy().into_owned());
-        resolve::resolve(root, &moved).and_then(|resolved| {
+        resolve::resolve(crate::config::ParseCache::process(), root, &moved).and_then(|resolved| {
             hook::Policy::from_resolved(&resolved, harness, root, None, &|server| {
                 mcp_answers(&resolved, root, server)
             })
@@ -28733,7 +28779,7 @@ fn adopt_engine_key(
         return Ok(None);
     }
     let text = crate::fsio::stream::source_text(&path)?;
-    resolve::resolve(root, overrides)?;
+    resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let tag = engine::release();
     if !adoptable(&tag) {
         return Ok(None);
@@ -29852,7 +29898,9 @@ fn stop_facts_at(here: &Path, overrides: &Overrides) -> Result<stop::StopFacts> 
     // half is a property of the checkout and answers with or without a
     // `batten.toml`, and the config-supplied target simply goes unset.
     let target = if here.join(crate::config_model::CONFIG_FILE).exists() {
-        resolve::resolve(here, overrides)?.must_land_on.clone()
+        resolve::resolve(crate::config::ParseCache::process(), here, overrides)?
+            .must_land_on
+            .clone()
     } else {
         None
     };
@@ -30150,7 +30198,8 @@ fn report_contract_drift(
     // and a surface it cannot hash are both "could not establish", and neither
     // may become an error out of `run_hook` on an event nothing is meant to be
     // blocked at.
-    let Ok(resolved) = resolve::resolve(here, overrides) else {
+    let Ok(resolved) = resolve::resolve(crate::config::ParseCache::process(), here, overrides)
+    else {
         return;
     };
     let Some(declared) = resolved.contract else {
@@ -30696,7 +30745,7 @@ fn drain_advisories(
         return Ok(());
     };
 
-    let resolved = resolve::resolve(here, overrides)?;
+    let resolved = resolve::resolve(crate::config::ParseCache::process(), here, overrides)?;
     let config = resolved.drain.clone().unwrap_or_default();
     let registry = resolved.verdicts.as_slice();
     let access = journal::open(&dir)?;
@@ -31639,7 +31688,8 @@ fn ladder_rungs(
             .iter()
             .map(|path| verdict::Subject::Path { path: path.clone() })
             .collect();
-        if let Ok(config) = resolve::resolve(root, overrides) {
+        if let Ok(config) = resolve::resolve(crate::config::ParseCache::process(), root, overrides)
+        {
             // ONE FINDING PER PATH (`filed-here.rego`), so one route per path:
             // the joined spelling names no finding (CLOUD-2505).
             rungs.push(
@@ -31690,7 +31740,7 @@ fn filed_rows_rung(
         return;
     }
     let root = &hook_session_home();
-    let Ok(config) = resolve::resolve(root, overrides) else {
+    let Ok(config) = resolve::resolve(crate::config::ParseCache::process(), root, overrides) else {
         return;
     };
     let Some(brief) = config
@@ -31835,7 +31885,11 @@ fn refresh_transcript_link(root: &Path, envelope: &hook::Envelope) {
     if !Path::new(source).is_file() {
         return;
     }
-    let Ok(config) = resolve::resolve(root, &Overrides::default()) else {
+    let Ok(config) = resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    ) else {
         return;
     };
     let Some(declared) = config
@@ -31871,7 +31925,11 @@ fn refresh_tasks_link(root: &Path, envelope: &hook::Envelope) {
     let Some(session) = envelope.session.as_deref() else {
         return;
     };
-    let Ok(config) = resolve::resolve(root, &Overrides::default()) else {
+    let Ok(config) = resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    ) else {
         return;
     };
     let Some(transcript) = config.transcript.as_ref() else {
@@ -32535,7 +32593,12 @@ fn unanswered_operator_block(
         return None;
     }
     let line = u64::try_from(repeats.operator_line?).ok()?;
-    let config = resolve::resolve(root, &Overrides::default()).ok()?;
+    let config = resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    )
+    .ok()?;
     // THE COMMITTED LINK, when declared, so the pointer is repo-relative and
     // stable; the host's own path otherwise.
     let path = config
@@ -32630,10 +32693,14 @@ fn idle_under_lap_block(
 /// (CLOUD-3104): off unless `[hook.stop]` turns it on, and off where the
 /// config cannot be read, as every raise-only flag is.
 fn stop_gate_on(root: &Path, pick: fn(&crate::config_model::StopGates) -> bool) -> bool {
-    resolve::resolve(root, &Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.hook.as_ref().map(|hook| pick(&hook.stop)))
-        .unwrap_or(false)
+    resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|resolved| resolved.hook.as_ref().map(|hook| pick(&hook.stop)))
+    .unwrap_or(false)
 }
 
 /// The receipt family recording that a Stop was refused over a stale lap,
@@ -33147,7 +33214,12 @@ const WATCHDOG_SPOKEN: &str = "watchdog-spoken";
 /// the reap and the watchdog fall back or abstain, rather than acting on a root
 /// that can corroborate nothing (`task::corroborates` reads one ALIVE).
 fn task_table(root: &Path) -> Result<Option<task::TaskTable>> {
-    resolve::resolve(root, &Overrides::default()).map(|resolved| {
+    resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    )
+    .map(|resolved| {
         resolved
             .task
             .filter(|table| task::normalized_root(&table.program_root).is_some())
@@ -33476,7 +33548,7 @@ fn filed_scan(root: &Path, config: &resolve::Resolved, work: &mut hook_work::Wor
 /// full text once per context per window now, and a pointer withheld is a
 /// pointer the reader needed, so both stores and their writes are gone.
 fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, Vec<String>)> {
-    let config = resolve::resolve(root, overrides).ok()?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides).ok()?;
     // THE ROW IS FOUND BY WHAT IT PUBLISHES, NEVER BY ITS ID. A literal id here
     // (`filed-here`) outlived the row's rename to `issue file other`, so
     // `select_rules` refused it, `.ok()?` read that as could-not-look, and this
@@ -36016,7 +36088,11 @@ impl HookLoads {
         if let Some(resolved) = held {
             return Ok(resolved);
         }
-        let resolved = std::sync::Arc::new(resolve::resolve(here, overrides)?);
+        let resolved = std::sync::Arc::new(resolve::resolve(
+            crate::config::ParseCache::process(),
+            here,
+            overrides,
+        )?);
         self.with_memo(|memo| {
             memo.resolved.push((
                 (here.to_path_buf(), overrides.clone()),
@@ -36305,7 +36381,7 @@ fn load_exec_settings(
     // One resolve for both, because they are one question — what this repository
     // declared about wrapped commands. Two calls would read the authority twice
     // and could, on a file rewritten in between, answer from two different epochs.
-    let config = resolve::resolve(here, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), here, overrides)?;
     let settings = config
         .exec
         .unwrap_or(crate::config_model::ExecConfig::DEFAULT);
@@ -39265,7 +39341,7 @@ fn run_rules(
     // directory, so a subdirectory invocation cannot read policy from one place
     // and files from another.
     let root = anchor(Path::new("."));
-    let config = resolve::resolve(&root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), &root, overrides)?;
     // THE PATTERN TABLE IN FULL (CLOUD-2904): load checks a row's id alone, so a
     // verb that judges the tree is where a malformed `[[pattern]]` row is still
     // refused as the usage error `pattern declare refused` names.
@@ -39985,10 +40061,14 @@ fn run_config_deprecations(
     // a dev pre-release, and every key addition would read as owed.
     let owed = config::floor_owed(
         &added,
-        resolve::resolve(root, &Overrides::default())
-            .ok()
-            .and_then(|resolved| resolved.min_batten_version.clone())
-            .as_deref(),
+        resolve::resolve(
+            crate::config::ParseCache::process(),
+            root,
+            &Overrides::default(),
+        )
+        .ok()
+        .and_then(|resolved| resolved.min_batten_version.clone())
+        .as_deref(),
         config::PACKAGE_VERSION,
     );
     let unannounced = config::removals_unannounced(
@@ -40188,7 +40268,7 @@ fn claimed_fork_point(here: &Path, overrides: &Overrides) -> Option<String> {
         .join("batten-receipts");
     let branch = git::current_branch(here).ok()??;
     claim::claimed_token(&receipts, &branch)?;
-    let config = resolve::resolve(here, overrides).ok()?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), here, overrides).ok()?;
     let target = worktree::land_target(here, config.must_land_on.as_deref()).ok()??;
     git::merge_base(here, &target).ok()?
 }
@@ -40206,7 +40286,7 @@ fn run_config(
 ) -> Result<ExitCode> {
     match command {
         ConfigCommand::Show { json } => {
-            let config = resolve::resolve(root, overrides)?;
+            let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
             // The document is the resolver's own serialization paired with the
             // layer that set each key — never composed by hand here, so the
             // emitted shape is stated once, in `resolve::Resolved` (§8).
@@ -40484,7 +40564,7 @@ fn run_doctor_forge(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::committed(root, overrides)?;
+    let config = resolve::committed(crate::config::ParseCache::process(), root, overrides)?;
     let probes = config
         .forge()
         .as_ref()
@@ -40642,10 +40722,14 @@ fn run_ci_suites(
     // The consumer's own shared inputs (rule 1). An unresolvable config is
     // could-not-look like every other failure in this verb, and could-not-look
     // widens.
-    let shared = resolve::resolve(Path::new("."), overrides)
-        .ok()
-        .and_then(|resolved| resolved.ci.map(|ci| ci.suite_shared))
-        .unwrap_or_default();
+    let shared = resolve::resolve(
+        crate::config::ParseCache::process(),
+        Path::new("."),
+        overrides,
+    )
+    .ok()
+    .and_then(|resolved| resolved.ci.map(|ci| ci.suite_shared))
+    .unwrap_or_default();
 
     let widest = |why: &str, out: &mut dyn Write, err: &mut dyn Write| -> Result<ExitCode> {
         writeln!(err, "ci suites: running every suite — {why}")?;
@@ -40723,7 +40807,7 @@ fn run_ci_slow_needed(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let resolved = resolve::resolve(root, overrides)?;
+    let resolved = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let inert = resolved
         .ci
         .as_ref()
@@ -41100,7 +41184,7 @@ fn run_show_agent(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(root, overrides)?;
+    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
     let reading = agent::capabilities(Some(&config));
     if json {
         // Unconditional, including when nothing is configured: JSON that is
@@ -41570,7 +41654,11 @@ pub fn land_ready_owes(
         return Ok(None);
     }
     let harness = crate::config_model::Harness::ClaudeCode;
-    let mut resolved = resolve::resolve(root, &Overrides::default())?;
+    let mut resolved = resolve::resolve(
+        crate::config::ParseCache::process(),
+        root,
+        &Overrides::default(),
+    )?;
     // "Agent-sourced" is a name in the `[[fact]]` table, as `Policy::agent_fact`
     // reads it. PER CHECK, NOT PER ROW: a row's ordinary receipts are still asked
     // when it also names a fact. A conjunction just loses the fact names; an
@@ -44627,8 +44715,12 @@ mod tests {
     fn no_declared_mcp_source_answers_no_server() {
         let dir = crate::scratch::scratch("lib-mcp-answers");
         std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
-        let resolved = crate::resolve::resolve(&dir, &crate::resolve::Overrides::default())
-            .expect("the authority resolves");
+        let resolved = crate::resolve::resolve(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &crate::resolve::Overrides::default(),
+        )
+        .expect("the authority resolves");
         assert!(resolved.mcp.is_none(), "the premise: no MCP source");
         assert!(!super::mcp_answers(&resolved, &dir, "linear"));
     }
@@ -44641,8 +44733,12 @@ mod tests {
     fn only_the_writer_carries_the_link_gate() {
         let dir = crate::scratch::scratch("lib-provision-hosts");
         std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
-        let config = crate::resolve::resolve(&dir, &crate::resolve::Overrides::default())
-            .expect("the authority resolves");
+        let config = crate::resolve::resolve(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &crate::resolve::Overrides::default(),
+        )
+        .expect("the authority resolves");
         for links_host in [false, true] {
             let site = super::ProvisionSite {
                 config: config.clone(),

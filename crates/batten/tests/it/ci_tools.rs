@@ -156,9 +156,12 @@ struct Checked {
 }
 
 fn check(dir: &Path) -> Checked {
-    let resolved =
-        batten::loader::resolve::resolve(dir, &batten::loader::resolve::Overrides::default())
-            .expect("the fixture's config resolves");
+    let resolved = batten::loader::resolve::resolve(
+        &batten::loader::config::ParseCache::off(),
+        dir,
+        &batten::loader::resolve::Overrides::default(),
+    )
+    .expect("the fixture's config resolves");
     let scan = batten::rules::run_static(
         &resolved.rules,
         &[],
