@@ -253,6 +253,22 @@ mod memory {
             }
         }
 
+        /// THE FACTORY: a fresh filesystem whose `/` is the recorded tree at
+        /// `recorded` (on disk, committed: a case's whole world — repository,
+        /// data directory, home). `vfs`'s own `OverlayFS`, as the crate
+        /// documents it: the recording is the read-only lower layer, a
+        /// `MemoryFS` the upper, so a case's overrides (a write, a removal)
+        /// land in its own memory and the recording is never written. Every
+        /// case calls it for its own copy.
+        #[must_use]
+        pub fn seeded(recorded: &Path) -> Self {
+            let upper = vfs::VfsPath::new(vfs::MemoryFS::new());
+            let lower = vfs::VfsPath::new(vfs::PhysicalFS::new(recorded));
+            Self {
+                root: vfs::VfsPath::new(vfs::OverlayFS::new(&[upper, lower])),
+            }
+        }
+
         /// The names along the absolute `path`, `.` dropped and `..` taking
         /// its parent away, as the kernel resolves them where no link is.
         fn parts(path: &Path) -> Vec<String> {
@@ -363,10 +379,15 @@ mod memory {
             if !at.is_dir().map_err(io_error)? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
             }
+            // THE OVERLAY'S BOOKKEEPING IS NOT A FILE: `OverlayFS` marks a
+            // removal from the recording in `.whiteout` at its writable root
+            // (vfs documents it), which the disk never holds.
+            let root = Self::parts(path).is_empty();
             let mut names: Vec<String> = at
                 .read_dir()
                 .map_err(io_error)?
                 .map(|entry| entry.filename())
+                .filter(|name| !(root && name == ".whiteout"))
                 .collect();
             names.sort();
             Ok(names)
@@ -549,6 +570,7 @@ mod tests {
     ///
     /// The disk side is the subject here, so it is real: a directory of its
     /// own under the system temp directory, removed after.
+    // CONTRACT: files
     #[test]
     fn the_memory_files_answer_what_the_disk_answers() {
         let root =
@@ -562,5 +584,83 @@ mod tests {
             .create_dir_all(&root)
             .expect("the memory side's directory");
         assert_eq!(transcript(&memory, &root), disk);
+    }
+
+    /// Every path under `root` with its bytes, sorted: what a tree holds.
+    fn tree(files: &dyn Files, root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut held = Vec::new();
+        for name in files.list(root).expect("a listed directory") {
+            let path = root.join(&name);
+            if files.meta(&path).expect("a listed path").is_dir {
+                held.push((path.clone(), Vec::new()));
+                held.extend(tree(files, &path));
+            } else {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(
+                    &mut files.open(&path).expect("a listed file"),
+                    &mut bytes,
+                )
+                .expect("its bytes");
+                held.push((path, bytes));
+            }
+        }
+        held
+    }
+
+    /// THE FACTORY HOLDS THE RECORDING: a filesystem seeded from a recorded
+    /// tree holds exactly what the recording holds, at `/`; a case's
+    /// overrides (a replaced file, a removed one) are its own — another
+    /// case's copy and the recording on disk are untouched — and the
+    /// overlay's removal bookkeeping never shows in a listing.
+    #[test]
+    fn a_seeded_filesystem_holds_the_recorded_tree_and_owns_its_overrides() {
+        let recorded =
+            std::env::temp_dir().join(format!("batten-files-seeded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&recorded);
+        std::fs::create_dir_all(recorded.join("repo/data/cache")).expect("the recording");
+        std::fs::write(recorded.join("repo/batten.toml"), "[engine]\n").expect("a file");
+        std::fs::write(recorded.join("repo/data/cache/facts"), [0_u8, 1, 2]).expect("a file");
+        let base = Path::new("/");
+        let first = Memory::seeded(&recorded);
+        let second = Memory::seeded(&recorded);
+        let as_recorded: Vec<_> = tree(&Disk, &recorded)
+            .into_iter()
+            .map(|(path, bytes)| {
+                (
+                    base.join(path.strip_prefix(&recorded).expect("under it")),
+                    bytes,
+                )
+            })
+            .collect();
+        assert_eq!(tree(&first, base), as_recorded);
+        first
+            .replace(
+                Path::new("/repo/batten.toml"),
+                b"[engine]\nsource = \"x\"\n",
+            )
+            .expect("an override");
+        first
+            .remove_file(Path::new("/repo/data/cache/facts"))
+            .expect("a removal");
+        // READ BEFORE THE CLEANUP: the overlay reads the recording lazily, as
+        // `OverlayFS` does, so the recording must outlive every read.
+        let overridden = tree(&first, base);
+        let untouched = tree(&second, base);
+        let on_disk_after = tree(&Disk, &recorded).len();
+        let _ = std::fs::remove_dir_all(&recorded);
+        assert_eq!(untouched, as_recorded);
+        assert_eq!(on_disk_after, as_recorded.len());
+        assert_eq!(
+            overridden,
+            vec![
+                (PathBuf::from("/repo"), Vec::new()),
+                (
+                    PathBuf::from("/repo/batten.toml"),
+                    b"[engine]\nsource = \"x\"\n".to_vec()
+                ),
+                (PathBuf::from("/repo/data"), Vec::new()),
+                (PathBuf::from("/repo/data/cache"), Vec::new()),
+            ]
+        );
     }
 }

@@ -356,6 +356,10 @@ pub struct Entry {
     /// `BATTEN_FORGE_FIXTURE`'s directory, where none was handed (CLOUD-2904
     /// AU19).
     forge: crate::rest::Fixture,
+    /// The filesystem the run reads and writes ([`Entry::with_files`]); the
+    /// disk where none was handed (CLOUD-2904 AU31). A test hands each case a
+    /// fresh in-memory one seeded from a recorded tree.
+    files: Option<std::sync::Arc<dyn fsio::files::Files>>,
 }
 
 impl Entry {
@@ -380,6 +384,7 @@ impl Entry {
             disk: None,
             suite: mutate::schema::RunSuite::real(),
             forge: crate::rest::Fixture::live(),
+            files: None,
         }
     }
 
@@ -425,6 +430,21 @@ impl Entry {
     pub fn with_forge(mut self, forge: crate::rest::Fixture) -> Self {
         self.forge = forge;
         self
+    }
+
+    /// This entry with `files` as the filesystem its run reads and writes
+    /// (CLOUD-2904 AU31): a value of this run, so two in-process runs in one
+    /// process each see their own files.
+    #[doc(hidden)]
+    pub fn with_files(mut self, files: std::sync::Arc<dyn fsio::files::Files>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// The filesystem this run reads and writes: the one handed, else the disk.
+    #[must_use]
+    pub fn files(&self) -> &dyn fsio::files::Files {
+        self.files.as_deref().unwrap_or(&fsio::files::Disk)
     }
 
     /// When this build refused the argv — an argument, a subcommand, `--help`
@@ -623,6 +643,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             disk: None,
             suite: mutate::schema::RunSuite::default(),
             forge: crate::rest::Fixture::live(),
+            files: None,
         })),
         Followed::Nothing => Entered::Parse(Box::new(Entry {
             pinned: None,
@@ -633,6 +654,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             disk: None,
             suite: mutate::schema::RunSuite::default(),
             forge: crate::rest::Fixture::live(),
+            files: None,
         })),
     })
 }
@@ -755,6 +777,10 @@ pub fn run(
         disk,
         suite,
         forge,
+        // THE RUN'S FILESYSTEM (CLOUD-2904 AU31): held for the run's life; no
+        // reader takes it yet — the recipes that move each reader onto it
+        // (task 42 step e) thread it from here.
+        files: _files,
     } = entry;
     let mut input = input::Input::new(stdin, boot_time, disk);
     // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED

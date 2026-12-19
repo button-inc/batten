@@ -284,6 +284,7 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("lap_env", "with_env", "lap_env_child"),
     ("clock_fake", "Fake", "on_host_clock"),
     ("rest_fixture", "at", "live"),
+    ("files", "Memory", "Disk"),
 ];
 
 /// The names that swap the network transport for a closure: a contract case
