@@ -34,6 +34,11 @@ pub(crate) fn directives_owed_path(git_dir: &Path, branch: &str) -> PathBuf {
 /// count stays the one recorded at it. A partial re-read of the grown journal
 /// starts its account over and owes the lines again — the direction a gate
 /// that refuses until read may err in.
+///
+/// Only the compacted session owes: the record names it on its second line,
+/// and any other session on the branch — a new one, or a case judging with
+/// this checkout — owes nothing. A record naming no session cannot say who
+/// was compacted, so it charges no one.
 pub(crate) fn directives_owed(
     root: &Path,
     home: &Path,
@@ -42,7 +47,15 @@ pub(crate) fn directives_owed(
     let branch = git::current_branch(root).ok().flatten()?;
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let text = crate::fsio::stream::source_text(directives_owed_path(&git_dir, &branch)).ok()?;
-    let total: u64 = text.lines().next()?.trim().parse().ok()?;
+    let mut lines = text.lines();
+    let total: u64 = lines.next()?.trim().parse().ok()?;
+    let compacted = lines
+        .next()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())?;
+    if context != Some(compacted) {
+        return None;
+    }
     let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
     let key = crate::session_reads::key(home, &journal);
     let spans = context

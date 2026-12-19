@@ -219,11 +219,15 @@ fn journal_path(repo: &Path) -> PathBuf {
 }
 
 fn pre_bash(repo: &Path) -> String {
+    pre_bash_as(repo, "s1")
+}
+
+fn pre_bash_as(repo: &Path, session: &str) -> String {
     said(
         repo,
         &batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
-            "session_id": common::session_id("s1"),
+            "session_id": common::session_id(session),
             "tool_name": "Bash",
             "tool_input": {"command": "true"},
         }),
@@ -280,4 +284,33 @@ fn every_journal_line_is_read_before_any_other_call() {
     read_lines(&repo, &journal, 1, 2);
     let after = pre_bash(&repo);
     assert!(!after.contains("directive read missing"), "{after}");
+}
+
+/// Only the compacted session owes the journal: another session on the same
+/// branch never saw the summary, so a compaction in one never refuses the other.
+/// Fails on a branch-wide record, which charged every session — and every case
+/// judging with the checkout — until each had read the whole journal itself.
+#[test]
+fn a_compaction_charges_only_the_compacted_session() {
+    let repo = common::Fixture::new("directives-owed-by-one")
+        .config(
+            "version = 1\n\n[[rule]]\nid = \"directive read missing\"\nkind = \"policy\"\n\
+             scope = \"mediated_call\"\nmodule = \"policy/directive-read-whole.rego\"\n\
+             severity = \"deny\"\n",
+        )
+        .file(
+            "policy/directive-read-whole.rego",
+            include_str!("../../../../policy/directive-read-whole.rego"),
+        )
+        .git()
+        .base_commit()
+        .build();
+    prompt(&repo, "first");
+    let _ = start(&repo, "compact");
+    assert!(
+        pre_bash(&repo).contains("1 unread"),
+        "the compacted one owes"
+    );
+    let other = pre_bash_as(&repo, "s2");
+    assert!(!other.contains("directive read missing"), "{other}");
 }

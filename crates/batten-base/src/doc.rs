@@ -1263,6 +1263,43 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &[],
     },
     VendoredDoc {
+        id: "prose read missing",
+        why: Some(
+            "A rule document governing the file was not read whole, so the write would not follow it",
+        ),
+        act: &["read the named document whole, every line, then retry the write"],
+        dont: &[
+            "read only its head or tail",
+            "write through a shell to get around the refusal",
+        ],
+    },
+    VendoredDoc {
+        id: "prose write partial",
+        why: Some(
+            "A document past the spill threshold reaches its reader as a pointer, never as itself",
+        ),
+        act: &[
+            "split it along what it governs, each part with its own `batten.governs` frontmatter",
+        ],
+        dont: &["trim words until it fits without splitting what it governs"],
+    },
+    VendoredDoc {
+        id: "prose reach partial",
+        why: Some("A governing document past the spill threshold is never read as itself"),
+        act: &["split the named document along what it governs, binding rules first"],
+        dont: &[],
+    },
+    VendoredDoc {
+        id: "proxy route skipped",
+        why: Some(
+            "Around the agent proxy a forge call goes unauthenticated and spends the shared allowance",
+        ),
+        act: &[
+            "make the call through the proxy the container sets: drop the `--noproxy` or the unset proxy variable",
+        ],
+        dont: &["probe the forge around the proxy to see whether it answers"],
+    },
+    VendoredDoc {
         id: "issue ship early",
         why: Some("An issue is done only when every pull request it carries has landed or closed"),
         act: &["land or close the open pull request the refusal names"],

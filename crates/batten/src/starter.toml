@@ -209,3 +209,16 @@ tracked = ["batten.toml"]
 # use_sources = ["src/**/*.rs"]
 # base = "HEAD"
 # severity = "deny"
+#
+# `doctrine` holds a write until every document governing it was read whole
+# this session and is unchanged since. A document says what it governs in its
+# own frontmatter (`batten: governs: {types: [rust], paths: ["src/**"]}`); the
+# row lists the documents whose frontmatter is read:
+#
+# [[rule]]
+# id = "prose read missing"
+# kind = "policy"
+# scope = "mediated_call"
+# preset = "doctrine"
+# frontmatter = ["docs/style.md"]
+# severity = "deny"

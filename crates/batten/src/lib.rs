@@ -32204,11 +32204,13 @@ fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<ad
     // lines they returned ([`note_session_read`], a read of its saved copy
     // included), and `policy/directive-read-whole.rego`
     // refuses every other tool while any line is unpaid.
+    // The compacted session is named beside the count: only it owes the read.
+    // Another session on the branch never saw the summary, so it owes nothing.
     let owed = lines(&journal);
     if owed > 0 {
         let _ = crate::fsio::durable::replace(
             directives_owed_path(&git_dir, &branch),
-            format!("{owed}\n"),
+            format!("{owed}\n{}\n", envelope.context().unwrap_or_default()),
         );
     }
     push_finding(

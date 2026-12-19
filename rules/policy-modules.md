@@ -1,3 +1,9 @@
+---
+batten:
+  governs:
+    types: [rego]
+---
+
 # Authoring a policy module
 
 These load when you write or edit a `.rego` module — `policy/*.rego` in this

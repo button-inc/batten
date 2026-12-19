@@ -2797,7 +2797,7 @@ workspace packages it may reach, `^$` for none",
     Manifest {
         name: "doctrine",
         activation: None,
-        version: semver::Version::new(0, 0, 1),
+        version: semver::Version::new(0, 1, 0),
         composition: None,
         suggested: true,
         install: None,
@@ -2815,6 +2815,12 @@ workspace packages it may reach, `^$` for none",
                 provider: None,
                 pointer: "<preset:doctrine>/documents-stand-whole.rego",
                 embedded_source: include_str!("policy/presets/doctrine/documents-stand-whole.rego"),
+            },
+            PresetModule {
+                scope: RuleScope::MediatedCall,
+                provider: None,
+                pointer: "<preset:doctrine>/read-first.rego",
+                embedded_source: include_str!("policy/presets/doctrine/read-first.rego"),
             },
         ],
         verdicts: &[
@@ -2842,6 +2848,21 @@ and a rule read through a pointer does not bind. The document is already that la
                     "prose edit first",
                     "split the document along what it governs (a language, its tests, one \
 crate), each part with its own `batten.governs` frontmatter and its binding rules first",
+                )],
+                applicability: Applicability::Advice,
+            },
+            VendoredVerdict {
+                id: "prose read missing",
+                gloss: "a write of a file a governing document claims, before that document was \
+read whole",
+                class: "A governing document's `batten.governs` frontmatter names the files it \
+claims, by type and path. A rule an agent has not read in this context does not bind it: a \
+compaction drops what was read, a partial read leaves rules unseen, and a document changed \
+since it was read is not the text that was read. The write is of a file such a document \
+claims, and this session has not read that document whole at its current text.",
+                routes: &[run(
+                    "prose read first",
+                    "read the named document whole, every line, then retry the write",
                 )],
                 applicability: Applicability::Advice,
             },

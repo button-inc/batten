@@ -1,3 +1,16 @@
+---
+batten:
+  governs:
+    paths:
+      [
+        "mise.toml",
+        "mise-tasks/**",
+        "hk.pkl",
+        "tests/*.bats",
+        ".github/workflows/*.yml",
+      ]
+---
+
 # Toolchain, gate, and the lifecycle tasks
 
 These load when you touch the workshop; deeper detail is in

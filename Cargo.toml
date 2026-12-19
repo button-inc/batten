@@ -665,6 +665,10 @@ regorus = { version = "0.15", default-features = false, features = [
   # `indexmap` (a data structure); neither does IO, so `layer reach unsafe`'s
   # closure is unaffected.
   "rvm",
+  # `glob.match`, for a document's `batten.governs` paths (CLOUD-2904). It adds
+  # `globset`, ripgrep's glob crate, already in the build through `ignore`; it
+  # does no IO, so `layer reach unsafe`'s closure is unaffected.
+  "glob",
 ] }
 # The two halves of owning a dispatched process tree (CLOUD-427), and they are
 # two crates because no one crate offers both halves safely.

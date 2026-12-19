@@ -1,3 +1,8 @@
+---
+batten:
+  governs: {}
+---
+
 # Choosing an instrument for a whole-tree question
 
 These load when you are about to ask something about the whole tree rather than

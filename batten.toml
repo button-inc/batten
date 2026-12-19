@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "99f6f60c9011c868b82fd5da1c9918f474814fd976d8ddec314c66c03ff9e065" }
+engine = { source = "07c42505c9814d91f47f27a7725e92e69054443b8c58a8b8a7942e6605f19583" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -5650,6 +5650,33 @@ scope = "tree"
 preset = "doctrine"
 line_sources = ["AGENTS.md", "rules/**/*.md", ".serena/memories/**/*.md", "skills/*/SKILL.md"]
 severity = "warn"
+
+# A write waits for every document that governs it, read whole this session
+# (or since compaction) and unchanged since. Each document says what it governs
+# in its own `batten.governs` frontmatter; this row lists the documents whose
+# frontmatter is read. A document governing nothing (`governs: {}`) is read on
+# demand and is not listed.
+[[rule]]
+id = "prose read missing"
+no_fix_reason = "class 3 (prose): the repair is reading the named document, which no command does for the reader"
+kind = "policy"
+scope = "mediated_call"
+preset = "doctrine"
+frontmatter = [
+  "rules/policy-modules.md",
+  "rules/release.md",
+  "rules/rust.md",
+  "rules/rust/boundaries.md",
+  "rules/rust/cases.md",
+  "rules/rust/concurrency.md",
+  "rules/rust/dependencies.md",
+  "rules/rust/spawns.md",
+  "rules/rust/tests.md",
+  "rules/rust/types.md",
+  "rules/sources.md",
+  "rules/toolchain.md",
+]
+severity = "deny"
 
 
 # What ONE emitted mediated refusal line may cost (CLOUD-1286, re-declared by
