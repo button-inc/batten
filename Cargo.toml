@@ -199,6 +199,11 @@ webpki-roots = "1"
 # seccomp `EPERM` and `io_uring_disabled` included (read in compio-driver
 # 0.10.0's `DriverType::suggest` and `fusion::Driver::new`); Windows gets IOCP,
 # macOS a pool. The network runs here too (CLOUD-3135): one IO stack.
+# THE IN-MEMORY FILESYSTEM TESTS MOCK FILES THROUGH (CLOUD-2904 AU31): `vfs`'s
+# `MemoryFS` behind `batten-fsio`'s `memory` feature, which only test builds turn
+# on. Default features off: its async half brings tokio, and nothing here is
+# async — the in-memory store does no IO to wait on.
+vfs = { version = "0.13", default-features = false }
 compio = { version = "0.19", default-features = false, features = [
   "runtime",
   "fs",

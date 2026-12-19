@@ -415,7 +415,9 @@ name = "batten-fsio"
 version = "0.0.225"
 dependencies = [
  "batten-ambient",
+ "batten-fsio",
  "compio",
+ "vfs",
  "workspace-hack",
 ]
 
@@ -4945,6 +4947,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "vfs"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69d33cbe2ac48f2a446f04c33aef4906078ffd224888df5ae60b7ed401ded771"
+dependencies = [
+ "filetime",
 ]
 
 [[package]]

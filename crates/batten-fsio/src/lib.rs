@@ -26,6 +26,7 @@
 //! Reads only. Reaches nothing in this crate, so it is a LEAF.
 
 pub mod durable;
+pub mod files;
 pub mod stream;
 
 use std::path::Path;

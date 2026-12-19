@@ -1,0 +1,428 @@
+//! THE FILESYSTEM AS A BOUNDARY (CLOUD-2904 AU31).
+//!
+//! Batten's file IO is owned by this crate's [`crate::stream`] and
+//! [`crate::durable`], but as free functions over real paths there was no seam,
+//! so every test mocked files by writing the real disk. [`Files`] is that seam:
+//! the primitives the rest of the crate's API reduces to, with two
+//! implementations — [`Disk`], production, the owner's own functions unchanged,
+//! and (behind the `memory` feature, which only test builds turn on) `Memory`,
+//! the ecosystem's in-memory filesystem (`vfs`'s `MemoryFS`), never one written
+//! here. `the_memory_files_answer_what_the_disk_answers` holds the two to the
+//! same answers over the same operations.
+//!
+//! A run carries its [`Files`] as a value; a test is handed a fresh `Memory`
+//! per case, so no two cases share a file and none touches the disk.
+
+use std::io;
+use std::path::Path;
+
+/// What a path is and, for a file, how long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meta {
+    /// Length in bytes; 0 for a directory.
+    pub len: u64,
+    /// Whether the path is a directory.
+    pub is_dir: bool,
+}
+
+/// The filesystem a run reads and writes. Every method takes an absolute path.
+pub trait Files: Send + Sync + std::fmt::Debug {
+    /// The file at `path`, streamed.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there; any other read error.
+    fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>>;
+
+    /// Replace `path` with `contents` atomically: a reader sees the old file or
+    /// the new one, never a torn one. Its directory must exist.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()>;
+
+    /// Append `text` to `path` as whole lines: a newline is added when `text`
+    /// lacks one. The file is created if absent; its directory must exist.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn append(&self, path: &Path, text: &str) -> io::Result<()>;
+
+    /// Create `path` holding `contents` unless something is already there:
+    /// `true` when this call created it, `false` when it existed.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool>;
+
+    /// Make `path` and every missing directory above it.
+    ///
+    /// # Errors
+    ///
+    /// A file in the way; any other error.
+    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+
+    /// The names directly under the directory `path`, sorted.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn list(&self, path: &Path) -> io::Result<Vec<String>>;
+
+    /// What is at `path`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn meta(&self, path: &Path) -> io::Result<Meta>;
+
+    /// Move the file `from` to `to`, replacing a file already at `to`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when `from` is missing; any other error.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Remove the file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn remove_file(&self, path: &Path) -> io::Result<()>;
+
+    /// Remove the directory `path` and everything under it.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
+
+    /// Whether anything is at `path`.
+    fn exists(&self, path: &Path) -> bool {
+        self.meta(path).is_ok()
+    }
+}
+
+/// The real filesystem: this crate's own functions, unchanged.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Disk;
+
+impl Files for Disk {
+    fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+        Ok(Box::new(crate::stream::open(path)?))
+    }
+
+    fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+        crate::durable::replace(path, contents)
+    }
+
+    fn append(&self, path: &Path, text: &str) -> io::Result<()> {
+        crate::durable::append(path, text)
+    }
+
+    fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool> {
+        crate::durable::create_exclusive(path, contents)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+
+    fn list(&self, path: &Path) -> io::Result<Vec<String>> {
+        let mut names = std::fs::read_dir(path)?
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<io::Result<Vec<_>>>()?;
+        names.sort();
+        Ok(names)
+    }
+
+    fn meta(&self, path: &Path) -> io::Result<Meta> {
+        let meta = std::fs::metadata(path)?;
+        Ok(Meta {
+            len: if meta.is_dir() { 0 } else { meta.len() },
+            is_dir: meta.is_dir(),
+        })
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::rename(from, to)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_dir_all(path)
+    }
+}
+
+#[cfg(feature = "memory")]
+pub use memory::Memory;
+
+#[cfg(feature = "memory")]
+mod memory {
+    use std::io::{self, Write as _};
+    use std::path::Path;
+
+    use super::{Files, Meta};
+
+    /// An in-memory filesystem, one per case: `vfs`'s `MemoryFS`. Cloning it
+    /// shares the same files, so a factory hands a run and its assertions one
+    /// filesystem.
+    #[derive(Debug, Clone)]
+    pub struct Memory {
+        root: vfs::VfsPath,
+    }
+
+    impl Default for Memory {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl Memory {
+        /// An empty filesystem.
+        #[must_use]
+        pub fn new() -> Self {
+            Self {
+                root: vfs::VfsPath::new(vfs::MemoryFS::new()),
+            }
+        }
+
+        /// The `vfs` path for the absolute `path`.
+        fn at(&self, path: &Path) -> io::Result<vfs::VfsPath> {
+            let relative: Vec<String> = path
+                .components()
+                .filter_map(|part| match part {
+                    std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            if relative.is_empty() {
+                return Ok(self.root.clone());
+            }
+            self.root.join(relative.join("/")).map_err(io_error)
+        }
+    }
+
+    /// A `vfs` error as the `io::Error` the disk would have answered.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the shape `map_err` hands every vfs error to"
+    )]
+    fn io_error(error: vfs::VfsError) -> io::Error {
+        let kind = match error.kind() {
+            vfs::error::VfsErrorKind::FileNotFound => io::ErrorKind::NotFound,
+            vfs::error::VfsErrorKind::DirectoryExists | vfs::error::VfsErrorKind::FileExists => {
+                io::ErrorKind::AlreadyExists
+            }
+            vfs::error::VfsErrorKind::IoError(error) => error.kind(),
+            _ => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, error.to_string())
+    }
+
+    /// `NotFound` unless the directory holding `path` exists, as the disk
+    /// refuses a write into a missing directory.
+    fn parent_must_exist(path: &vfs::VfsPath) -> io::Result<()> {
+        if path.parent().is_dir().map_err(io_error)? {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"))
+        }
+    }
+
+    impl Files for Memory {
+        fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+            let at = self.at(path)?;
+            if !at.is_file().map_err(io_error)? {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
+            }
+            Ok(Box::new(at.open_file().map_err(io_error)?))
+        }
+
+        fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+            let at = self.at(path)?;
+            parent_must_exist(&at)?;
+            // ATOMIC BY CONSTRUCTION: the bytes are in place before the
+            // writer is dropped, and nothing else reads this filesystem.
+            let mut file = at.create_file().map_err(io_error)?;
+            file.write_all(contents)?;
+            file.flush()
+        }
+
+        fn append(&self, path: &Path, text: &str) -> io::Result<()> {
+            let at = self.at(path)?;
+            parent_must_exist(&at)?;
+            let mut line = String::with_capacity(text.len() + 1);
+            line.push_str(text);
+            if !line.ends_with('\n') {
+                line.push('\n');
+            }
+            let mut file = if at.exists().map_err(io_error)? {
+                at.append_file().map_err(io_error)?
+            } else {
+                at.create_file().map_err(io_error)?
+            };
+            file.write_all(line.as_bytes())?;
+            file.flush()
+        }
+
+        fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool> {
+            let at = self.at(path)?;
+            parent_must_exist(&at)?;
+            if at.exists().map_err(io_error)? {
+                return Ok(false);
+            }
+            self.replace(path, contents)?;
+            Ok(true)
+        }
+
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            self.at(path)?.create_dir_all().map_err(io_error)
+        }
+
+        fn list(&self, path: &Path) -> io::Result<Vec<String>> {
+            let at = self.at(path)?;
+            if !at.is_dir().map_err(io_error)? {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+            }
+            let mut names: Vec<String> = at
+                .read_dir()
+                .map_err(io_error)?
+                .map(|entry| entry.filename())
+                .collect();
+            names.sort();
+            Ok(names)
+        }
+
+        fn meta(&self, path: &Path) -> io::Result<Meta> {
+            let meta = self.at(path)?.metadata().map_err(io_error)?;
+            let is_dir = meta.file_type == vfs::VfsFileType::Directory;
+            Ok(Meta {
+                len: if is_dir { 0 } else { meta.len },
+                is_dir,
+            })
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            let (from, to) = (self.at(from)?, self.at(to)?);
+            if !from.exists().map_err(io_error)? {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
+            }
+            parent_must_exist(&to)?;
+            // A RENAME REPLACES, as POSIX's does; `vfs` refuses an existing
+            // destination, so it goes first.
+            if to.exists().map_err(io_error)? {
+                to.remove_file().map_err(io_error)?;
+            }
+            from.move_file(&to).map_err(io_error)
+        }
+
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            let at = self.at(path)?;
+            if !at.is_file().map_err(io_error)? {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
+            }
+            at.remove_file().map_err(io_error)
+        }
+
+        fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+            let at = self.at(path)?;
+            if !at.is_dir().map_err(io_error)? {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+            }
+            at.remove_dir_all().map_err(io_error)
+        }
+    }
+}
+
+#[cfg(all(test, feature = "memory"))]
+#[expect(
+    clippy::expect_used,
+    reason = "a fixture that cannot be written is a broken test, not a reachable path"
+)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{Disk, Files, Memory};
+
+    /// One script of operations, every answer written down, so two
+    /// filesystems are compared by what they said, not by how.
+    fn transcript(files: &dyn Files, root: &Path) -> Vec<String> {
+        let at = |rest: &str| -> PathBuf { root.join(rest) };
+        let read = |path: &Path| -> String {
+            match files.open(path) {
+                Ok(mut stream) => {
+                    let mut bytes = Vec::new();
+                    match std::io::Read::read_to_end(&mut stream, &mut bytes) {
+                        Ok(_) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Err(error) => format!("read error {:?}", error.kind()),
+                    }
+                }
+                Err(error) => format!("open error {:?}", error.kind()),
+            }
+        };
+        let kind = |result: std::io::Result<()>| match result {
+            Ok(()) => String::from("ok"),
+            Err(error) => format!("{:?}", error.kind()),
+        };
+        vec![
+            kind(files.replace(&at("missing/f"), b"x")),
+            kind(files.append(&at("missing/log"), "x")),
+            kind(files.create_dir_all(&at("a/b"))),
+            kind(files.replace(&at("a/b/f"), b"one")),
+            kind(files.replace(&at("a/b/f"), b"two")),
+            read(&at("a/b/f")),
+            kind(files.append(&at("a/log"), "x")),
+            kind(files.append(&at("a/log"), "y\n")),
+            read(&at("a/log")),
+            format!("{:?}", files.create_exclusive(&at("a/e"), b"1").ok()),
+            format!("{:?}", files.create_exclusive(&at("a/e"), b"2").ok()),
+            read(&at("a/e")),
+            format!("{:?}", files.list(&at("a")).ok()),
+            format!("{:?}", files.list(&at("nowhere")).map_err(|e| e.kind())),
+            format!("{:?}", files.meta(&at("a/b/f")).ok()),
+            format!("{:?}", files.meta(&at("a")).map(|meta| meta.is_dir).ok()),
+            format!("{:?}", files.meta(&at("nowhere")).map_err(|e| e.kind())),
+            kind(files.rename(&at("a/b/f"), &at("a/g"))),
+            kind(files.replace(&at("a/h"), b"old")),
+            kind(files.rename(&at("a/g"), &at("a/h"))),
+            read(&at("a/h")),
+            format!("{}", files.exists(&at("a/g"))),
+            kind(files.rename(&at("a/gone"), &at("a/h"))),
+            read(&at("a/nowhere")),
+            kind(files.remove_file(&at("a/h"))),
+            kind(files.remove_file(&at("a/h"))),
+            kind(files.remove_dir_all(&at("a"))),
+            format!("{:?}", files.list(root).ok()),
+        ]
+    }
+
+    /// CONTRACT (CLOUD-2904 AU31): the in-memory filesystem answers every
+    /// operation as the disk does — a write into a missing directory refused,
+    /// a replace and an append (newline added, file created) read back, an
+    /// exclusive create won once, listing sorted, metadata, a rename replacing
+    /// its destination, every missing path `NotFound`.
+    ///
+    /// The disk side is the subject here, so it is real: a directory of its
+    /// own under the system temp directory, removed after.
+    #[test]
+    fn the_memory_files_answer_what_the_disk_answers() {
+        let root =
+            std::env::temp_dir().join(format!("batten-files-contract-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the disk side's directory");
+        let disk = transcript(&Disk, &root);
+        let _ = std::fs::remove_dir_all(&root);
+        let memory = Memory::new();
+        memory
+            .create_dir_all(&root)
+            .expect("the memory side's directory");
+        assert_eq!(transcript(&memory, &root), disk);
+    }
+}
