@@ -24,6 +24,8 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 pub struct Table {
     set: GlobSet,
     names: Vec<String>,
+    /// Each glob as written, at the same index as its name in `names`.
+    globs: Vec<String>,
 }
 
 impl Table {
@@ -38,16 +40,31 @@ impl Table {
         builder.add_defaults();
         let mut set = GlobSetBuilder::new();
         let mut names = Vec::new();
+        let mut globs = Vec::new();
         for definition in builder.definitions() {
             for glob in definition.globs() {
                 set.add(GlobBuilder::new(glob).literal_separator(true).build()?);
                 names.push(definition.name().to_owned());
+                globs.push(glob.clone());
             }
         }
         Ok(Self {
             set: set.build()?,
             names,
+            globs,
         })
+    }
+
+    /// The file-name globs of the type `name`, as ripgrep's table writes them;
+    /// empty for a name the table does not know.
+    #[must_use]
+    pub fn globs(&self, name: &str) -> Vec<&str> {
+        self.names
+            .iter()
+            .zip(&self.globs)
+            .filter(|(each, _)| *each == name)
+            .map(|(_, glob)| glob.as_str())
+            .collect()
     }
 
     /// Every type whose globs match `path`'s file name, sorted, each once.

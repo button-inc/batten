@@ -225,6 +225,7 @@ pub use batten_base::lap_env;
 pub use batten_base::rest;
 pub mod review;
 pub use batten_base::ripcord;
+pub mod rule_loaders;
 pub mod rules;
 pub mod sbom;
 pub use batten_base::secret;
@@ -795,10 +796,10 @@ pub fn run(
         disk,
         suite,
         forge,
-        // THE RUN'S FILESYSTEM (CLOUD-2904 AU31): held for the run's life; no
-        // reader takes it yet — the recipes that move each reader onto it
-        // (task 42 step e) thread it from here.
-        files: _files,
+        // THE RUN'S FILESYSTEM (CLOUD-2904 AU31): held for the run's life; the
+        // rule-loader render reads and writes through it, and the recipes that
+        // move each other reader onto it (task 42 step e) thread it from here.
+        files,
         parse_cache,
     } = entry;
     // THE RUN'S PARSE CACHE (CLOUD-2904 AU26): the one handed, else the
@@ -1016,9 +1017,14 @@ pub fn run(
             exec::end_own_lap_cgroup();
             ended
         }
-        Some(Command::Wiring { command }) => {
-            run_wiring(Path::new("."), &command, mode, &overrides, err)
-        }
+        Some(Command::Wiring { command }) => run_wiring(
+            Path::new("."),
+            files.as_deref().unwrap_or(&fsio::files::Disk),
+            &command,
+            mode,
+            &overrides,
+            err,
+        ),
         // The refinement gate and the pull-time claim (CLOUD-1121). Both read
         // the payload the caller supplies — or, under `--issue`, the one the
         // engine already captured, which is the whole point of the row.
@@ -11626,6 +11632,7 @@ fn run_capture_prune(
 /// Whatever the chosen sub-verb could not do.
 fn run_wiring(
     root: &Path,
+    files: &dyn fsio::files::Files,
     command: &cli::WiringCommand,
     mode: Mode,
     overrides: &Overrides,
@@ -11637,7 +11644,9 @@ fn run_wiring(
             dry_run,
             check,
         } => run_wiring_reclaim(*yes, *dry_run, *check, mode, overrides, err),
-        cli::WiringCommand::Register { check, all } => run_wiring_register(*check, *all, mode, err),
+        cli::WiringCommand::Register { check, all } => {
+            run_wiring_register(files, *check, *all, mode, err)
+        }
         cli::WiringCommand::Gate {
             body: Some(body), ..
         } => {
@@ -11695,6 +11704,7 @@ fn run_wiring(
 /// Whatever [`wiring::register_user`] or [`wiring::register_committed`] could
 /// not write.
 fn run_wiring_register(
+    files: &dyn fsio::files::Files,
     check: bool,
     all: bool,
     mode: Mode,
@@ -11703,6 +11713,25 @@ fn run_wiring_register(
     let repo = git::canonical(hook_authority_root());
     let mut owed = false;
     if all {
+        // THE RULE LOADERS (task #49 step 7): each host's native loader,
+        // rendered from the `batten.governs` frontmatter of the documents the
+        // rows read; a loader batten rendered that no document derives goes.
+        let loaders = rule_loaders::owed_at(files, &repo, check)?;
+        let verb = if check { "owed" } else { "written" };
+        for (path, what) in loaders
+            .written
+            .iter()
+            .map(|path| (path, verb))
+            .chain(loaders.removed.iter().map(|path| (path, "removed")))
+        {
+            output::message(
+                mode,
+                crate::surface_table::Verbosity::Normal,
+                err,
+                &format!("wiring register: {path} {what} as a rule loader"),
+            )?;
+        }
+        owed |= !loaders.is_empty();
         for (harness, events) in wiring::register_committed(&repo, check)? {
             let verb = if check { "owed" } else { "registered" };
             for event in &events {
@@ -30202,8 +30231,21 @@ const FRONTMATTER_CAP: u64 = 16 * 1024;
 /// [`FRONTMATTER_CAP`] bytes; `None` where there is no closed, parsing block
 /// inside that prefix.
 fn leading_frontmatter(path: &Path) -> Option<batten_facts::json::Value> {
+    frontmatter_from(crate::fsio::stream::open(path).ok()?)
+}
+
+/// [`leading_frontmatter`] read through `files`, the run's filesystem.
+pub(crate) fn frontmatter_through(
+    files: &dyn fsio::files::Files,
+    path: &Path,
+) -> Option<batten_facts::json::Value> {
+    frontmatter_from(files.open(path).ok()?)
+}
+
+/// The leading frontmatter block of what `file` streams, read no further than
+/// [`FRONTMATTER_CAP`] bytes.
+fn frontmatter_from(file: impl std::io::Read) -> Option<batten_facts::json::Value> {
     use std::io::Read as _;
-    let file = crate::fsio::stream::open(path).ok()?;
     let mut prefix = Vec::new();
     file.take(FRONTMATTER_CAP).read_to_end(&mut prefix).ok()?;
     // A cut inside a multi-byte character is past any block that closed

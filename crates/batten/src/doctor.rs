@@ -1990,6 +1990,7 @@ pub fn diagnose(dir: &Path) -> Report {
     // `this_repository_is_healthy` red once, and a user-level registration is
     // exactly one.
     checks.push(hook_wiring_check(dir));
+    checks.push(rule_loaders_check(dir));
 
     // The working-tree authority: `doctor` diagnoses the checkout in front of
     // it, so it does not take a base ref.
@@ -2127,6 +2128,24 @@ fn hook_wiring_check(dir: &Path) -> Check {
 
 /// Plain `doctor`'s wiring check name.
 const HOOK_WIRING: &str = "hook-wiring";
+
+/// Plain `doctor`'s rule-loader check name (task #49 step 7).
+const RULE_LOADERS: &str = "rule-loaders";
+
+/// Plain `doctor`'s `rule-loaders` check: fails when a host's native rule
+/// loader is missing, differs from what its document's `batten.governs`
+/// renders, or is a rendered file no document derives any more; repaired by
+/// `batten wiring register --all`. A checkout whose config does not load is
+/// the `config` check's to report, so it passes here.
+fn rule_loaders_check(dir: &Path) -> Check {
+    let Ok(root) = git::repo_root(dir) else {
+        return Check::passed(RULE_LOADERS);
+    };
+    match crate::rule_loaders::owed_at(&crate::fsio::files::Disk, &root, true) {
+        Ok(owed) if !owed.is_empty() => Check::failed(RULE_LOADERS, "rule-loaders-drift"),
+        Ok(_) | Err(_) => Check::passed(RULE_LOADERS),
+    }
+}
 
 /// One harness's wiring diagnosis.
 ///
