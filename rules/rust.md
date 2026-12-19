@@ -63,9 +63,8 @@ These load when you touch Rust; they do not need to be in context otherwise.
      rustdoc compiles and runs, so the documentation cannot drift from the API.
   3. **Integration — the heavy middle, where most cases live.** `tests/it/`, one
      crate (one link) calling the library's PUBLIC interface in process over
-     fixtures. Real collaborators where they are cheap and deterministic (redb's
-     in-memory backend, `gix-testtools` repositories); a double only at a true
-     external boundary (below). Cases are data-driven: one driver, many typed
+     fixtures. Our own code runs for real; every external boundary is its
+     verified double (below), never the real system. Cases are data-driven: one driver, many typed
      inputs (`rstest` `#[case]`); `insta`/`expect-test` only where a rendered
      output IS the specification (a message's wording), never to pin whatever
      the code emits today.
@@ -88,11 +87,23 @@ These load when you touch Rust; they do not need to be in context otherwise.
   "TestDouble"): a _dummy_ is passed and never used; a _stub_ returns canned
   answers; a _spy_ is a stub that records how it was called; a _mock_ is set
   with expectations it verifies; a _fake_ is a working, simplified
-  implementation. Prefer, in order: the real thing where cheap; a fake proven by
-  contract (a "verified fake": the same cases run against the real
-  implementation and the fake); a stub or spy; a mock only where the
-  interaction itself is the behaviour, since mocks couple a case to how the code
-  calls, not what it produces. A spy is `autospy`, a mock `mockall`.
+  implementation. WHERE A DOUBLE GOES is decided by the boundary, never by
+  cost:
+  - **Inside the process, our own code runs for real:** the library's modules,
+    parsers, decisions and in-memory stores are never doubled against each
+    other — a double between two of our own types tests the double.
+  - **At an external boundary, the verified double, always:** the filesystem,
+    processes and their byte streams, the clock, the environment, the network
+    and forge, the suite tools, MCP servers. The real system appears ONLY in
+    that double's contract case (the "verified fake": the same cases run
+    against the real implementation and the double) and its recorder. An
+    integration or unit case that reaches a real external boundary is a
+    defect, whatever it would prove — that is e2e cost in the middle.
+  - **Which double, by what the case asserts:** a fake where the case needs the
+    boundary's behaviour; a stub for a canned answer; a spy (`autospy`) where
+    the case asserts what was called; a mock (`mockall`) only where the
+    interaction itself is the behaviour, since a mock couples a case to how the
+    code calls, not what it produces.
 
   **Each case owns a fresh fixture** (Meszaros's "fresh fixture"): built by a
   factory (`rstest` `#[fixture]`) per case, never a process-wide counter, slot,

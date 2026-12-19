@@ -47,7 +47,11 @@ owed one; say so on the row, never in a comment.
    production's own parser into the interface's type, and a case varies that
    value in the type system (struct update, builder, `proptest` strategy) —
    never a hand-edited copy of recorded bytes. Doubles by Meszaros's names
-   (dummy, stub, spy, mock, fake); prefer real, then a contract-verified fake,
+   (dummy, stub, spy, mock, fake); our own code always runs for real (never doubled
+   against itself); every external boundary (fs, processes, clock, env,
+   network, suite tools, MCP) is always its contract-verified double — the real
+   system only in the contract case and recorder, never in a unit or
+   integration case; within that, a fake for behaviour,
    then stub/spy, a mock only where the interaction is the behaviour. Each case
    owns a fresh fixture; isolation never depends on the runner (nextest
    per-process and `cargo test` threads both pass).
