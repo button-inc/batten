@@ -40,8 +40,12 @@ frontmatter := docs if {
 
 frontmatter := {} if not is_object(input.facts.frontmatter)
 
+# A governing document names repository-relative types and globs, so a file
+# outside the root (`/dev/null`, a scratch path) is governed by nothing: the
+# written-files fact shows such a path absolute, and only such a path.
 governs(g, entry) if {
 	is_object(g)
+	not startswith(entry.path, "/")
 	count(object.get(g, "types", [])) + count(object.get(g, "paths", [])) > 0
 	types_match(object.get(g, "types", []), entry)
 	paths_match(object.get(g, "paths", []), entry)
@@ -120,6 +124,12 @@ test_types_and_paths_must_both_match if {
 	count(violation) == 1 with input as write_of("crates/a/tests/it/x.rs", ["rust"], tests_doc, {})
 }
 
+test_a_write_outside_the_root_is_governed_by_nothing if {
+	every_path := {"rules/sources.md": {"batten": {"governs": {"paths": ["**"]}}}}
+	count(violation) == 0 with input as write_of("/dev/null", [], every_path, {})
+	count(violation) == 1 with input as write_of("crates/a/x.toml", ["toml"], every_path, {})
+}
+
 test_a_document_governing_nothing_refuses_nothing if {
 	count(violation) == 0 with input as write_of("crates/a/src/x.rs", ["rust"], {"rules/sources.md": {}}, {})
 }
@@ -133,4 +143,5 @@ test_null_facts_refuse_nothing if {
 }
 
 #MUTANT read-whole-ignores-change|s@^\taccount.changed == false$@\ttrue@|test_a_document_changed_since_it_was_read_is_owed_again
+#MUTANT outside-root-governed|s@^\tnot startswith(entry.path, "/")$@\ttrue@|test_a_write_outside_the_root_is_governed_by_nothing
 #MUTANT paths-ignored|s@^\tglob.match(p, \["/"\], entry.path)$@\ttrue@|test_types_and_paths_must_both_match
