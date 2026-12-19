@@ -63,6 +63,19 @@ test_a_governing_document_under_the_spill_is_not_refused if {
 	count(violation) == 0 with input as write_of("rules/rust.md", false) with data.batten.patterns as documents
 }
 
+# A compound line growing a document past the spill is refused from the facts,
+# whatever the line's first word (CLOUD-857).
+test_a_compound_write_past_the_spill_is_refused if {
+	count(violation) == 1 with input as {
+		"call": {"event": "pre-tool", "tool": "Bash", "command": "cd rules && cat big >> rust.md"},
+		"facts": {
+			"written": [{"path": "rules/rust.md", "types": ["markdown"]}],
+			"prospective": {"look": "is", "bytes": 1, "lines": 1, "spills": true},
+		},
+	}
+		with data.batten.patterns as documents
+}
+
 test_a_large_write_outside_the_documents_is_not_refused if {
 	count(violation) == 0 with input as write_of("crates/batten/src/lib.rs", true) with data.batten.patterns as documents
 }

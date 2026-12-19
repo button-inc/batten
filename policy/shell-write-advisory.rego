@@ -51,7 +51,7 @@
 # deny, which is the other half of why this is a `warn`.
 
 #MUTANT-SUITE policy:policy/shell-write-advisory.rego
-#MUTANT write-operation-unread|s@^\tinput.call.operation == "write"$@\tfalse@|test_a_write_to_an_authored_shell_gate_is_flagged
+#MUTANT written-unread|s@^\tsome entry in written$@\tsome entry in []@|test_a_write_to_an_authored_shell_gate_is_flagged
 
 # METADATA
 # description: |
@@ -104,29 +104,33 @@ is_bats(path) if {
 	endswith(path, ".bats")
 }
 
-# A write whose target the retirement gate governs.
+# Every file the call writes, by any route (`input.facts.written`, task #49): a
+# write tool's target, an output redirection's, an operand a program writes
+# (`tee`, a `cp`/`mv`/`install`/`ln` destination, `sed -i`). The single
+# `input.call.writes` this read before saw only the write tool, so
+# `echo x > mise-tasks/gate.sh` authored a governed gate unadvised.
 #
-# `is_string` IS LOAD-BEARING AND NOT DEFENSIVE. `input.call.writes` is `null` on
-# every call that is not a write tool — a Bash command, a read, a write whose
-# payload named no path — and `startswith(null, _)` is not a false answer but an
-# evaluation error. The guard is what makes "no target" resolve to silence rather
-# than to a fault, which is the vacuity case this surface makes easy to get wrong.
+# `null` is could-not-look (an unplaced `cd`, an unparsed command); an advisory
+# has nothing to say about a write it cannot place, so it reads as no writes
+# rather than as a fault.
+written := input.facts.written if is_array(input.facts.written)
+
+else := []
+
+# A write whose target the retirement gate governs.
 #
 # THE DELETION A RETIREMENT PERFORMS CANNOT REACH THIS BODY, and that is
 # structural rather than a heuristic worth trusting. A retirement deletes the
-# path, and a deletion arrives as a Bash `git rm` or `rm` — a command, carrying no
-# `writes` key at all — so `input.call.operation` is not `"write"` and the first
-# conjunct already fails. That is why this advisory cannot impede the one
+# path — a `git rm` or `rm`, which writes no file — so `written` is empty and the
+# body has nothing to iterate. That is why this advisory cannot impede the one
 # disposition the tree gate admits.
 violation contains {
 	"rule": "shell edit early",
 	"verdict": "shell edit early",
-	"subjects": [{"path": path}],
+	"subjects": [{"path": entry.path}],
 } if {
-	input.call.operation == "write"
-	path = input.call.writes
-	is_string(path)
-	governed(path)
+	some entry in written
+	governed(entry.path)
 }
 
 deny contains verdict if some verdict in {v.verdict | some v in violation}
@@ -138,56 +142,49 @@ deny contains verdict if some verdict in {v.verdict | some v in violation}
 # case structurally cannot.
 
 test_a_write_to_an_authored_shell_gate_is_flagged if {
-	some v in violation with input as {"call": {
-		"operation": "write",
-		"writes": "mise-tasks/ready-lint.sh",
-	}}
+	some v in violation with input as {"facts": {"written": [{"path": "mise-tasks/ready-lint.sh", "types": ["sh"]}]}}
 	v.verdict == "shell edit early"
 }
 
+# The route the write tool's single target could not see.
+test_a_redirection_into_a_governed_path_is_flagged if {
+	some v in violation with input as {
+		"call": {"operation": "command", "command": "echo x > mise-tasks/gate.sh", "writes": null},
+		"facts": {"written": [{"path": "mise-tasks/gate.sh", "types": ["sh"]}]},
+	}
+	v.subjects == [{"path": "mise-tasks/gate.sh"}]
+}
+
 test_a_write_to_a_bats_suite_is_flagged if {
-	some v in violation with input as {"call": {
-		"operation": "write",
-		"writes": "tests/land.bats",
-	}}
+	some v in violation with input as {"facts": {"written": [{"path": "tests/land.bats", "types": []}]}}
 	v.verdict == "shell edit early"
 }
 
 # The wider set the bound above names, asserted so the over-approximation is a
 # decision on the record rather than a surprise to the next reader.
 test_a_nested_mise_tasks_path_is_flagged_though_the_edit_gate_would_not if {
-	some v in violation with input as {"call": {
-		"operation": "write",
-		"writes": "mise-tasks/lib/helper",
-	}}
+	some v in violation with input as {"facts": {"written": [{"path": "mise-tasks/lib/helper", "types": []}]}}
 	v.verdict == "shell edit early"
 }
 
 test_an_ungoverned_write_is_silent if {
-	count(violation) == 0 with input as {"call": {
-		"operation": "write",
-		"writes": "crates/batten/src/hook.rs",
-	}}
+	count(violation) == 0 with input as {"facts": {"written": [{"path": "crates/batten/src/hook.rs", "types": ["rust"]}]}}
 }
 
 # The two exclusions `under_mise_tasks` carries, so a change dropping them is
 # visible here too.
 test_a_python_helper_under_mise_tasks_is_silent if {
-	count(violation) == 0 with input as {"call": {
-		"operation": "write",
-		"writes": "mise-tasks/bench.py",
-	}}
+	count(violation) == 0 with input as {"facts": {"written": [{"path": "mise-tasks/bench.py", "types": ["py"]}]}}
 }
 
 # THE DISCRIMINATING CASE. A predicate keyed on the path alone passes every case
 # above and refuses every retirement, so this is the one that tells a correct
 # module from a plausible one.
 test_a_deletion_of_the_same_path_is_silent if {
-	count(violation) == 0 with input as {"call": {
-		"operation": "command",
-		"command": "git rm mise-tasks/ready-lint.sh",
-		"writes": null,
-	}}
+	count(violation) == 0 with input as {
+		"call": {"operation": "command", "command": "git rm mise-tasks/ready-lint.sh", "writes": null},
+		"facts": {"written": []},
+	}
 }
 
 # THE COMPOUND DELETION, which is what a retirement actually looks like: a
@@ -201,15 +198,22 @@ test_a_deletion_of_the_same_path_is_silent if {
 # defect — and the case is worth its lines anyway, because "immune" is a claim
 # about the current predicate rather than about the next edit to it.
 test_a_compound_retirement_deletion_is_silent if {
-	count(violation) == 0 with input as {"call": {
-		"operation": "command",
-		"command": "git rm mise-tasks/ready-lint.sh && git rm tests/ready-lint.bats",
-		"writes": null,
-	}}
+	count(violation) == 0 with input as {
+		"call": {
+			"operation": "command",
+			"command": "git rm mise-tasks/ready-lint.sh && git rm tests/ready-lint.bats",
+			"writes": null,
+		},
+		"facts": {"written": []},
+	}
 }
 
-# The vacuity case: absent rather than null, which is the other spelling a host
-# can produce.
+# Could-not-look: writes that cannot be placed say nothing rather than fault.
+test_unplaced_writes_are_silent if {
+	count(violation) == 0 with input as {"facts": {"written": null}}
+}
+
+# The vacuity case: the fact absent altogether.
 test_a_call_carrying_no_write_target_is_silent if {
 	count(violation) == 0 with input as {"call": {"operation": "command"}}
 }

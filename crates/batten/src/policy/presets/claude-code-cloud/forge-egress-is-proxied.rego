@@ -111,6 +111,17 @@ test_the_forge_in_no_proxy_is_refused if {
 	proxy_route_refused with input as shell_call(["NO_PROXY=api.github.com", "curl", "https://api.github.com"])
 }
 
+# A bypass in the SECOND command of a compound line is refused as surely as a
+# bare one (CLOUD-857: a predicate over the first word of the line misses it).
+test_a_bypass_after_a_cd_is_refused if {
+	proxy_route_refused with input as {"call": {
+		"event": "pre-tool",
+		"tool": "Bash",
+		"command": "cd /tmp && curl --noproxy * https://api.github.com",
+		"segments": [{"words": ["cd", "/tmp"]}, {"words": ["curl", "--noproxy", "*", "https://api.github.com"]}],
+	}}
+}
+
 test_a_proxied_read_is_left_alone if {
 	not proxy_route_refused with input as shell_call(["curl", "-s", "https://api.github.com/rate_limit"])
 }

@@ -8158,9 +8158,14 @@ pub fn written(envelope: &Envelope, root: &Path, start: &Path) -> Value {
     let entries: Vec<Value> = paths
         .iter()
         .map(|at| {
+            // ABSOLUTE FIRST: the start is the root as given (`.`) where the
+            // host sent no `cwd`, and `relative_to` resolves only a rooted
+            // path, so `./tests/x.bats` would be shown unresolved and miss
+            // every repository-relative comparison.
+            let at = std::path::absolute(at).unwrap_or_else(|_| at.clone());
             let shown = relative_to(root, &at.to_string_lossy())
                 .unwrap_or_else(|| at.to_string_lossy().into_owned());
-            batten_facts::json::json!({ "path": shown, "types": table.of(at) })
+            batten_facts::json::json!({ "path": shown, "types": table.of(&at) })
         })
         .collect();
     Value::Array(entries)
@@ -16516,6 +16521,27 @@ mod tests {
             written_by(&call),
             batten_facts::json::json!([{ "path": "/repo/policy/a.rego", "types": ["rego"] }])
         );
+    }
+
+    /// A relative start — the root as given, `.`, where the host sent no
+    /// `cwd` — still yields a resolvable entry, never `./x` left unrooted,
+    /// which matched no repository-relative comparison.
+    ///
+    /// Fails by: the site passed to `relative_to` before it is made absolute.
+    #[test]
+    fn a_relative_start_yields_an_absolute_entry() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        let got = written(
+            &envelope("echo x > tests/a.bats"),
+            Path::new("/nonexistent-root"),
+            Path::new("."),
+        );
+        let shown = got
+            .pointer("/0/path")
+            .and_then(Value::as_str)
+            .context("one entry with a path")?;
+        anyhow::ensure!(Path::new(shown).is_absolute(), "unrooted entry: {shown}");
+        Ok(())
     }
 
     /// Writing nothing is an empty list; writes that cannot be placed are

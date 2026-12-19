@@ -86,6 +86,19 @@ test_a_governed_write_before_its_document_is_read_is_refused if {
 	count(violation) == 1 with input as write_of("crates/a/src/x.rs", ["rust"], rust_doc, {})
 }
 
+# A shell write in the second command of a compound line is judged from the
+# written-files fact, never from the line's first word (CLOUD-857).
+test_a_redirection_after_a_cd_is_refused if {
+	count(violation) == 1 with input as {
+		"call": {"event": "pre-tool", "tool": "Bash", "command": "cd crates && echo x > a/src/x.rs"},
+		"facts": {
+			"written": [{"path": "crates/a/src/x.rs", "types": ["rust"]}],
+			"frontmatter": rust_doc,
+			"session-reads": {},
+		},
+	}
+}
+
 test_a_governed_write_after_a_whole_read_is_allowed if {
 	count(violation) == 0 with input as write_of("crates/a/src/x.rs", ["rust"], rust_doc, {"rules/rust.md": whole})
 }

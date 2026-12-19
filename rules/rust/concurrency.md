@@ -21,17 +21,20 @@ tasks, not a thread per pipe. Files, children and the network run on compio
 the socket, the CONNECT tunnel and the TLS session are tasks of the call's
 runtime. The shipped-closure rule is `rust/dependencies.md` "One IO stack".
 
-**A thread has two owners and no other home, and clippy bans every spelling**
-(`thread::spawn`, `thread::scope`, `Builder::spawn`, `Builder::spawn_scoped`).
-A wait — on a child, a pipe, a file, a pidfd, a clock — is a task on
-`batten_fsio::stream::runtime()`, bounded by `pr_watch::clock::within`; a
-watcher of a child is a future `capture::drive` polls beside it. Compute is
-`stream::fan_out` / `fan_out_arriving`; work no caller waits on is
-`stream::off_clock`. A process-lifetime watch is `exec::lifeline`; a background
-pass beside a synchronous caller is `exec::Coalesced`. Only those sites carry
-an `#[expect]` naming their owner. A case whose SUBJECT is threads keeps them,
-with the `#[expect]` saying so; a case spawning a thread to get something else
-done has missed its seam.
+**An OS thread has two owners and no other home, and clippy bans every
+spelling** (`thread::spawn`, `thread::scope`, `Builder::spawn`,
+`Builder::spawn_scoped`). `batten_ambient::thread` owns scoped compute
+(`fan_out`, `fan_out_arriving`, `both`); `batten_ambient::reactor` owns the one
+background thread, one compio runtime that every process-lifetime wait runs on
+as a task (`reactor::spawn`, and `off_clock` for work no caller waits on). A
+child's exit watch (`exec::lifeline`) and a background pass beside a
+synchronous caller (`exec::Coalesced`) are tasks on the reactor, not threads.
+A wait within one call — on a child, a pipe, a file, a clock — is a task on
+`batten_ambient::runtime::shared()`, bounded by `batten_ambient::clock::within`;
+a watcher of a child is a future `capture::drive` polls beside it. Only the two
+owners carry an `#[expect]`. A case whose SUBJECT is threads keeps them, with
+the `#[expect]` saying so; a case spawning a thread to get something else done
+has missed its seam.
 
 **At most one runtime per invocation, current-thread.** Measured: a
 current-thread runtime costs +0.14 ms p50, noise against the 100 ms ceiling; a

@@ -1139,7 +1139,9 @@ than its producer, which writes whole or removes, and reads the same way.",
         // container is disposable. A disposable host under another harness, or
         // a developer's own Claude Code, loads none of its rows.
         activation: Some(CLAUDE_CODE_CLOUD),
-        version: semver::Version::new(1, 4, 1),
+        // 1.4.2, a patch: a compound-command case for `forge-egress-is-proxied`
+        // (`module-tested-bare-only`); no verdict changes.
+        version: semver::Version::new(1, 4, 2),
         composition: None,
         suggested: true,
         suggest_for: &[],
@@ -2832,7 +2834,9 @@ workspace packages it may reach, `^$` for none",
     Manifest {
         name: "doctrine",
         activation: None,
-        version: semver::Version::new(0, 1, 0),
+        // 0.1.1, a patch: a compound-command case for each mediated module
+        // (`module-tested-bare-only`); no verdict changes.
+        version: semver::Version::new(0, 1, 1),
         composition: None,
         suggested: true,
         suggest_for: &[],
