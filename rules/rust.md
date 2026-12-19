@@ -355,7 +355,9 @@ Where Fowler differs, settled:
   hold — no live service in the pipeline, the double checked against the
   real one.
 - **The Practical Test Pyramid** (Vocke, on martinfowler.com, 2018; read in
-  full from the page downloaded here): the client takes the service's
+  full from the page downloaded here). Its shape — many solitary unit tests
+  — is NOT adopted: the trophy stands (see "The trophy stands" below). Its
+  points that hold: the client takes the service's
   address by injection so a test points it at a local fake — HERE: the
   forge address is part of the per-run forge value (AU23 removed the
   hard-coded one); consumer-driven contracts (Pact) where the provider is
@@ -447,8 +449,23 @@ Where Google differs, settled: its suggested mix by count (about 80% unit,
 Fowler's "terms first", Google's unit test is sociable and single-process —
 its SIZE is small — which is what our in-process integration cases are:
 both put the mass of the suite in fast, hermetic, single-process tests of
-real collaborators. No ratio is adopted; the layers are defined by what
-they double.
+real collaborators.
+
+**The trophy stands; the pyramid does not overturn it.** The pyramid
+sources read here (Google's 80/15/5, Vocke's Practical Test Pyramid, Cohn's
+original) are language-neutral and count by the size of the unit, not by
+what a case exercises; none brings Rust evidence. The Rust evidence points
+the other way: matklad's integration-first essays (an integration binary
+over the public API, `tests/it/`), Palmieri's single integration binary,
+the Rust Book's `tests/` as the public-API layer, and Gjengset's mocking
+through generics or trait objects at the boundary only — each keeps our own
+code running for real together. So the middle stays the heaviest layer:
+in-process integration cases of the public API over verified doubles of
+the external systems. Where a pyramid source's specific point survives — few
+end-to-end tests, kept to core journeys; fast, deterministic small tests —
+it is already the trophy's thin top and its speed rule. Overturning the
+trophy here needs Rust evidence: a measured Rust codebase or a tier 1–3
+Rust source arguing for a solitary-unit-heavy suite.
 
 Open rows: Freeman and Pryce, _Growing Object-Oriented
 Software_; Feathers, _Working Effectively with Legacy Code_ (seams);
