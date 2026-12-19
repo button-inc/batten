@@ -43,7 +43,12 @@ whose reason lives elsewhere is one the next session argues itself out of.
 5. **A source that will not load is recovered, never dropped.** A denial is
    temporary; agents run on least privilege; absence from this agent's search is
    not absence — the organisation holds licences, connectors and assets no
-   session sees. The ladder, in order: a copy already held; public recordings (Internet Archive, Common Crawl); the origin; a browser; a reader service; the organisation's connectors; the owner; purchase last, counted as a failure. A paper is fetched by its DOI. A rung this session cannot run is an open row on the ticket.
+   session sees. The ladder, in order: a copy already held; public recordings
+   (Internet Archive, Common Crawl); the origin; a browser; a reader service;
+   the organisation's connectors; the owner; purchase last, counted as a
+   failure. A paper is fetched by its DOI. A parse finding nothing is this
+   session's defect first. A rung this session cannot run is an open row on the
+   ticket.
    Routes from this container: Reddit through the Pullpush archive or old-site
    RSS (its JSON API and the fetch agent are refused); the Rust Discourse
    through `/search.json?q=… order:likes`; repositories outside the session
