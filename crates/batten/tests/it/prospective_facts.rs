@@ -1,4 +1,5 @@
-//! Prospective write content as a fact, over the compiled binary (CLOUD-758).
+//! Prospective write content as a fact, through `adjudicate` in process
+//! (CLOUD-758): the subject is the decision, never the process.
 //!
 //! `Envelope::input` has held the whole `tool_input` since the adapter was
 //! written, and nothing read it — so every write-shaped gate in the engine was
@@ -21,9 +22,9 @@
 use crate::common;
 
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::Output;
 
-use common::{batten, scratch};
+use common::scratch;
 
 /// A repository with one content-keyed row.
 ///
@@ -59,24 +60,7 @@ reason = "resolve the conflict before writing the file"
 
 /// One `PreToolUse` payload through `batten adjudicate --harness claude-code`.
 fn hook(dir: &Path, payload: &str) -> Output {
-    let mut command = batten();
-    command
-        .current_dir(dir)
-        .args(["adjudicate", "--harness", "claude-code"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-    }
-    crate::common::finished(child).unwrap()
+    crate::common::adjudicate_output(dir, &["--harness", "claude-code"], payload)
 }
 
 /// The deny reason the host would hand the model, if the call was refused.
