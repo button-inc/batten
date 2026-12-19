@@ -13744,6 +13744,9 @@ fn run_policy_test(
         std::collections::HashMap::new();
 
     let mut reports = Vec::new();
+    // The coverage cases every suite swept on the interpreter, summed from
+    // each suite's own count (#1276), never a process-wide counter.
+    let mut swept = 0;
     for rule in config
         .rules
         .iter()
@@ -13787,16 +13790,19 @@ fn run_policy_test(
             rule.scope == crate::preset_catalog::RuleScope::MediatedCall,
             Some(root),
         )? {
-            facts::Look::Is(suite) => reports.push(SuiteReport {
-                bundle: rule.id.clone(),
-                looked: true,
-                missing: Vec::new(),
-                passed: suite.passed,
-                failed: suite.failed,
-                unexercised: suite.unexercised,
-                untested_modules: suite.untested_modules,
-                bare_only_modules: suite.bare_only_modules,
-            }),
+            facts::Look::Is(suite) => {
+                swept += suite.swept;
+                reports.push(SuiteReport {
+                    bundle: rule.id.clone(),
+                    looked: true,
+                    missing: Vec::new(),
+                    passed: suite.passed,
+                    failed: suite.failed,
+                    unexercised: suite.unexercised,
+                    untested_modules: suite.untested_modules,
+                    bare_only_modules: suite.bare_only_modules,
+                });
+            }
             facts::Look::IsNot | facts::Look::CouldNotLook => {
                 reports.push(SuiteReport::not_run(&rule.id, Vec::new()));
             }
@@ -13847,10 +13853,7 @@ fn run_policy_test(
         mode,
         Verbosity::Debug,
         err,
-        &format!(
-            "policy coverage: {} case(s) swept on the interpreter",
-            policy::coverage_cases()
-        ),
+        &format!("policy coverage: {swept} case(s) swept on the interpreter"),
     )?;
 
     // A suite that could not run is exit `1` — the config class — and it wins

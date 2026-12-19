@@ -2624,13 +2624,12 @@ impl std::fmt::Display for Execution {
 static EXECUTIONS: std::sync::Mutex<BTreeMap<(String, Execution), usize>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// Start a run's census from nothing: [`execution_census`] and
-/// [`coverage_cases`] then count only what the run evaluates (CLOUD-2904).
+/// Start a run's census from nothing: [`execution_census`] then counts only
+/// what the run evaluates (CLOUD-2904).
 pub fn reset_run_census() {
     if let Ok(mut held) = EXECUTIONS.lock() {
         held.clear();
     }
-    COVERAGE_CASES.store(0, Ordering::Relaxed);
 }
 
 /// Count one verdict evaluation of `bundle`.
@@ -7221,6 +7220,10 @@ pub struct Suite {
     /// are compound most of the time, so the fabricated shape was the common
     /// case rather than the rare one.
     pub bare_only_modules: Vec<String>,
+    /// How many cases the coverage sweep ran on the interpreter (#1276): a
+    /// report, never a verdict, and this suite's own count, so a case reading
+    /// it never reads another suite's sweep.
+    pub swept: usize,
 }
 
 impl Suite {
@@ -8249,16 +8252,6 @@ fn case_split(
     }
 }
 
-/// How many cases the coverage sweep ran on the interpreter (#1276): a
-/// report, never a verdict, so it is counted apart from [`execution_census`].
-static COVERAGE_CASES: AtomicUsize = AtomicUsize::new(0);
-
-/// How many cases this process's coverage sweeps ran on the interpreter.
-#[must_use]
-pub fn coverage_cases() -> usize {
-    COVERAGE_CASES.load(Ordering::Relaxed)
-}
-
 /// `input` as a document, parsed once per process per distinct text
 /// (CLOUD-2830).
 ///
@@ -8337,7 +8330,8 @@ pub fn test(
         ))
     })?;
     let (mut passed, mut failed) = verdicts(bundle, engine, &document, &discovered, cache);
-    let Some(unexercised) = unexercised(bundle, engine, &document, &discovered, described) else {
+    let Some((unexercised, swept)) = unexercised(bundle, engine, &document, &discovered, described)
+    else {
         return Ok(Look::CouldNotLook);
     };
     passed.sort();
@@ -8349,6 +8343,7 @@ pub fn test(
         unexercised,
         untested_modules,
         bare_only_modules,
+        swept,
     }))
 }
 
@@ -8545,14 +8540,14 @@ fn unexercised(
     document: &regorus::Value,
     discovered: &[(TestId, String)],
     described: &[Described],
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, usize)> {
     let mut unexercised: Vec<String> = bundle.declared.iter().cloned().collect();
+    let mut swept = 0;
     if !unexercised.is_empty() && !discovered.is_empty() {
         let mut sweep = engine.clone();
         sweep.set_enable_coverage(true);
         // The document already parsed, not the text again.
         sweep.set_input(document.clone());
-        let mut swept = 0;
         let mut batch = 1;
         // BOUNDED BY THE CASE COUNT (CLOUD-2789): every pass runs at least one
         // case, so `discovered.len()` passes reach the end. A batch that stops
@@ -8566,7 +8561,6 @@ fn unexercised(
             for (_, path) in &discovered[swept..upto] {
                 let _ = sweep.eval_rule(path.clone());
             }
-            COVERAGE_CASES.fetch_add(upto - swept, Ordering::Relaxed);
             swept = upto;
             batch *= 2;
             // `file.code` is untouched: a coverage report is the most
@@ -8591,7 +8585,7 @@ fn unexercised(
             unexercised.retain(|id| !entered_predicate(described, &entered, id));
         }
     }
-    Some(unexercised)
+    Some((unexercised, swept))
 }
 
 /// Whether a sweep that has run `swept` of `total` cases and read an empty
@@ -10854,10 +10848,9 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             trivial("g"),
         );
         let bundle = bundle_of("swept", &[("policy/v.rego", module.as_str())]);
-        let before = coverage_cases();
         let suite = suite_of(&bundle, false);
         assert!(suite.unexercised.is_empty(), "{:?}", suite.unexercised);
-        assert_eq!(coverage_cases() - before, 7);
+        assert_eq!(suite.swept, 7);
     }
 
     #[test]
@@ -11607,10 +11600,9 @@ violation contains {\"rule\": \"d\", \"verdict\": \"d\"} if {\n\tinput.call.oper
             }
         }
         let bundle = bundle_of("row", &[("policy/d.rego", &module)]);
-        let before = coverage_cases();
         let suite = suite_of(&bundle, false);
         assert!(suite.unexercised.is_empty(), "{:?}", suite.unexercised);
-        assert_eq!(coverage_cases() - before, 7);
+        assert_eq!(suite.swept, 7);
     }
 
     /// Fails by: a fallback reason with no token, or two sharing one, so a
@@ -11837,10 +11829,9 @@ test_a if {\n\t\"n\" in rules\n}\n\n\
 test_b if {\n\t\"n\" in rules\n}\n\n\
 test_c if {\n\t\"n\" in rules\n}\n";
         let bundle = bundle_of("row", &[("policy/n.rego", UNENTERED)]);
-        let before = coverage_cases();
         let suite = suite_of(&bundle, false);
         assert_eq!(suite.unexercised, vec!["n".to_owned()]);
-        assert_eq!(coverage_cases() - before, 3);
+        assert_eq!(suite.swept, 3);
     }
 
     /// Fails by: a bundle already on bytecode, compiled again with its AST
