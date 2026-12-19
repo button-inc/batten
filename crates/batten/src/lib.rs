@@ -360,6 +360,10 @@ pub struct Entry {
     /// disk where none was handed (CLOUD-2904 AU31). A test hands each case a
     /// fresh in-memory one seeded from a recorded tree.
     files: Option<std::sync::Arc<dyn fsio::files::Files>>,
+    /// The parse cache the run reads its authority through
+    /// ([`Entry::with_parse_cache`]); the binary's default where none was
+    /// handed (CLOUD-2904 AU26). A test hands each case its own.
+    parse_cache: Option<std::sync::Arc<config::ParseCache>>,
 }
 
 impl Entry {
@@ -385,6 +389,7 @@ impl Entry {
             suite: mutate::schema::RunSuite::real(),
             forge: crate::rest::Fixture::live(),
             files: None,
+            parse_cache: None,
         }
     }
 
@@ -438,6 +443,15 @@ impl Entry {
     #[doc(hidden)]
     pub fn with_files(mut self, files: std::sync::Arc<dyn fsio::files::Files>) -> Self {
         self.files = Some(files);
+        self
+    }
+
+    /// This entry with `cache` as the parse cache its run reads the authority
+    /// through (CLOUD-2904 AU26): a value of this run, so a case's counts and
+    /// memos are its own.
+    #[doc(hidden)]
+    pub fn with_parse_cache(mut self, cache: std::sync::Arc<config::ParseCache>) -> Self {
+        self.parse_cache = Some(cache);
         self
     }
 
@@ -644,6 +658,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             suite: mutate::schema::RunSuite::default(),
             forge: crate::rest::Fixture::live(),
             files: None,
+            parse_cache: None,
         })),
         Followed::Nothing => Entered::Parse(Box::new(Entry {
             pinned: None,
@@ -655,6 +670,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             suite: mutate::schema::RunSuite::default(),
             forge: crate::rest::Fixture::live(),
             files: None,
+            parse_cache: None,
         })),
     })
 }
@@ -781,7 +797,16 @@ pub fn run(
         // reader takes it yet — the recipes that move each reader onto it
         // (task 42 step e) thread it from here.
         files: _files,
+        parse_cache,
     } = entry;
+    // THE RUN'S PARSE CACHE (CLOUD-2904 AU26): the one handed, else the
+    // binary's default. Only the forge read below takes it yet; the loaders a
+    // verb reaches take the default until task 58's carrier reaches them.
+    // Named `cache`, as the threaded loaders name their parameter, so a
+    // re-run of the recipe that threaded them reads this call as threaded.
+    let cache: &config::ParseCache = parse_cache
+        .as_deref()
+        .unwrap_or_else(|| config::ParseCache::process());
     let mut input = input::Input::new(stdin, boot_time, disk);
     // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED
     // (CLOUD-2904 AU15), never a process-wide slot.
@@ -798,7 +823,7 @@ pub fn run(
     } else {
         let declared = std::env::current_dir()
             .ok()
-            .and_then(|here| config::declared_forge(&here));
+            .and_then(|here| config::declared_forge(cache, &here));
         forge.with_forge(declared)
     };
     let fixture = &forge;
@@ -19258,7 +19283,10 @@ fn lap_ceiling(
     if !scenario.ceilinged() {
         return None;
     }
-    let loaded = config::load_shared(&root.join(crate::config_model::CONFIG_FILE));
+    let loaded = config::load_shared(
+        config::ParseCache::process(),
+        &root.join(crate::config_model::CONFIG_FILE),
+    );
     let (limits, readable) = match loaded {
         Ok(config) => (config.lap_ceiling().get(scenario.as_str()).cloned()?, true),
         Err(_) => (crate::config_model::LapCeiling::default(), false),
@@ -35129,10 +35157,13 @@ fn capture_budget_at(root: &Path) -> Option<crate::config_model::CaptureConfig> 
     // before: an authority that will not load leaves the engine's defaults.
     // SHARED, so the one table is read off the remembered parse rather than a
     // clone of the whole authority made and dropped to keep it.
-    config::load_shared(&root.join(crate::config_model::CONFIG_FILE))
-        .ok()?
-        .capture()
-        .clone()
+    config::load_shared(
+        config::ParseCache::process(),
+        &root.join(crate::config_model::CONFIG_FILE),
+    )
+    .ok()?
+    .capture()
+    .clone()
 }
 
 /// The result bound one call is held to: the TIGHTER of its session home's and
@@ -39975,8 +40006,11 @@ fn run_config(
             let Some(base) = base.as_deref() else {
                 // NO BASE, SO NO CEILING WAS COMPARED (CLOUD-2993): say so once,
                 // as a pointer, and leave the exit exactly as it was.
-                if config::load_shared(&root.join(crate::config_model::CONFIG_FILE))
-                    .is_ok_and(|config| !config.lap_ceiling().is_empty())
+                if config::load_shared(
+                    config::ParseCache::process(),
+                    &root.join(crate::config_model::CONFIG_FILE),
+                )
+                .is_ok_and(|config| !config.lap_ceiling().is_empty())
                 {
                     writeln!(err, "lap ceiling: no base to compare")?;
                 }
@@ -41402,13 +41436,27 @@ mod tests {
     /// Fails by: a verb-less call (`--version`, `--help`) reading the
     /// authority to declare a forge it never asks (CLOUD-2904, lazy
     /// evaluation: 54M of `--version`'s 60M instructions).
+    ///
+    /// The run's forge read takes the entry's parse cache (AU26), so the case
+    /// hands its own and reads its own count: a read beside it on another
+    /// thread moves none of it.
     #[test]
     fn a_verbless_call_declares_no_forge() {
-        use std::sync::atomic::Ordering::Relaxed;
-        let before = crate::config::DECLARES.load(Relaxed);
+        let cache = std::sync::Arc::new(crate::config::ParseCache::off());
+        let entry = super::Entry::in_process().with_parse_cache(std::sync::Arc::clone(&cache));
         let argv = ["batten", "--version"].map(std::ffi::OsString::from);
-        let _ = super::enter(&argv, &mut Vec::new());
-        assert_eq!(crate::config::DECLARES.load(Relaxed) - before, 0);
+        // The door every in-process caller takes: the parse decides, and only
+        // a parsed verb runs.
+        if let Ok(cli) = crate::cli::try_parse(entry.followed(), &argv) {
+            let _ = super::run(
+                cli,
+                entry,
+                super::Mode::default(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+        }
+        assert_eq!(cache.declares(), 0);
     }
 
     #[test]

@@ -742,6 +742,39 @@ fn a_call_statement_binds_its_value() {
     assert_eq!(bound(&once), once);
 }
 
+/// A case's own value is bound at its entry, named for it: each named
+/// function gains the statement as its first line, at its body's indentation,
+/// `$FN` respelled as its name; a function not named, a method of the name in
+/// an `impl` and a body already holding the line are left, so a re-run inserts
+/// nothing (AU26).
+///
+/// Fails by: a function outside `within` bound, the method bound, `$FN` left
+/// unrespelled (every case would share one directory), the line at the wrong
+/// indentation, or a second run inserting it again.
+#[test]
+fn a_named_functions_entry_binds_a_value_named_for_it() {
+    const SOURCE: &str = "mod tests {\n    fn a_case() {\n        run(&cache);\n    }\n    \
+                          fn other() {\n        run(1);\n    }\n    \
+                          impl S {\n        fn a_case(&self) {\n            run(2);\n        }\n    }\n}\n";
+    let bound = |text: &str| {
+        codemod::bind_at_entry(
+            text,
+            Edition::E2024,
+            &["a_case"],
+            "let cache = at(\"pc-$FN\");",
+        )
+        .expect("parses")
+    };
+    let once = bound(SOURCE);
+    assert_eq!(
+        once,
+        "mod tests {\n    fn a_case() {\n        let cache = at(\"pc-a_case\");\n        run(&cache);\n    }\n    \
+         fn other() {\n        run(1);\n    }\n    \
+         impl S {\n        fn a_case(&self) {\n            run(2);\n        }\n    }\n}\n"
+    );
+    assert_eq!(bound(&once), once);
+}
+
 /// The binding a respelled argument names exists where it was bound: with
 /// `within`, only the calls inside those functions are respelled, a nested
 /// call and a call inside an assertion's tokens included, and every other

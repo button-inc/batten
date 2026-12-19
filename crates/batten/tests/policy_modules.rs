@@ -282,13 +282,13 @@ fn scratch(name: &str) -> std::path::PathBuf {
 /// ONE LOAD DESCRIBES EACH BUNDLE ONCE (CLOUD-1875). The authoring checks and
 /// `session_facts` all read the same whole-AST description, and each used to
 /// re-serialise it — four per rule per load, so ~572 where 143 would do. A
-/// counter, never a clock: process-global, so this relies on nextest's
-/// process-per-test, as `policy_engine_count` does.
+/// counter, never a clock, and the bundle's own (AU26): a load describes only
+/// through `Bundle::described`, so the bundle it returns holds the whole count,
+/// and no other case's load moves it under `cargo test`'s threads.
 #[test]
 fn a_load_describes_each_bundle_once() {
     let root = scratch("describe-once");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
-    let before = policy::ast_descriptions();
     let bundles = policy::load(
         &root,
         &[row("policy-writes", &path)],
@@ -299,7 +299,7 @@ fn a_load_describes_each_bundle_once() {
     .expect("load");
     assert_eq!(bundles.len(), 1);
     assert_eq!(
-        policy::ast_descriptions() - before,
+        bundles[0].descriptions(),
         1,
         "one bundle, one description, however many checks read it"
     );

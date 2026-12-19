@@ -373,6 +373,33 @@
           ]
         },
         {
+          "description": "Each function of these names gains `statement` as its body's first\nline, `$FN` respelled as its name (schema 1.14): a value each case\nbinds for itself.",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "bind-at-entry"
+            },
+            "statement": {
+              "description": "The statement as written, `$FN` for the function's name.",
+              "type": "string"
+            },
+            "within": {
+              "description": "The functions, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "within",
+            "statement"
+          ]
+        },
+        {
           "description": "Every `const` item of these names removed, with its docs.",
           "type": "object",
           "properties": {

@@ -517,10 +517,57 @@ our words with short attributed phrases. What it says, and where it lands:
   printing, random generation, clock reads and config reads dominate a
   loop. HERE: the `perf-assert` ceilings and the profile skill.
 
-Open rows: full texts of Spadini, Petrović and Ahmed; Programming Rust and
-Async Rust (O'Reilly catalogue — the connector searches but does not serve
-text, so the reader is the next rung); the rest of Rust for Rustaceans
-where a slice touches it (chapter 10 did not survive the supplied copy).
+**Blandy, Orendorff and Tindall, _Programming Rust_ (O'Reilly, 2nd ed.),
+chapter 8 "Tests and Documentation", read in full 19 Dec 2026** from a copy
+the operator supplied; licensed text is never committed, only these claims in
+our words:
+
+- `cargo test` runs a crate's tests on several threads at once by default;
+  one thread is an opt-in flag. HERE: corroborates "isolation must hold under
+  `cargo test` threads" — a case that passes only serialised has shared state,
+  and serialising it is never the fix (AU26, AU30).
+- Integration tests are each compiled as a separate crate linked to the
+  library, so they see only its public API, "just as a user would"; large
+  input files belong under `tests/`, not `src/`. HERE: corroborates the
+  integration middle through the public API and `tests/fixtures/<boundary>/`
+  for recorded bases.
+- `#[cfg(test)]` code costs nothing in a release build, so test support
+  sits in a `cfg(test)` module beside the code. HERE: the instance-held
+  bookkeeping row (with Gjengset).
+
+**Flitton and Morton, _Async Rust_ (O'Reilly 2024), chapter 11 "Testing",
+read in full 19 Dec 2026** (the supplied copy is O'Reilly's machine
+translation into German; claims checked against the English listings it
+keeps); our words only:
+
+- Inject what a function depends on through a trait and hand the test a
+  generated double (`mockall`), set up arrange, act, assert; the point is a
+  test needing no shared external state, re-runnable at once. HERE:
+  corroborates the seam-as-trait row and `mockall` for scripted doubles.
+- Concurrency defects hide on a single-threaded runtime and surface on a
+  multi-threaded one, or wherever a task yields between a read and its
+  write. HERE: corroborates running concurrency cases where tasks really
+  interleave, and the two-runs-at-once cases (`two_runs_at_once_…`).
+- Do not point tests at one shared local server: the tests run concurrently
+  and race on its state, and a destructive call cannot be repeated; a mock
+  server owned by the test and gone when it ends keeps each case "atomic".
+  HERE: corroborates a fresh fixture per case and the per-run forge answerer
+  (AU27); our mock server is httpmock, theirs mockito.
+- Fine-grained future tests: poll futures by hand to choose the order they
+  run in, assert pending or ready at each step, and so test interleavings a
+  live system cannot be made to produce (theirs `tokio-test`). HERE: the
+  runtime-agnostic form for compio is `futures-test` (companion of
+  `futures-util` 0.3.34, already in the build; not yet a dependency) —
+  CANDIDATE, judged in the slice that needs an interleaving case.
+- CONFLICT: their deadlock and channel-capacity tests bound a real wait with
+  a 5-second wall-clock timeout. Settled HERE against it: time is an event
+  the case controls and no case waits on a clock (the `wall_clock` gate);
+  a deadlock is shown by polling by hand that a future stays
+  pending, which their own fine-grained section does.
+
+Open rows: full texts of Spadini, Petrović and Ahmed; the rest of Rust for
+Rustaceans where a slice touches it (chapter 10 did not survive the supplied
+copy); the rest of Programming Rust and Async Rust where a slice touches it.
 
 The Rust forums, title-restricted search, eight threads read in full or
 marked where only summarised (likes are the posts' own like counts):

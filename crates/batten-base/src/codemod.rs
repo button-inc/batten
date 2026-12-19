@@ -619,6 +619,86 @@ pub fn bind_calls(
     Ok(out)
 }
 
+/// Each function named in `within` gains `statement` as the first line of its
+/// body, at its first statement's indentation, with `$FN` respelled as the
+/// function's own name (schema 1.14): a value each case binds for itself,
+/// named after it so no two cases share it (AU26: every parse-cache case holds
+/// its own `ParseCache`, filed under a directory named for the case). A body
+/// already holding the statement, whitespace ignored, is left, so a re-run
+/// inserts nothing; a function not named, a body-less declaration and a
+/// method of the name in an `impl` are left too.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn bind_at_entry(
+    source: &str,
+    edition: Edition,
+    within: &[&str],
+    statement: &str,
+) -> Result<String, CouldNotLook> {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut inserts: Vec<(usize, String)> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            !function
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .any(|node| ast::Impl::can_cast(node.kind()))
+        })
+        .filter_map(|function| {
+            let name = ast::HasName::name(&function)?.text().to_string();
+            if !within.contains(&name.as_str()) {
+                return None;
+            }
+            let line = statement.replace("$FN", &name);
+            let list = function.body()?.stmt_list()?;
+            if squeezed(&list.syntax().text().to_string()).contains(&squeezed(&line)) {
+                return None;
+            }
+            let open = list.l_curly_token()?;
+            // The indentation of the body's first line, else four spaces past
+            // the `fn`'s own.
+            let after = &source[usize::from(open.text_range().end())..];
+            let indent = after
+                .split('\n')
+                .nth(1)
+                .map(|first| {
+                    first
+                        .chars()
+                        .take_while(|c| *c == ' ' || *c == '\t')
+                        .collect::<String>()
+                })
+                .filter(|indent| !indent.is_empty())
+                .unwrap_or_else(|| {
+                    let start = usize::from(function.syntax().text_range().start());
+                    let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+                    format!("{}    ", &source[line_start..start])
+                });
+            Some((
+                usize::from(open.text_range().end()),
+                format!("\n{indent}{line}"),
+            ))
+        })
+        .collect();
+    inserts.sort_unstable_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut out = source.to_owned();
+    for (at, text) in inserts {
+        out.insert_str(at, &text);
+    }
+    Ok(out)
+}
+
 /// Remove every `const` item named in `names`, with its doc comments and
 /// attributes (S1, 18 Dec: the read bounds no read uses any more). Only an
 /// item's own name is matched: a use of the name, a string, a comment or a
@@ -701,10 +781,23 @@ pub fn add_struct_field(
         .descendants()
         .filter_map(ast::RecordExpr::cast)
         .filter(|literal| {
-            literal
-                .path()
-                .and_then(|path| path.segment())
-                .is_some_and(|segment| segment.syntax().text() == ty)
+            let Some(segment) = literal.path().and_then(|path| path.segment()) else {
+                return false;
+            };
+            let spelled = segment.syntax().text();
+            // `Self { .. }` names the type of the `impl` it sits in: a
+            // hand-written `Clone` is a literal of the type as much as
+            // `Bundle { .. }` is (AU26, 19 Dec: one was missed).
+            spelled == ty
+                || (spelled == "Self"
+                    && literal
+                        .syntax()
+                        .ancestors()
+                        .find_map(ast::Impl::cast)
+                        .and_then(|item| item.self_ty())
+                        .is_some_and(|self_ty| {
+                            self_ty.syntax().text().to_string().rsplit("::").next() == Some(ty)
+                        }))
         })
         .filter_map(|literal| {
             let fields: Vec<ast::RecordExprField> =
@@ -4589,6 +4682,24 @@ mod add_struct_field_tests {
         assert_eq!(after, wanted);
         let again = add_struct_field(&after, Edition::E2024, ("Manifest", "name"), field)?;
         assert_eq!(again, after);
+        Ok(())
+    }
+
+    /// Fails by: a `Self { .. }` literal inside the type's own `impl` left
+    /// without the field, or one inside another type's `impl` touched.
+    #[test]
+    fn a_self_literal_in_the_types_own_impl_gains_the_field() -> Result<(), super::CouldNotLook> {
+        let before = "impl Clone for Manifest {\n    fn clone(&self) -> Self {\n        Self {\n            name: self.name,\n        }\n    }\n}\n\
+                      impl Clone for Other {\n    fn clone(&self) -> Self {\n        Self {\n            name: self.name,\n        }\n    }\n}\n";
+        let after = add_struct_field(
+            before,
+            Edition::E2024,
+            ("Manifest", "name"),
+            ("when", "None"),
+        )?;
+        let wanted = "impl Clone for Manifest {\n    fn clone(&self) -> Self {\n        Self {\n            name: self.name,\n            when: None,\n        }\n    }\n}\n\
+                      impl Clone for Other {\n    fn clone(&self) -> Self {\n        Self {\n            name: self.name,\n        }\n    }\n}\n";
+        assert_eq!(after, wanted);
         Ok(())
     }
 }

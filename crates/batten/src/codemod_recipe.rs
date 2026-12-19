@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 13, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 14, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -278,6 +278,15 @@ pub enum Step {
         functions: Vec<String>,
         /// The binding each call's value takes.
         bind: String,
+    },
+    /// Each function of these names gains `statement` as its body's first
+    /// line, `$FN` respelled as its name (schema 1.14): a value each case
+    /// binds for itself.
+    BindAtEntry {
+        /// The functions, by name.
+        within: Vec<String>,
+        /// The statement as written, `$FN` for the function's name.
+        statement: String,
     },
     /// Every `const` item of these names removed, with its docs.
     RemoveConstItems {
@@ -600,6 +609,11 @@ fn respell_leading(
 
 /// The test-door steps — a chain's root respelled, a stdin pipe folded, a
 /// spawned binding's root respelled — applied to `text`.
+/// A recipe's list of names as the borrowed slices a primitive takes.
+fn strs(list: &[String]) -> Vec<&str> {
+    list.iter().map(String::as_str).collect()
+}
+
 fn door_step(
     step: &Step,
     text: &str,
@@ -629,12 +643,13 @@ fn door_step(
             within,
         } => respell_leading(text, edition, functions, (from, to, within)),
         Step::RemoveConstItems { names } => {
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            crate::codemod::remove_const_items(text, edition, &names)
+            crate::codemod::remove_const_items(text, edition, &strs(names))
         }
         Step::BindCalls { functions, bind } => {
-            let functions: Vec<&str> = functions.iter().map(String::as_str).collect();
-            crate::codemod::bind_calls(text, edition, &functions, bind)
+            crate::codemod::bind_calls(text, edition, &strs(functions), bind)
+        }
+        Step::BindAtEntry { within, statement } => {
+            crate::codemod::bind_at_entry(text, edition, &strs(within), statement)
         }
         Step::AddStructField {
             ty,
@@ -786,8 +801,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
                 test_arg,
             } => threaded(&text, edition, functions, (param, arg, test_arg))?,
             Step::RespellMacro { from, to } => {
-                let from: Vec<&str> = from.iter().map(String::as_str).collect();
-                crate::codemod::respell_macro(&text, edition, &from, to)?
+                crate::codemod::respell_macro(&text, edition, &strs(from), to)?
             }
             Step::DropLintWaivers { lint } => {
                 crate::codemod::drop_lint_waivers(&text, edition, lint)?
@@ -807,6 +821,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::RespellLeadingArgument { .. }
             | Step::RemoveConstItems { .. }
             | Step::BindCalls { .. }
+            | Step::BindAtEntry { .. }
             | Step::AddStructField { .. }) => door_step(door, &text, edition)?,
         };
     }
@@ -876,7 +891,10 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             | Step::InlineScopeCalls { from, .. } => from.iter().map(|path| last(path)).collect(),
             Step::DropLeadingArgument { functions, .. }
             | Step::RespellLeadingArgument { functions, .. }
-            | Step::BindCalls { functions, .. } => functions.clone(),
+            | Step::BindCalls { functions, .. }
+            | Step::BindAtEntry {
+                within: functions, ..
+            } => functions.clone(),
             Step::RemoveConstItems { names } => names.clone(),
             Step::AddStructField { ty, .. } => vec![format!("{ty} {{")],
             Step::ImportForCalls { method, .. } | Step::ChainFlags { method, .. } => {
@@ -1028,6 +1046,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::RenameMethodCalls { .. }
         | Step::RemoveConstItems { .. }
         | Step::BindCalls { .. }
+        | Step::BindAtEntry { .. }
         | Step::AddStructField { .. }
         | Step::PairArguments { .. }) => other.clone(),
         Step::RespellMacro { from, to } => Step::RespellMacro {

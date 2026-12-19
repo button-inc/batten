@@ -453,6 +453,10 @@ pub struct Bundle {
     /// ([`remember_reads`]), so the two halves of a split `enforce` do not both
     /// describe it from scratch. Bytecode reads its own header instead.
     reads: std::sync::OnceLock<Reads>,
+    /// How many whole-AST descriptions this bundle performed (CLOUD-1875):
+    /// one at most, however many checks read it. A count on the bundle, never
+    /// the process (AU26), so a case reads the bundles it built.
+    descriptions: std::sync::atomic::AtomicUsize,
 }
 
 /// What a bundle reads off the tree input document: see [`Bundle::tree_reads`].
@@ -468,9 +472,19 @@ impl Bundle {
     /// This bundle's [`describe`] reading, computed on first use.
     fn described(&self) -> Option<&[Described]> {
         self.described
-            .get_or_init(|| describe_of(self.ast()?).map(std::sync::Arc::new))
+            .get_or_init(|| {
+                self.descriptions.fetch_add(1, Ordering::Relaxed);
+                describe_of(self.ast()?).map(std::sync::Arc::new)
+            })
             .as_deref()
             .map(Vec::as_slice)
+    }
+
+    /// How many whole-AST descriptions this bundle performed. Monotonic.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn descriptions(&self) -> usize {
+        self.descriptions.load(Ordering::Relaxed)
     }
 
     /// This bundle's interpreter's [`Ast`], rendered on first use; `None`
@@ -877,6 +891,9 @@ impl Clone for Bundle {
             described: self.described.clone(),
             ast: self.ast.clone(),
             reads: self.reads.clone(),
+            // The clone carries the description memo, so it carries the count
+            // that memo accounts for: a clone describes nothing new.
+            descriptions: AtomicUsize::new(self.descriptions.load(Ordering::Relaxed)),
         }
     }
 }
@@ -913,18 +930,6 @@ fn new_engine() -> regorus::Engine {
 #[must_use]
 pub fn engines_constructed() -> usize {
     ENGINES_CONSTRUCTED.load(Ordering::Relaxed)
-}
-
-/// Every whole-AST [`describe`] this process has performed (CLOUD-1875).
-///
-/// [`ENGINES_CONSTRUCTED`]'s shape and caveat: a counter at the single funnel,
-/// read as a delta around one [`load`], and process-global.
-static AST_DESCRIPTIONS: AtomicUsize = AtomicUsize::new(0);
-
-/// How many AST descriptions this process has performed. Monotonic.
-#[must_use]
-pub fn ast_descriptions() -> usize {
-    AST_DESCRIPTIONS.load(Ordering::Relaxed)
 }
 
 /// The declared vocabulary a policy module reads: named patterns, and the
@@ -2095,6 +2100,7 @@ fn compile_stripped(
         described: std::sync::OnceLock::new(),
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
+        descriptions: std::sync::atomic::AtomicUsize::new(0),
     })
 }
 
@@ -2188,6 +2194,7 @@ pub fn compile(
         described: std::sync::OnceLock::new(),
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
+        descriptions: std::sync::atomic::AtomicUsize::new(0),
     })
 }
 
@@ -4036,6 +4043,7 @@ fn read_cached(
         described: std::sync::OnceLock::new(),
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
+        descriptions: std::sync::atomic::AtomicUsize::new(0),
     })
 }
 
@@ -4132,6 +4140,7 @@ fn read_checked(
         described: std::sync::OnceLock::new(),
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
+        descriptions: std::sync::atomic::AtomicUsize::new(0),
     };
     Some((bundle, entry.classes))
 }
@@ -5982,11 +5991,7 @@ struct DescribedRule {
 /// the one this reads. Never an empty description, which would report a module
 /// with no rules at all.
 fn describe(engine: &regorus::Engine) -> Option<Vec<Described>> {
-    let Some(ast) = Ast::of(engine) else {
-        AST_DESCRIPTIONS.fetch_add(1, Ordering::Relaxed);
-        return None;
-    };
-    describe_of(&ast)
+    describe_of(&Ast::of(engine)?)
 }
 
 /// Whether `after` differs from `before` only by ADDED tests: new `test_`
@@ -6141,7 +6146,6 @@ fn mentions(json: &batten_facts::json::Value, name: &str) -> bool {
 
 /// [`describe`] over an [`Ast`] already in hand.
 fn describe_of(ast: &Ast) -> Option<Vec<Described>> {
-    AST_DESCRIPTIONS.fetch_add(1, Ordering::Relaxed);
     let mut described = Vec::new();
     for policy in &ast.0 {
         // `source.file` and nothing else. The sibling `source.contents` carries
@@ -9673,33 +9677,38 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         let stripped = || bundle_of("row", &[("policy/a.rego", &without_test_rules(READS))]);
         let described = stripped();
         let seeded = stripped();
-        let before = ast_descriptions();
         seeded.seed_stripped_from(&full);
-        assert_eq!(ast_descriptions() - before, 1, "the full bundle, once");
+        assert_eq!(full.descriptions(), 1, "the full bundle, once");
+        assert_eq!(seeded.descriptions(), 0, "the seed is never described");
         assert_eq!(
             seeded.tree_reads(),
             Reads::Known(BTreeSet::from([String::from("staged")]))
         );
-        let before = ast_descriptions();
         assert_eq!(seeded.tree_reads(), described.tree_reads());
         assert_eq!(
             seeded.session_start_facts(),
             described.session_start_facts()
         );
-        assert_eq!(ast_descriptions() - before, 1, "only the control describes");
+        assert_eq!(
+            seeded.descriptions(),
+            0,
+            "reading the seed describes nothing"
+        );
+        assert_eq!(described.descriptions(), 1, "only the control describes");
+        assert_eq!(
+            full.descriptions(),
+            1,
+            "the full bundle is not described again"
+        );
     }
 
     /// A suite is a violation when a test fails, a predicate goes unexercised,
     /// or a mediated module's tests never pass a compound command.
     #[test]
     fn a_suite_is_a_violation_for_each_of_its_three_faults() {
-        let before = ast_descriptions();
         let a = bundle_of("row", &[("policy/a.rego", MODULE)]);
         let clean = suite_of(&a, false);
-        assert!(
-            ast_descriptions() > before,
-            "the suite describes the bundle"
-        );
+        assert!(a.descriptions() > 0, "the suite describes the bundle");
         assert_eq!(clean.passed.len(), 1);
         assert!(clean.failed.is_empty() && clean.unexercised.is_empty());
         assert!(!clean.is_violation());

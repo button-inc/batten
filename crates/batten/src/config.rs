@@ -86,7 +86,7 @@ use crate::config_model::Unresolvable;
 /// or an unsupported [`Config::version`]. These are bad *input*, not internal
 /// failures.
 pub fn parse(text: &str, source: &str) -> Result<Config> {
-    parse_shared(text, source).map(std::sync::Arc::unwrap_or_clone)
+    parse_shared(ParseCache::process(), text, source).map(std::sync::Arc::unwrap_or_clone)
 }
 
 /// [`parse`], sharing the remembered parse rather than cloning it out: for a
@@ -95,12 +95,16 @@ pub fn parse(text: &str, source: &str) -> Result<Config> {
 /// # Errors
 ///
 /// As [`parse`].
-pub fn parse_shared(text: &str, source: &str) -> Result<std::sync::Arc<Config>> {
+pub fn parse_shared(
+    cache: &ParseCache,
+    text: &str,
+    source: &str,
+) -> Result<std::sync::Arc<Config>> {
     // THE PIN BEFORE THE PARSE (CLOUD-2061): a stale engine is named before a key
     // it cannot read gets the chance to fail the parse, so the refusal says which
     // engine to install rather than which field was unknown.
     crate::engine::check(text, source, crate::engine::running_stamp)?;
-    let config = parse_remembered(text, source)?;
+    let config = parse_remembered(cache, text, source)?;
     check_min_version(&config, source)?;
     // NO FORGE WRITE HERE (CLOUD-2904): a load once declared the `[forge]` row
     // into a process-wide slot, which kept the first run's credential for every
@@ -145,9 +149,11 @@ pub fn parse_shared(text: &str, source: &str) -> Result<std::sync::Arc<Config>> 
 /// own [`crate::rest::Fixture`], so a second run in one process reads its own
 /// authority's `[forge]`, never the first's.
 #[must_use]
-pub fn declared_forge(dir: &Path) -> Option<crate::rest::Forge> {
+pub fn declared_forge(cache: &ParseCache, dir: &Path) -> Option<crate::rest::Forge> {
     #[cfg(test)]
-    DECLARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cache
+        .declares
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = dir.join(CONFIG_FILE);
     // THE FORGE SLICE FIRST, WHEN IT IS CACHED FOR THESE BYTES (CLOUD-2904).
     // Only a full parse writes the parse cache, and `exec` never makes one, so
@@ -156,20 +162,20 @@ pub fn declared_forge(dir: &Path) -> Option<crate::rest::Forge> {
     // it decodes the whole `Config` to read one table, 6.1M of the 14.2M left.
     // A verb that needs the rest decodes it itself, at the cost it always paid.
     let named = canonical_source(&path.to_string_lossy());
-    if let Some(slice) = cached_forge_slice(&path, &named) {
+    if let Some(slice) = cached_forge_slice(cache, &path, &named) {
         return forge_of_slice(&slice);
     }
     // THE PARSE OF EXACTLY THESE BYTES, WITHOUT READING THEM, where the stamp
     // names them (2026-11-16): the read was most of this prologue's cost.
-    if let Some(config) = warm_config(&path, &path.to_string_lossy()) {
+    if let Some(config) = warm_config(cache, &path, &path.to_string_lossy()) {
         // ONCE PER AUTHORITY: the slice the next call answers from, so a warm
         // parse is decoded here at most once per edit of these bytes.
-        if let Ok(text) = read_text(&path) {
-            store_forge_slice(&text, &named, &forge_text(&text));
+        if let Ok(text) = read_text(cache, &path) {
+            store_forge_slice(cache, &text, &named, &forge_text(&text));
         }
         return config.forge_raw().clone();
     }
-    let Ok(text) = read_text(&path) else {
+    let Ok(text) = read_text(cache, &path) else {
         return None;
     };
     // THE VALIDATED AUTHORITY, WHEN IT IS ALREADY CACHED FOR THESE BYTES
@@ -178,7 +184,7 @@ pub fn declared_forge(dir: &Path) -> Option<crate::rest::Forge> {
     // 7.85 ms of a call budgeted at 10. Where the parse cache holds a validated
     // `Config` for exactly this text, its `forge` IS the answer; anywhere else the
     // lenient read stands as it was.
-    if let CachedForge::Held(forge) = forge_from_cache(&text, &path.to_string_lossy()) {
+    if let CachedForge::Held(forge) = forge_from_cache(cache, &text, &path.to_string_lossy()) {
         return forge;
     }
     // THE ONE TABLE, NOT THE DOCUMENT (CLOUD-3139). The lenient parse used to
@@ -186,7 +192,7 @@ pub fn declared_forge(dir: &Path) -> Option<crate::rest::Forge> {
     // 73.1 M instructions on a cold cache. `forge_text` keeps the root keys and
     // the `forge` sections only, which is every place TOML can define `forge`.
     let slice = forge_text(&text);
-    store_forge_slice(&text, &named, &slice);
+    store_forge_slice(cache, &text, &named, &slice);
     forge_of_slice(&slice)
 }
 
@@ -206,35 +212,34 @@ fn forge_of_slice(slice: &str) -> Option<crate::rest::Forge> {
 /// Bump on any change to what a forge-slice entry holds.
 const FORGE_SLICE_FORMAT: &str = "batten-forge-slice-1";
 
-/// How many times this process sliced an authority, for a case that holds a
-/// cached slice to slicing nothing.
-#[cfg(test)]
-pub(crate) static FORGE_SLICES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 /// The forge slice stored for `path`'s current bytes, when the parse cache is on
 /// and the stamp still names the digest it was recorded under.
-fn cached_forge_slice(path: &Path, named: &str) -> Option<String> {
-    if !PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
+fn cached_forge_slice(cache: &ParseCache, path: &Path, named: &str) -> Option<String> {
+    if !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     let stamp = crate::cache::stamp(path)?;
-    let digest = recorded_digest(named, &stamp.fields)?;
+    let digest = recorded_digest(cache, named, &stamp.fields)?;
     let body = crate::cache::read(
-        &entry_for(named, "forge")?,
+        &entry_for(cache, named, "forge")?,
         &crate::cache::key(FORGE_SLICE_FORMAT, &[named.as_bytes(), &digest]),
     )?;
     String::from_utf8(body.into_vec()).ok()
 }
 
 /// Store `slice`, sliced from `text`, under the digest [`read_text`] took of it.
-fn store_forge_slice(text: &str, named: &str, slice: &str) {
+fn store_forge_slice(cache: &ParseCache, text: &str, named: &str, slice: &str) {
     #[cfg(test)]
-    FORGE_SLICES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if !PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
+    cache
+        .forge_slices
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let (Some(digest), Some(entry)) = (held_digest(text, named), entry_for(named, "forge")) else {
+    let (Some(digest), Some(entry)) = (
+        held_digest(cache, text, named),
+        entry_for(cache, named, "forge"),
+    ) else {
         return;
     };
     crate::cache::write(
@@ -705,7 +710,7 @@ pub fn parse_base(text: &str, source: &str) -> Result<Config> {
     }
     let text = toml::to_string(&table)
         .map_err(|err| UsageError::raise(format!("invalid config {source}: {err}")))?;
-    let config = parse_ungated_with(&text, source, Grammar::Skewed)?;
+    let config = parse_ungated_with(ParseCache::process(), &text, source, Grammar::Skewed)?;
     check_min_version(&config, source)?;
     Ok(config)
 }
@@ -3365,8 +3370,8 @@ enum Grammar {
     Skewed,
 }
 
-fn parse_ungated(text: &str, source: &str) -> Result<Config> {
-    parse_ungated_with(text, source, Grammar::Enforced)
+fn parse_ungated(cache: &ParseCache, text: &str, source: &str) -> Result<Config> {
+    parse_ungated_with(cache, text, source, Grammar::Enforced)
 }
 
 /// [`parse_ungated`], answered from the last success when the bytes and the
@@ -3380,25 +3385,36 @@ fn parse_ungated(text: &str, source: &str) -> Result<Config> {
 /// load-time report, [`check_min_version`]'s, stays outside so it is still made
 /// on every load. Only a success is kept: a refusal is re-derived, so its
 /// message is never a stale one.
-fn parse_remembered(text: &str, source: &str) -> Result<std::sync::Arc<Config>> {
+fn parse_remembered(
+    cache: &ParseCache,
+    text: &str,
+    source: &str,
+) -> Result<std::sync::Arc<Config>> {
     parse_remembered_with(
+        cache,
         text,
         source,
-        PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed),
+        cache.on.load(std::sync::atomic::Ordering::Relaxed),
     )
 }
 
 /// [`parse_remembered`] with the on-disk parse cache switched by `persist`, so a
 /// case can switch it without the process-wide flag every other case reads.
 fn parse_remembered_with(
+    cache: &ParseCache,
     text: &str,
     source: &str,
     persist: bool,
 ) -> Result<std::sync::Arc<Config>> {
-    if let Some(config) = remembered(text, source) {
+    if let Some(config) = remembered(cache, text, source) {
         return Ok(config);
     }
-    let persisted = persist.then(|| (parse_cache_path(source), parse_cache_key(text, source)));
+    let persisted = persist.then(|| {
+        (
+            parse_cache_path(cache, source),
+            parse_cache_key(cache, text, source),
+        )
+    });
     let cached = persisted.as_ref().and_then(|(path, key)| {
         path.as_deref()
             .and_then(|path| read_cached_parse(path, key))
@@ -3406,7 +3422,7 @@ fn parse_remembered_with(
     let config = if let Some(config) = cached {
         config
     } else {
-        let config = parse_ungated(text, source)?;
+        let config = parse_ungated(cache, text, source)?;
         // ONLY A WHOLE PARSE IS STORED. `unresolvable` is `#[serde(skip)]`, so
         // an entry for an authority with a row this build cannot read would come
         // back with that list empty and the "enforces nothing" report silent
@@ -3419,7 +3435,7 @@ fn parse_remembered_with(
         config
     };
     let config = std::sync::Arc::new(config);
-    remember(text, source, std::sync::Arc::clone(&config));
+    remember(cache, text, source, std::sync::Arc::clone(&config));
     Ok(config)
 }
 
@@ -3438,47 +3454,60 @@ fn parse_remembered_with(
 /// resolve, a one-field read — shares the parse rather than cloning the whole
 /// authority out of the memo and dropping it again.
 type LastParse = Option<(String, [u8; 32], std::sync::Arc<Config>)>;
-static LAST: std::sync::Mutex<LastParse> = std::sync::Mutex::new(None);
 
 /// What the memo and the parse cache key `text` from `source` by: the
 /// canonical source and the text's digest.
-fn text_key(text: &str, source: &str) -> (String, [u8; 32]) {
+fn text_key(cache: &ParseCache, text: &str, source: &str) -> (String, [u8; 32]) {
     let named = canonical_source(source);
-    let digest =
-        held_digest(text, &named).unwrap_or_else(|| *blake3::hash(text.as_bytes()).as_bytes());
+    let digest = held_digest(cache, text, &named)
+        .unwrap_or_else(|| *blake3::hash(text.as_bytes()).as_bytes());
     (named, digest)
 }
 
 /// The memo's parse, when it holds exactly `text` from `source`.
-fn remembered(text: &str, source: &str) -> Option<std::sync::Arc<Config>> {
-    let (named, digest) = text_key(text, source);
-    remembered_as(&named, &digest)
+fn remembered(cache: &ParseCache, text: &str, source: &str) -> Option<std::sync::Arc<Config>> {
+    let (named, digest) = text_key(cache, text, source);
+    remembered_as(cache, &named, &digest)
 }
 
 /// The memo's parse of the authority canonically `named` whose bytes digest to
 /// `digest`.
-fn remembered_as(named: &str, digest: &[u8; 32]) -> Option<std::sync::Arc<Config>> {
-    let last = LAST.lock().ok()?;
+fn remembered_as(
+    cache: &ParseCache,
+    named: &str,
+    digest: &[u8; 32],
+) -> Option<std::sync::Arc<Config>> {
+    let last = cache.last_parse.lock().ok()?;
     let (held_named, held_digest, config) = last.as_ref()?;
     let same = held_named == named && held_digest == digest;
     same.then(|| std::sync::Arc::clone(config))
 }
 
 /// Whether the memo holds exactly `text` from `source`, and if so, `with` over it.
-fn with_remembered<T>(text: &str, source: &str, with: impl FnOnce(&Config) -> T) -> Option<T> {
-    remembered(text, source).map(|config| with(&config))
+fn with_remembered<T>(
+    cache: &ParseCache,
+    text: &str,
+    source: &str,
+    with: impl FnOnce(&Config) -> T,
+) -> Option<T> {
+    remembered(cache, text, source).map(|config| with(&config))
 }
 
 /// Keep `config` as the parse of `text` from `source`.
-fn remember(text: &str, source: &str, config: std::sync::Arc<Config>) {
-    let (named, digest) = text_key(text, source);
-    remember_as(named, digest, config);
+fn remember(cache: &ParseCache, text: &str, source: &str, config: std::sync::Arc<Config>) {
+    let (named, digest) = text_key(cache, text, source);
+    remember_as(cache, named, digest, config);
 }
 
 /// Keep `config` as the parse of the authority canonically `named` whose bytes
 /// digest to `digest`.
-fn remember_as(named: String, digest: [u8; 32], config: std::sync::Arc<Config>) {
-    if let Ok(mut last) = LAST.lock() {
+fn remember_as(
+    cache: &ParseCache,
+    named: String,
+    digest: [u8; 32],
+    config: std::sync::Arc<Config>,
+) {
+    if let Ok(mut last) = cache.last_parse.lock() {
         *last = Some((named, digest, config));
     }
 }
@@ -3494,28 +3523,32 @@ fn remember_as(named: String, digest: [u8; 32], config: std::sync::Arc<Config>) 
 /// the recorded one names the recorded bytes, and any later edit moves the
 /// change time past it. Unix only, for [`text_digest`]'s reason; off unless the
 /// parse cache is on. Anything not believed is `None`, and the caller reads.
-fn warm_config(path: &Path, source: &str) -> Option<std::sync::Arc<Config>> {
-    if !cfg!(unix) || !PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
+fn warm_config(cache: &ParseCache, path: &Path, source: &str) -> Option<std::sync::Arc<Config>> {
+    if !cfg!(unix) || !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     let named = canonical_source(source);
     let stamp = crate::cache::stamp(path)?;
-    let digest = recorded_digest(&named, &stamp.fields)?;
-    if let Some(config) = remembered_as(&named, &digest) {
+    let digest = recorded_digest(cache, &named, &stamp.fields)?;
+    if let Some(config) = remembered_as(cache, &named, &digest) {
         return Some(config);
     }
     let config = std::sync::Arc::new(read_cached_parse(
-        &entry_for(&named, "cfg")?,
+        &entry_for(cache, &named, "cfg")?,
         &parse_cache_key_as(&named, &digest),
     )?);
-    remember_as(named, digest, std::sync::Arc::clone(&config));
+    remember_as(cache, named, digest, std::sync::Arc::clone(&config));
     Some(config)
 }
 
 /// [`warm_config`] under every gate [`parse_shared`] applies: the engine pin,
 /// read off the file's head ([`read_head`]) and the version floor.
-fn warm_parse(path: &Path, source: &str) -> Option<Result<std::sync::Arc<Config>>> {
-    let config = warm_config(path, source)?;
+fn warm_parse(
+    cache: &ParseCache,
+    path: &Path,
+    source: &str,
+) -> Option<Result<std::sync::Arc<Config>>> {
+    let config = warm_config(cache, path, source)?;
     let gated = || -> Result<std::sync::Arc<Config>> {
         crate::engine::check(&read_head(path)?, source, crate::engine::running_stamp)?;
         check_min_version(&config, source)?;
@@ -3547,10 +3580,104 @@ pub fn read_head(path: &Path) -> io::Result<String> {
     Ok(head)
 }
 
-/// Whether [`parse_remembered`] may answer from, and write to, the on-disk
-/// parse cache (CLOUD-2315). Off unless a caller turns it on, so a library caller
-/// and every unit test parse exactly as before and write nothing.
-static PERSIST_PARSES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// EVERYTHING ONE READER OF THE AUTHORITY KEEPS BETWEEN LOADS, AS A VALUE
+/// (CLOUD-2904, AU26): whether the on-disk parse cache is on, where its entries
+/// are filed, the memos of the last text, digest and parse, and the counts a
+/// case asserts on.
+///
+/// These were process-wide statics, so two loads in one process shared a
+/// switch, a directory and a count: one case switched the cache on for every
+/// other, and a case's parse count moved by whatever ran beside it (a delta of
+/// 40 asserted as 36, under `cargo test`'s threads). Held on the instance
+/// (Meszaros, "Interacting Tests"; Gjengset, _Rust for Rustaceans_ ch. 6), each
+/// case builds its own with [`ParseCache::at`] and reads its own counts.
+///
+/// [`ParseCache::process`] is the binary's default, switched on at `run`'s
+/// entry as the static was. Carrying the run's own value from `run` to every
+/// loader is task 58's per-run carrier; until then the loaders' callers outside
+/// this module pass the default.
+#[derive(Debug)]
+pub struct ParseCache {
+    /// Whether [`parse_remembered`] may answer from, and write to, the on-disk
+    /// parse cache (CLOUD-2315). Off unless a caller turns it on, so a library
+    /// caller and every unit test parse exactly as before and write nothing.
+    on: std::sync::atomic::AtomicBool,
+    /// Where entries are filed: `None` resolves the state root (or a test's
+    /// shared directory) per call, as the binary always did; `Some` is a
+    /// directory one case owns.
+    dir: Option<std::path::PathBuf>,
+    /// Every full config load through this value (CLOUD-2095): a counter,
+    /// never a clock, read as a delta around one call.
+    parses: std::sync::atomic::AtomicUsize,
+    /// How many times this value sliced an authority, for a case that holds a
+    /// cached slice to slicing nothing.
+    #[cfg(test)]
+    forge_slices: std::sync::atomic::AtomicUsize,
+    /// How many times [`declared_forge`] ran through this value, for a case
+    /// that holds a verb-less call to reading no authority.
+    #[cfg(test)]
+    declares: std::sync::atomic::AtomicUsize,
+    /// The last success, see [`LastParse`].
+    last_parse: std::sync::Mutex<LastParse>,
+    /// What [`read_text`] last read while the cache is on, see [`HeldDigest`].
+    last_digest: std::sync::Mutex<HeldDigest>,
+    /// What [`read_text`] last read, see [`HeldText`].
+    last_text: std::sync::Mutex<HeldText>,
+}
+
+impl ParseCache {
+    /// A parse cache that is off, filing under the state root once switched on.
+    #[must_use]
+    pub const fn off() -> Self {
+        Self {
+            on: std::sync::atomic::AtomicBool::new(false),
+            dir: None,
+            parses: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            forge_slices: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            declares: std::sync::atomic::AtomicUsize::new(0),
+            last_parse: std::sync::Mutex::new(None),
+            last_digest: std::sync::Mutex::new(None),
+            last_text: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The binary's default: one per process, switched on by [`persist_parses`].
+    #[must_use]
+    pub fn process() -> &'static Self {
+        static PROCESS: ParseCache = ParseCache::off();
+        &PROCESS
+    }
+
+    /// A parse cache that is ON and files every entry under `dir`, which the
+    /// caller owns: a case's own fixture, shared with no other case.
+    #[must_use]
+    pub fn at(dir: &Path) -> Self {
+        Self {
+            on: std::sync::atomic::AtomicBool::new(true),
+            dir: Some(dir.to_path_buf()),
+            ..Self::off()
+        }
+    }
+
+    /// Answer from, and write to, the on-disk parse cache from now on.
+    pub fn switch_on(&self) {
+        self.on.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many full config loads went through this value. Monotonic.
+    #[must_use]
+    pub fn parses(&self) -> usize {
+        self.parses.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many times [`declared_forge`] read the authority through this value.
+    #[cfg(test)]
+    pub(crate) fn declares(&self) -> usize {
+        self.declares.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 /// THE HOOK PATH PARSES THE AUTHORITY ONCE PER EDIT, NOT ONCE PER CALL
 /// (CLOUD-2315).
@@ -3578,7 +3705,7 @@ static PERSIST_PARSES: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// the faster ones either cannot decode `Config`'s `untagged` types (postcard,
 /// bitcode's serde mode) or need a derive on every config type (rkyv).
 pub fn persist_parses() {
-    PERSIST_PARSES.store(true, std::sync::atomic::Ordering::Relaxed);
+    ParseCache::process().switch_on();
 }
 
 /// Bump on any change to how an entry is written; every older entry then misses.
@@ -3588,8 +3715,8 @@ const PARSE_CACHE_FORMAT: &str = "batten-config-msgpack-2";
 /// past the number of authorities this machine loads. Named by the canonical
 /// path, so two repositories each loading `./batten.toml` do not take turns
 /// evicting one entry.
-fn parse_cache_path(source: &str) -> Option<std::path::PathBuf> {
-    entry_for(&parse_cache_name(source), "cfg")
+fn parse_cache_path(cache: &ParseCache, source: &str) -> Option<std::path::PathBuf> {
+    entry_for(cache, &parse_cache_name(cache, source), "cfg")
 }
 
 /// What a parse entry is filed and keyed under besides the text.
@@ -3601,19 +3728,27 @@ fn parse_cache_path(source: &str) -> Option<std::path::PathBuf> {
 /// text is one entry. Keyed by the path there, every case's own fixture was
 /// its own entry and each case process paid the whole parse (37M of an
 /// `owner_ruling` case's 161M Ir). A source with a sibling keeps its path.
-fn parse_cache_name(source: &str) -> String {
+fn parse_cache_name(cache: &ParseCache, source: &str) -> String {
     let sibling = Path::new(source)
         .parent()
         .is_some_and(|root| root.join(crate::config_model::SCHEMA_PATH).exists());
-    if crate::testing::shared_policy_cache().is_some() && !sibling {
+    if cache.dir.is_none() && crate::testing::shared_policy_cache().is_some() && !sibling {
         return String::from("no-schema");
     }
     canonical_source(source)
 }
 
 /// The entry for the authority canonically `named`, with `extension`.
-fn entry_for(named: &str, extension: &str) -> Option<std::path::PathBuf> {
-    // A TEST'S SHARED DIRECTORY FIRST (CLOUD-2904), as the compiled-policy
+fn entry_for(cache: &ParseCache, named: &str, extension: &str) -> Option<std::path::PathBuf> {
+    // THE DIRECTORY THIS VALUE OWNS FIRST (AU26): a case's own, shared with no
+    // other case.
+    if let Some(owned) = &cache.dir {
+        return Some(owned.join("config").join(format!(
+            "{}.{extension}",
+            blake3::hash(named.as_bytes()).to_hex()
+        )));
+    }
+    // A TEST'S SHARED DIRECTORY NEXT (CLOUD-2904), as the compiled-policy
     // cache files there: an entry is a function of its key alone, and each case
     // process has its own state root, so keyed per root every case re-parsed the
     // whole authority — 212M of a whole-policy case's 227M Ir.
@@ -3648,16 +3783,18 @@ enum CachedForge {
 /// for this process. The decoded `Config` is moved into the memo for the
 /// resolve that follows rather than cloned out to a caller that reads one
 /// table.
-fn forge_from_cache(text: &str, source: &str) -> CachedForge {
-    if !PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
+fn forge_from_cache(cache: &ParseCache, text: &str, source: &str) -> CachedForge {
+    if !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
         return CachedForge::Missed;
     }
-    with_remembered(text, source, |config| config.forge_raw().clone())
+    with_remembered(cache, text, source, |config| config.forge_raw().clone())
         .or_else(|| {
-            let config =
-                read_cached_parse(&parse_cache_path(source)?, &parse_cache_key(text, source))?;
+            let config = read_cached_parse(
+                &parse_cache_path(cache, source)?,
+                &parse_cache_key(cache, text, source),
+            )?;
             let forge = config.forge_raw().clone();
-            remember(text, source, std::sync::Arc::new(config));
+            remember(cache, text, source, std::sync::Arc::new(config));
             Some(forge)
         })
         .map_or(CachedForge::Missed, CachedForge::Held)
@@ -3666,8 +3803,8 @@ fn forge_from_cache(text: &str, source: &str) -> CachedForge {
 /// The digest [`read_text`] took of `text`, when `text` IS the allocation it
 /// last handed out and it was read from `named` (CLOUD-2608) — so a digest is
 /// never lent to bytes it was not taken of.
-fn held_digest(text: &str, named: &str) -> Option<[u8; 32]> {
-    let last = LAST_DIGEST.lock().ok()?;
+fn held_digest(cache: &ParseCache, text: &str, named: &str) -> Option<[u8; 32]> {
+    let last = cache.last_digest.lock().ok()?;
     let (path, digest, held) = last.as_ref()?;
     (path == named && same_allocation(held, text)).then_some(*digest)
 }
@@ -3676,12 +3813,11 @@ fn held_digest(text: &str, named: &str) -> Option<[u8; 32]> {
 /// path, BLAKE3 of the text, and the text itself — held, so its allocation
 /// cannot be reused under [`held_digest`].
 type HeldDigest = Option<(String, [u8; 32], std::sync::Arc<String>)>;
-static LAST_DIGEST: std::sync::Mutex<HeldDigest> = std::sync::Mutex::new(None);
 
 /// Where `named`'s digest is recorded: beside its parse entry. `named` is
 /// already canonical, so it is not canonicalised again.
-fn digest_path(named: &str) -> Option<std::path::PathBuf> {
-    entry_for(named, "digest")
+fn digest_path(cache: &ParseCache, named: &str) -> Option<std::path::PathBuf> {
+    entry_for(cache, named, "digest")
 }
 
 /// The key a digest record carries: its own format, over the canonical path.
@@ -3690,8 +3826,8 @@ fn digest_key(named: &str) -> String {
 }
 
 /// The digest recorded for `named` beside exactly these stamp `fields`.
-fn recorded_digest(named: &str, fields: &str) -> Option<[u8; 32]> {
-    let body = crate::cache::read(&digest_path(named)?, &digest_key(named))?;
+fn recorded_digest(cache: &ParseCache, named: &str, fields: &str) -> Option<[u8; 32]> {
+    let body = crate::cache::read(&digest_path(cache, named)?, &digest_key(named))?;
     let text = std::str::from_utf8(&body).ok()?;
     let (held, hex) = text.split_once('\n')?;
     if held != fields {
@@ -3711,6 +3847,7 @@ fn recorded_digest(named: &str, fields: &str) -> Option<[u8; 32]> {
 /// cases ran it on one reach recording of unchanged code and not on the next,
 /// moving their mutant keys for nothing.
 fn record_digest(
+    cache: &ParseCache,
     named: &str,
     (stamp, at): (&crate::cache::Stamp, std::time::Duration),
     digest: &[u8; 32],
@@ -3719,7 +3856,7 @@ fn record_digest(
     if !wanted || stamp.racily_clean(at) {
         return;
     }
-    let Some(path) = digest_path(named) else {
+    let Some(path) = digest_path(cache, named) else {
         return;
     };
     let hex = blake3::Hash::from(*digest).to_hex();
@@ -3740,6 +3877,7 @@ fn record_digest(
 /// The stamp only decides whether a recorded digest is BELIEVED; it never
 /// enters a key, which stays a function of the bytes as `crate::cache` requires.
 fn text_digest(
+    cache: &ParseCache,
     path: &Path,
     named: &str,
     (stamp, at): (&crate::cache::Stamp, std::time::Duration),
@@ -3748,12 +3886,18 @@ fn text_digest(
     let still = crate::cache::stamp(path).is_some_and(|after| after == *stamp);
     let believed = still && cfg!(unix);
     let recorded = if believed {
-        recorded_digest(named, &stamp.fields)
+        recorded_digest(cache, named, &stamp.fields)
     } else {
         None
     };
     let digest = recorded.unwrap_or_else(|| *blake3::hash(text.as_bytes()).as_bytes());
-    record_digest(named, (stamp, at), &digest, believed && recorded.is_none());
+    record_digest(
+        cache,
+        named,
+        (stamp, at),
+        &digest,
+        believed && recorded.is_none(),
+    );
     digest
 }
 
@@ -3765,7 +3909,6 @@ fn same_allocation(held: &str, text: &str) -> bool {
 }
 
 type HeldText = Option<(String, std::time::Duration, std::sync::Arc<String>)>;
-static LAST_TEXT: std::sync::Mutex<HeldText> = std::sync::Mutex::new(None);
 
 /// The authority's text, read once per process while the file is unchanged
 /// (CLOUD-2315).
@@ -3784,11 +3927,11 @@ static LAST_TEXT: std::sync::Mutex<HeldText> = std::sync::Mutex::new(None);
 /// returns.
 /// An `Arc<String>` rather than an `Arc<str>`: the second would copy the whole
 /// text out of the `String` the read produced, the first moves it.
-pub fn read_text(path: &Path) -> io::Result<std::sync::Arc<String>> {
+pub fn read_text(cache: &ParseCache, path: &Path) -> io::Result<std::sync::Arc<String>> {
     let Some(stamp) = crate::cache::stamp(path) else {
         return crate::fsio::stream::source_text(path).map(std::sync::Arc::from);
     };
-    if let Ok(last) = LAST_TEXT.lock()
+    if let Ok(last) = cache.last_text.lock()
         && let Some((held, at, text)) = last.as_ref()
         && unchanged_since(held, *at, &stamp)
     {
@@ -3799,14 +3942,14 @@ pub fn read_text(path: &Path) -> io::Result<std::sync::Arc<String>> {
     // THE DIGEST THE PARSE KEY TAKES, ONLY WHILE THE PARSE CACHE IS ON (CLOUD-2608):
     // the hook re-hashed this 956 KB text on every call to key its parse entry.
     // Off the cache, nothing here touches a cache directory.
-    if PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
+    if cache.on.load(std::sync::atomic::Ordering::Relaxed) {
         let named = canonical_source(&path.to_string_lossy());
-        let digest = text_digest(path, &named, (&stamp, at), &text);
-        if let Ok(mut last) = LAST_DIGEST.lock() {
+        let digest = text_digest(cache, path, &named, (&stamp, at), &text);
+        if let Ok(mut last) = cache.last_digest.lock() {
             *last = Some((named, digest, std::sync::Arc::clone(&text)));
         }
     }
-    if let Ok(mut last) = LAST_TEXT.lock() {
+    if let Ok(mut last) = cache.last_text.lock() {
         *last = Some((stamp.fields, at, std::sync::Arc::clone(&text)));
     }
     Ok(text)
@@ -3830,7 +3973,7 @@ fn canonical_source(source: &str) -> String {
     // A relative spelling is a function of the working directory too, so the
     // directory is part of what was asked.
     type Asked = (String, Option<std::path::PathBuf>);
-    static LAST: std::sync::Mutex<Option<(Asked, String)>> = std::sync::Mutex::new(None);
+    static ANSWERED: std::sync::Mutex<Option<(Asked, String)>> = std::sync::Mutex::new(None);
     let asked: Asked = (
         source.to_owned(),
         Path::new(source)
@@ -3838,7 +3981,7 @@ fn canonical_source(source: &str) -> String {
             .then(|| std::env::current_dir().ok())
             .flatten(),
     );
-    if let Ok(last) = LAST.lock()
+    if let Ok(last) = ANSWERED.lock()
         && let Some((held, answered)) = last.as_ref()
         && *held == asked
     {
@@ -3848,7 +3991,7 @@ fn canonical_source(source: &str) -> String {
         |_| source.to_owned(),
         |path| path.to_string_lossy().into_owned(),
     );
-    if let Ok(mut last) = LAST.lock() {
+    if let Ok(mut last) = ANSWERED.lock() {
         *last = Some((asked, answered.clone()));
     }
     answered
@@ -3859,14 +4002,14 @@ fn canonical_source(source: &str) -> String {
 /// The text enters by its BLAKE3, which names it as the text would: the digest
 /// [`read_text`] took where `text` is provably that read ([`held_digest`]),
 /// else one taken here (CLOUD-2608).
-fn parse_cache_key(text: &str, source: &str) -> String {
-    if crate::testing::shared_policy_cache().is_some() {
+fn parse_cache_key(cache: &ParseCache, text: &str, source: &str) -> String {
+    if cache.dir.is_none() && crate::testing::shared_policy_cache().is_some() {
         return parse_cache_key_as(
-            &parse_cache_name(source),
+            &parse_cache_name(cache, source),
             blake3::hash(text.as_bytes()).as_bytes(),
         );
     }
-    let (named, digest) = text_key(text, source);
+    let (named, digest) = text_key(cache, text, source);
     parse_cache_key_as(&named, &digest)
 }
 
@@ -3889,13 +4032,15 @@ fn write_cached_parse(path: &Path, key: &str, config: &Config) {
     }
 }
 
-/// How many times this process ran [`declared_forge`], for a case that
-/// holds a verb-less call to reading no authority.
-#[cfg(test)]
-pub(crate) static DECLARES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn parse_ungated_with(text: &str, source: &str, grammar: Grammar) -> Result<Config> {
-    CONFIG_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+fn parse_ungated_with(
+    cache: &ParseCache,
+    text: &str,
+    source: &str,
+    grammar: Grammar,
+) -> Result<Config> {
+    cache
+        .parses
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // THE COMMON CASE COSTS ONE PARSE, and it used to cost three.
     //
     // A config this build fully understands succeeds here and is DONE — it
@@ -4089,19 +4234,6 @@ static SCHEMA_DERIVATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::A
 #[must_use]
 pub fn schema_derivations() -> usize {
     SCHEMA_DERIVATIONS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Every full config load this process has performed (CLOUD-2095).
-///
-/// [`SCHEMA_DERIVATIONS`]' shape: a counter, never a clock, read as a delta
-/// around one call, and process-global, so the case asserting it relies on
-/// nextest's process-per-test.
-static CONFIG_PARSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// How many full config loads this process has performed. Monotonic.
-#[must_use]
-pub fn config_parses() -> usize {
-    CONFIG_PARSES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the committed authority was there to read (CLOUD-70).
@@ -4306,7 +4438,7 @@ fn default_rules() -> Vec<Rule> {
 /// carries an unknown key, or declares an unsupported version. A non-`NotFound`
 /// I/O failure propagates as an internal error (→ exit `3`).
 pub fn load(path: &Path) -> Result<Config> {
-    load_shared(path).map(std::sync::Arc::unwrap_or_clone)
+    load_shared(ParseCache::process(), path).map(std::sync::Arc::unwrap_or_clone)
 }
 
 /// [`load`], sharing the remembered parse: for a caller that only reads it.
@@ -4318,11 +4450,11 @@ pub fn load(path: &Path) -> Result<Config> {
 /// # Errors
 ///
 /// As [`load`].
-pub fn load_shared(path: &Path) -> Result<std::sync::Arc<Config>> {
-    if let Some(warm) = warm_parse(path, &path.display().to_string()) {
+pub fn load_shared(cache: &ParseCache, path: &Path) -> Result<std::sync::Arc<Config>> {
+    if let Some(warm) = warm_parse(cache, path, &path.display().to_string()) {
         return warm;
     }
-    let text = match read_text(path) {
+    let text = match read_text(cache, path) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Err(UsageError::raise(format!(
@@ -4332,7 +4464,7 @@ pub fn load_shared(path: &Path) -> Result<std::sync::Arc<Config>> {
         }
         Err(err) => return Err(err.into()),
     };
-    parse_shared(&text, &path.display().to_string())
+    parse_shared(cache, &text, &path.display().to_string())
 }
 
 /// Load the committed authority at `path`, or the compiled-in [`defaults`] when
@@ -4356,19 +4488,22 @@ pub fn load_shared(path: &Path) -> Result<std::sync::Arc<Config>> {
 ///
 /// As [`load`], minus the missing-file case.
 pub fn load_authority(path: &Path) -> Result<(Config, Authority)> {
-    load_authority_shared(path)
+    load_authority_shared(ParseCache::process(), path)
         .map(|(config, present)| (std::sync::Arc::unwrap_or_clone(config), present))
 }
 
 /// [`load_authority`], sharing the remembered parse: for a caller that only
 /// reads it.
-fn load_authority_shared(path: &Path) -> Result<(std::sync::Arc<Config>, Authority)> {
-    if let Some(warm) = warm_parse(path, &path.display().to_string()) {
+fn load_authority_shared(
+    cache: &ParseCache,
+    path: &Path,
+) -> Result<(std::sync::Arc<Config>, Authority)> {
+    if let Some(warm) = warm_parse(cache, path, &path.display().to_string()) {
         return warm.map(|config| (config, Authority::Present));
     }
-    match read_text(path) {
+    match read_text(cache, path) {
         Ok(text) => Ok((
-            parse_shared(&text, &path.display().to_string())?,
+            parse_shared(cache, &text, &path.display().to_string())?,
             Authority::Present,
         )),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -4492,7 +4627,7 @@ pub fn load_site_shared(site: &AuthoritySite) -> Result<(std::sync::Arc<Config>,
             site.path.parent().unwrap_or(&site.path).display()
         )));
     }
-    load_authority_shared(&site.path)
+    load_authority_shared(ParseCache::process(), &site.path)
 }
 
 /// Load an *override* layer, without the [`Config::min_batten_version`] gate.
@@ -4930,8 +5065,8 @@ mod tests {
                     route = [{ id = \"x y z\", kind = \"command\", target = \"mise run x\" }]\n\
                     [[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n\
                     pattern = \"TODO\"\nseverity = \"deny\"\n";
-        assert!(parse_ungated_with(text, "test", Grammar::Enforced).is_err());
-        let skewed = parse_ungated_with(text, "test", Grammar::Skewed);
+        assert!(parse_ungated_with(&ParseCache::off(), text, "test", Grammar::Enforced).is_err());
+        let skewed = parse_ungated_with(&ParseCache::off(), text, "test", Grammar::Skewed);
         assert!(skewed.is_ok(), "{:#}", skewed.unwrap_err());
     }
 
@@ -5085,32 +5220,40 @@ mod tests {
     #[test]
     fn the_parse_cache_answers_only_once_it_is_switched_on() {
         let dir = crate::scratch::scratch("config-parse-cache-switch");
-        crate::testing::contain_state(&dir.join("state"));
-        let entry = parse_cache_path("batten.toml").expect("a contained state root");
+        // The case's own value, filed under its own directory and OFF until the
+        // case switches it (AU26): no other case's switch reaches it.
+        let cache = ParseCache {
+            on: std::sync::atomic::AtomicBool::new(false),
+            ..ParseCache::at(&dir.join("state"))
+        };
+        let entry = parse_cache_path(&cache, "batten.toml").expect("the case's own directory");
         assert!(entry.starts_with(dir.join("state")), "{}", entry.display());
         assert_eq!(
             entry.extension().and_then(std::ffi::OsStr::to_str),
             Some("cfg")
         );
         let text = "version = 1\n# switched\n";
-        parse_remembered_with(text, "batten.toml", false).unwrap();
+        parse_remembered_with(&cache, text, "batten.toml", false).unwrap();
         assert!(
-            matches!(forge_from_cache(text, "batten.toml"), CachedForge::Missed),
+            matches!(
+                forge_from_cache(&cache, text, "batten.toml"),
+                CachedForge::Missed
+            ),
             "off, even when remembered"
         );
-        persist_parses();
+        cache.switch_on();
         assert!(matches!(
-            forge_from_cache(text, "batten.toml"),
+            forge_from_cache(&cache, text, "batten.toml"),
             CachedForge::Held(_)
         ));
     }
 
-    /// An authority in contained state with the parse cache on, its canonical
-    /// name, and an instant an hour past its write — clear of its racy window.
+    /// An authority in its own scratch directory, its canonical name, and an
+    /// instant an hour past its write — clear of its racy window. The parse
+    /// cache it is read through is the case's own (AU26), bound at the case's
+    /// entry and filed under a directory named for it.
     fn digested_authority(name: &str) -> (std::path::PathBuf, String, std::time::SystemTime) {
         let dir = crate::scratch::scratch(name);
-        crate::testing::contain_state(&dir.join("state"));
-        persist_parses();
         let path = dir.join(CONFIG_FILE);
         fs::write(&path, "version = 1\n").unwrap();
         let named = canonical_source(&path.to_string_lossy());
@@ -5120,24 +5263,28 @@ mod tests {
 
     /// Plant `digest` as `named`'s record beside stamp `fields`, as
     /// [`record_digest`] writes one clear of its racy window.
-    fn plant_digest(named: &str, fields: &str, digest: &[u8; 32]) {
+    fn plant_digest(cache: &ParseCache, named: &str, fields: &str, digest: &[u8; 32]) {
         let hex = blake3::Hash::from(*digest).to_hex();
         crate::cache::write(
-            &digest_path(named).unwrap(),
+            &digest_path(cache, named).unwrap(),
             &digest_key(named),
             format!("{fields}\n{hex}").as_bytes(),
         );
     }
 
-    /// Forget both in-process memos, so the next read answers from disk.
-    fn forget_reads() {
-        *LAST_TEXT.lock().unwrap() = None;
-        *LAST_DIGEST.lock().unwrap() = None;
+    /// Forget both of `cache`'s read memos, so the next read answers from disk.
+    fn forget_reads(cache: &ParseCache) {
+        *cache.last_text.lock().unwrap() = None;
+        *cache.last_digest.lock().unwrap() = None;
     }
 
     /// [`read_text`] with the clock reading `at`.
-    fn read_at(path: &Path, at: std::time::SystemTime) -> std::sync::Arc<String> {
-        crate::cache::clock::at(at, || read_text(path)).unwrap()
+    fn read_at(
+        cache: &ParseCache,
+        path: &Path,
+        at: std::time::SystemTime,
+    ) -> std::sync::Arc<String> {
+        crate::cache::clock::at(at, || read_text(cache, path)).unwrap()
     }
 
     /// Fails by: a second declaration over unchanged bytes slicing the whole
@@ -5145,18 +5292,25 @@ mod tests {
     /// cached for it (CLOUD-2904).
     #[test]
     fn an_unchanged_authority_is_sliced_for_its_forge_once() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-an_unchanged_authority_is_sliced_for_its_forge_once",
+        ));
         let (path, _, later) = digested_authority("config-forge-slice-once");
         let dir = path.parent().unwrap().to_path_buf();
-        let slices = || FORGE_SLICES.load(std::sync::atomic::Ordering::Relaxed);
+        let slices = || {
+            cache
+                .forge_slices
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
         let before = slices();
-        crate::cache::clock::at(later, || declared_forge(&dir));
+        crate::cache::clock::at(later, || declared_forge(&cache, &dir));
         assert_eq!(
             slices(),
             before + 1,
             "premise: the first declaration slices"
         );
-        forget_reads();
-        crate::cache::clock::at(later, || declared_forge(&dir));
+        forget_reads(&cache);
+        crate::cache::clock::at(later, || declared_forge(&cache, &dir));
         if cfg!(unix) {
             assert_eq!(slices(), before + 1, "the second answered from the cache");
         }
@@ -5166,43 +5320,47 @@ mod tests {
     /// planted one comes back, which no hash of the bytes could give.
     #[test]
     fn an_unchanged_authority_is_keyed_by_its_recorded_digest() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-an_unchanged_authority_is_keyed_by_its_recorded_digest",
+        ));
         let (path, named, later) = digested_authority("config-digest-believed");
-        read_at(&path, later);
+        read_at(&cache, &path, later);
         let planted = [7_u8; 32];
         let fields = crate::cache::stamp(&path).unwrap().fields;
-        plant_digest(&named, &fields, &planted);
-        forget_reads();
-        let text = read_at(&path, later);
+        plant_digest(&cache, &named, &fields, &planted);
+        forget_reads(&cache);
+        let text = read_at(&cache, &path, later);
         let expected = if cfg!(unix) {
             planted
         } else {
             *blake3::hash(text.as_bytes()).as_bytes()
         };
-        assert_eq!(held_digest(&text, &named), Some(expected));
+        assert_eq!(held_digest(&cache, &text, &named), Some(expected));
     }
 
     /// A believed authority whose parse the cache holds under `planted`, a digest
     /// no hash of its bytes gives, with a `[forge]` table its text does not
     /// carry: an answer carrying that table was read without the text.
-    fn planted_parse(name: &str) -> std::path::PathBuf {
+    fn planted_parse(cache: &ParseCache, name: &str) -> std::path::PathBuf {
         let (path, named, later) = digested_authority(name);
-        read_at(&path, later);
+        read_at(cache, &path, later);
         let planted = [9_u8; 32];
         let stamp = crate::cache::stamp(&path).unwrap();
         let at = later.duration_since(std::time::UNIX_EPOCH).unwrap();
-        record_digest(&named, (&stamp, at), &planted, true);
+        record_digest(cache, &named, (&stamp, at), &planted, true);
         let parse = parse_ungated(
+            cache,
             "version = 1\n\n[forge]\ncredential_names = [\"BATTEN_FORGE_WARM\"]\n",
             "planted.toml",
         )
         .unwrap();
         write_cached_parse(
-            &entry_for(&named, "cfg").unwrap(),
+            &entry_for(cache, &named, "cfg").unwrap(),
             &parse_cache_key_as(&named, &planted),
             &parse,
         );
-        forget_reads();
-        *LAST.lock().unwrap() = None;
+        forget_reads(cache);
+        *cache.last_parse.lock().unwrap() = None;
         path
     }
 
@@ -5211,8 +5369,11 @@ mod tests {
     /// which no read of the file could give.
     #[test]
     fn a_believed_authority_loads_without_reading_its_text() {
-        let path = planted_parse("config-warm-load");
-        let loaded = load_shared(&path).unwrap();
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-a_believed_authority_loads_without_reading_its_text",
+        ));
+        let path = planted_parse(&cache, "config-warm-load");
+        let loaded = load_shared(&cache, &path).unwrap();
         let expected = cfg!(unix).then(|| vec![String::from("BATTEN_FORGE_WARM")]);
         assert_eq!(
             loaded
@@ -5226,8 +5387,11 @@ mod tests {
     /// The prologue's `[forge]` read takes the same unread parse.
     #[test]
     fn a_believed_authority_declares_its_forge_without_reading_its_text() {
-        let path = planted_parse("config-warm-declare");
-        let declared = declared_forge(path.parent().unwrap());
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-a_believed_authority_declares_its_forge_without_reading_its_text",
+        ));
+        let path = planted_parse(&cache, "config-warm-declare");
+        let declared = declared_forge(&cache, path.parent().unwrap());
         let expected = cfg!(unix).then(|| vec![String::from("BATTEN_FORGE_WARM")]);
         assert_eq!(declared.map(|forge| forge.credential_names), expected);
     }
@@ -5255,13 +5419,16 @@ mod tests {
     /// An edit after the record moves the stamp, so the new bytes are hashed.
     #[test]
     fn an_edited_authority_is_hashed_again() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-an_edited_authority_is_hashed_again",
+        ));
         let (path, named, later) = digested_authority("config-digest-edited");
-        read_at(&path, later);
+        read_at(&cache, &path, later);
         fs::write(&path, "version = 1\n# edited\n").unwrap();
-        forget_reads();
-        let text = read_at(&path, later);
+        forget_reads(&cache);
+        let text = read_at(&cache, &path, later);
         assert_eq!(
-            held_digest(&text, &named),
+            held_digest(&cache, &text, &named),
             Some(*blake3::hash(b"version = 1\n# edited\n").as_bytes())
         );
     }
@@ -5274,14 +5441,21 @@ mod tests {
     /// over.
     #[test]
     fn a_wanted_digest_clear_of_its_window_is_recorded_and_no_other() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-a_wanted_digest_clear_of_its_window_is_recorded_and_no_other",
+        ));
         let (path, named, later) = digested_authority("config-digest-recorded");
         let stamp = crate::cache::stamp(&path).unwrap();
         let at = later.duration_since(std::time::UNIX_EPOCH).unwrap();
-        record_digest(&named, (&stamp, at), &[9_u8; 32], false);
-        assert_eq!(recorded_digest(&named, &stamp.fields), None, "not wanted");
-        record_digest(&named, (&stamp, at), &[7_u8; 32], true);
+        record_digest(&cache, &named, (&stamp, at), &[9_u8; 32], false);
         assert_eq!(
-            recorded_digest(&named, &stamp.fields),
+            recorded_digest(&cache, &named, &stamp.fields),
+            None,
+            "not wanted"
+        );
+        record_digest(&cache, &named, (&stamp, at), &[7_u8; 32], true);
+        assert_eq!(
+            recorded_digest(&cache, &named, &stamp.fields),
             Some([7_u8; 32]),
             "wanted and clear of the window"
         );
@@ -5291,11 +5465,14 @@ mod tests {
     /// in the same tick would not show in the stamp beside it.
     #[test]
     fn an_authority_read_in_its_racy_window_records_no_digest() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-an_authority_read_in_its_racy_window_records_no_digest",
+        ));
         let (path, named, _) = digested_authority("config-digest-racy");
         let changed = crate::cache::stamp(&path).unwrap().changed;
-        read_at(&path, std::time::UNIX_EPOCH + changed);
+        read_at(&cache, &path, std::time::UNIX_EPOCH + changed);
         assert!(
-            !digest_path(&named).unwrap().exists(),
+            !digest_path(&cache, &named).unwrap().exists(),
             "no record in the window"
         );
     }
@@ -5305,18 +5482,21 @@ mod tests {
     /// format bump or a misfiled record is a miss, never a digest lent.
     #[test]
     fn a_record_under_another_key_is_not_believed() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-a_record_under_another_key_is_not_believed",
+        ));
         let (path, named, _) = digested_authority("config-digest-key");
         let fields = crate::cache::stamp(&path).unwrap().fields;
         let hex = blake3::Hash::from([7_u8; 32]).to_hex();
         crate::cache::write(
-            &digest_path(&named).unwrap(),
+            &digest_path(&cache, &named).unwrap(),
             &digest_key("/elsewhere/batten.toml"),
             format!("{fields}\n{hex}").as_bytes(),
         );
-        assert_eq!(recorded_digest(&named, &fields), None);
-        plant_digest(&named, &fields, &[7_u8; 32]);
+        assert_eq!(recorded_digest(&cache, &named, &fields), None);
+        plant_digest(&cache, &named, &fields, &[7_u8; 32]);
         assert_eq!(
-            recorded_digest(&named, &fields),
+            recorded_digest(&cache, &named, &fields),
             Some([7_u8; 32]),
             "the premise: under its own key it is believed"
         );
@@ -5331,18 +5511,21 @@ mod tests {
     /// as `||` in `text_digest`'s `wanted`).
     #[test]
     fn a_file_changed_across_its_read_is_hashed() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-a_file_changed_across_its_read_is_hashed",
+        ));
         let (path, named, later) = digested_authority("config-digest-moving");
         let before = crate::cache::stamp(&path).unwrap();
-        plant_digest(&named, &before.fields, &[7_u8; 32]);
+        plant_digest(&cache, &named, &before.fields, &[7_u8; 32]);
         let text = "version = 1\n# moved\n";
         fs::write(&path, text).unwrap();
         let at = later.duration_since(std::time::UNIX_EPOCH).unwrap();
         assert_eq!(
-            text_digest(&path, &named, (&before, at), text),
+            text_digest(&cache, &path, &named, (&before, at), text),
             *blake3::hash(text.as_bytes()).as_bytes()
         );
         assert_eq!(
-            recorded_digest(&named, &before.fields),
+            recorded_digest(&cache, &named, &before.fields),
             Some([7_u8; 32]),
             "a moved read writes no record"
         );
@@ -5352,14 +5535,20 @@ mod tests {
     /// was read from: the same text keyed under another name is hashed.
     #[test]
     fn a_text_read_from_another_path_is_hashed() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-a_text_read_from_another_path_is_hashed",
+        ));
         let (path, named, later) = digested_authority("config-digest-path");
-        let text = read_at(&path, later);
-        assert!(held_digest(&text, &named).is_some(), "the premise");
-        assert_eq!(held_digest(&text, "/elsewhere/batten.toml"), None);
+        let text = read_at(&cache, &path, later);
+        assert!(held_digest(&cache, &text, &named).is_some(), "the premise");
+        assert_eq!(held_digest(&cache, &text, "/elsewhere/batten.toml"), None);
     }
 
     #[test]
     fn an_unchanged_authority_is_read_once_and_the_same_text_is_shared() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-an_unchanged_authority_is_read_once_and_the_same_text_is_shared",
+        ));
         let dir = crate::scratch::scratch("config-read-once");
         let path = dir.join(CONFIG_FILE);
         fs::write(&path, "version = 1\n").unwrap();
@@ -5367,9 +5556,9 @@ mod tests {
         // file just written is in, and never the clock: an assertion over a
         // value derived from `now` asserts on the clock (CLOUD-2991).
         let later = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 33);
-        let text = read_at(&path, later);
+        let text = read_at(&cache, &path, later);
         assert!(
-            std::sync::Arc::ptr_eq(&read_at(&path, later), &text),
+            std::sync::Arc::ptr_eq(&read_at(&cache, &path, later), &text),
             "a second read of an unchanged file is the same text"
         );
         assert!(
@@ -6702,6 +6891,9 @@ mod tests {
     /// reach `[forge]` anyway.
     #[test]
     fn declaring_the_forge_parses_no_config() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-declaring_the_forge_parses_no_config",
+        ));
         let dir = std::env::temp_dir().join("batten-config-forge-alone");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
@@ -6709,10 +6901,10 @@ mod tests {
             "version = 1\nkey_no_build_knows = true\n\n[forge]\ncredential_names = [\"BATTEN_FORGE_ALONE\"]\n",
         )
         .unwrap();
-        let before = config_parses();
-        let declared = declared_forge(&dir);
+        let before = cache.parses();
+        let declared = declared_forge(&cache, &dir);
         assert_eq!(
-            config_parses(),
+            cache.parses(),
             before,
             "the prologue's forge read must not load the whole authority"
         );
@@ -6724,25 +6916,28 @@ mod tests {
     }
 
     /// CLOUD-2103: the same bytes from the same source are parsed once per
-    /// process, and anything else — other bytes, another source — is parsed.
+    /// reader, and anything else — other bytes, another source — is parsed.
+    /// The reader is the case's own value (AU26), so a parse beside it on
+    /// another thread moves no count it reads.
     #[test]
     fn one_authority_is_parsed_once_per_process() {
+        let cache = ParseCache::off();
         let text = "version = 1\n# one-authority-is-parsed-once\n";
-        let first = parse(text, "first.toml").unwrap();
-        let before = config_parses();
-        let again = parse(text, "first.toml").unwrap();
+        let first = parse_shared(&cache, text, "first.toml").unwrap();
+        let before = cache.parses();
+        let again = parse_shared(&cache, text, "first.toml").unwrap();
         assert_eq!(
-            config_parses(),
+            cache.parses(),
             before,
             "the same authority is not re-parsed"
         );
         assert_eq!(again, first, "and answers what the parse answered");
-        parse(text, "second.toml").unwrap();
-        assert_eq!(config_parses(), before + 1, "another source is parsed");
-        parse("version = 1\n# other bytes\n", "second.toml").unwrap();
-        assert_eq!(config_parses(), before + 2, "other bytes are parsed");
+        parse_shared(&cache, text, "second.toml").unwrap();
+        assert_eq!(cache.parses(), before + 1, "another source is parsed");
+        parse_shared(&cache, "version = 1\n# other bytes\n", "second.toml").unwrap();
+        assert_eq!(cache.parses(), before + 2, "other bytes are parsed");
         assert!(
-            parse("version = 1\nnot toml at all [", "bad.toml").is_err(),
+            parse_shared(&cache, "version = 1\nnot toml at all [", "bad.toml").is_err(),
             "a refusal is still a refusal"
         );
     }
@@ -6768,17 +6963,20 @@ mod tests {
         let two = crate::scratch::scratch("config-parse-fixture-two");
         let a = one.join("batten.toml").to_string_lossy().into_owned();
         let b = two.join("batten.toml").to_string_lossy().into_owned();
-        assert_eq!(parse_cache_path(&a), parse_cache_path(&b));
         assert_eq!(
-            parse_cache_key("version = 1\n", &a),
-            parse_cache_key("version = 1\n", &b)
+            parse_cache_path(&ParseCache::off(), &a),
+            parse_cache_path(&ParseCache::off(), &b)
+        );
+        assert_eq!(
+            parse_cache_key(&ParseCache::off(), "version = 1\n", &a),
+            parse_cache_key(&ParseCache::off(), "version = 1\n", &b)
         );
         let schema = two.join(crate::config_model::SCHEMA_PATH);
         fs::create_dir_all(schema.parent().unwrap()).unwrap();
         fs::write(&schema, "{}").unwrap();
         assert_ne!(
-            parse_cache_path(&a),
-            parse_cache_path(&b),
+            parse_cache_path(&ParseCache::off(), &a),
+            parse_cache_path(&ParseCache::off(), &b),
             "a source with a schema beside it keeps its own entry"
         );
     }
@@ -6787,7 +6985,7 @@ mod tests {
     fn a_shared_cache_directory_holds_the_parse_entry() {
         let shared = crate::scratch::scratch("config-parse-cache-shared");
         crate::testing::share_policy_cache(&shared);
-        let entry = parse_cache_path("batten.toml").expect("an entry path");
+        let entry = parse_cache_path(&ParseCache::off(), "batten.toml").expect("an entry path");
         assert!(
             entry.starts_with(shared.join("config")),
             "the entry is filed under the shared directory: {}",
@@ -6798,10 +6996,10 @@ mod tests {
     #[test]
     fn one_config_survives_the_parse_cache_unchanged() {
         let text = super::committed_config_view();
-        let parsed = parse_ungated(&text, "batten.toml").unwrap();
+        let parsed = parse_ungated(&ParseCache::off(), &text, "batten.toml").unwrap();
         let dir = crate::scratch::scratch("config-parse-cache-roundtrip");
         let entry = dir.join("entry.cfg");
-        let key = parse_cache_key(&text, "batten.toml");
+        let key = parse_cache_key(&ParseCache::off(), &text, "batten.toml");
         write_cached_parse(&entry, &key, &parsed);
         let served = read_cached_parse(&entry, &key).expect("a written entry is served");
         // THE ONE NAMED EXCEPTION: `[prune]`'s three keys retired by CLOUD-2198
@@ -6820,7 +7018,11 @@ mod tests {
             "the cache answers what the parse answered"
         );
         assert!(
-            read_cached_parse(&entry, &parse_cache_key(&text, "other.toml")).is_none(),
+            read_cached_parse(
+                &entry,
+                &parse_cache_key(&ParseCache::off(), &text, "other.toml")
+            )
+            .is_none(),
             "an entry written under another key is never served"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -6831,15 +7033,18 @@ mod tests {
     /// even an edit of the same length.
     #[test]
     fn an_authority_edited_between_two_reads_is_read_again() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-an_authority_edited_between_two_reads_is_read_again",
+        ));
         let dir = crate::scratch::scratch("config-read-text");
         let path = dir.join(CONFIG_FILE);
         std::fs::write(&path, "version = 1\n").expect("write");
-        let first = super::read_text(&path).expect("read");
-        let again = super::read_text(&dir.join(".").join(CONFIG_FILE)).expect("read again");
+        let first = super::read_text(&cache, &path).expect("read");
+        let again = super::read_text(&cache, &dir.join(".").join(CONFIG_FILE)).expect("read again");
         assert_eq!(first, again, "either spelling reads the same file");
         std::fs::write(&path, "version = 2\n").expect("edit");
         assert_eq!(
-            super::read_text(&path).expect("read").as_str(),
+            super::read_text(&cache, &path).expect("read").as_str(),
             "version = 2\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -6850,13 +7055,13 @@ mod tests {
     #[test]
     fn an_edited_authority_is_not_answered_from_the_parse_cache() {
         assert_ne!(
-            parse_cache_key("version = 1\n", "batten.toml"),
-            parse_cache_key("version = 1\n# edited\n", "batten.toml"),
+            parse_cache_key(&ParseCache::off(), "version = 1\n", "batten.toml"),
+            parse_cache_key(&ParseCache::off(), "version = 1\n# edited\n", "batten.toml"),
             "other bytes, another key"
         );
         assert_ne!(
-            parse_cache_key("version = 1\n", "batten.toml"),
-            parse_cache_key("version = 1\n", "other.toml"),
+            parse_cache_key(&ParseCache::off(), "version = 1\n", "batten.toml"),
+            parse_cache_key(&ParseCache::off(), "version = 1\n", "other.toml"),
             "another source, another key"
         );
     }
@@ -7113,6 +7318,9 @@ mod tests {
     /// dropped rows and the "enforces nothing" report would go silent.
     #[test]
     fn an_authority_with_a_dropped_row_is_never_stored_in_the_parse_cache() {
+        let cache = ParseCache::at(&crate::scratch::scratch(
+            "parse-cache-an_authority_with_a_dropped_row_is_never_stored_in_the_parse_cache",
+        ));
         let dir = crate::scratch::scratch("config-dropped-row-uncached");
         crate::testing::contain_state(&dir.join("state"));
         let text = format!(
@@ -7120,16 +7328,16 @@ mod tests {
             rule_config("severity = \"deny\"\n", "scope = \"tree\"\n")
         );
         let source = dir.join(CONFIG_FILE).to_string_lossy().into_owned();
-        let parsed =
-            parse_remembered_with(&text, &source, true).expect("an unknown key costs its row");
+        let parsed = parse_remembered_with(&cache, &text, &source, true)
+            .expect("an unknown key costs its row");
         assert_eq!(
             parsed.unresolvable_raw().len(),
             1,
             "the fixture drops its row"
         );
-        let entry = parse_cache_path(&source).expect("a cache path");
+        let entry = parse_cache_path(&cache, &source).expect("a cache path");
         assert!(
-            crate::cache::read(&entry, &parse_cache_key(&text, &source)).is_none(),
+            crate::cache::read(&entry, &parse_cache_key(&cache, &text, &source)).is_none(),
             "a parse that dropped a row must not be served from the cache"
         );
     }
@@ -7198,7 +7406,7 @@ pub(crate) fn committed_config_view() -> String {
 fn the_view_of_the_committed_config_loads() {
     let view = committed_config_view();
     assert!(!view.is_empty(), "the committed config has a view");
-    if let Err(why) = parse_ungated(&view, "view") {
+    if let Err(why) = parse_ungated(&ParseCache::off(), &view, "view") {
         panic!("the view does not load: {why:#}");
     }
 }
