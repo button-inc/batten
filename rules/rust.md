@@ -117,7 +117,31 @@ These load when you touch Rust; they do not need to be in context otherwise.
      the recorded base and compares what each answered; shown red with a
      planted defect before it is trusted; listed in `binary_spawn_ratchet.rs`
      `FAKES` (`every_fake_is_proven_against_what_it_fakes`).
-  6. **Gate.** A clippy ban on reaching the boundary outside its seam.
+  6. **Gates — the whole stack, one per way the slice can regress.** A slice is
+     closed only when each regression below has its gate, the strongest that
+     can hold it:
+     - **The type system:** the trait's real implementation and its double are
+       the only implementers, constructors private, so a case cannot reach the
+       boundary another way — it does not compile.
+     - **clippy** `disallowed-methods`/`disallowed-types`: the direct form
+       (`std::fs`, `temp_dir()`, `env::set_var`, a process-wide `static`)
+       banned outside the seam.
+     - **The hook's rego policy:** the edit that writes the banned form is
+       refused before it reaches clippy.
+     - **A standing `[[codemod]]` recipe:** `doctor` reports any regrowth as
+       pending rewrites.
+     - **Ratchet cases:** spawns (`binary_spawn_ratchet`, `real_tool_count`),
+       `PROCESS-BOUNDARY` marks, `FAKES` with its contract and `RECORDINGS`,
+       `UNRECORDED` only shrinking, the modules ratchet for coupling.
+     - **cargo-mutants:** a surviving mutant in the seam or the double is a
+       behaviour its contract does not pin.
+     - **The runner:** the suite passes under nextest (a process per case) and
+       `cargo test` (threads), so shared state fails one of them; nextest
+       flags a case over the 10 ms target; the `trophy` profile kills at it.
+     - **The case-shape gates:** `wall_clock.rs`, `silent_skip.rs`,
+       `cfg-gated-test`, and `ambient_authority.rs` over the shipped closure.
+     - **hk pre-commit and the lap's `verify`** run the stack, so a commit and
+       a landing both face it.
 
   The boundaries, and what each slice is built from (the ecosystem column is
   confirmed by each slice's own search, never assumed from this table):

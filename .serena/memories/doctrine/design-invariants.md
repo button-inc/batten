@@ -57,7 +57,12 @@ owed one; say so on the row, never in a comment.
    `temp-env`, `mockall`, `autospy`, `rstest`, `#[compio::test]`), hand-written
    only with the reason at the code; (5) one contract case, real against
    double over the recording, shown red with a planted defect, listed in
-   `FAKES`; (6) a clippy ban outside the seam. The table is `rules/rust.md`'s.
+   `FAKES`; (6) the whole gate stack, one per way the slice can regress:
+   the type system (only the seam's implementers, private constructors),
+   clippy bans, the hook's rego refusal, a standing codemod recipe, the
+   ratchet cases (`FAKES`/`RECORDINGS`/`UNRECORDED`, spawns, marks, modules),
+   cargo-mutants, the suite passing under both nextest and `cargo test`, the
+   case-shape gates, hk and `verify`. The table is `rules/rust.md`'s.
    A slow or red case is fixed by its fixture: name its subject, seam
    everything else; never profile, cache or time-bump real setup. 10 ms is a
    TARGET on the 10/100 pattern (nextest flags at 10 ms; hook paths 10 ms
