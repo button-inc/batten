@@ -4988,11 +4988,26 @@ impl Policy {
     pub fn reads_prospective(&self, envelope: &Envelope) -> bool {
         envelope.event == Event::PreTool
             && envelope.operation == Operation::Write
-            && self.shapes.iter().any(|rule| {
-                // The gate's own row filter, applied here too: `content_rules`
-                // skips a row `blocks` says nothing about, so counting one
-                // here would buy a file read for a verdict no row can reach.
-                rule.kind == RuleKind::Shape
+            && (self.module_reads_prospective() || self.shape_reads_prospective(envelope))
+    }
+
+    /// Whether a loaded policy module reads `input.facts.prospective`, by the
+    /// read set its bundle declares: a module that reads it and is handed
+    /// could-not-look decides nothing, which is how a `spills` gate stayed
+    /// silent while every case of its own passed (CLOUD-2904).
+    fn module_reads_prospective(&self) -> bool {
+        CallWants::of(&self.bundles)
+            .facts()
+            .contains(&crate::facts::Fact::Prospective)
+    }
+
+    /// Whether a blocking content-keyed `shape` row selects this write.
+    fn shape_reads_prospective(&self, envelope: &Envelope) -> bool {
+        self.shapes.iter().any(|rule| {
+            // The gate's own row filter, applied here too: `content_rules`
+            // skips a row `blocks` says nothing about, so counting one
+            // here would buy a file read for a verdict no row can reach.
+            rule.kind == RuleKind::Shape
                     && rule.content.is_some()
                     && blocks(rule.severity(), self.fail_on_warning)
                     // Same cost argument as `manifest_ceiling_for`: `content_rules`
@@ -5001,7 +5016,7 @@ impl Policy {
                     // no row will reach, which is the one thing this function
                     // exists to avoid.
                     && modifier_admits(rule, envelope)
-            })
+        })
     }
 
     /// The ratchet rows a write selects (CLOUD-2692): a `PreTool` write whose
