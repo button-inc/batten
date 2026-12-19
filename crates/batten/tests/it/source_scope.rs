@@ -113,7 +113,6 @@ fn every_crate_scoped_row_reads_every_crate() {
         members.len()
     );
     let scoped = [
-        ("waiver add refused", "crates/*/src/**/*.rs"),
         ("path write unsafe", "crates/*/src/**/*.rs"),
         ("test name undefined", "crates/*/src/**/*.rs"),
         ("test name undefined", "crates/*/{tests,examples}/**/*.rs"),
@@ -136,18 +135,25 @@ fn every_crate_scoped_row_reads_every_crate() {
             "{id:?} still reads Rust through a one-crate glob"
         );
     }
-    // The fsio ratchets EXEMPT the crate that implements the reads, and only
-    // it: a brace list is a census of the other members, so a new member is a
-    // row edit, never a silent hole.
-    let mut expected = members.clone();
-    expected.remove("batten-fsio");
-    for id in ["path read loose", "source read loose"] {
+    // A row may EXEMPT the one crate that owns what it refuses, and only it:
+    // a brace list is a census of the other members, so a new member is a row
+    // edit, never a silent hole. The fsio ratchets spare the crate that
+    // implements the reads; the waiver ratchet spares `batten-ambient`, the
+    // one owner of ambient authority, where the lint is not `forbid`
+    // (CLOUD-3135).
+    for (id, exempt) in [
+        ("path read loose", "batten-fsio"),
+        ("source read loose", "batten-fsio"),
+        ("waiver add refused", "batten-ambient"),
+    ] {
+        let mut expected = members.clone();
+        assert!(expected.remove(exempt), "{exempt} is a workspace member");
         let read = globs(rule(&config, id));
         assert_eq!(read.len(), 1, "{id:?} reads one glob: {read:?}");
         let listed = brace_list(read.first().expect("one glob"));
         assert_eq!(
             listed, expected,
-            "{id:?} lists a crate set other than every member but batten-fsio"
+            "{id:?} lists a crate set other than every member but {exempt}"
         );
     }
 }

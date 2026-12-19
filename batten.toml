@@ -6213,13 +6213,15 @@ no_fix_reason = "class 3 (a port onto a rule kind): migrate the predicate onto a
 # argument applies to every ban in that list, and a row that named only the sleep
 # would leave the multi-thread-runtime ban waivable at will for the same reason.
 #MUTANT-SUITE crates/batten/tests/it/source_scope.rs
-#MUTANT waiver-ratchet-four-crates|s@^glob = "crates/\*/src/\*\*/\*\.rs"$@glob = "crates/{batten,batten-facts,batten-base,batten-core}/src/**/*.rs"@|every_crate_scoped_row_reads_every_crate
+#MUTANT waiver-ratchet-four-crates|s@^glob = "crates/{batten,batten-base,batten-core,batten-facts,batten-fsio,batten-stream,batten-codemods,workspace-hack}/src/\*\*/\*\.rs"$@glob = "crates/{batten,batten-facts,batten-base,batten-core}/src/**/*.rs"@|every_crate_scoped_row_reads_every_crate
 [[rule]]
 id = "waiver add refused"
 kind = "ratchet"
 # Every crate but `batten-ambient`, the one owner of ambient authority
 # (CLOUD-3135): elsewhere the lint is `forbid`, so no waiver compiles at all.
-glob = "crates/{batten,batten-base,batten-core,batten-facts,batten-fsio,batten-stream,batten-codemods}/src/**/*.rs"
+# A census of the other members, so a new member is a row edit
+# (`source_scope.rs`).
+glob = "crates/{batten,batten-base,batten-core,batten-facts,batten-fsio,batten-stream,batten-codemods,workspace-hack}/src/**/*.rs"
 pattern = "clippy::disallowed_methods"
 direction = "non_increasing"
 base = "origin/main"
@@ -21684,7 +21686,7 @@ tools = [
 [[rule]]
 id = "path read loose"
 kind = "ratchet"
-glob = "crates/{batten,batten-facts,batten-base,batten-core,batten-stream,batten-codemods}/src/**/*.rs"
+glob = "crates/{batten,batten-facts,batten-base,batten-core,batten-stream,batten-codemods,batten-ambient,workspace-hack}/src/**/*.rs"
 pattern = 'fs::read('
 direction = "non_increasing"
 base = "origin/main"
@@ -21695,7 +21697,7 @@ no_fix_reason = "class 2 (the fsio codemod, `skills/codemod`): call `crate::fsio
 [[rule]]
 id = "source read loose"
 kind = "ratchet"
-glob = "crates/{batten,batten-facts,batten-base,batten-core,batten-stream,batten-codemods}/src/**/*.rs"
+glob = "crates/{batten,batten-facts,batten-base,batten-core,batten-stream,batten-codemods,batten-ambient,workspace-hack}/src/**/*.rs"
 pattern = 'fs::read_to_string('
 direction = "non_increasing"
 base = "origin/main"
