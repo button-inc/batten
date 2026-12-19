@@ -139,6 +139,7 @@ pub mod history;
 pub mod hk;
 pub mod hook;
 pub mod hookcost;
+pub mod session_reads;
 pub use batten_facts::identity;
 pub mod init;
 pub mod install;
@@ -28559,6 +28560,7 @@ fn collect_batch_advice(
     expire_wiring_record(envelope);
     expire_sightings(envelope);
     expire_history_reads(envelope);
+    expire_session_reads(envelope);
     report_directives(Path::new("."), envelope, advice);
     Ok(())
 }
@@ -28932,7 +28934,7 @@ fn post_tool(
     if let Some(escaped) = protected_escape(harness, envelope, out, err)? {
         return Ok(Some(escaped));
     }
-    note_directive_read(Path::new("."), envelope);
+    note_session_read(envelope);
     if spilled.is_empty() {
         record_post_tool(fixture, overrides, envelope, harness, advice);
     } else {
@@ -29249,6 +29251,10 @@ fn bound_result(
     let stored = capture::store(&root, capture::Stream::Response, &bytes).ok()?;
     record_stored(&root, envelope, harness, capture::POST_TOOL_MEMBER, &stored);
     let (path, index) = capture::result_view(&root, &stored, result).ok()?;
+    // THE INDEX BESIDE THE VIEW ON THIS ROUTE TOO, as the streamed route writes
+    // it (CLOUD-2284): without it `--field` cannot resolve this capture and a
+    // read of the view credits no line of the file it holds (task #49).
+    let _ = capture::write_view_index(&root, &stored.digest, &path, &index);
     let pointer = capture::pointer(&path, &index, &[&stored]);
     let line = pointer.render_finding(refusal::Arm::Pointer);
     let mut bounded = result.clone();
@@ -32137,8 +32143,9 @@ fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<ad
     // OWED UNTIL READ WHOLE (17 Dec, operator: "prove how you're going to quit
     // being an amnesic fuck over every compaction"): a pointer alone let a
     // compacted session read the journal's tail and carry on. The line count
-    // is recorded as owed, each `Read` of the journal pays for the lines it
-    // returned ([`note_directive_read`]), and `policy/directive-read-whole.rego`
+    // is recorded as owed, the session's reads of the journal pay for the
+    // lines they returned ([`note_session_read`], a read of its saved copy
+    // included), and `policy/directive-read-whole.rego`
     // refuses every other tool while any line is unpaid.
     let owed = lines(&journal);
     if owed > 0 {
@@ -32158,38 +32165,139 @@ fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<ad
     );
 }
 
-/// Pay for the journal lines a `Read` returned (see [`report_directives`]):
-/// the call's own `file_path` must be the journal, and the lines are the ones
-/// its response says it returned, never the ones it asked for.
-fn note_directive_read(root: &Path, envelope: &hook::Envelope) {
-    if envelope.raw_tool != "Read" {
-        return;
-    }
-    let Some(asked) = envelope
-        .input
-        .get("file_path")
-        .and_then(|path| path.as_str())
-    else {
+/// Record what a read tool returned in this session (task #49): the file's
+/// digest and line count now, and the lines its response says it returned —
+/// never the ones it asked for.
+///
+/// A response whose content would be replaced by a capture pointer is not
+/// counted: the model saw the pointer, not the lines. A host whose response
+/// names no span counts only a read that asked for no range, as the whole
+/// file; one that asked for a range it does not report is not counted.
+fn note_session_read(envelope: &hook::Envelope) {
+    let Some(asked) = envelope.reads.as_deref() else {
         return;
     };
-    let (Some(branch), Ok(git_dir)) = (
-        git::current_branch(root).ok().flatten(),
-        crate::git::store_git_dir(root),
+    // THE SESSION'S HOME, on both sides: the post-call writes here, the fact
+    // reads here, and `expire_session_reads` clears here, so no read of this
+    // session is kept past a compaction in a store nothing clears.
+    let root = hook_session_home();
+    let (Some(context), Ok(git_dir)) = (envelope.context(), crate::git::store_git_dir(root)) else {
+        return;
+    };
+    let file = &envelope.result["file"];
+    if let Some(content) = file["content"].as_str()
+        && crate::capture::exceeds_o200k(&[content], result_bound())
+    {
+        return;
+    }
+    let base = envelope.cwd.as_deref().unwrap_or(root);
+    let absolute = base.join(asked);
+    let Ok(digest) = crate::digest::sha256_hex_file(&absolute) else {
+        return;
+    };
+    // COUNTED FROM DISK, never from the host's `totalLines`: a read of a view
+    // credits the same file counted the same way, so the two never disagree
+    // about which text an account is of.
+    let Ok(text) = crate::fsio::stream::source_text(&absolute) else {
+        return;
+    };
+    let total = text.lines().count() as u64;
+    let span = match (file["startLine"].as_u64(), file["numLines"].as_u64()) {
+        (Some(first), Some(count)) => session_reads::Span { first, count },
+        _ if envelope.input.get("offset").is_none() && envelope.input.get("limit").is_none() => {
+            session_reads::Span {
+                first: 1,
+                count: total,
+            }
+        }
+        _ => return,
+    };
+    if crate::capture::is_view(root, &absolute) {
+        note_view_read(root, &git_dir, &context, &absolute, span);
+        return;
+    }
+    // Best-effort: a receipt that cannot be written leaves the file unread,
+    // the direction a gate over this account may err in.
+    let key = session_reads::key(root, &absolute);
+    let _ = session_reads::note(&git_dir, &context, &key, &digest, total, span);
+}
+
+/// Credit a read of a capture view to the file whose read it holds (task #49):
+/// a read too large to print was replaced by a pointer to this view, and
+/// reading the view's content section is reading those lines of the file.
+///
+/// Credited only where every credited line of the view still equals the
+/// file's line now, so a view of an older text credits nothing.
+fn note_view_read(
+    root: &Path,
+    git_dir: &Path,
+    context: &str,
+    view: &Path,
+    read: session_reads::Span,
+) {
+    let Some(digest) = view.file_stem().and_then(|stem| stem.to_str()) else {
+        return;
+    };
+    let field = |pointer: &str| {
+        crate::capture::view_field(root, digest, pointer)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    };
+    let number = |pointer: &str| field(pointer).and_then(|text| text.trim().parse::<u64>().ok());
+    let (Some((from, to)), Some(source), Some(source_first), Some(viewed_text)) = (
+        crate::capture::view_range(root, digest, "/file/content"),
+        field("/file/filePath"),
+        number("/file/startLine"),
+        field("/file/content"),
     ) else {
         return;
     };
-    let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
-    if git::canonical(Path::new(asked)) != git::canonical(&journal) {
-        return;
-    }
-    let file = &envelope.result["file"];
-    let (Some(first), Some(count)) = (file["startLine"].as_u64(), file["numLines"].as_u64()) else {
+    let Some(span) = session_reads::through_view(from, to, source_first, read) else {
         return;
     };
-    let owed = directives_owed_path(&git_dir, &branch);
-    if owed.is_file() {
-        let _ = crate::fsio::durable::append(&owed, &format!("{first} {count}\n"));
+    let source = PathBuf::from(source.trim());
+    let Ok(text) = crate::fsio::stream::source_text(&source) else {
+        return;
+    };
+    let now: Vec<&str> = text.lines().collect();
+    let held: Vec<&str> = viewed_text.split('\n').collect();
+    let still_the_file = (span.first..span.first + span.count).all(|line| {
+        let in_view = usize::try_from(line - source_first)
+            .ok()
+            .and_then(|at| held.get(at));
+        let in_file = usize::try_from(line - 1).ok().and_then(|at| now.get(at));
+        match (in_view, in_file) {
+            (Some(viewed), Some(current)) => viewed == current,
+            // The blank line a final newline leaves in the view, past the end.
+            (Some(viewed), None) => viewed.is_empty(),
+            (None, _) => false,
+        }
+    });
+    let Ok(file_digest) = crate::digest::sha256_hex_file(&source) else {
+        return;
+    };
+    if still_the_file {
+        let total = now.len() as u64;
+        let key = session_reads::key(root, &source);
+        let _ = session_reads::note(git_dir, context, &key, &file_digest, total, span);
     }
+}
+
+/// Forget what this session read at a start whose context holds none of it:
+/// startup, `/clear` and compaction (task #49). Resume and fork carry the
+/// context, so they carry the reads.
+fn expire_session_reads(envelope: &hook::Envelope) {
+    let carried = matches!(envelope.start_source.as_deref(), Some("resume" | "fork"));
+    if envelope.event != crate::config_model::Event::SessionStart || carried {
+        return;
+    }
+    let (Some(context), Ok(git_dir)) = (
+        envelope.context(),
+        crate::git::store_git_dir(hook_session_home()),
+    ) else {
+        return;
+    };
+    // Best-effort, for `expire_history_reads`' reason.
+    let _ = session_reads::forget_context(&git_dir, &context);
 }
 
 /// The receipt family recording that the unlanded pointer spoke (CLOUD-2332).

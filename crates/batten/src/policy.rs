@@ -6714,6 +6714,7 @@ fn extend_call_schema(document: &mut batten_facts::json::Value) {
                 "properties": {
                     "unread": {"type": "integer"},
                     "journal": {"type": "string"},
+                    "store": {"type": ["string", "null"]},
                 },
             }),
         );

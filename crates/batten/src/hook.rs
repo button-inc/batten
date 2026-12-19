@@ -10169,6 +10169,23 @@ fn call_document_wanting(
                     .unwrap_or_else(|| root.to_path_buf());
                 Some(written(envelope, root, &start))
             }
+            // WHAT THIS SESSION HAS READ (task #49), from the receipts the
+            // post-call records under the session home's git directory, where
+            // the session-start clear reaches them too.
+            crate::facts::Fact::SessionReads => {
+                let home = crate::hook_session_home();
+                Some(
+                    match (envelope.context(), crate::git::store_git_dir(home)) {
+                        (Some(context), Ok(git_dir)) => {
+                            crate::session_reads::accounts(&git_dir, &context).map_or(
+                                batten_facts::json::Value::Null,
+                                |accounts| crate::session_reads::fact(&accounts, home),
+                            )
+                        }
+                        _ => batten_facts::json::Value::Null,
+                    },
+                )
+            }
             crate::facts::Fact::Prospective => {
                 let look = facts.prospective.as_str();
                 Some(match facts.prospective {
@@ -10671,20 +10688,23 @@ fn call_document_wanting(
             );
         }
         // THE DIRECTIVES A COMPACTED SESSION HAS NOT READ (17 Dec): the count
-        // of journal lines still unread and the journal's path, `null` when
-        // nothing is owed. Read by `policy/directive-read-whole.rego`.
+        // of journal lines still unread, the journal's path, and the capture
+        // store a journal read too large to print is saved in — reading that
+        // copy is reading the journal — `null` when nothing is owed. Read by
+        // `policy/directive-read-whole.rego`.
         if wants.reads("directives-owed") {
+            let home = crate::hook_session_home();
             call.insert(
                 "directives-owed".to_owned(),
-                crate::directive_journal::directives_owed(root).map_or(
-                    Value::Null,
-                    |(unread, journal)| {
+                crate::directive_journal::directives_owed(root, home, envelope.context().as_deref())
+                    .map_or(Value::Null, |(unread, journal)| {
                         batten_facts::json::json!({
                             "unread": unread,
                             "journal": journal.display().to_string(),
+                            "store": crate::capture::captures_dir(home)
+                                .map_or(Value::Null, |store| Value::String(store.display().to_string())),
                         })
-                    },
-                ),
+                    }),
             );
         }
         // WHAT EVERY RECEIPTED STEP RUNS (step 21): the stage set, derived.

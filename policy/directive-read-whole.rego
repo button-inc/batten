@@ -16,6 +16,7 @@
 #
 #MUTANT-SUITE policy:policy/directive-read-whole.rego
 #MUTANT journal-read-refused|s@^\tnot reads_the_journal$@\ttrue@|test_reading_the_journal_is_never_refused
+#MUTANT store-prefix-loose|s@concat("", \[owed.store, "/"\])@owed.store@|test_a_sibling_of_the_store_is_refused
 # METADATA
 # description: |
 #   Bound to the mediated-call surface: this module is `scope = "mediated_call"`,
@@ -33,6 +34,15 @@ owed := input.call["directives-owed"] if is_object(input.call["directives-owed"]
 reads_the_journal if {
 	input.call.tool == "Read"
 	input.call.arguments.file_path == owed.journal
+}
+
+# A journal read too large to print is replaced by a pointer to its saved copy
+# in the capture store, and reading that copy is what pays for the lines; a
+# gate that refused it would lock the remedy away again.
+reads_the_journal if {
+	input.call.tool == "Read"
+	is_string(owed.store)
+	startswith(input.call.arguments.file_path, concat("", [owed.store, "/"]))
 }
 
 violation contains {
@@ -73,6 +83,25 @@ test_a_compound_command_naming_the_journal_is_refused if {
 		"tool": "Bash",
 		"command": "cd /repo && cat .git/batten-receipts/directives.b",
 		"directives-owed": {"unread": 3, "journal": "/repo/.git/batten-receipts/directives.b"},
+	}}
+}
+
+test_reading_the_saved_copy_is_never_refused if {
+	count(violation) == 0 with input as {"call": {
+		"event": "pre-tool",
+		"tool": "Read",
+		"arguments": {"file_path": "/state/captures/views/abc.md"},
+		"directives-owed": {"unread": 3, "journal": "/repo/.git/batten-receipts/directives.b", "store": "/state/captures"},
+	}}
+}
+
+# A path that only begins with the store's name is not in it.
+test_a_sibling_of_the_store_is_refused if {
+	some _ in violation with input as {"call": {
+		"event": "pre-tool",
+		"tool": "Read",
+		"arguments": {"file_path": "/state/captures-elsewhere/abc.md"},
+		"directives-owed": {"unread": 3, "journal": "/repo/.git/batten-receipts/directives.b", "store": "/state/captures"},
 	}}
 }
 

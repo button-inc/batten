@@ -13,9 +13,10 @@ use crate::{git, record, recorder};
 /// Branch-keyed, so a landed branch's journal retires with it.
 pub(crate) const DIRECTIVES: &str = "directives";
 
-/// The receipt family holding the journal lines a compacted session still owes
-/// a read of: the journal's line count, then one `<first> <count>` line per
-/// `Read` that returned part of it.
+/// The receipt family holding the journal's line count at a compaction: the
+/// lines a compacted session owes a read of. The reads that pay for them are
+/// the session's own (`crate::session_reads`), so this module keeps no account
+/// of its own.
 const DIRECTIVES_OWED: &str = "directives-owed";
 
 /// Where [`DIRECTIVES_OWED`] lives for `branch`.
@@ -23,29 +24,32 @@ pub(crate) fn directives_owed_path(git_dir: &Path, branch: &str) -> PathBuf {
     record::family_path(git_dir, branch, DIRECTIVES_OWED)
 }
 
-/// How many journal lines a compacted session has not yet read, and the
-/// journal's path, or `None` where nothing is owed (no compaction, or every
-/// line read): the `directives-owed` fact `policy/directive-read-whole.rego`
-/// reads.
-pub(crate) fn directives_owed(root: &Path) -> Option<(u64, PathBuf)> {
+/// How many of the journal's lines at the compaction the session `context`
+/// has not read since, and the journal's path, or `None` where nothing is
+/// owed (no compaction, or every line read): the `directives-owed` fact
+/// `policy/directive-read-whole.rego` reads.
+///
+/// `home` is the session's home, where its reads are recorded. The journal is
+/// append-only, so a message journaled after the compaction is not owed: the
+/// count stays the one recorded at it. A partial re-read of the grown journal
+/// starts its account over and owes the lines again — the direction a gate
+/// that refuses until read may err in.
+pub(crate) fn directives_owed(
+    root: &Path,
+    home: &Path,
+    context: Option<&str>,
+) -> Option<(u64, PathBuf)> {
     let branch = git::current_branch(root).ok().flatten()?;
     let git_dir = crate::git::store_git_dir(root).ok()?;
-    let text = crate::fsio::stream::whole_text(directives_owed_path(&git_dir, &branch)).ok()?;
-    let mut lines = text.lines();
-    let total: u64 = lines.next()?.trim().parse().ok()?;
-    let mut read = vec![false; usize::try_from(total).ok()?];
-    for range in lines {
-        let mut parts = range.split_whitespace().map(str::parse::<u64>);
-        let (Some(Ok(first)), Some(Ok(count))) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        for line in first.saturating_sub(1)..first.saturating_sub(1).saturating_add(count) {
-            if let Some(seen) = usize::try_from(line).ok().and_then(|at| read.get_mut(at)) {
-                *seen = true;
-            }
-        }
-    }
-    let unread = u64::try_from(read.iter().filter(|seen| !**seen).count()).ok()?;
+    let text = crate::fsio::stream::source_text(directives_owed_path(&git_dir, &branch)).ok()?;
+    let total: u64 = text.lines().next()?.trim().parse().ok()?;
     let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
+    let key = crate::session_reads::key(home, &journal);
+    let spans = context
+        .zip(crate::git::store_git_dir(home).ok())
+        .and_then(|(context, reads)| crate::session_reads::accounts(&reads, context).ok())
+        .and_then(|accounts| accounts.into_iter().find(|account| account.path == key))
+        .map_or_else(Vec::new, |account| account.spans);
+    let unread = crate::session_reads::unread_of(total, &spans);
     (unread > 0).then_some((unread, journal))
 }

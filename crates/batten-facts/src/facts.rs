@@ -472,6 +472,10 @@ pub enum Fact {
     /// ripgrep's type table gives its name (task #49): reported, never
     /// compared — which type a gate cares about is the module's decision.
     Written,
+    /// Per file this session read, how many of its lines no read returned and
+    /// whether it changed since (task #49): reported, never judged — which file
+    /// must be read before which write is the module's decision.
+    SessionReads,
     /// What EARLIER runs produced, keyed (CLOUD-851) — the read half of
     /// [`Production::Baseline`] and of [`Production::Marker`]'s presence test.
     Produced,
@@ -1168,6 +1172,14 @@ pub const PROSPECTIVE: Class = Class::new(Cost::Read, Surface::Hook);
 /// reads it.
 pub const WRITTEN: Class = Class::new(Cost::Read, Surface::Hook);
 
+/// [`Fact::SessionReads`] — what this session has read, file by file (task #49).
+///
+/// `Read`, not `Free`: it lists the session's receipts and digests each file
+/// it names as the file stands now. Bounded by what the session read, so it
+/// sits on the hook surface beside [`WRITTEN`], and is projected only for a
+/// module that reads it.
+pub const SESSION_READS: Class = Class::new(Cost::Read, Surface::Hook);
+
 /// [`Fact::Produced`] — the keyed records earlier runs asked the boundary to
 /// write (CLOUD-851).
 ///
@@ -1745,6 +1757,7 @@ impl Fact {
         Fact::AgentSourced,
         Fact::Prospective,
         Fact::Written,
+        Fact::SessionReads,
         Fact::Produced,
         Fact::GitHead,
         Fact::GitStatus,
@@ -1812,6 +1825,7 @@ impl Fact {
             Fact::AgentSourced => "agent-sourced",
             Fact::Prospective => "prospective",
             Fact::Written => "written",
+            Fact::SessionReads => "session-reads",
             Fact::Produced => "produced",
             Fact::GitHead => "git-head",
             Fact::GitStatus => "git-status",
@@ -1887,6 +1901,7 @@ impl Fact {
             Fact::AgentSourced => AGENT_SOURCED,
             Fact::Prospective => PROSPECTIVE,
             Fact::Written => WRITTEN,
+            Fact::SessionReads => SESSION_READS,
             Fact::Produced => PRODUCED,
             Fact::GitHead => GIT_HEAD,
             Fact::GitStatus => GIT_STATUS,
@@ -1995,6 +2010,7 @@ impl Fact {
             | Fact::AgentSourced
             | Fact::Prospective
             | Fact::Written
+            | Fact::SessionReads
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -2187,7 +2203,7 @@ impl Fact {
             // there rather than being one the tree declines to answer.
             | Fact::Extracted
             | Fact::Prospective
-            | Fact::Written
+            | Fact::Written | Fact::SessionReads
             // CLOUD-1170, AND ITS `None` IS THE WHOLE OF THE DESIGN rather than
             // a surface it happens to miss. Every other fact here is absent
             // because the question does not arise on the tree; this one is
@@ -2275,6 +2291,7 @@ impl Fact {
             | Fact::AgentSourced
             | Fact::Prospective
             | Fact::Written
+            | Fact::SessionReads
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -2435,6 +2452,7 @@ impl Fact {
             | Fact::Written
             | Fact::Tasks
             | Fact::Extracted => Self::described_schema_fragment(self),
+            Fact::SessionReads => Self::session_reads_schema_fragment(),
             Fact::Pinned => Self::pinned_schema_fragment(),
             Fact::RedHead => Self::red_head_schema_fragment(),
             Fact::PathspecStatus => Self::pathspec_status_schema_fragment(),
@@ -2972,6 +2990,7 @@ impl Fact {
             | Fact::AgentSourced
             | Fact::Prospective
             | Fact::Written
+            | Fact::SessionReads
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -3069,7 +3088,7 @@ impl Fact {
             // because its shape is certain. Named here rather than dropped for
             // the reason the tail arm states — a wildcard would let a later fact
             // classify itself instead of failing to compile.
-            Fact::Pinned => batten_facts::json::json!({
+            Fact::Pinned | Fact::SessionReads => batten_facts::json::json!({
                 "description": "unrouted fact -- schema_fragment does not delegate this one",
             }),
             // NOT THIS FAMILY, AND NAMED RATHER THAN WILDCARDED, for the reason
@@ -3145,6 +3164,22 @@ impl Fact {
     /// build-time half CLOUD-876 wants — `opa check -s` then refuses a module
     /// that iterates the fact without reading the null, which is exactly the
     /// could-not-look arm a predicate over it must not skip.
+    fn session_reads_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::SessionReads (task #49) -- per file this session's read tool returned, keyed by path (repository-relative where it lies in the session's repository): unread, how many of its lines no read returned, counted against the text it had when read; changed, whether its digest now differs from that text's or it is gone. A read of another text starts the file's count over, and a read whose output was replaced by a capture pointer is not counted. Forgotten at startup, /clear and compaction. A file the session never read is ABSENT: a module reads absence as wholly unread. NULL: the session's reads could not be listed, or the host sent no session -- could-not-look, never 'read nothing'.",
+            "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["unread", "changed"],
+                "properties": {
+                    "unread": {"type": "integer", "minimum": 0},
+                    "changed": {"type": "boolean"},
+                },
+            },
+        })
+    }
+
     fn pinned_schema_fragment() -> batten_facts::json::Value {
         batten_facts::json::json!({
             "type": ["array", "null"],
@@ -3320,6 +3355,7 @@ impl Fact {
             | Fact::AgentSourced
             | Fact::Prospective
             | Fact::Written
+            | Fact::SessionReads
             | Fact::Invocations
             | Fact::Units
             | Fact::Base
@@ -3601,6 +3637,7 @@ impl Fact {
             | Fact::AgentSourced
             | Fact::Prospective
             | Fact::Written
+            | Fact::SessionReads
             | Fact::Produced
             | Fact::Invocations
             | Fact::Units
@@ -3676,6 +3713,7 @@ impl Fact {
             | Fact::AgentSourced
             | Fact::Prospective
             | Fact::Written
+            | Fact::SessionReads
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus

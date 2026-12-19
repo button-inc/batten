@@ -1967,6 +1967,22 @@ pub fn view_field(repo_root: &Path, digest: &str, pointer: &str) -> Option<Vec<u
     Some(lines.get(from.checked_sub(1)?..to)?.join("\n").into_bytes())
 }
 
+/// The view lines `from ..= to` the field `pointer` of the capture `digest`
+/// occupies, as its index names them (task #49); `None` where no index names
+/// the field.
+#[must_use]
+pub fn view_range(repo_root: &Path, digest: &str, pointer: &str) -> Option<(u64, u64)> {
+    let dir = captures_dir(repo_root).ok()?.join("views");
+    let raw = crate::fsio::stream::open(dir.join(format!("{digest}.json"))).ok()?;
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
+    let field = document["fields"]
+        .as_array()?
+        .iter()
+        .find(|field| field["pointer"] == pointer)?;
+    Some((field["from"].as_u64()?, field["to"].as_u64()?))
+}
+
 /// Copy `source` into `out`, returning its bytes, its line count and its
 /// tokens.
 fn copy_counted(source: &Path, out: &mut impl Write) -> Result<(usize, usize, u64)> {

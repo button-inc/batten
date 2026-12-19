@@ -1994,7 +1994,7 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     // every one from the session's own hook processes.
     // A GRAPH'S NODE NEVER PUSHES FROM ITS OWN PROCESS (17 Dec, the
     // hook-never-waits case): inside a lap its graph exports after each group,
-    // and under a git hook (`hk.pkl` marks every hook step a node) its rows
+    // and under a git hook (the hook manager marks every hook step a node) its rows
     // stay local for the next lap's start, as `joins_at_exit` already says.
     let node = batten_ambient::host::var(crate::step::GRAPH_NODE).is_some();
     let lapping = lapping(

@@ -62,6 +62,12 @@
             "journal": {
               "type": "string"
             },
+            "store": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "unread": {
               "type": "integer"
             }
@@ -907,6 +913,30 @@
           "required": [
             "parent"
           ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "session-reads": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "changed": {
+                "type": "boolean"
+              },
+              "unread": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "unread",
+              "changed"
+            ],
+            "type": "object"
+          },
+          "description": "Fact::SessionReads (task #49) -- per file this session's read tool returned, keyed by path (repository-relative where it lies in the session's repository): unread, how many of its lines no read returned, counted against the text it had when read; changed, whether its digest now differs from that text's or it is gone. A read of another text starts the file's count over, and a read whose output was replaced by a capture pointer is not counted. Forgotten at startup, /clear and compaction. A file the session never read is ABSENT: a module reads absence as wholly unread. NULL: the session's reads could not be listed, or the host sent no session -- could-not-look, never 'read nothing'.",
           "type": [
             "object",
             "null"
