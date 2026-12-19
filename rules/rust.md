@@ -360,10 +360,82 @@ Where Fowler differs, settled:
   which answers the objection; a case found by a property is also kept as a
   named example case.
 
-Open rows: "The Practical Test Pyramid" past 40k characters; Meszaros,
-_xUnit Test Patterns_; Freeman and Pryce, _Growing Object-Oriented
-Software_; Feathers on seams; _Software Engineering at Google_ chapters
-11–14 (testing, test doubles — free online at abseil.io).
+**Gerard Meszaros, _xUnit Test Patterns_ (2007; 655 citations), read 19 Dec
+2026** from the book's companion site (ten pattern pages fetched from this
+container after the fetch agent got 503s): Test Double, Test Stub, Test Spy,
+Mock Object, Fake Object, Fresh Fixture, Shared Fixture, Erratic Test,
+Fragile Test, Creation Method.
+
+- The taxonomy this file uses: a STUB is a control point for the SUT's
+  indirect inputs; a SPY is a stub that records the indirect outputs for the
+  test to verify afterwards; a MOCK verifies them as they happen; a FAKE "is
+  not used as either a control point or a observation point" — a simpler
+  working implementation, used because the real component is slow,
+  unavailable or has side effects (his persistence layer replaced by
+  in-memory hash tables ran the tests "50 times faster"); a DUMMY is a value
+  nobody reads.
+- "We really should have at least one test that verifies it works without a
+  Test Double" — the contract case; "we don't replace the parts of the SUT
+  that we are trying to verify" — our own code is never doubled; "excessive
+  use of Test Doubles can result in Fragile Tests ... as a result of
+  Overspecified Software" — a mock only where the interaction is the
+  behaviour.
+- **Fresh Fixture** "whenever we want to avoid any interdependencies"
+  between tests; where that is too slow, an **Immutable Shared Fixture**
+  (read-only reference data shared) with a Fresh Fixture on top for what a
+  test changes — never a mutable Shared Fixture, which "invariably leads to
+  Interacting Tests and Unrepeatable Tests". HERE: exactly the recorded base
+  read-only beneath a per-case writable layer (vfs `OverlayFS`).
+- Erratic Test causes: Interacting Tests (a shared fixture; "static
+  variables ... should therefore be avoided in both the SUT and the Test
+  Automation Framework"; Singletons and Registries named), Lonely Test,
+  Resource Leakage, Unrepeatable Test, Test Run War (a globally shared
+  fixture across runners). HERE: the AU30 census of process-wide statics is
+  this list applied.
+- Creation Method: fixtures built through named constructors that hide
+  irrelevant detail — the factory of step 3.
+
+**_Software Engineering at Google_ (Winters, Manshreck, Wright, eds.; 133
+citations), chapters 11–14, read 19 Dec 2026** at abseil.io to about 40 of
+59–67 thousand characters each (the tails owed):
+
+- Ch. 13, Test Doubles (Trenk, Bly): "our first choice for tests is to use the
+  real implementations of the system under test's dependencies", then fakes,
+  then stubs or interaction testing; state over interaction testing; mocking
+  frameworks gave tests that "required constant effort to maintain while
+  rarely finding bugs"; FIDELITY is "how closely the behavior of a test
+  double resembles the behavior of the real implementation"; "the team that
+  owns the real implementation should write and maintain a fake", and "A
+  fake must have its own tests to ensure that it conforms to the API of its
+  corresponding real implementation" (contract tests). HERE: our own seam's
+  in-memory implementation sits beside the real one in the same crate, with
+  its contract case.
+- Ch. 12, Unit Testing (Kuefler): test through public APIs; behaviours, not
+  methods; "The most common reason for problematic interaction tests is an
+  over reliance on mocking frameworks"; real objects "as long as the real
+  objects are fast and deterministic".
+- Ch. 11, Testing Overview (Bender): test SIZE (one process, one machine,
+  anywhere) is separate from SCOPE; small tests are hermetic and may not
+  sleep or do I/O; coverage becomes a ceiling, not a floor; "as you approach
+  1% flakiness, the tests begin to lose value".
+- Ch. 14, Larger Testing (Graves): hermeticity and fidelity are often "in
+  direct conflict"; external services through record/replay proxies —
+  recorded post-submit, replayed pre-submit. HERE: the recorder and the
+  committed recordings.
+
+Where Google differs, settled: its suggested mix by count (about 80% unit,
+15% integration, 5% end-to-end) against the trophy's heavy middle. By
+Fowler's "terms first", Google's unit test is sociable and single-process —
+its SIZE is small — which is what our in-process integration cases are:
+both put the mass of the suite in fast, hermetic, single-process tests of
+real collaborators. No ratio is adopted; the layers are defined by what
+they double.
+
+Open rows: "The Practical Test Pyramid" past 40k characters; the tails of
+SWE at Google ch. 11–14; Freeman and Pryce, _Growing Object-Oriented
+Software_; Feathers, _Working Effectively with Legacy Code_ (seams);
+Khorikov, _Unit Testing Principles, Practices, and Patterns_ — the last
+three in the organisation's O'Reilly catalogue, text through the reader.
 
 Open rows: full texts of Spadini, Petrović and Ahmed; Programming Rust, Rust for Rustaceans
 ch. 6 and Async Rust (O'Reilly, both in the organisation's catalogue — the
