@@ -1,0 +1,13 @@
+requires = "^1.3"
+summary = "`policy::bytecode_evaluations` reads the count of the bundle it is handed, not a process-wide counter (AU26): each call passes the bundle the case owns, so a delta around one call is never another case's evaluation"
+edition = "2024"
+roots = ["crates/batten/src/policy.rs", "crates/batten/tests/it/policy_cache.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "bytecode_evaluations",
+    "policy::bytecode_evaluations",
+  ], param = "bundle: &Bundle", arg = "&bundle", test_arg = "&bundle" },
+]
+fixtures = [
+  { before = "pub fn bytecode_evaluations() -> usize { 0 }\n#[test]\nfn t() { let s = \"bytecode_evaluations()\"; let n = bytecode_evaluations(); let p = policy::bytecode_evaluations(); let m = x.bytecode_evaluations(); }\n", after = "pub fn bytecode_evaluations(bundle: &Bundle) -> usize { 0 }\n#[test]\nfn t() { let s = \"bytecode_evaluations()\"; let n = bytecode_evaluations(&bundle); let p = policy::bytecode_evaluations(&bundle); let m = x.bytecode_evaluations(); }\n" },
+]

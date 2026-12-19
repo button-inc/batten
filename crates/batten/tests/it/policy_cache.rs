@@ -214,24 +214,24 @@ fn one_call_evaluates_each_rule_once() {
     let unscoped: Vec<Decided> = CALLS.iter().map(|input| decided(&bundle, input)).collect();
     let scope = policy::answer_scope();
     for (input, expected) in CALLS.iter().zip(&unscoped) {
-        let before = policy::bytecode_evaluations();
+        let before = policy::bytecode_evaluations(&bundle);
         assert_eq!(&decided(&bundle, input), expected, "{input}");
         // TWO, one per family asked: the adjudication, then the grant, whose
         // two rules share theirs. A `PostToolUse` asks only the first.
         assert_eq!(
-            policy::bytecode_evaluations() - before,
+            policy::bytecode_evaluations(&bundle) - before,
             2,
             "deny is one evaluation, and preapprove and rewrite share a second: {input}"
         );
-        let before = policy::bytecode_evaluations();
+        let before = policy::bytecode_evaluations(&bundle);
         assert_eq!(&decided(&bundle, input), expected, "{input}, asked again");
         assert_eq!(
-            policy::bytecode_evaluations() - before,
+            policy::bytecode_evaluations(&bundle) - before,
             0,
             "deny, preapprove and rewrite asked again evaluate nothing: {input}"
         );
     }
-    let before = policy::bytecode_evaluations();
+    let before = policy::bytecode_evaluations(&bundle);
     for (input, expected) in CALLS.iter().zip(&unscoped) {
         assert_eq!(
             &decided(&bundle, input),
@@ -240,15 +240,15 @@ fn one_call_evaluates_each_rule_once() {
         );
     }
     assert_eq!(
-        policy::bytecode_evaluations() - before,
+        policy::bytecode_evaluations(&bundle) - before,
         0,
         "an input asked again after another is still answered from the memo"
     );
     drop(scope);
-    let before = policy::bytecode_evaluations();
+    let before = policy::bytecode_evaluations(&bundle);
     let _ = decided(&bundle, CALLS[1]);
     assert_eq!(
-        policy::bytecode_evaluations() - before,
+        policy::bytecode_evaluations(&bundle) - before,
         3,
         "with the scope closed, every ask evaluates"
     );

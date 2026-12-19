@@ -2825,16 +2825,18 @@ fn with_answers<R>(body: impl FnOnce(&mut Option<Answers>) -> R) -> R {
     body(&mut held)
 }
 
-/// Every bytecode evaluation this process has run — a counter, never a clock,
-/// for [`new_engine`]'s reason. Process-wide still: owed to the value it counts
-/// for (AU30's census).
-static BYTECODE_EVALUATIONS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-/// How many bytecode evaluations this process has run (CLOUD-2315).
+/// How many bytecode evaluations `bundle` has run (CLOUD-2315) — a counter,
+/// never a clock, for [`new_engine`]'s reason. Counted on the compiled program
+/// the bundle (and its clones) share (AU26), so a delta around one call is
+/// that bundle's alone; `0` for a bundle on the interpreter.
 #[must_use]
-pub fn bytecode_evaluations() -> usize {
-    BYTECODE_EVALUATIONS.load(std::sync::atomic::Ordering::Relaxed)
+pub fn bytecode_evaluations(bundle: &Bundle) -> usize {
+    match &bundle.evaluator {
+        Evaluator::Compiled(compiled, _) => compiled
+            .evaluations
+            .load(std::sync::atomic::Ordering::Relaxed),
+        Evaluator::Interpreted { .. } => 0,
+    }
 }
 
 /// The guard [`answer_scope`] returns: the memo dies with it.
@@ -2973,6 +2975,8 @@ pub(crate) struct Compiled {
     fact_reads: Option<Vec<String>>,
     /// Read from the `.rvm` entry rather than compiled by this process.
     cached: bool,
+    /// Every evaluation this program has run ([`bytecode_evaluations`]).
+    evaluations: std::sync::atomic::AtomicUsize,
 }
 
 /// The text bytecode is compiled from: each module as written, with every `:=`
@@ -4051,6 +4055,7 @@ fn read_program(path: &Path, key: &str, data: &str) -> Option<(CacheHeader, Comp
         call_reads: header.call_reads.clone(),
         fact_reads: header.fact_reads.clone(),
         cached: true,
+        evaluations: std::sync::atomic::AtomicUsize::new(0),
     };
     Some((header, compiled))
 }
@@ -4400,6 +4405,7 @@ impl Compiled {
             program,
             data: value,
             cached: false,
+            evaluations: std::sync::atomic::AtomicUsize::new(0),
             entries,
             facts: bundle
                 .session_start_facts()
@@ -4450,7 +4456,8 @@ impl Compiled {
     /// Run the named rules' entry points over `input`.
     /// A VM over this program, `data` and `input`: one evaluation.
     fn vm(&self, input: &regorus::Value) -> Option<regorus::rvm::vm::RegoVM> {
-        BYTECODE_EVALUATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.evaluations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut vm = regorus::rvm::vm::RegoVM::new();
         vm.load_program(self.program.clone());
         // The interpreter's semantics, not the VM's defaults: a builtin error
@@ -8048,7 +8055,6 @@ impl SuiteProgram {
 
     /// A VM over this program, `data` and `input`: one evaluation.
     fn vm(&self, input: &regorus::Value, data: regorus::Value) -> Option<regorus::rvm::vm::RegoVM> {
-        BYTECODE_EVALUATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut vm = regorus::rvm::vm::RegoVM::new();
         vm.load_program(self.program.clone());
         vm.set_strict_builtin_errors(true);
@@ -10356,25 +10362,25 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         ));
         let tok = Some(vec!["tok".to_owned()]);
         assert!(!Answers::open());
-        let before = bytecode_evaluations();
+        let before = bytecode_evaluations(&bundle);
         for _ in 0..2 {
             assert_eq!(verdicts(&bundle, GO), tok);
         }
         assert_eq!(
-            bytecode_evaluations() - before,
+            bytecode_evaluations(&bundle) - before,
             2,
             "unscoped, every ask evaluates"
         );
         {
             let _scope = answer_scope();
             assert!(Answers::open());
-            let before = bytecode_evaluations();
+            let before = bytecode_evaluations(&bundle);
             for _ in 0..2 {
                 assert_eq!(verdicts(&bundle, GO), tok);
                 assert_eq!(verdicts(&bundle, STOP), Some(Vec::new()));
             }
             assert_eq!(
-                bytecode_evaluations() - before,
+                bytecode_evaluations(&bundle) - before,
                 2,
                 "scoped, each input once"
             );
