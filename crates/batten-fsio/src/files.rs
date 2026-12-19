@@ -393,6 +393,15 @@ mod memory {
     impl Files for Memory {
         fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
             let at = self.at(path)?;
+            // A DIRECTORY IS NOT ABSENT: the disk fails its read with
+            // `IsADirectory`, and a loader that took it for `NotFound` would
+            // answer an unreadable authority with defaults.
+            if at.is_dir().map_err(io_error)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "is a directory",
+                ));
+            }
             if !at.is_file().map_err(io_error)? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
             }
@@ -580,10 +589,13 @@ mod tests {
                     let mut bytes = Vec::new();
                     match std::io::Read::read_to_end(&mut stream, &mut bytes) {
                         Ok(_) => String::from_utf8_lossy(&bytes).into_owned(),
-                        Err(error) => format!("read error {:?}", error.kind()),
+                        Err(error) => format!("error {:?}", error.kind()),
                     }
                 }
-                Err(error) => format!("open error {:?}", error.kind()),
+                // ONE ANSWER FOR OPEN AND READ: the disk opens a directory and
+                // fails its read, a double may fail the open; a reader sees the
+                // same error either way.
+                Err(error) => format!("error {:?}", error.kind()),
             }
         };
         let kind = |result: std::io::Result<()>| match result {
@@ -594,6 +606,9 @@ mod tests {
             kind(files.replace(&at("missing/f"), b"x")),
             kind(files.append(&at("missing/log"), "x")),
             kind(files.create_dir_all(&at("a/b"))),
+            // A directory read as a file: an error, and never "not found" — a
+            // loader that took it for absence would answer with defaults.
+            read(&at("a/b")),
             kind(files.replace(&at("a/b/f"), b"one")),
             kind(files.replace(&at("a/b/f"), b"two")),
             read(&at("a/b/f")),
