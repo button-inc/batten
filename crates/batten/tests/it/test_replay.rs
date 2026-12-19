@@ -98,8 +98,25 @@ fn no_modified_test_builds_nothing() {
     let output = replay(&dir, &base);
     assert!(output.status.success(), "{}", text(&output));
     assert!(output.stdout.is_empty(), "an added test is never replayed");
-    assert!(
-        !data_dir(&dir).join("batten").exists(),
+    // NOTHING BUT THE FACT CACHE (CLOUD-2904): the replay keeps the merge base
+    // it computed (`961faf3e3`), which is neither a tree nor a build; anything
+    // else under the repository's data directory is one of those.
+    let kept: Vec<String> = std::fs::read_dir(data_dir(&dir).join("batten"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|repo| {
+            std::fs::read_dir(repo.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "cache")
+        .collect();
+    assert_eq!(
+        kept,
+        Vec::<String>::new(),
         "nothing modified, so no tree is materialised and nothing is built"
     );
 }

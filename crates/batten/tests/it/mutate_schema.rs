@@ -649,12 +649,18 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
     let in_process = || {
         batten::own_image::run_as(std::path::Path::new(common::batten_exe()));
         let mut said = Vec::new();
-        let code = batten::mutate::schema::swept_in(
-            &batten::mutate::schema::RunSuite::default(),
-            &repo,
-            (&file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
-            &mut said,
-        );
+        // SEALED AS THE DOOR SEALS (CLOUD-2904 AU30): unsealed, the sweep keyed
+        // its records under the test runner's own code-generation variables
+        // (`build_flags`), the spawned sweep under the case's, and neither
+        // carried the other's records (format b26a… against 6116…).
+        let code = batten_ambient::host::with_env(common::case_env(), || {
+            batten::mutate::schema::swept_in(
+                &batten::mutate::schema::RunSuite::default(),
+                &repo,
+                (&file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
+                &mut said,
+            )
+        });
         batten_facts::unit_store::forget_all_shared();
         (
             Some(i32::from(code)),
@@ -669,7 +675,8 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
     // `adds` has re-recorded and the two carried cases have been skipped.
     let edited = lib.replace("    5\n}", "    4 + 1\n}");
     common::write(&repo, "src/lib.rs", &edited);
-    let (code, killed, err) = stopped();
+    let (code, killed, killed_err) = stopped();
+    let err = &killed_err;
     assert!(
         !format!("{killed}{err}").contains("a case still running beside the stopper"),
         "the cases ran side by side: {killed}\n{err}"
@@ -690,7 +697,10 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
         "reach carried 3 case(s)",
         COUNTS,
     ] {
-        assert!(third.contains(line), "{line:?} in {third}\n{err}");
+        assert!(
+            third.contains(line),
+            "{line:?} in {third}\n{err}\n-- the killed run --\n{killed}\n{killed_err}"
+        );
     }
 }
 
