@@ -80,7 +80,10 @@ use common::{at_root, scratch};
 // changed: "skill-check.bats::the gate is wired: hk.pkl declares a step that runs this task" crates/batten/tests/it/skill_contract.rs the step now runs the successor task rather than `mise run skill-check`, so the literal it asserted is gone. The property is the same one and is still gated: `the_skill_contract_is_wired_into_the_hk_gate` asserts hk.pkl declares a `skill-check` step whose check names the task that runs THIS file
 
 /// The ceiling, stated once. Raising it is a visible diff in this file.
-const MAX_TOKENS: usize = 1;
+///
+/// The bar the 300-line ceiling held, restated in `o200k` tokens: the
+/// `batten` skill sat exactly at 300 lines and counts 3,226 tokens.
+const MAX_TOKENS: usize = 3_226;
 
 /// Where the authored skills live, and where they are reached from.
 const AUTHORED: &str = "skills";
@@ -937,7 +940,7 @@ fn a_second_skill_over_budget_is_reported_against_its_own_path() {
     assert!(
         findings
             .iter()
-            .any(|finding| finding.starts_with("skills/other/SKILL.md:")
+            .any(|finding| finding.starts_with("skills/other/SKILL.md ")
                 && finding.contains("skill-over-budget")),
         "{findings:?}"
     );

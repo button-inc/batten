@@ -1,9 +1,9 @@
 //! A `[budget.*]` set judged at the write that would breach it (CLOUD-2661).
 //!
 //! `batten check` reported a set over its ceiling only after the edit landed;
-//! the mediated path had no budget arm at all. These cases drive the compiled
-//! binary's `adjudicate` over a fixture repository, the way
-//! `prospective_facts.rs` does. Each refusal case was allowed at its parent.
+//! the mediated path had no budget arm at all. These cases drive `adjudicate`
+//! in process over a fixture repository: the subject is the decision, never
+//! the process. Each refusal case was allowed at its parent.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -11,9 +11,9 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Output;
 
-use common::{batten, scratch};
+use common::scratch;
 
 /// A repository with `config` and `files`, committed.
 fn fixture(name: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -36,24 +36,7 @@ fn hook(dir: &Path, tool: &str, input: &batten_facts::json::Value) -> Output {
         "tool_input": input,
     })
     .to_string();
-    let mut command = batten();
-    command
-        .current_dir(dir)
-        .args(["adjudicate", "--harness", "claude-code"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-    }
-    crate::common::finished(child).unwrap()
+    common::adjudicate_output(dir, &["--harness", "claude-code"], &payload)
 }
 
 /// The deny reason, or `None` when the call is not refused.
