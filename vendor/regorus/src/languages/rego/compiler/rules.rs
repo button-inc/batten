@@ -812,6 +812,7 @@ impl<'a> Compiler<'a> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod batten_tests {
     use super::Compiler;
     use crate::rvm::vm::RegoVM;
