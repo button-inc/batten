@@ -1,0 +1,10 @@
+requires = "^1.3"
+summary = "The library's test-replay verb hands the run's parse cache to the replay (AU26, AU31); another module's function is named qualified"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "replay::run",
+    "run_test_replay",
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "&config::ParseCache::off()" },
+]

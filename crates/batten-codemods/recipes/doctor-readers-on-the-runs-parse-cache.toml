@@ -1,0 +1,24 @@
+requires = "^1.3"
+summary = "The doctor module's config readers take the run's parse cache (AU26, AU31): each diagnosis that resolved the authority through the process default takes the run's cache and resolves through it; its cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/doctor.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "resolve::resolve",
+  ], from = [
+    "crate::config::ParseCache::process()",
+  ], to = "cache", within = [
+    "diagnose",
+    "diagnose_config",
+    "diagnose_hooks_in",
+    "diagnose_session",
+    "transcript_reason",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "diagnose",
+    "diagnose_config",
+    "diagnose_hooks_in",
+    "diagnose_session",
+    "transcript_reason",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

@@ -320,6 +320,7 @@ fn in_this_lap() -> bool {
 ///
 /// The state directory, the input digest, or the config cannot be made.
 pub fn journaled(
+    cache: &crate::config::ParseCache,
     tree: &crate::git::WorktreeRoot,
     step_id: &str,
     command: &[String],
@@ -336,7 +337,7 @@ pub fn journaled(
     // EVERY RUN, ARCHIVED OR NOT, keys its journal without the Rust files
     // (CLOUD-2904, promise 4): each case's binary digest ([`case`]) proves
     // its code held, so a comment edit no binary sees reruns no case.
-    let inputs = archived_inputs(root, &resources)?;
+    let inputs = archived_inputs(cache, root, &resources)?;
     retire_legacy(&state)?;
     match artifacts {
         Some(artifacts) => {
@@ -364,7 +365,7 @@ pub fn journaled(
     // AN UNFINISHED RUN IS READ BEFORE SELECTION CLEARS IT (CLOUD-3123): a
     // stage that starts over a run that never settled was killed.
     let killed = killed_before(&state);
-    let selected = select(root, &state, &resources, command, whole_tree);
+    let selected = select(cache, root, &state, &resources, command, whole_tree);
     probes_to_supervisor(step_id, killed, selected.as_ref().ok());
     let line = census_said(selected.as_ref());
     let _ = std::io::Write::write_all(&mut crate::exec::stderr(), line.as_bytes());
@@ -461,6 +462,7 @@ fn archived_digest(state: &Path, program: &str) -> Option<String> {
 ///
 /// The checkout cannot be read, or the compiler cannot be asked.
 fn archived_inputs(
+    cache: &crate::config::ParseCache,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
@@ -470,7 +472,7 @@ fn archived_inputs(
         &non_rust,
         &rustless(resources),
         &build,
-        &run_variables(root),
+        &run_variables(cache, root),
     ))
 }
 
@@ -1015,12 +1017,18 @@ pub fn run_key(
 ///
 /// The checkout cannot be read, or the compiler cannot be asked.
 pub fn build_inputs(
+    cache: &crate::config::ParseCache,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
     let non_rust = schema::resource_digest(root)?;
     let build = build_digest(root, resources).context("the compiler cannot be asked")?;
-    Ok(run_key(&non_rust, resources, &build, &run_variables(root)))
+    Ok(run_key(
+        &non_rust,
+        resources,
+        &build,
+        &run_variables(cache, root),
+    ))
 }
 
 /// The variables a run's journal is a function of: the code-generation
@@ -1030,11 +1038,11 @@ pub fn build_inputs(
 /// its target in the run's journal before its dependency key, so with the
 /// declared environment out of this key, another value of a declared variable
 /// held every pass (`step_journal::key_a_declared_variable_reruns_every_case`).
-fn run_variables(root: &Path) -> String {
+fn run_variables(cache: &crate::config::ParseCache, root: &Path) -> String {
     format!(
         "{}\x1f{}",
         flags_digest(&schema::build_flags()),
-        env_digest(batten_ambient::host::vars_os(), &journal_env(root))
+        env_digest(batten_ambient::host::vars_os(), &journal_env(cache, root))
     )
 }
 
@@ -1070,6 +1078,7 @@ pub fn with_config(command: &[String], config: &str) -> Vec<String> {
 ///
 /// The state cannot be written, or the tree cannot be read.
 fn select(
+    cache: &crate::config::ParseCache,
     root: &Path,
     state: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1100,7 +1109,7 @@ fn select(
             ..Census::default()
         });
     }
-    let env = env_digest(batten_ambient::host::vars_os(), &journal_env(root));
+    let env = env_digest(batten_ambient::host::vars_os(), &journal_env(cache, root));
     // THE RUN'S ENVIRONMENT, for a seed that runs under its own to key the
     // passes this run leaves on ([`seed_passes`]).
     crate::durable::replace(state.join(RUN_ENV), &env)?;
@@ -2245,22 +2254,18 @@ pub fn declared_env(tools: &[Vec<String>]) -> Option<DeclaredEnv> {
 /// is journaled, the authority will not load, or the row declares nothing
 /// readable.
 #[must_use]
-pub fn journal_env(root: &Path) -> DeclaredEnv {
-    crate::resolve::committed(
-        crate::config::ParseCache::process(),
-        root,
-        &crate::resolve::Overrides::default(),
-    )
-    .ok()
-    .and_then(|config| {
-        config
-            .steps()
-            .iter()
-            .find(|row| row.journal == Some(crate::step_table::Journal::Nextest))
-            .cloned()
-    })
-    .and_then(|row| declared_env(row.tools()))
-    .unwrap_or_else(DeclaredEnv::fallback)
+pub fn journal_env(cache: &crate::config::ParseCache, root: &Path) -> DeclaredEnv {
+    crate::resolve::committed(cache, root, &crate::resolve::Overrides::default())
+        .ok()
+        .and_then(|config| {
+            config
+                .steps()
+                .iter()
+                .find(|row| row.journal == Some(crate::step_table::Journal::Nextest))
+                .cloned()
+        })
+        .and_then(|row| declared_env(row.tools()))
+        .unwrap_or_else(DeclaredEnv::fallback)
 }
 
 /// The digest of every variable of `vars` that `declared` keys.
@@ -3859,6 +3864,7 @@ fn another_journaled_step_leaves_a_steps_passes_to_its_seed() {
     // census: what it clears is the whole of what is under test.
     let command = ["cargo", "nextest", "run", "--features", "x"].map(String::from);
     let census = select(
+        &crate::config::ParseCache::off(),
         &runs,
         &other,
         &std::collections::BTreeMap::new(),
@@ -4646,6 +4652,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         crate::durable::unsynced_in_this_process();
         let census = super::select(
+            &crate::config::ParseCache::off(),
             &dir,
             &dir.join("state"),
             &std::collections::BTreeMap::default(),
@@ -5188,7 +5195,15 @@ mod tests {
             std::fs::write(state.join(RUN), schema::tree_ids_digest(&ids("1"))).unwrap();
             std::fs::create_dir_all(state.join(PENDING)).unwrap();
             std::fs::write(state.join(PENDING).join("k"), "").unwrap();
-            select(&state, &state, &ids(now), &[], &[]).unwrap();
+            select(
+                &crate::config::ParseCache::off(),
+                &state,
+                &state,
+                &ids(now),
+                &[],
+                &[],
+            )
+            .unwrap();
             assert_eq!(has_pass(&state, "k"), kept, "tree {now}");
             assert!(
                 !state.join(PENDING).join("k").exists(),
@@ -5547,7 +5562,10 @@ mod tests {
              journal = \"nextest\"\n",
         )
         .unwrap();
-        assert_eq!(journal_env(&root).env, [String::from("JOURNAL_Y")]);
+        assert_eq!(
+            journal_env(&crate::config::ParseCache::off(), &root).env,
+            [String::from("JOURNAL_Y")]
+        );
     }
 
     /// Fails by: the fallback a root with no journaled row reads keying
@@ -5562,7 +5580,7 @@ mod tests {
             "version = 1\n\n[[step]]\nid = \"plain\"\ninputs = [\".\"]\n",
         )
         .unwrap();
-        let declared = journal_env(&root);
+        let declared = journal_env(&crate::config::ParseCache::off(), &root);
         assert_eq!(declared, DeclaredEnv::fallback());
         assert!(!declared.keys("PATH"));
         assert!(declared.keys("CARGO_HOME"));
@@ -5924,7 +5942,7 @@ mod tests {
     #[ignore = "over the tree: run by the tree-gates step"]
     fn this_checkouts_journal_env_is_its_nextest_rows_declaration_over_the_tree() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let declared = journal_env(&root);
+        let declared = journal_env(&crate::config::ParseCache::off(), &root);
         assert_ne!(declared, DeclaredEnv::default());
         assert!(!declared.env.is_empty(), "{declared:?}");
     }

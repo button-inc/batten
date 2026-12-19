@@ -1581,7 +1581,7 @@ pub fn diagnose_codemods(dir: &Path) -> Check {
 /// One predicate reached from both, on [`diagnose_commit_gate`]'s reason: a
 /// startup row asks it alone, and a second reading could drift from the report.
 #[must_use]
-pub fn diagnose_config(dir: &Path) -> Check {
+pub fn diagnose_config(cache: &crate::config::ParseCache, dir: &Path) -> Check {
     match config::load(&dir.join(crate::config_model::CONFIG_FILE)) {
         // Loading proves the file parses and the version gates pass; resolving
         // proves the §8 chain (including a `batten.local.toml`) is coherent too.
@@ -1597,11 +1597,7 @@ pub fn diagnose_config(dir: &Path) -> Check {
         Ok(config) if !config.unresolvable().is_empty() => {
             Check::failed(CONFIG, "config-rows-dropped")
         }
-        Ok(_) => match resolve::resolve(
-            crate::config::ParseCache::process(),
-            dir,
-            &crate::Overrides::default(),
-        ) {
+        Ok(_) => match resolve::resolve(cache, dir, &crate::Overrides::default()) {
             Ok(_) => Check::passed(CONFIG),
             Err(_) => Check::failed(CONFIG, "config-unresolvable"),
         },
@@ -1678,14 +1674,10 @@ pub fn diagnose_commit_gate(dir: &Path) -> Check {
 ///
 /// The reason ids are `Capability`'s own labels rather than new spellings, so a
 /// reader who has seen one in a `-J` document sees the same token here.
-fn transcript_reason(root: &Path) -> Option<Check> {
-    let declared = resolve::resolve(
-        crate::config::ParseCache::process(),
-        root,
-        &crate::Overrides::default(),
-    )
-    .ok()?
-    .transcript?;
+fn transcript_reason(cache: &crate::config::ParseCache, root: &Path) -> Option<Check> {
+    let declared = resolve::resolve(cache, root, &crate::Overrides::default())
+        .ok()?
+        .transcript?;
     let configured = declared.path.clone()?;
     Some(
         match crate::transcript::resolve(root, Some(configured.as_str()), declared.harness) {
@@ -1821,10 +1813,10 @@ fn handler_program_resolves(dir: &Path, program: &str) -> bool {
 /// error, because a diagnostic that aborts on the first problem reports one
 /// symptom when the operator wants the list.
 #[must_use]
-pub fn diagnose(dir: &Path) -> Report {
+pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
     let mut checks = Vec::new();
 
-    checks.push(diagnose_config(dir));
+    checks.push(diagnose_config(cache, dir));
     checks.push(diagnose_codemods(dir));
 
     checks.push(match git::repo_root(dir) {
@@ -1836,12 +1828,8 @@ pub fn diagnose(dir: &Path) -> Report {
     // covered too — those are gates a run actually applies. A config that did
     // not load reports no rules rather than a second failure: `config` above
     // already named that, and repeating it would double-count one problem.
-    let rules = resolve::resolve(
-        crate::config::ParseCache::process(),
-        dir,
-        &crate::Overrides::default(),
-    )
-    .map_or_default(|resolved| resolved.rules);
+    let rules = resolve::resolve(cache, dir, &crate::Overrides::default())
+        .map_or_default(|resolved| resolved.rules);
     //
     // NAMED rather than counted (CLOUD-1317). `any()` answered whether SOME
     // declared program was unreachable, which is true or false and actionable
@@ -1930,20 +1918,16 @@ pub fn diagnose(dir: &Path) -> Report {
     // evidence substrate is a laundering surface: an agent blocked by its own
     // record runs it, the record changes, the gate goes green, and after the fact
     // repair and concealment are indistinguishable. Visibility, not recovery.
-    if let Some(reason) = transcript_reason(dir) {
+    if let Some(reason) = transcript_reason(cache, dir) {
         checks.push(reason);
     }
 
     // The handler table, off the same resolved config. No date decides a
     // handler's standing (CLOUD-2973): its owner names the issue retiring it.
-    let handlers = resolve::resolve(
-        crate::config::ParseCache::process(),
-        dir,
-        &crate::Overrides::default(),
-    )
-    .ok()
-    .and_then(|resolved| resolved.hook.map(|hook| hook.handlers))
-    .unwrap_or_default();
+    let handlers = resolve::resolve(cache, dir, &crate::Overrides::default())
+        .ok()
+        .and_then(|resolved| resolved.hook.map(|hook| hook.handlers))
+        .unwrap_or_default();
     checks.push(
         handlers
             .iter()
@@ -2005,7 +1989,7 @@ pub fn diagnose(dir: &Path) -> Report {
     // hooks`: a world property in `diagnose` is what turned
     // `this_repository_is_healthy` red once, and a user-level registration is
     // exactly one.
-    checks.push(hook_wiring_check(dir));
+    checks.push(hook_wiring_check(cache, dir));
     checks.push(rule_loaders_check(dir));
 
     // The working-tree authority: `doctor` diagnoses the checkout in front of
@@ -2128,8 +2112,8 @@ fn fix_for(reason: &str, harness: crate::config_model::Harness) -> String {
 
 /// Plain `doctor`'s `hook-wiring` check: fails when any wiring finding remains
 /// after dropping the ones on a merged home surface (CLOUD-2676).
-fn hook_wiring_check(dir: &Path) -> Check {
-    let unwired = diagnose_hooks(dir)
+fn hook_wiring_check(cache: &crate::config::ParseCache, dir: &Path) -> Check {
+    let unwired = diagnose_hooks(cache, dir)
         .harnesses
         .into_iter()
         .flat_map(|harness| harness.findings)
@@ -2989,12 +2973,13 @@ fn merged_under_in(
 /// weakest. The `config` check in bare [`diagnose`] is what reports an
 /// unloadable config; this verb does not re-report it.
 #[must_use]
-pub fn diagnose_hooks(dir: &Path) -> WiringReport {
-    diagnose_hooks_in(dir, &process_home, &hook::process_env)
+pub fn diagnose_hooks(cache: &crate::config::ParseCache, dir: &Path) -> WiringReport {
+    diagnose_hooks_in(cache, dir, &process_home, &hook::process_env)
 }
 
 /// [`diagnose_hooks`] over an injected home and environment (CLOUD-2904).
 pub fn diagnose_hooks_in(
+    cache: &crate::config::ParseCache,
     dir: &Path,
     home: &dyn Fn() -> Option<std::path::PathBuf>,
     env: &hook::EnvRead,
@@ -3003,12 +2988,7 @@ pub fn diagnose_hooks_in(
     // disarm targets come off the same load, because a second `resolve` here
     // could observe a different config than the first and the report would then
     // be describing two trees.
-    let resolved = resolve::resolve(
-        crate::config::ParseCache::process(),
-        dir,
-        &crate::Overrides::default(),
-    )
-    .ok();
+    let resolved = resolve::resolve(cache, dir, &crate::Overrides::default()).ok();
     let exclusive = resolved
         .as_ref()
         .and_then(|resolved| resolved.hook.as_ref().map(|hook| hook.exclusive))
@@ -3377,18 +3357,13 @@ fn absent_store_is_zero(
 /// CLOUD-1376 records, where the store held `pending` and the answer given was
 /// "safe".
 #[must_use]
-pub fn diagnose_session(dir: &Path) -> SessionReport {
+pub fn diagnose_session(cache: &crate::config::ParseCache, dir: &Path) -> SessionReport {
     // RESOLVED ONCE, AND BEFORE THE TASK STORE, because it is the answer to a
     // different question and must survive the store's could-not-look. A session
     // whose start chain never ran typically has no readable store EITHER, so
     // computing this only on the readable path would hide it in exactly the
     // container it exists to report.
-    let resolved = resolve::resolve(
-        crate::config::ParseCache::process(),
-        dir,
-        &crate::Overrides::default(),
-    )
-    .ok();
+    let resolved = resolve::resolve(cache, dir, &crate::Overrides::default()).ok();
     let unminted = unminted_facts(dir, resolved.as_ref());
     let unreadable = SessionReport {
         version: config::VERSION,
@@ -3776,7 +3751,7 @@ mod tests {
     #[test]
     fn a_missing_config_is_named_rather_than_lumped_in() {
         let dir = scratch("missing-config");
-        let report = diagnose(&dir);
+        let report = diagnose(&crate::config::ParseCache::off(), &dir);
         let config = report.checks.iter().find(|c| c.name == CONFIG).unwrap();
         assert!(!config.ok);
         assert_eq!(config.reason, Some("config-missing"));
@@ -3788,7 +3763,7 @@ mod tests {
         // both would send the reader to the wrong place.
         let dir = scratch("invalid-config");
         fs::write(dir.join("batten.toml"), "this is not toml\n").unwrap();
-        let report = diagnose(&dir);
+        let report = diagnose(&crate::config::ParseCache::off(), &dir);
         let config = report.checks.iter().find(|c| c.name == CONFIG).unwrap();
         assert_eq!(config.reason, Some("config-invalid"));
     }
@@ -3798,7 +3773,7 @@ mod tests {
         // The load-bearing guarantee: a harness reads `2` as deny, and "your
         // checkout is misconfigured" must never say that.
         let dir = scratch("never-a-verdict");
-        let report = diagnose(&dir);
+        let report = diagnose(&crate::config::ParseCache::off(), &dir);
         assert!(!report.ok);
         assert_ne!(report.code(), ExitCode::Violation);
         assert_eq!(report.code(), ExitCode::Usage);
@@ -3809,7 +3784,7 @@ mod tests {
         // A diagnostic that stops at the first problem reports one symptom when
         // the operator wants the list.
         let dir = scratch("all-checks");
-        let report = diagnose(&dir);
+        let report = diagnose(&crate::config::ParseCache::off(), &dir);
         // Asserted on the named checks rather than a count, so adding a
         // diagnostic does not turn this into a bookkeeping edit — what matters
         // is that a later check still runs after an earlier one failed.
@@ -3828,7 +3803,7 @@ mod tests {
         // Rule 4 and §6 together: a message would embed an absolute path, which
         // differs per machine and leaks disk layout into a log.
         let dir = scratch("no-paths");
-        for check in diagnose(&dir).checks {
+        for check in diagnose(&crate::config::ParseCache::off(), &dir).checks {
             let Some(reason) = check.reason else { continue };
             assert!(!reason.contains('/'), "{reason} looks like a path");
         }
@@ -3892,7 +3867,7 @@ mod tests {
             crate::config_model::Harness::ClaudeCode,
             &batten_facts::json::to_string_pretty(wiring).unwrap(),
         );
-        diagnose_hooks(&dir)
+        diagnose_hooks(&crate::config::ParseCache::off(), &dir)
             .harnesses
             .into_iter()
             .find(|harness| harness.harness == "claude-code")
@@ -4039,7 +4014,7 @@ mod tests {
                 harness,
                 &batten_facts::json::to_string_pretty(&body).unwrap(),
             );
-            let row = diagnose_hooks(&dir)
+            let row = diagnose_hooks(&crate::config::ParseCache::off(), &dir)
                 .harnesses
                 .into_iter()
                 .find(|row| row.harness == harness.as_str())
@@ -4275,7 +4250,7 @@ mod tests {
         // keeps re-meeting. A harness that declares a surface and has no file on
         // it is unwired.
         let dir = scratch("hooks-absent");
-        let report = diagnose_hooks(&dir);
+        let report = diagnose_hooks(&crate::config::ParseCache::off(), &dir);
         assert!(!report.ok);
         for harness in &report.harnesses {
             assert_eq!(reasons(harness), vec![FILE_MISSING], "{}", harness.harness);
@@ -4290,7 +4265,7 @@ mod tests {
             crate::config_model::Harness::ClaudeCode,
             "not json at all\n",
         );
-        let row = diagnose_hooks(&dir)
+        let row = diagnose_hooks(&crate::config::ParseCache::off(), &dir)
             .harnesses
             .into_iter()
             .find(|harness| harness.harness == "claude-code")
@@ -4304,7 +4279,7 @@ mod tests {
         // it lands rather than silently omitted — the question a hand-kept table
         // answers "no" to. `exit-code` is the one exemption and it is structural:
         // it declares no wiring surface at all.
-        let report = diagnose_hooks(&scratch("hooks-census"));
+        let report = diagnose_hooks(&crate::config::ParseCache::off(), &scratch("hooks-census"));
         let diagnosed: Vec<&str> = report.harnesses.iter().map(|row| row.harness).collect();
         for harness in crate::config_model::Harness::ALL {
             let expected = harness.wiring().is_some();
@@ -4322,7 +4297,10 @@ mod tests {
         // The case that pins §5, and the sub-verb inherits the parent's promise:
         // a harness reads `2` as a deny, and "your wiring is wrong" must never
         // say that.
-        let report = diagnose_hooks(&scratch("hooks-never-a-verdict"));
+        let report = diagnose_hooks(
+            &crate::config::ParseCache::off(),
+            &scratch("hooks-never-a-verdict"),
+        );
         assert!(!report.ok);
         assert_ne!(report.code(), ExitCode::Violation);
         assert_eq!(report.code(), ExitCode::Usage);
@@ -4751,7 +4729,13 @@ mod tests {
         wiring["hooks"]["PreToolUse"][0]["hooks"][0]["command"] =
             batten_facts::json::json!("/home/someone/.claude/hooks/batten-hook.sh");
         let mut rows = vec![claude_row("hooks-no-paths", &wiring)];
-        rows.extend(diagnose_hooks(&scratch("hooks-no-paths-absent")).harnesses);
+        rows.extend(
+            diagnose_hooks(
+                &crate::config::ParseCache::off(),
+                &scratch("hooks-no-paths-absent"),
+            )
+            .harnesses,
+        );
         for row in rows {
             for finding in &row.findings {
                 assert!(
@@ -4808,11 +4792,14 @@ mod tests {
         // The list stays EXPLICIT rather than becoming a count, which is what
         // keeps this case load-bearing: a sub-verb leaking in is a diff on this
         // line, and has to be argued for here.
-        let names: Vec<&str> = diagnose(&scratch("bare-unchanged"))
-            .checks
-            .iter()
-            .map(|check| check.name)
-            .collect();
+        let names: Vec<&str> = diagnose(
+            &crate::config::ParseCache::off(),
+            &scratch("bare-unchanged"),
+        )
+        .checks
+        .iter()
+        .map(|check| check.name)
+        .collect();
         assert_eq!(
             names,
             vec![
@@ -5177,7 +5164,10 @@ mod probe_tests {
     #[test]
     fn a_config_this_build_resolves_passes_and_a_dropped_row_fails() {
         let clean = repository("doctor-config-clean", Some("version = 1\n"));
-        assert_eq!(diagnose_config(&clean).line(), "config ok");
+        assert_eq!(
+            diagnose_config(&crate::config::ParseCache::off(), &clean).line(),
+            "config ok"
+        );
         let dropped = repository(
             "doctor-config-dropped",
             Some(
@@ -5185,12 +5175,12 @@ mod probe_tests {
             ),
         );
         assert_eq!(
-            diagnose_config(&dropped).line(),
+            diagnose_config(&crate::config::ParseCache::off(), &dropped).line(),
             "config failed config-rows-dropped"
         );
         let missing = repository("doctor-config-missing", None);
         assert_eq!(
-            diagnose_config(&missing).line(),
+            diagnose_config(&crate::config::ParseCache::off(), &missing).line(),
             "config failed config-missing"
         );
     }
@@ -5204,11 +5194,12 @@ mod probe_tests {
             ),
         );
         assert_eq!(
-            transcript_reason(&declared).map(|check| check.line()),
+            transcript_reason(&crate::config::ParseCache::off(), &declared)
+                .map(|check| check.line()),
             Some("transcript ok".to_owned())
         );
         let undeclared = repository("doctor-transcript-undeclared", Some("version = 1\n"));
-        assert!(transcript_reason(&undeclared).is_none());
+        assert!(transcript_reason(&crate::config::ParseCache::off(), &undeclared).is_none());
     }
 
     #[test]
@@ -5243,10 +5234,13 @@ mod probe_tests {
 
     #[test]
     fn an_unreachable_program_fails_its_check_and_names_the_absent_record() {
-        let missing = diagnose(&repository(
-            "doctor-diagnose-missing",
-            Some(&command_rule("definitely-not-a-real-program-xyz")),
-        ));
+        let missing = diagnose(
+            &crate::config::ParseCache::off(),
+            &repository(
+                "doctor-diagnose-missing",
+                Some(&command_rule("definitely-not-a-real-program-xyz")),
+            ),
+        );
         assert_eq!(
             check(&missing, COMMAND_PROGRAMS).line(),
             "command-programs failed program-not-on-path definitely-not-a-real-program-xyz"
@@ -5255,10 +5249,10 @@ mod probe_tests {
             check(&missing, PIN_RECORD).line(),
             "pin-record failed pin-record-absent definitely-not-a-real-program-xyz"
         );
-        let present = diagnose(&repository(
-            "doctor-diagnose-present",
-            Some(&command_rule("sh -c true")),
-        ));
+        let present = diagnose(
+            &crate::config::ParseCache::off(),
+            &repository("doctor-diagnose-present", Some(&command_rule("sh -c true"))),
+        );
         assert_eq!(
             check(&present, COMMAND_PROGRAMS).line(),
             "command-programs ok"
@@ -5273,12 +5267,18 @@ mod probe_tests {
                 "version = 1\n\n[[hook.handler]]\nid = \"h\"\non = \"user-prompt-submit\"\nrun = [\"{program}\"]\nowner = \"A-1\"\n"
             )
         };
-        let resolves = diagnose(&repository("doctor-handler-resolves", Some(&handler("sh"))));
+        let resolves = diagnose(
+            &crate::config::ParseCache::off(),
+            &repository("doctor-handler-resolves", Some(&handler("sh"))),
+        );
         assert_eq!(check(&resolves, HOOK_HANDLERS).line(), "hook-handlers ok");
-        let unresolved = diagnose(&repository(
-            "doctor-handler-unresolved",
-            Some(&handler("definitely-not-a-real-program-xyz")),
-        ));
+        let unresolved = diagnose(
+            &crate::config::ParseCache::off(),
+            &repository(
+                "doctor-handler-unresolved",
+                Some(&handler("definitely-not-a-real-program-xyz")),
+            ),
+        );
         assert_eq!(
             check(&unresolved, HOOK_HANDLERS).line(),
             "hook-handlers failed handler-program-unresolvable"

@@ -41,7 +41,7 @@ fn the_report_names_the_suggestion_without_failing() {
         .git()
         .base_commit()
         .build();
-    let report = batten::doctor::diagnose(&repo);
+    let report = batten::doctor::diagnose(&batten::loader::config::ParseCache::off(), &repo);
     assert_eq!(report.suggestions, ["rust-quality"]);
     assert_eq!(
         report.ok,

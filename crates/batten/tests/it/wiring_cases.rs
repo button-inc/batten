@@ -138,7 +138,12 @@ mod reclaim {
             Some(cli::Command::Doctor {
                 command: cli::DoctorCommand::Hooks { json },
             }) => batten::doctor_hooks_on(
-                &batten::doctor::diagnose_hooks_in(repo, &|| Some(home.to_path_buf()), env),
+                &batten::doctor::diagnose_hooks_in(
+                    &batten::loader::config::ParseCache::off(),
+                    repo,
+                    &|| Some(home.to_path_buf()),
+                    env,
+                ),
                 json,
                 &mut out,
             ),

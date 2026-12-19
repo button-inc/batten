@@ -334,6 +334,7 @@ fn mode_of(request: &Options) -> Result<Mode> {
 /// internal error when a write fails. Could-not-look is exit 3 with a pointer on
 /// `err`, and removes the record the invocation would have written.
 pub fn run(
+    cache: &crate::config::ParseCache,
     request: &Options,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -344,13 +345,13 @@ pub fn run(
     // tree this branch carries and `[sbom]` is a file this branch may change, so
     // a linked worktree must not scan or read the main checkout's.
     let root = crate::git::worktree_root(Path::new("."))?;
-    let config = crate::resolve::committed(crate::config::ParseCache::process(), &root, overrides)?;
+    let config = crate::resolve::committed(cache, &root, overrides)?;
     let Some(declared) = config.sbom() else {
         return Err(UsageError::raise(format!(
             "{VERB}: no [sbom] table declares a subject, so there is nothing to name"
         )));
     };
-    let answered = answer(&mode, declared, request, &root, overrides);
+    let answered = answer(cache, &mode, declared, request, &root, overrides);
     match answered {
         Ok(lines) => {
             for line in lines {
@@ -390,6 +391,7 @@ fn stale_record<'a>(mode: &Mode, declared: &'a Declared) -> Option<&'a str> {
 
 /// The pointer lines one mode prints, after doing its work.
 fn answer(
+    cache: &crate::config::ParseCache,
     mode: &Mode,
     declared: &Declared,
     request: &Options,
@@ -425,7 +427,7 @@ fn answer(
             Ok(vec![format!("sbom={asset}"), format!("packages={count}")])
         }
         Mode::Record => {
-            record_inventory(declared, root, overrides)?;
+            record_inventory(cache, declared, root, overrides)?;
             Ok(Vec::new())
         }
         Mode::Conformance => {
@@ -1529,7 +1531,12 @@ fn keep_for_conformance(root: &Path, derived: &Path) {
 
 /// Derive the tree twice into scratch, reduce, and record under the declared
 /// tool row (retiring `[tasks.record-sbom]`).
-fn record_inventory(declared: &Declared, root: &Path, overrides: &Overrides) -> Result<()> {
+fn record_inventory(
+    cache: &crate::config::ParseCache,
+    declared: &Declared,
+    root: &Path,
+    overrides: &Overrides,
+) -> Result<()> {
     let Some(id) = &declared.inventory else {
         return Err(UsageError::raise(format!(
             "{VERB} --record: [sbom] declares no `inventory` tool row to record under"
@@ -1559,7 +1566,7 @@ fn record_inventory(declared: &Declared, root: &Path, overrides: &Overrides) -> 
         stable_form(&cdx_one) == stable_form(&cdx_two),
     );
     let body = reduce(&spdx_one, &cdx_one, stable, &metadata);
-    crate::record::store_tool(root, id, &body, overrides)
+    crate::record::store_tool(cache, root, id, &body, overrides)
 }
 
 /// The checker's report reduced to counts, for a reader only: the module

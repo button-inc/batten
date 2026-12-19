@@ -1,0 +1,26 @@
+requires = "^1.3"
+summary = "The record module's config readers take the run's parse cache (AU26, AU31): each function that resolved the authority through the process default takes the run's cache and resolves through it; its cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/record.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "resolve::resolve",
+  ], from = [
+    "crate::config::ParseCache::process()",
+  ], to = "cache", within = [
+    "declared",
+    "derive_reading",
+    "evaluator_closure_reading",
+    "macos_link_reading",
+    "run_closes",
+    "turn_reading",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "declared",
+    "derive_reading",
+    "evaluator_closure_reading",
+    "macos_link_reading",
+    "run_closes",
+    "turn_reading",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

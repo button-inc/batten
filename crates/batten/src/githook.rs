@@ -37,14 +37,17 @@ use crate::{exec, git};
 ///
 /// `None` when argv[0] names no git hook: the binary parses its own arguments.
 #[must_use]
-pub fn dispatched(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Hooked> {
+pub fn dispatched(
+    cache: &crate::config::ParseCache,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<Hooked> {
     let invoked = PathBuf::from(args.next()?);
     let name = invoked.file_name()?.to_str()?.to_owned();
     if !crate::config_model::is_git_hook(&name) {
         return None;
     }
     let rest: Vec<String> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
-    Some(run(&name, &rest, &mut crate::exec::stderr()))
+    Some(run(cache, &name, &rest, &mut crate::exec::stderr()))
 }
 
 /// What a git hook leaves the entry point to do.
@@ -79,16 +82,17 @@ pub fn answer(name: &str, succeeded: bool, err: &mut dyn Write) -> ExitCode {
 const ENGINE: &str = "batten";
 
 /// [`dispatched`]'s body, over git's arguments.
-fn run(name: &str, rest: &[String], err: &mut dyn Write) -> Hooked {
+fn run(
+    cache: &crate::config::ParseCache,
+    name: &str,
+    rest: &[String],
+    err: &mut dyn Write,
+) -> Hooked {
     // Not a repository: nothing can be declared for it, so nothing is owed.
     let Ok(root) = git::repo_root(Path::new(".")) else {
         return Hooked::Exit(ExitCode::Success);
     };
-    let config = match resolve::resolve(
-        crate::config::ParseCache::process(),
-        &root,
-        &resolve::Overrides::default(),
-    ) {
+    let config = match resolve::resolve(cache, &root, &resolve::Overrides::default()) {
         Ok(config) => config,
         // A NAME THE TABLE DOES NOT DECLARE OWES NOTHING, LOADABLE OR NOT
         // (5 Dec): a rebase across a pin bump checks out a tree pinning the

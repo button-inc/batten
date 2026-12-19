@@ -896,7 +896,7 @@ fn key_an_untraced_record_moves_on_any_byte() {
 fn key_a_declared_variable_reruns_every_case() {
     use batten::mutate::resume;
     let repo = selected_tree("step-key-env");
-    let declared = resume::journal_env(&repo);
+    let declared = resume::journal_env(&batten::loader::config::ParseCache::off(), &repo);
     let env = |value: &str| {
         let vars = [(
             std::ffi::OsString::from("RUST_MIN_STACK"),

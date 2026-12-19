@@ -1255,7 +1255,7 @@ pub fn run(
             command: cli::RecordCommand::Census { command },
         }) => reclaim::run(command, input.boot_time(), out, err),
         Some(Command::Record { command }) => {
-            record::run(fixture, command, &overrides, &mut input, out, err)
+            record::run(cache, fixture, command, &overrides, &mut input, out, err)
         }
         Some(Command::Ci { command }) => run_ci(cache, &command, &overrides, out, err),
         // `install` is the engine's own contract check; the leaves CLOUD-843
@@ -1465,7 +1465,7 @@ pub fn run(
                 record: request.record,
                 conformance: request.conformance,
             };
-            sbom::run(&options, &overrides, out, err)
+            sbom::run(cache, &options, &overrides, out, err)
         }
         // The workspace is `cargo metadata`'s answer from where the verb stands;
         // the §8 chain supplies nothing, because what a build is called is the
@@ -1540,7 +1540,7 @@ pub fn run(
                 structural,
             } => {
                 let root = git::worktree_root(Path::new("."))?;
-                run_test_replay(&root, &base, json, structural, out)
+                run_test_replay(cache, &root, &base, json, structural, out)
             }
             cli::TestCommand::Select { base, json } => {
                 let root = git::worktree_root(Path::new("."))?;
@@ -4556,6 +4556,7 @@ fn run_session_setup(
             &git_dir,
             &resolved.startup,
             &mut SessionSteps {
+                cache,
                 root: here,
                 handlers: &handlers,
                 fire: &mut fire_actions,
@@ -9138,7 +9139,14 @@ fn run_record_decide(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let _held = record::hold_decide(std::path::Path::new("."), family, err)?;
-    match record::decide_record(std::path::Path::new("."), input, family, inputs, overrides)? {
+    match record::decide_record(
+        cache,
+        std::path::Path::new("."),
+        input,
+        family,
+        inputs,
+        overrides,
+    )? {
         record::Decision::Abstained(why) => {
             writeln!(err, "batten: record decide {family}: abstained — {why}")?;
             return Ok(ExitCode::Success);
@@ -9725,14 +9733,20 @@ fn refuse_claim_bot(err: &mut dyn Write, text: &str) -> Result<ExitCode> {
 /// when that file would not load, and ignoring `--config-in` because the read
 /// took no overrides.
 #[doc(hidden)]
-pub fn claim_base(repo: &Path, here: &Path, verb: &str, overrides: &Overrides) -> Result<String> {
+pub fn claim_base(
+    cache: &config::ParseCache,
+    repo: &Path,
+    here: &Path,
+    verb: &str,
+    overrides: &Overrides,
+) -> Result<String> {
     let authority = config::authority_root(here)?;
     // LAZY WITHOUT AN OVERRIDE (CLOUD-2697): the one ref the receipt records,
     // never the whole config; a run that names another authority reads it whole.
     let trunk = if overrides.config_from.is_none() && overrides.config_in.is_none() {
         worktree::claim_trunk(&authority, repo)?
     } else {
-        worktree::committed_trunk(&authority, overrides)?
+        worktree::committed_trunk(cache, &authority, overrides)?
     };
     let Some(trunk) = trunk else {
         return Err(UsageError::raise(format!(
@@ -10095,7 +10109,7 @@ fn run_claim_bot(
         pr: number,
     };
     let receipts = crate::git::store_git_dir(repo)?.join("batten-receipts");
-    let base = claim_base(repo, repo, "claim bot", overrides)?;
+    let base = claim_base(cache, repo, repo, "claim bot", overrides)?;
     bot::mint(
         &receipts,
         &branch,
@@ -10777,7 +10791,7 @@ fn run_claim(
                 branch_keys: Vec::new(),
             };
             run_claim_check(
-                (fixture, input),
+                (cache, fixture, input),
                 &board_root(root),
                 (
                     &board_grammar(cache, root, overrides)?,
@@ -11212,7 +11226,11 @@ fn record_decided_mechanisms(
 }
 
 fn run_claim_check(
-    (fixture, input): (&crate::rest::Fixture, &mut input::Input),
+    (cache, fixture, input): (
+        &config::ParseCache,
+        &crate::rest::Fixture,
+        &mut input::Input,
+    ),
     repo: &Path,
     (grammar, columns): (&ready::Grammar, &board::Columns),
     ask: &ClaimAsk<'_>,
@@ -11230,6 +11248,7 @@ fn run_claim_check(
         authority,
     } = *ask;
     let site = Checkout {
+        cache,
         repo,
         authority,
         overrides,
@@ -11319,6 +11338,8 @@ pub trait ClaimSite {
 #[derive(Debug)]
 #[doc(hidden)]
 pub struct Checkout<'a> {
+    /// The run's parse cache: the claim's base reads the authority through it.
+    pub cache: &'a config::ParseCache,
     pub repo: &'a Path,
     pub authority: &'a Path,
     pub overrides: &'a Overrides,
@@ -11352,7 +11373,13 @@ impl ClaimSite for Checkout<'_> {
             .map(|dir| dir.join(RECEIPT_DIR))
     }
     fn base(&self) -> Result<String> {
-        claim_base(self.repo, self.authority, "claim check", self.overrides)
+        claim_base(
+            self.cache,
+            self.repo,
+            self.authority,
+            "claim check",
+            self.overrides,
+        )
     }
     fn root(&self) -> &Path {
         self.repo
@@ -11847,7 +11874,7 @@ fn run_wiring(
             Ok(ExitCode::Success)
         }
         cli::WiringCommand::Gate { body: None, check } => {
-            let report = wiring::link_git_hooks(root, *check)?;
+            let report = wiring::link_git_hooks(cache, root, *check)?;
             // Hook NAMES under stable reason ids, never paths (rule 4).
             for (reason, names) in [
                 ("git-hook-unlinked", &report.unlinked),
@@ -23158,6 +23185,7 @@ fn run_mutate_cargo(
 /// this step's last passing run where one is recorded in `base..head`, the
 /// given base otherwise; a run that exits 0 records head.
 fn run_test_replay(
+    cache: &config::ParseCache,
     root: &Path,
     base: &str,
     json: bool,
@@ -23193,7 +23221,7 @@ fn run_test_replay(
     } else {
         chosen
     };
-    let code = replay::run(root, &chosen, json, structural, out)?;
+    let code = replay::run(cache, root, &chosen, json, structural, out)?;
     // A RUN THAT JUDGED NOTHING RECORDS NOTHING: replay materialises its own
     // `replay` state only when something was modified, and a replay with
     // nothing to do writes nothing at all (`no_modified_test_builds_nothing`).
@@ -29787,6 +29815,9 @@ fn session_refusal(finding: &session_setup::Finding) -> crate::refusal::Refusal 
 /// `startup`, `doctor` and the session server, reached from here so that
 /// `session_setup` stays plumbing (the `module_closure` ratchet).
 pub(crate) struct SessionSteps<'a> {
+    /// The run's parse cache, so the health step's diagnosis reads the run's
+    /// authority and never the process default (AU26).
+    pub(crate) cache: &'a config::ParseCache,
     pub(crate) root: &'a Path,
     pub(crate) handlers: &'a [crate::config_model::Handler],
     pub(crate) fire: &'a mut dyn FnMut(&str),
@@ -29870,7 +29901,7 @@ impl session_setup::Steps for SessionSteps<'_> {
         rows: &[crate::config_model::Startup],
         findings: &mut Vec<session_setup::Finding>,
     ) -> bool {
-        let report = doctor::diagnose(self.root);
+        let report = doctor::diagnose(self.cache, self.root);
         for check in report.checks.iter().filter(|check| !check.ok) {
             findings.push(session_setup::Finding::Workspace {
                 name: check.name.to_owned(),
@@ -38893,7 +38924,7 @@ fn run_release_path(
         return Ok(verdict_code);
     };
     let get = |path: &str| rest::get(fixture, path, None);
-    let settings = worktree::committed_trunk(here, overrides)
+    let settings = worktree::committed_trunk(cache, here, overrides)
         .map_err(|why| why.to_string())
         .and_then(|trunk| trunk.ok_or_else(|| worktree::NO_TRUNK.to_owned()))
         .and_then(|trunk| release_state::settings_green(&slug, &trunk.short, guard, &get));
@@ -38972,7 +39003,7 @@ fn release_path_verdict(
     sealing: bool,
 ) -> (release_path::Verdict, bool) {
     use release_path::Verdict::CouldNotLook;
-    let trunk = match worktree::committed_trunk(here, overrides) {
+    let trunk = match worktree::committed_trunk(cache, here, overrides) {
         Ok(Some(trunk)) => trunk.tracking,
         Ok(None) => return (CouldNotLook(worktree::NO_TRUNK.to_owned()), false),
         Err(why) => return (CouldNotLook(why.to_string()), false),
@@ -40697,7 +40728,7 @@ fn run_config(
             // payload — so lint's behaviour without the flag is byte-identical
             // to what it was.
             if let Some(source) = host_rules {
-                smells.extend(lint::host_drift(input, root, source, overrides)?);
+                smells.extend(lint::host_drift(cache, input, root, source, overrides)?);
                 smells.sort();
             }
             if *json {
@@ -40860,17 +40891,17 @@ fn run_doctor(
     match *command {
         cli::DoctorCommand::Forge => run_doctor_forge(cache, fixture, root, overrides, out),
         cli::DoctorCommand::Gaps => doctor::run_gaps(root, out),
-        cli::DoctorCommand::Diagnose { json } => run_diagnose(root, json, out, err),
-        cli::DoctorCommand::Hooks { json } => run_doctor_hooks(root, json, out),
+        cli::DoctorCommand::Diagnose { json } => run_diagnose(cache, root, json, out, err),
+        cli::DoctorCommand::Hooks { json } => run_doctor_hooks(cache, root, json, out),
         cli::DoctorCommand::Mediator { json } => run_doctor_mediator(root, json, out),
-        cli::DoctorCommand::Session { json } => run_doctor_session(root, json, out),
+        cli::DoctorCommand::Session { json } => run_doctor_session(cache, root, json, out),
         cli::DoctorCommand::Egress { json } => run_doctor_egress(fixture.answering(), json, out),
         cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(json, out),
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
             run_doctor_toolchain(input, manifest, json, out)
         }
         cli::DoctorCommand::Target { ref target } => doctor::run_target(target, out, err),
-        cli::DoctorCommand::Config { json } => run_doctor_config(json, out),
+        cli::DoctorCommand::Config { json } => run_doctor_config(cache, json, out),
     }
 }
 
@@ -41217,8 +41248,12 @@ fn run_doctor_commit_gate(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
 /// **The bare report's `config` [`doctor::Check`], asked alone**, for
 /// [`run_doctor_commit_gate`]'s reason: a `[[startup]]` row needs a command that
 /// answers this question and no other. Rationale on [`cli::DoctorCommand::Config`].
-fn run_doctor_config(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let check = doctor::diagnose_config(&std::env::current_dir()?);
+fn run_doctor_config(
+    cache: &config::ParseCache,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let check = doctor::diagnose_config(cache, &std::env::current_dir()?);
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&check)?)?;
     } else {
@@ -41285,12 +41320,13 @@ fn run_doctor_mediator(root: &Path, json: bool, out: &mut dyn Write) -> Result<E
 }
 
 fn run_diagnose(
+    cache: &config::ParseCache,
     root: &Path,
     json: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let report = doctor::diagnose(root);
+    let report = doctor::diagnose(cache, root);
     if json {
         // A data channel emits its document unconditionally, including for a
         // healthy repository: JSON that is sometimes absent is unparseable.
@@ -41351,8 +41387,13 @@ fn print_labelled(err: &mut dyn Write, findings: &[refusal::Refusal]) -> Result<
 /// reason id, never a path (§6, rule 4). A harness with nothing wrong renders one
 /// `ok` line rather than nothing, so a silent run and a healthy one are
 /// distinguishable.
-fn run_doctor_hooks(root: &Path, json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    doctor_hooks_on(&doctor::diagnose_hooks(root), json, out)
+fn run_doctor_hooks(
+    cache: &config::ParseCache,
+    root: &Path,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    doctor_hooks_on(&doctor::diagnose_hooks(cache, root), json, out)
 }
 
 /// [`run_doctor_hooks`] over a report already diagnosed: the seam its
@@ -41413,8 +41454,13 @@ pub fn doctor_hooks_on(
 /// deliverable: the defect being fixed is an absent reading reported as a clean
 /// one, so the arm with nothing to read must not share a code with the arm that
 /// read and found nothing.
-fn run_doctor_session(root: &Path, json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let report = doctor::diagnose_session(root);
+fn run_doctor_session(
+    cache: &config::ParseCache,
+    root: &Path,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let report = doctor::diagnose_session(cache, root);
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
         return Ok(session_code(&report));

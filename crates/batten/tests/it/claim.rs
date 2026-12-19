@@ -134,6 +134,7 @@ pub(crate) fn ready_to_pull_with(name: &str, body: &str) -> (PathBuf, batten_fac
 fn on_checkout<T>(dir: &std::path::Path, read: impl FnOnce(&dyn batten::ClaimSite) -> T) -> T {
     let overrides = batten::Overrides::default();
     read(&batten::Checkout {
+        cache: &batten::loader::config::ParseCache::off(),
         repo: dir,
         authority: dir,
         overrides: &overrides,

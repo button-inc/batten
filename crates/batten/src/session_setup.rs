@@ -1082,7 +1082,9 @@ mod tests {
                 .any(|f| matches!(f, Finding::Workspace { name, .. } if name == id))
         };
         let mut no_actions = |_: &str| {};
+        let cache = crate::config::ParseCache::off();
         let mut steps = crate::SessionSteps {
+            cache: &cache,
             root: &root,
             handlers: &[],
             fire: &mut no_actions,
@@ -1121,6 +1123,7 @@ mod tests {
                     git_dir,
                     rows,
                     &mut crate::SessionSteps {
+                        cache: &crate::config::ParseCache::off(),
                         root,
                         handlers: &[],
                         fire: &mut no_actions,

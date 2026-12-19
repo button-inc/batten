@@ -5661,6 +5661,7 @@ pub(crate) fn record_task(
     std::env::set_current_dir(dir).expect("enter the fixture");
     let overrides = batten::loader::resolve::Overrides::default();
     let record = match batten::record::derive_reading(
+        &batten::loader::config::ParseCache::off(),
         dir,
         &mut batten::input::Input::new(Some(String::new()), None, None),
         &family,

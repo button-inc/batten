@@ -790,13 +790,14 @@ fn respell_cut(
 /// A base that does not resolve, a tree that cannot be materialised, or a
 /// ledger that cannot be read — each could-not-look rather than a pass.
 pub fn run(
+    cache: &crate::config::ParseCache,
     root: &Path,
     base: &str,
     json: bool,
     structural: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    run_over(root, base, (json, structural), None, out)
+    run_over(cache, root, base, (json, structural), None, out)
 }
 
 /// The union run and the control run a replay asks, each over the spliced
@@ -813,13 +814,14 @@ pub type Runner<'a> =
 ///
 /// As [`run`].
 pub fn run_with(
+    cache: &crate::config::ParseCache,
     root: &Path,
     base: &str,
     (json, structural): (bool, bool),
     runners: (Runner<'_>, Runner<'_>),
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    run_over(root, base, (json, structural), Some(runners), out)
+    run_over(cache, root, base, (json, structural), Some(runners), out)
 }
 
 /// Every file the branch moved, old path to new (CLOUD-2789): what a base
@@ -834,6 +836,7 @@ fn file_moves(successor_of: &BTreeMap<String, Option<String>>) -> BTreeMap<Strin
 
 /// [`run`], its union runs `runners`' where given.
 fn run_over(
+    cache: &crate::config::ParseCache,
     root: &Path,
     base: &str,
     (json, structural): (bool, bool),
@@ -951,6 +954,7 @@ fn run_over(
     if !structural && !splices.is_empty() {
         let worktree = crate::git::WorktreeRoot::at(root)?;
         findings.extend(replay(
+            cache,
             &worktree,
             &base_lines(&before),
             &after,
@@ -1067,6 +1071,7 @@ fn published(
 /// nothing is built. `base` is the merge base's content ([`base_lines`]) and
 /// `after` HEAD's Rust by path.
 fn replay(
+    cache: &crate::config::ParseCache,
     worktree: &crate::git::WorktreeRoot,
     base: &str,
     after: &BTreeMap<String, String>,
@@ -1080,7 +1085,7 @@ fn replay(
         crate::git::resolve_ref(root, "HEAD^{tree}")?.context("test replay: HEAD names no tree")?;
     // THE BASE BY CONTENT (CLOUD-2787), never by a name that can move under the
     // journal nor by a commit id that moves with an unrelated trunk commit.
-    let journal = Journal::open(worktree, &state, base, &head, splices);
+    let journal = Journal::open(cache, worktree, &state, base, &head, splices);
     if !journal.lacks_any(splices) {
         return resume(&tree, splices, &journal, &|_| None, &|_| None);
     }
@@ -1386,6 +1391,7 @@ impl Journal {
     /// The journal under `state` for the base content `base` and HEAD's tree id
     /// `tree`, with each test of `splices` whose dependency key is known.
     fn open(
+        cache: &crate::config::ParseCache,
         worktree: &crate::git::WorktreeRoot,
         state: &Path,
         base: &str,
@@ -1400,7 +1406,7 @@ impl Journal {
         let case_build = resources
             .as_ref()
             .and_then(|ids| crate::mutate::resume::case_build_digest(root, ids));
-        let deps = resources.map_or_default(|ids| dependency_keys(root, &ids, splices));
+        let deps = resources.map_or_default(|ids| dependency_keys(cache, root, &ids, splices));
         Self {
             dir: state.join("journal"),
             base: base.to_owned(),
@@ -1561,6 +1567,7 @@ fn union_key(
 /// key. A working tree that is not HEAD keys nothing: the store is read off
 /// the checkout, and the replay runs HEAD.
 fn dependency_keys(
+    cache: &crate::config::ParseCache,
     root: &Path,
     resources: &BTreeMap<String, String>,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
@@ -1571,7 +1578,7 @@ fn dependency_keys(
     }
     let env = crate::mutate::resume::env_digest(
         batten_ambient::host::vars_os(),
-        &crate::mutate::resume::journal_env(root),
+        &crate::mutate::resume::journal_env(cache, root),
     );
     let Ok(held) = crate::mutate::resume::held_cases(root, resources, &env) else {
         return deps;
@@ -3955,7 +3962,12 @@ mod dependency_key_tests {
         let root = sealed("replay-dependency-keys");
         let resources =
             schema::resource_ids(&crate::git::WorktreeRoot::at(&root).unwrap()).unwrap();
-        let keys = dependency_keys(&root, &resources, &splices(BASE));
+        let keys = dependency_keys(
+            &crate::config::ParseCache::off(),
+            &root,
+            &resources,
+            &splices(BASE),
+        );
         assert_eq!(
             keys.keys().map(String::as_str).collect::<Vec<_>>(),
             ["src/lib.rs::tests::kept"],
@@ -3963,12 +3975,24 @@ mod dependency_key_tests {
         );
         let wider = BASE.replace("super::helper(), 1", "super::helper(), other()");
         assert!(
-            dependency_keys(&root, &resources, &splices(&wider)).is_empty(),
+            dependency_keys(
+                &crate::config::ParseCache::off(),
+                &root,
+                &resources,
+                &splices(&wider)
+            )
+            .is_empty(),
             "a base body naming more than HEAD's"
         );
         std::fs::write(root.join("src/lib.rs"), format!("{HEAD}// edited\n")).unwrap();
         assert!(
-            dependency_keys(&root, &resources, &splices(BASE)).is_empty(),
+            dependency_keys(
+                &crate::config::ParseCache::off(),
+                &root,
+                &resources,
+                &splices(BASE)
+            )
+            .is_empty(),
             "a working tree that is not HEAD"
         );
     }
@@ -4069,7 +4093,15 @@ mod structural_tests {
             .join("replay");
         let _ = std::fs::remove_dir_all(&staged);
         let mut out = Vec::new();
-        let code = run(&root, &base, true, true, &mut out).expect("the structural tier answers");
+        let code = run(
+            &crate::config::ParseCache::off(),
+            &root,
+            &base,
+            true,
+            true,
+            &mut out,
+        )
+        .expect("the structural tier answers");
         assert_eq!(code, ExitCode::Success, "{}", String::from_utf8_lossy(&out));
         assert!(
             !staged.exists(),

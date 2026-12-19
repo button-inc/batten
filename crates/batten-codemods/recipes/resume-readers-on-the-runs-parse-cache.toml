@@ -1,0 +1,16 @@
+requires = "^1.3"
+summary = "The resume module's config readers take the run's parse cache (AU26, AU31): each function that resolved the authority through the process default takes the run's cache and resolves through it; its cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/mutate/resume.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "crate::resolve::committed",
+  ], from = [
+    "crate::config::ParseCache::process()",
+  ], to = "cache", within = [
+    "journal_env",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "journal_env",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

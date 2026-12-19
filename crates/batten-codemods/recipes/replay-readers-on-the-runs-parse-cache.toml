@@ -1,0 +1,13 @@
+requires = "^1.3"
+summary = "The test-replay verb takes the run's parse cache (AU26, AU31): the journal's dependency keys read the declared journal environment through the run's cache, so every function from the verb down takes it and hands it on; cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/replay.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "dependency_keys",
+    "replay",
+    "run",
+    "run_over",
+    "run_with",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

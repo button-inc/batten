@@ -1074,7 +1074,9 @@ mod claim {
         std::fs::create_dir_all(&forge).unwrap();
         let overrides = batten::Overrides::default();
         let fixture = batten::rest::Fixture::at(&forge);
+        let cache = batten::loader::config::ParseCache::off();
         let site = batten::Checkout {
+            cache: &cache,
             repo: dir,
             authority: dir,
             overrides: &overrides,
@@ -1209,15 +1211,16 @@ mod claim {
         )
         .unwrap();
         let overrides = batten::Overrides::default();
+        let cache = batten::loader::config::ParseCache::off();
         assert!(
-            batten::claim_base(&dir, &dir, "claim check", &overrides).is_err(),
+            batten::claim_base(&cache, &dir, &dir, "claim check", &overrides).is_err(),
             "no origin/main resolves, so there is no base to record"
         );
         batten::gitwrite::commit_paths(&dir, &["batten.toml".to_owned()], "chore: the trunk")
             .unwrap();
         let head = batten::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
         batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).unwrap();
-        let base = batten::claim_base(&dir, &dir, "claim check", &overrides).unwrap();
+        let base = batten::claim_base(&cache, &dir, &dir, "claim check", &overrides).unwrap();
         assert_eq!(base, head);
         std::fs::remove_dir_all(&dir).unwrap();
     }

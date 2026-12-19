@@ -69,7 +69,7 @@ fn main() -> ExitCode {
     // A HOOK EITHER ANSWERS OR NAMES THIS ENGINE'S OWN ARGV, which then runs
     // here in place of this process's argv (5 Dec): no second engine start.
     let (args, hooked): (Vec<std::ffi::OsString>, Option<String>) =
-        match batten::githook::dispatched(std::env::args_os()) {
+        match batten::githook::dispatched(cache, std::env::args_os()) {
             Some(batten::githook::Hooked::Exit(code)) => return code.into(),
             Some(batten::githook::Hooked::Run { name, argv }) => (argv, Some(name)),
             None => (std::env::args_os().collect(), None),

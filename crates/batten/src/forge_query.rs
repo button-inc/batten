@@ -696,17 +696,14 @@ fn members_of(
 /// an error: it removes any stale record, names what could not be asked on
 /// `err`, and answers [`ExitCode::Internal`].
 pub fn run(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     id: &str,
     inputs: &[String],
     overrides: &crate::resolve::Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = crate::resolve::committed(
-        crate::config::ParseCache::process(),
-        Path::new("."),
-        overrides,
-    )?;
+    let config = crate::resolve::committed(cache, Path::new("."), overrides)?;
     let Some(query) = config
         .forge()
         .as_ref()

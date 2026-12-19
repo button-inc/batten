@@ -912,6 +912,7 @@ fn explained_by_moves(
 /// the caller asked for a comparison one side cannot participate in, and
 /// answering "no drift" there would be a pass over nothing.
 pub fn host_drift(
+    cache: &crate::config::ParseCache,
     input: &mut crate::input::Input,
     dir: &Path,
     source: &str,
@@ -924,7 +925,7 @@ pub fn host_drift(
             crate::UsageError::raise(format!("cannot read host rules from {source}: {err}"))
         })?
     };
-    let resolved = crate::resolve::resolve(crate::config::ParseCache::process(), dir, overrides)?;
+    let resolved = crate::resolve::resolve(cache, dir, overrides)?;
 
     // WHICH PROJECTION IS DECIDED BY THE PAYLOAD'S SHAPE (CLOUD-380), not by a
     // flag. The branch-rules endpoint returns an ARRAY and the repository
@@ -1470,6 +1471,7 @@ mod tests {
 
         let overrides = crate::resolve::Overrides::default();
         let found = host_drift(
+            &crate::config::ParseCache::off(),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             &dir,
             &payload.display().to_string(),
@@ -1487,6 +1489,7 @@ mod tests {
         )
         .expect("the agreeing config");
         let agreed = host_drift(
+            &crate::config::ParseCache::off(),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             &dir,
             &payload.display().to_string(),

@@ -131,8 +131,12 @@ fn store(root: &Path, path: &Path, body: &str) -> Result<()> {
 /// [`crate::rules`]'s own acquisition: which rule a tool row hangs under is the
 /// config author's business, and an id is unique across the whole table because
 /// `validate_tool_rows` already refuses a duplicate at load.
-fn declared(root: &Path, overrides: &Overrides) -> Result<Vec<ToolQuery>> {
-    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
+fn declared(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    overrides: &Overrides,
+) -> Result<Vec<ToolQuery>> {
+    let config = resolve::resolve(cache, root, overrides)?;
     Ok(config
         .rules
         .iter()
@@ -149,12 +153,13 @@ fn declared(root: &Path, overrides: &Overrides) -> Result<Vec<ToolQuery>> {
 /// could-not-look the reader keeps apart from a clean verdict — or when a piped
 /// line carries no token. An internal error when the store cannot be written.
 pub fn run_tool(
+    cache: &crate::config::ParseCache,
     input: &mut crate::input::Input,
     id: &str,
     overrides: &Overrides,
 ) -> Result<ExitCode> {
     let text = verdict_lines(input)?;
-    store_tool(Path::new("."), id, &text, overrides)?;
+    store_tool(cache, Path::new("."), id, &text, overrides)?;
     Ok(ExitCode::Success)
 }
 
@@ -179,6 +184,7 @@ pub fn run_tool(
 /// no line reduces: an empty record would be a PRESENT record carrying no name,
 /// which a module reads as a finding whose cause is the producer.
 pub fn run_tool_picked(
+    cache: &crate::config::ParseCache,
     input: &mut crate::input::Input,
     id: &str,
     pick: &str,
@@ -195,7 +201,7 @@ pub fn run_tool_picked(
             "record tool {id}: could not look: no line on stdin opens with `{name}=` and carries `{token}=`; nothing recorded"
         ));
     }
-    store_tool(Path::new("."), id, &text, overrides)?;
+    store_tool(cache, Path::new("."), id, &text, overrides)?;
     Ok(ExitCode::Success)
 }
 
@@ -264,8 +270,14 @@ fn picked(raw: &str, name: &str, tokens: &str) -> String {
 /// # Errors
 ///
 /// As [`run_tool`].
-pub(crate) fn store_tool(root: &Path, id: &str, text: &str, overrides: &Overrides) -> Result<()> {
-    let rows = declared(root, overrides)?;
+pub(crate) fn store_tool(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    id: &str,
+    text: &str,
+    overrides: &Overrides,
+) -> Result<()> {
+    let rows = declared(cache, root, overrides)?;
     let Some(row) = rows.into_iter().find(|row| row.id == id) else {
         return Err(UsageError::raise(format!(
             "no `[[rule.tools]]` row declares the id `{id}`, so there is no key to record under"
@@ -321,12 +333,13 @@ pub(crate) fn store_tool(root: &Path, id: &str, text: &str, overrides: &Override
 /// validator that never ran has no verdict, and recording one would be the
 /// could-not-look-as-a-finding shape this family exists to keep apart.
 pub fn run_validate(
+    cache: &crate::config::ParseCache,
     root: &Path,
     id: &str,
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let rows = declared(root, overrides)?;
+    let rows = declared(cache, root, overrides)?;
     let Some(row) = rows.into_iter().find(|row| row.id == id) else {
         return Err(UsageError::raise(format!(
             "no `[[rule.tools]]` row declares the id `{id}`, so there is no key to record under"
@@ -864,6 +877,7 @@ fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) ->
 /// resolves to nothing, an unreadable subject, or a malformed verdict line, and
 /// an internal error when the store cannot be written.
 pub fn run(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     command: crate::cli::RecordCommand,
     overrides: &Overrides,
@@ -873,12 +887,12 @@ pub fn run(
 ) -> Result<ExitCode> {
     match command {
         crate::cli::RecordCommand::Suites { write } => run_suites(Path::new("."), write, out, err),
-        crate::cli::RecordCommand::Tool { id } => run_tool(input, &id, overrides),
+        crate::cli::RecordCommand::Tool { id } => run_tool(cache, input, &id, overrides),
         crate::cli::RecordCommand::ToolPicked { id, pick } => {
-            run_tool_picked(input, &id, &pick, overrides)
+            run_tool_picked(cache, input, &id, &pick, overrides)
         }
         crate::cli::RecordCommand::Validate { id } => {
-            run_validate(Path::new("."), &id, overrides, err)
+            run_validate(cache, Path::new("."), &id, overrides, err)
         }
         crate::cli::RecordCommand::Forge {
             reference,
@@ -900,10 +914,10 @@ pub fn run(
         crate::cli::RecordCommand::Plan { replace } => {
             run_plan(Path::new("."), input, replace, out)
         }
-        crate::cli::RecordCommand::Closes => run_closes(Path::new("."), input, overrides),
+        crate::cli::RecordCommand::Closes => run_closes(cache, Path::new("."), input, overrides),
         crate::cli::RecordCommand::Named { family } => run_named(input, &family),
         crate::cli::RecordCommand::Derive { family, inputs } => {
-            run_derive(input, &family, &inputs, overrides, out)
+            run_derive(cache, input, &family, &inputs, overrides, out)
         }
         crate::cli::RecordCommand::Keyed { family, key } => {
             run_keyed(Path::new("."), input, &family, &key)
@@ -918,13 +932,13 @@ pub fn run(
             run_journal_show(Path::new("."), &family, out)
         }
         crate::cli::RecordCommand::Query { id, inputs } => {
-            crate::forge_query::run(fixture, &id, &inputs, overrides, err)
+            crate::forge_query::run(cache, fixture, &id, &inputs, overrides, err)
         }
         crate::cli::RecordCommand::Probe {
             family,
             inputs,
             command,
-        } => run_probe(input, &family, &inputs, &command, overrides, out),
+        } => run_probe(cache, input, &family, &inputs, &command, overrides, out),
         // `record decide` writes here and then DECIDES, which needs the check
         // runner and the output mode this dispatcher is not handed; the binary's
         // own dispatch takes the arm before it reaches this one.
@@ -982,6 +996,7 @@ pub fn run(
 /// no key grammar, or when there is no branch to key on. An internal error when
 /// the store cannot be written.
 pub fn run_closes(
+    cache: &crate::config::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     overrides: &Overrides,
@@ -994,7 +1009,7 @@ pub fn run_closes(
         ));
     }
 
-    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
+    let config = resolve::resolve(cache, root, overrides)?;
     let grammar = crate::ready::Grammar::resolve(&config.patterns)?;
     let keys: Vec<String> = grammar
         .keys_closed_in(&body)
@@ -1745,6 +1760,7 @@ fn graph_for(
 /// key on, or a tree that is not a repository; an internal error when the store
 /// cannot be written, or when a requested resolution could not look.
 pub fn run_derive(
+    cache: &crate::config::ParseCache,
     input: &mut crate::input::Input,
     family: &str,
     inputs: &[String],
@@ -1768,7 +1784,15 @@ pub fn run_derive(
             clear_named("record derive", sibling)?;
         }
     }
-    let derived = derive_reading(Path::new("."), input, family, &inputs, overrides, None)?;
+    let derived = derive_reading(
+        cache,
+        Path::new("."),
+        input,
+        family,
+        &inputs,
+        overrides,
+        None,
+    )?;
     let family = safe_component("family", family)?;
     store_derived(Path::new("."), &family, &derived)?;
     emit_derived(&derived, out)
@@ -1811,6 +1835,7 @@ const PROBE_STATUS: &str = "status";
 /// cannot be written. NOTHING is written on any error, so a stale record is
 /// never refreshed by a probe that did not run.
 pub fn run_probe(
+    cache: &crate::config::ParseCache,
     input: &mut crate::input::Input,
     family: &str,
     inputs: &[String],
@@ -1828,6 +1853,7 @@ pub fn run_probe(
     let ran = crate::probe::run(command)?;
     inputs.insert(PROBE_STATUS.to_owned(), ran.status.to_string());
     let derived = derive_reading(
+        cache,
         Path::new("."),
         input,
         &family,
@@ -1874,6 +1900,7 @@ pub enum Decision {
 /// As [`run_derive`]: a [`UsageError`] for an unknown family, a malformed input
 /// or a tree with no branch to key on; an internal error for an unwritable store.
 pub fn decide_record(
+    cache: &crate::config::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     family: &str,
@@ -1883,7 +1910,7 @@ pub fn decide_record(
     let inputs = inputs_of("record decide", inputs)?;
     let family = safe_component("family", family)?;
     if family != TURN_FAMILY {
-        let derived = derive_reading(root, input, &family, &inputs, overrides, None)?;
+        let derived = derive_reading(cache, root, input, &family, &inputs, overrides, None)?;
         store_named("record decide", &family, &derived)?;
         return Ok(Decision::Recorded);
     }
@@ -1918,7 +1945,7 @@ pub fn decide_record(
             "no committed authority in this directory",
         ));
     }
-    match turn_reading(root, input, &family, &inputs, overrides)? {
+    match turn_reading(cache, root, input, &family, &inputs, overrides)? {
         None => {
             clear_named("record decide", &family)?;
             Ok(Decision::Abstained("no readable transcript"))
@@ -1947,6 +1974,7 @@ pub fn decide_record(
 /// A [`UsageError`] for a missing, unaccepted or malformed input, or an
 /// undeclared pattern row.
 fn turn_reading(
+    cache: &crate::config::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     family: &str,
@@ -1958,7 +1986,7 @@ fn turn_reading(
         family,
         &["citation", "key", "fields", "receipt", "field"],
     )?;
-    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
+    let config = resolve::resolve(cache, root, overrides)?;
     let citation = declared_pattern(
         &config.patterns,
         family,
@@ -2022,6 +2050,7 @@ fn turn_reading(
 /// `document` is the input a family reads from stdin when the caller already
 /// holds it — `record probe`'s captured output — and `None` reads stdin.
 pub fn derive_reading(
+    cache: &crate::config::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     family: &str,
@@ -2090,9 +2119,11 @@ pub fn derive_reading(
             format!("sessions {sessions}\nthreshold {threshold}\n")
         }
         "evaluator-closure" => {
-            evaluator_closure_reading(root, input, inputs, family, overrides, document)?
+            evaluator_closure_reading(cache, root, input, inputs, family, overrides, document)?
         }
-        "macos-link" => macos_link_reading(root, input, inputs, family, overrides, document)?,
+        "macos-link" => {
+            macos_link_reading(cache, root, input, inputs, family, overrides, document)?
+        }
         "crate-reach" => crate_reach_reading(input, inputs, family, document)?,
         // The `tracker-hygiene` preset's five readings (CLOUD-843). The module
         // owns the reading; this arm hands it the consumer's pattern table, the
@@ -2101,7 +2132,7 @@ pub fn derive_reading(
         // composed board gate, read in process. A terminal on stdin is the
         // retired body's `[[ -t 0 ]]`: no payloads, so the tag's refs alone.
         crate::released::FAMILY => {
-            let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
+            let config = resolve::resolve(cache, root, overrides)?;
             let stdin = match document {
                 Some(given) => given.to_owned(),
                 None if input.is_terminal() => String::new(),
@@ -2116,7 +2147,7 @@ pub fn derive_reading(
             )?
         }
         tracker if crate::tracker_reading::is_family(tracker) => {
-            let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
+            let config = resolve::resolve(cache, root, overrides)?;
             let stdin = document_or_stdin(input, document)?;
             crate::tracker_reading::reading(tracker, inputs, &config.patterns, root, &stdin)?
         }
@@ -2148,6 +2179,7 @@ pub fn derive_reading(
 /// `[[pattern]]` row, or stdin that is not a `cargo metadata` document; an
 /// internal error when a `resolve` the engine ran could not look.
 fn evaluator_closure_reading(
+    cache: &crate::config::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
@@ -2156,7 +2188,7 @@ fn evaluator_closure_reading(
     document: Option<&str>,
 ) -> Result<String> {
     only_these_inputs(inputs, family, &["roots", "bears", "resolve"])?;
-    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
+    let config = resolve::resolve(cache, root, overrides)?;
     let evaluator = declared_pattern(
         &config.patterns,
         family,
@@ -2274,6 +2306,7 @@ fn crate_reach_reading(
 /// stdin that is not a `cargo metadata` document; an internal error when a
 /// `resolve` the engine ran could not look.
 fn macos_link_reading(
+    cache: &crate::config::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
@@ -2282,7 +2315,7 @@ fn macos_link_reading(
     document: Option<&str>,
 ) -> Result<String> {
     only_these_inputs(inputs, family, &["framework", "vendored", "resolve"])?;
-    let config = resolve::resolve(crate::config::ParseCache::process(), root, overrides)?;
+    let config = resolve::resolve(cache, root, overrides)?;
     let framework = declared_pattern(
         &config.patterns,
         family,
@@ -3184,6 +3217,7 @@ mod tests {
         enter_repo("record-derive-unknown", &[("batten.toml", "version = [\n")]);
         assert!(
             refusal(derive_reading(
+                &crate::config::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "nope",
@@ -3203,6 +3237,7 @@ mod tests {
         let none = Overrides::default();
         assert!(
             derive_reading(
+                &crate::config::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "evaluator-io-probe",
@@ -3214,6 +3249,7 @@ mod tests {
         );
         assert!(
             derive_reading(
+                &crate::config::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "signing-posture",
@@ -3227,6 +3263,7 @@ mod tests {
         let transcripts = repo.parent().unwrap().join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let corpus = derive_reading(
+            &crate::config::ParseCache::off(),
             Path::new("."),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "transcript-corpus",
@@ -3239,6 +3276,7 @@ mod tests {
         let unwalkable = repo.parent().unwrap().join("no-such-root");
         assert!(
             refusal(derive_reading(
+                &crate::config::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "transcript-corpus",
@@ -3252,6 +3290,7 @@ mod tests {
         for family in [crate::released::FAMILY, "done"] {
             assert!(
                 !refusal(derive_reading(
+                    &crate::config::ParseCache::off(),
                     Path::new("."),
                     &mut crate::input::Input::new(Some(String::new()), None, None),
                     family,
@@ -3265,6 +3304,7 @@ mod tests {
         }
         assert!(
             refusal(derive_reading(
+                &crate::config::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "nope",
@@ -3316,6 +3356,7 @@ mod tests {
             "workspace_members": ["top 1.0.0", "mid 1.0.0", "low 1.0.0"],
         });
         let reading = derive_reading(
+            &crate::config::ParseCache::off(),
             Path::new("."),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "crate-reach",
@@ -3372,6 +3413,7 @@ mod tests {
             "workspace_members": ["app 1.0.0"],
         });
         let reading = derive_reading(
+            &crate::config::ParseCache::off(),
             Path::new("."),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "macos-link",
@@ -3404,6 +3446,7 @@ mod tests {
         };
         assert!(
             refusal(turn_reading(
+                &crate::config::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "turn",
@@ -3414,6 +3457,7 @@ mod tests {
         );
         assert!(
             refusal(turn_reading(
+                &crate::config::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "turn",
@@ -3502,6 +3546,7 @@ mod tests {
             ..Overrides::default()
         };
         let said = decide_record(
+            &crate::config::ParseCache::off(),
             Path::new("."),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             TURN_FAMILY,

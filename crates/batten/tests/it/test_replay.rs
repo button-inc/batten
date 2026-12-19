@@ -374,6 +374,7 @@ fn replayed(
     let control = |splices: &Splices| Some(nextest_over(splices, true, fares));
     let mut out = Vec::new();
     let code = batten::replay::run_with(
+        &batten::loader::config::ParseCache::off(),
         dir,
         base.trim(),
         (false, structural),

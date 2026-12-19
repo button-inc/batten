@@ -1221,7 +1221,11 @@ impl GateReport {
 /// A [`crate::error::UsageError`] when `dir` is not in a repository or its
 /// hooks directory does not resolve; an internal error when the directory
 /// cannot be created or a hook cannot be replaced.
-pub fn link_git_hooks(dir: &Path, check: bool) -> Result<GateReport> {
+pub fn link_git_hooks(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    check: bool,
+) -> Result<GateReport> {
     let root = git::repo_root(dir)?;
     let Some(hooks) = crate::doctor::hooks_dir(dir) else {
         return Err(crate::error::UsageError::raise(
@@ -1230,14 +1234,10 @@ pub fn link_git_hooks(dir: &Path, check: bool) -> Result<GateReport> {
     };
     let exe = crate::own_image::named_image()
         .map_err(|error| anyhow::anyhow!("wiring gate: the running binary: {error}"))?;
-    let declared = crate::resolve::resolve(
-        crate::config::ParseCache::process(),
-        &root,
-        &crate::resolve::Overrides::default(),
-    )
-    .ok()
-    .and_then(|config| config.hook.map(|hook| hook.git))
-    .unwrap_or_default();
+    let declared = crate::resolve::resolve(cache, &root, &crate::resolve::Overrides::default())
+        .ok()
+        .and_then(|config| config.hook.map(|hook| hook.git))
+        .unwrap_or_default();
     // The clone's own hooks directory: under its common dir or its work tree.
     let common = git::common_dir(&root).map(PathBuf::from).ok();
     let canonical_hooks = git::canonical(&hooks);
@@ -1911,19 +1911,23 @@ mod tests {
     fn the_gate_links_every_git_hook_and_refuses_one_it_cannot_replace() {
         let dir = scratch("link-gate");
         crate::gitwrite::init_on_main(&dir).unwrap();
-        let report = link_git_hooks(&dir, false).unwrap();
+        let report = link_git_hooks(&crate::config::ParseCache::off(), &dir, false).unwrap();
         assert!(!report.owed(), "{report:?}");
         let hooks = crate::doctor::hooks_dir(&dir).unwrap();
         let exe = std::env::current_exe().unwrap();
         for name in crate::config_model::GIT_HOOKS.iter().map(|&(name, _)| name) {
             assert_eq!(std::fs::read_link(hooks.join(name)).unwrap(), exe, "{name}");
         }
-        assert!(!link_git_hooks(&dir, true).unwrap().owed());
+        assert!(
+            !link_git_hooks(&crate::config::ParseCache::off(), &dir, true)
+                .unwrap()
+                .owed()
+        );
         let blocked = hooks.join("pre-commit");
         std::fs::remove_file(&blocked).unwrap();
         std::fs::create_dir_all(&blocked).unwrap();
         // A directory is a foreign file: kept, and named, never linked over.
-        let kept = link_git_hooks(&dir, true).unwrap();
+        let kept = link_git_hooks(&crate::config::ParseCache::off(), &dir, true).unwrap();
         assert_eq!(kept.foreign, vec!["pre-commit".to_owned()]);
     }
 
@@ -1937,10 +1941,14 @@ mod tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         let hooks = crate::doctor::hooks_dir(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&hooks);
-        let owed = link_git_hooks(&dir, true).unwrap();
+        let owed = link_git_hooks(&crate::config::ParseCache::off(), &dir, true).unwrap();
         assert!(owed.owed(), "{owed:?}");
         assert!(!hooks.exists(), "--check created {}", hooks.display());
-        assert!(!link_git_hooks(&dir, false).unwrap().owed());
+        assert!(
+            !link_git_hooks(&crate::config::ParseCache::off(), &dir, false)
+                .unwrap()
+                .owed()
+        );
         assert!(hooks.is_dir());
     }
 
@@ -2071,7 +2079,7 @@ mod tests {
         let hooks = dir.join("githooks");
         std::fs::create_dir_all(&hooks).unwrap();
         std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
-        let report = link_git_hooks(&dir, false).unwrap();
+        let report = link_git_hooks(&crate::config::ParseCache::off(), &dir, false).unwrap();
         assert!(report.foreign.is_empty(), "{report:?}");
         assert_eq!(report.runner_unresolved, vec!["pre-push".to_owned()]);
         assert_eq!(

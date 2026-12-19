@@ -396,16 +396,16 @@ pub fn claim_trunk(authority: &Path, repo: &Path) -> Result<Option<Trunk>> {
 ///
 /// As [`declared_trunk`], and [`crate::resolve::committed`]'s for a ref.
 pub fn committed_trunk(
+    cache: &crate::config::ParseCache,
     root: &Path,
     overrides: &crate::resolve::Overrides,
 ) -> Result<Option<Trunk>> {
     if overrides.config_from.is_none() && overrides.config_in.is_none() {
         return declared_trunk(root);
     }
-    let declared =
-        crate::resolve::committed(crate::config::ParseCache::process(), root, overrides)?
-            .must_land_on()
-            .clone();
+    let declared = crate::resolve::committed(cache, root, overrides)?
+        .must_land_on()
+        .clone();
     land_trunk(root, declared.as_deref())
 }
 

@@ -1,0 +1,21 @@
+requires = "^1.3"
+summary = "The sbom verb takes the run's parse cache (AU26, AU31): it resolves the committed authority through the run's cache and hands it to the inventory record; its cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/sbom.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "crate::resolve::committed",
+  ], from = [
+    "crate::config::ParseCache::process()",
+  ], to = "cache", within = [
+    "run",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "answer",
+    "record_inventory",
+    "run",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "add-leading-argument", functions = [
+    "crate::record::store_tool",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
