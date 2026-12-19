@@ -13,8 +13,10 @@ symlink to it. This directory is what that table now points at.
 
 ## The home, decided
 
-**A root `rules/` directory, with `.claude/rules/*.md` kept as pointer stubs.**
-The alternatives and why they lost:
+**A root `rules/` directory; each host's loader rendered from it.** Each
+document declares what it governs once, in its own `batten.governs` frontmatter,
+and `batten wiring register --all` renders the loaders that declaration implies
+(`crates/batten/src/rule_loaders.rs`). The alternatives and why they lost:
 
 - **Expand `AGENTS.md`.** It is budgeted on purpose (CLOUD-683), and
   `batten policy budget` gates it. The routing table exists _because_ the budget
@@ -31,9 +33,14 @@ is read by nobody. Two things route to these files now:
 
 1. `AGENTS.md`'s table, in **one hop**, for every harness that reads it — which
    is all six, since it is the neutral root document.
-2. Claude Code's frontmatter `paths:` trigger, which stays in `.claude/rules/`
-   as a stub. That is the one genuinely vendor-specific affordance in the whole
-   surface, so it is the one thing left in the vendor directory.
+2. Each host's own glob-scoped loader, rendered — never hand-written — from the
+   document's `batten.governs`: Claude Code's `.claude/rules/` `paths:`,
+   Cursor's `.cursor/rules/*.mdc` `globs:`, Copilot's
+   `.github/instructions/*.instructions.md` `applyTo:`. Gemini CLI and Codex
+   scope by directory alone, so nothing renders for them. `doctor`'s
+   `rule-loaders` check fails on drift. On every host, the `doctrine` preset's
+   read-first refusal at the hook is what holds: a write a document governs is
+   refused until that document has been read whole.
 
 **What this does not claim.** Relocation is not reach. Batten's own neutral
 channel — a `[[rule]]` row's `glob` as the trigger, `severity = "warn"` as the
@@ -61,18 +68,13 @@ a gate or a filed gap.
 | `policy-modules.md` | (a)         | `policy/rules-drift.rego` holds its `input.*` key lists to the generated schemas in both directions; `crates/batten/src/policy.rs` owns the load-time refusals. Its own §"What this file does not gate" states the residue.                                                                                                                                                                      |
 
 **No rule is class (b).** That is the finding rather than an omission: nothing in
-these five files described a Claude Code affordance. The only vendor-specific
-thing in the surface was the _loading mechanism_, which is why the stubs keep
-their frontmatter and carry nothing else.
-
-**No rule was dropped in the move.** The five files are `git mv`'d, so the diff
-shows renames rather than deletions and additions; the only content change is
-that each moved file's frontmatter went to its stub, where the trigger lives.
+these files describes one host's affordance. The only vendor-specific thing in
+the surface is the _loading mechanism_, which batten renders per host.
 
 ## What stayed in `.claude/`
 
-`.claude/settings.json` (hook wiring),
-`.claude/commands/`, and the five pointer stubs. `.serena/memories/**` is a
+`.claude/settings.json` (hook wiring), `.claude/commands/`, and the rendered
+loaders. `.serena/memories/**` is a
 second vendor surface with its own loading contract and is **inherited debt named
 rather than folded in** — CLOUD-1152 §2 puts it out of scope, and it needs a row
 of its own.
