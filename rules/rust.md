@@ -546,6 +546,172 @@ more posters said, and where it lands here:
   "Boundaries" (functional core, imperative shell);
   Pool's RustConf 2024 cargo-mutants talk; Gjengset's property-testing video.
 
+### Worked examples (ours)
+
+Written here for this repository, in its own idiom, so no practice above
+rests on a listing nobody can read. Names are generic; none is copied from a
+source. Each illustrates a rule cited above, not a finished API.
+
+**1. A seam the run carries, its in-memory double, one contract case.** The
+boundary is a trait; production holds the real implementation as a value
+handed down from the run's entry; the double lives beside it in the same
+crate (Google: the owner writes the fake) behind the `test-util` feature.
+
+```rust
+/// The boundary: what this crate needs from a key-value store, nothing more.
+pub trait Store: Send + Sync {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError>;
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), StoreError>;
+}
+
+/// The one real implementation, carried by the run (never a static).
+pub struct OnDisk { root: std::path::PathBuf }
+impl Store for OnDisk { /* reads and writes under `root` */ }
+
+/// The fake: a working implementation with a shortcut (memory, not disk).
+#[cfg(any(test, feature = "test-util"))]
+#[derive(Default)]
+pub struct InMemory { cells: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>> }
+#[cfg(any(test, feature = "test-util"))]
+impl Store for InMemory { /* the same contract, held in the map */ }
+
+/// The contract: one script, both implementations, transcripts compared.
+#[cfg(test)]
+#[test]
+fn the_memory_store_answers_what_the_disk_store_answers() {
+    fn script(store: &dyn Store) -> Vec<String> {
+        let mut seen = Vec::new();
+        seen.push(format!("{:?}", store.get("absent")));
+        seen.push(format!("{:?}", store.put("k", b"v")));
+        seen.push(format!("{:?}", store.get("k")));
+        seen.push(format!("{:?}", store.put("k", b"w")));
+        seen.push(format!("{:?}", store.get("k")));
+        seen
+    }
+    let disk = OnDisk::under(&scratch::fresh());
+    assert_eq!(script(&disk), script(&InMemory::default()));
+}
+```
+
+Mutation check: change `InMemory::put` to keep the first value; the case
+must go red. A double with no such case is unproven (Meszaros: at least one
+test without the double).
+
+**2. Bookkeeping on the instance, never in a static.** A count a case
+asserts belongs to the value the case owns, so two cases in one process
+cannot read each other's (Meszaros's Interacting Tests; AU26).
+
+```rust
+pub struct Loader<'a> {
+    files: &'a dyn Files,
+    parses: std::cell::Cell<u32>, // counted on THIS loader only
+}
+
+impl Loader<'_> {
+    pub fn config(&self, path: &Path) -> Result<Config, LoadError> {
+        if let Some(hit) = self.cached(path)? { return Ok(hit); }
+        self.parses.set(self.parses.get() + 1);
+        self.parse(path)
+    }
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn parses(&self) -> u32 { self.parses.get() }
+}
+
+// Wrong: `static PARSES: AtomicU32` — every case in the process moves it.
+```
+
+**3. A fresh fixture over an immutable recorded base, varied as a typed
+value.** The recording is parsed by production's own parser; the case
+changes only what its scenario is about, in the type system.
+
+```rust
+fn recorded_repo() -> RepoState {
+    // Committed by the recorder; parsed, never hand-typed.
+    RepoState::parse(include_bytes!("../fixtures/repo/recorded.json")).unwrap()
+}
+
+#[test]
+fn a_protected_default_branch_refuses_the_push() {
+    let repo = RepoState { default_protected: true, ..recorded_repo() };
+    let files = Memory::seeded(&repo);  // read-only base below, writable layer above
+    let verdict = push(&files, &repo, Branch::default());
+    assert_eq!(verdict, Verdict::Refused(Refusal::Protected));
+}
+```
+
+**4. A spy only where the interaction is the behaviour.** Queries are
+answered by a fake and asserted by state; a spy records only calls that
+change the world (Google ch. 13: interaction testing for state-changing
+calls).
+
+```rust
+#[derive(Default)]
+struct Publishes(std::sync::Mutex<Vec<(Ref, Sha)>>); // records, answers Ok
+
+impl Publisher for Publishes {
+    fn publish(&self, r: &Ref, sha: &Sha) -> Result<(), PublishError> {
+        self.0.lock().unwrap().push((r.clone(), sha.clone()));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_green_lap_publishes_its_head_once() {
+    let spy = Publishes::default();
+    lap(&fake_forge(), &spy).unwrap();
+    assert_eq!(*spy.0.lock().unwrap(), vec![(Ref::head(), sha("abc"))]);
+}
+```
+
+**5. A property checked against a naive model.** The real structure and a
+simple version known to be right receive the same generated operations;
+any divergence is the failure, shrunk to the shortest sequence.
+
+```rust
+#[derive(Debug, Clone)]
+enum Op { Put(u8, u8), Remove(u8), Get(u8) }
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (any::<u8>(), any::<u8>()).prop_map(|(k, v)| Op::Put(k, v)),
+        any::<u8>().prop_map(Op::Remove),
+        any::<u8>().prop_map(Op::Get),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn the_cache_agrees_with_a_plain_map(ops in proptest::collection::vec(op(), 0..64)) {
+        let real = Cache::new();
+        let mut model = std::collections::BTreeMap::new();
+        for op in ops {
+            match op {
+                Op::Put(k, v) => { real.put(k, v); model.insert(k, v); }
+                Op::Remove(k) => { real.remove(k); model.remove(&k); }
+                Op::Get(k) => prop_assert_eq!(real.get(k), model.get(&k).copied()),
+            }
+        }
+    }
+}
+```
+
+**6. A static gate proven by a compile failure.** A sealed trait means only
+this crate can implement the seam; `trybuild` shows the banned form fails
+with the expected error, not any error.
+
+```rust
+// tests/ui/seal.rs — must not compile
+struct Mine;
+impl batten_fsio::Files for Mine {} // error[E0277]: `Mine: Sealed` is not satisfied
+
+// tests/compile_fail.rs
+#[test]
+fn only_this_crate_can_implement_the_seams() {
+    trybuild::TestCases::new().compile_fail("tests/ui/*.rs");
+    // the expected stderr is committed beside it as tests/ui/seal.stderr
+}
+```
+
 **A crate named anywhere else in this file and absent from these tables is a
 CANDIDATE, not a decision**, until its slice reads it and adds its row with
 the evidence.
