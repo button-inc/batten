@@ -2063,27 +2063,91 @@ fn attribution(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    #[cfg(test)]
-    use std::fs;
-
     use super::*;
+    use crate::fsio::files::Files as _;
 
-    /// Write a repo (and optionally a local override) into a fresh temp dir.
-    fn repo(name: &str, repo_toml: &str, local_toml: Option<&str>) -> std::path::PathBuf {
-        // `CARGO_TARGET_TMPDIR` exists only for integration tests, so a unit
-        // test takes its scratch space from the system temp dir instead.
-        let dir = std::env::temp_dir().join("batten-resolve-tests").join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(crate::config_model::CONFIG_FILE), repo_toml).unwrap();
-        let local = dir.join(LOCAL_CONFIG_FILE);
-        match local_toml {
-            Some(contents) => fs::write(&local, contents).unwrap(),
-            // A leftover file from a prior run would silently change the case.
-            None => {
-                let _ = fs::remove_file(&local);
+    /// ONE CASE'S TREE (AU31, AU26): an in-memory filesystem no other case
+    /// shares, the case's own parse cache over it, and the directory the case
+    /// resolves. It reads as that directory (`Deref<Target = Path>`), so a case
+    /// passes `&dir` where a path goes and `dir.cache()` where the run's cache
+    /// goes; nothing touches the disk.
+    struct Tree {
+        files: std::sync::Arc<crate::fsio::files::Memory>,
+        cache: config::ParseCache,
+        dir: std::path::PathBuf,
+    }
+
+    impl Tree {
+        fn cache(&self) -> &config::ParseCache {
+            &self.cache
+        }
+
+        /// A path inside this tree, carrying it, so an edit of the tree goes
+        /// through the tree's own filesystem.
+        fn join(&self, part: impl AsRef<Path>) -> TreePath<'_> {
+            TreePath {
+                tree: self,
+                path: self.dir.join(part),
             }
         }
-        dir
+    }
+
+    impl std::ops::Deref for Tree {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.dir
+        }
+    }
+
+    /// A path inside one case's [`Tree`].
+    struct TreePath<'a> {
+        tree: &'a Tree,
+        path: std::path::PathBuf,
+    }
+
+    impl TreePath<'_> {
+        fn cache(&self) -> &config::ParseCache {
+            self.tree.cache()
+        }
+    }
+
+    impl std::ops::Deref for TreePath<'_> {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    /// Remove a file from the case's tree.
+    fn remove_file(at: TreePath<'_>) -> std::io::Result<()> {
+        let TreePath { tree, path } = at;
+        tree.files.remove_file(&path)
+    }
+
+    /// Make a directory in the case's tree.
+    fn create_dir_all(at: &TreePath<'_>) -> std::io::Result<()> {
+        at.tree.files.create_dir_all(&at.path)
+    }
+
+    /// A fresh tree holding a repo (and optionally a local override), read
+    /// through a cache of the case's own (Meszaros, Fresh Fixture).
+    fn repo(name: &str, repo_toml: &str, local_toml: Option<&str>) -> Tree {
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let dir = Path::new("/batten-resolve-tests").join(name);
+        files.create_dir_all(&dir).unwrap();
+        files
+            .replace(
+                &dir.join(crate::config_model::CONFIG_FILE),
+                repo_toml.as_bytes(),
+            )
+            .unwrap();
+        if let Some(contents) = local_toml {
+            files
+                .replace(&dir.join(LOCAL_CONFIG_FILE), contents.as_bytes())
+                .unwrap();
+        }
+        let cache = config::ParseCache::off().with_files(files.clone());
+        Tree { files, cache, dir }
     }
 
     fn no_env(_: &str) -> Option<String> {
@@ -2106,13 +2170,7 @@ mod tests {
                 "version = 1\n\n[[redirect]]\nglob = \"vendor/**\"\nmutation = \"re-run the generator\"\n",
             ),
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.redirects.len(), 2);
         // Appended AFTER the committed rows, which is what makes first-match-wins
         // safe: a local row can only ever answer for a class the authority left
@@ -2178,13 +2236,7 @@ mod tests {
                 "version = 1\n\n[[redirect]]\nglob = \"guarded/**\"\nmutation = \"do whatever\"\n",
             ),
         );
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap_err();
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err), "got: {err}");
         assert!(
             err.to_string().contains("guarded/**"),
@@ -2198,13 +2250,7 @@ mod tests {
         // simply falls through to the verb's own redirect, which is CLOUD-96's
         // behaviour and the floor this table sits on top of.
         let dir = repo("redirect-absent", "version = 1\n", None);
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert!(resolved.redirects.is_empty());
     }
 
@@ -2270,13 +2316,7 @@ mod tests {
             "version = 1\nscope = [\"**\"]\nprotected = [\"guarded/**\"]\n",
             Some("version = 1\nprotected = [\"extra/**\"]\nunlanded = [\"wip/**\"]\n"),
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert!(resolved.protected.contains(&"extra/**".to_owned()));
         assert!(resolved.unlanded.contains(&"wip/**".to_owned()));
         assert_eq!(resolved.sources["protected"].winner(), Source::LocalFile);
@@ -2288,13 +2328,7 @@ mod tests {
             "version = 1\nscope = [\"**\"]\n",
             Some("version = 1\nscope = [\"!vendor/**\"]\n"),
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(
             resolved.scope,
             vec!["**".to_owned(), "!vendor/**".to_owned()]
@@ -2313,13 +2347,7 @@ mod tests {
             "version = 1\nscope = [\"**\"]\n",
             Some("version = 1\nscope = [\"src/**\"]\n"),
         );
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap_err();
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err), "got: {err}");
     }
 
@@ -2338,13 +2366,7 @@ mod tests {
             &committed,
             Some(&format!("version = 1\n{}", pattern("b"))),
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         let ids: Vec<&str> = resolved
             .exec_patterns
             .iter()
@@ -2356,15 +2378,7 @@ mod tests {
             &committed,
             Some(&format!("version = 1\n{}", pattern("a"))),
         );
-        assert!(
-            resolve_with_env(
-                &config::ParseCache::off(),
-                &dir,
-                &Overrides::default(),
-                &no_env
-            )
-            .is_err()
-        );
+        assert!(resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).is_err());
     }
 
     /// A table an empty authority declares nothing in is attributed to the
@@ -2372,13 +2386,7 @@ mod tests {
     #[test]
     fn an_empty_authority_attributes_its_undeclared_tables_to_the_default() {
         let dir = repo("undeclared-tables", "version = 1\n", None);
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         for key in [
             "protected_readers",
             "records",
@@ -2423,13 +2431,7 @@ mod tests {
         // errors on an unattributed key, so this asserts it succeeds and that
         // the key set is the struct's own serialization.
         let dir = repo("emitted-keys", "version = 1\n", None);
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         let document = resolved
             .attributed()
             .expect("every emitted key is attributed");
@@ -2465,13 +2467,7 @@ mod tests {
             "version = 1\n[receipt]\nstate_repo_optional = true\nrunner_config = [\"runner.toml\"]\ndispatch_check = \"gate\"\n",
             None,
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         // CLOUD-3129: the declared dispatch gate reaches the policy as stated.
         assert_eq!(resolved.dispatch_check.as_deref(), Some("gate"));
         let document = resolved
@@ -2489,13 +2485,7 @@ mod tests {
             "version = 1\nprotected = [\"a\"]\n",
             None,
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         let document = resolved.attributed().unwrap();
         assert_eq!(document["protected"].source, Source::RepoConfig);
         assert_eq!(document["unlanded"].source, Source::Default);
@@ -2514,7 +2504,7 @@ mod tests {
             Some("version = 1\nstrictness = \"strict\"\n"),
         );
         let document = resolve_with_env(
-            &config::ParseCache::off(),
+            contested.cache(),
             &contested,
             &Overrides::default(),
             &no_env,
@@ -2541,7 +2531,7 @@ mod tests {
             Some("version = 1\nstrictness = \"strict\"\n"),
         );
         let document = resolve_with_env(
-            &config::ParseCache::off(),
+            uncontested.cache(),
             &uncontested,
             &Overrides::default(),
             &no_env,
@@ -2569,15 +2559,10 @@ mod tests {
             "version = 1\nprotected = [\"a\"]\n",
             None,
         );
-        let document = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap()
-        .attributed()
-        .unwrap();
+        let document = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env)
+            .unwrap()
+            .attributed()
+            .unwrap();
         assert_eq!(
             document["unlanded"].contributors,
             vec![Contributor::new(Source::Default, Origin::Builtin)],
@@ -2611,7 +2596,7 @@ mod tests {
             None,
         );
         let document = resolve_with_env(
-            &config::ParseCache::off(),
+            dir.cache(),
             &dir,
             &Overrides {
                 strictness: Some(Strictness::Strict),
@@ -2658,13 +2643,7 @@ mod tests {
     #[test]
     fn default_wins_when_no_layer_speaks() {
         let dir = repo("resolve-default", "version = 1\n", None);
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.strictness, Strictness::Standard);
         assert_eq!(resolved.sources["strictness"].winner(), Source::Default);
     }
@@ -2676,13 +2655,7 @@ mod tests {
             "version = 1\nstrictness = \"permissive\"\n",
             None,
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.strictness, Strictness::Permissive);
         assert_eq!(resolved.sources["strictness"].winner(), Source::RepoConfig);
     }
@@ -2694,13 +2667,7 @@ mod tests {
             "version = 1\nstrictness = \"standard\"\n",
             Some("version = 1\nstrictness = \"strict\"\n"),
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.strictness, Strictness::Strict);
         assert_eq!(resolved.sources["strictness"].winner(), Source::LocalFile);
     }
@@ -2713,13 +2680,7 @@ mod tests {
             "version = 1\nstrictness = \"strict\"\n",
             Some("version = 1\nstrictness = \"permissive\"\n"),
         );
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap_err();
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err));
         assert!(
             err.to_string().contains("may only tighten"),
@@ -2736,13 +2697,7 @@ mod tests {
                 "version = 1\n\n[[rule]]\nid = \"b\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"y\"\nseverity = \"deny\"\n",
             ),
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         let ids: Vec<&str> = resolved.rules.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b"], "an added rule tightens policy");
         assert_eq!(resolved.sources["rule"].winner(), Source::LocalFile);
@@ -2757,13 +2712,7 @@ mod tests {
                 "version = 1\n\n[[rule]]\nid = \"a\"\nkind = \"forbid\"\nglob = \"nothing/**\"\npattern = \"x\"\nseverity = \"deny\"\n",
             ),
         );
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap_err();
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err));
         assert!(err.to_string().contains("may not redefine"), "got: {err}");
     }
@@ -2775,23 +2724,17 @@ mod tests {
             "version = 1\nstrictness = \"permissive\"\n",
             Some("version = 1\nstrictness = \"standard\"\n"),
         );
-        let strict = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &|name| (name == "BATTEN_STRICTNESS").then(|| "strict".to_owned()),
-        )
+        let strict = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &|name| {
+            (name == "BATTEN_STRICTNESS").then(|| "strict".to_owned())
+        })
         .unwrap();
         assert_eq!(strict.strictness, Strictness::Strict);
         assert_eq!(strict.sources["strictness"].winner(), Source::Env);
 
         // …and it still cannot go below the local file's floor.
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &|name| (name == "BATTEN_STRICTNESS").then(|| "permissive".to_owned()),
-        )
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &|name| {
+            (name == "BATTEN_STRICTNESS").then(|| "permissive".to_owned())
+        })
         .unwrap_err();
         assert!(is_usage_error(&err));
     }
@@ -2841,12 +2784,9 @@ mod tests {
             None,
         );
         for raw in ["", "   "] {
-            let resolved = resolve_with_env(
-                &config::ParseCache::off(),
-                &dir,
-                &Overrides::default(),
-                &|name| (name == "BATTEN_STRICTNESS").then(|| raw.to_owned()),
-            )
+            let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &|name| {
+                (name == "BATTEN_STRICTNESS").then(|| raw.to_owned())
+            })
             .expect("an empty env var is not a bad value");
             assert_eq!(resolved.strictness, Strictness::Strict);
             assert_eq!(
@@ -2867,13 +2807,7 @@ mod tests {
             "version = 1\nmin_batten_version = \"0.0.0\"\n",
             Some("version = 1\nmin_batten_version = \"9.9.9\"\n"),
         );
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap_err();
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err));
         assert!(
             err.to_string().contains("min_batten_version"),
@@ -2884,12 +2818,9 @@ mod tests {
     #[test]
     fn unknown_env_value_is_a_usage_error() {
         let dir = repo("resolve-env-bad", "version = 1\n", None);
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &|name| (name == "BATTEN_STRICTNESS").then(|| "loose".to_owned()),
-        )
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &|name| {
+            (name == "BATTEN_STRICTNESS").then(|| "loose".to_owned())
+        })
         .unwrap_err();
         assert!(is_usage_error(&err));
     }
@@ -2899,7 +2830,7 @@ mod tests {
         let dir = repo("resolve-flag", "version = 1\n", None);
         let env = |name: &str| (name == "BATTEN_STRICTNESS").then(|| "standard".to_owned());
         let resolved = resolve_with_env(
-            &config::ParseCache::off(),
+            dir.cache(),
             &dir,
             &Overrides {
                 strictness: Some(Strictness::Strict),
@@ -2912,7 +2843,7 @@ mod tests {
         assert_eq!(resolved.sources["strictness"].winner(), Source::Flag);
 
         let err = resolve_with_env(
-            &config::ParseCache::off(),
+            dir.cache(),
             &dir,
             &Overrides {
                 strictness: Some(Strictness::Permissive),
@@ -2929,13 +2860,7 @@ mod tests {
         // The one setting, resolved once, reachable from every layer §8 declares
         // — and attributed to the layer that actually set it.
         let off = repo("fow-default", "version = 1\n", None);
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &off,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(off.cache(), &off, &Overrides::default(), &no_env).unwrap();
         assert!(!resolved.fail_on_warning, "unset means off");
         assert_eq!(
             resolved.sources["fail_on_warning"].winner(),
@@ -2944,7 +2869,7 @@ mod tests {
 
         let committed = repo("fow-repo", "version = 1\nfail_on_warning = true\n", None);
         let resolved = resolve_with_env(
-            &config::ParseCache::off(),
+            committed.cache(),
             &committed,
             &Overrides::default(),
             &no_env,
@@ -2961,31 +2886,23 @@ mod tests {
             "version = 1\n",
             Some("version = 1\nfail_on_warning = true\n"),
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &local,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved =
+            resolve_with_env(local.cache(), &local, &Overrides::default(), &no_env).unwrap();
         assert!(resolved.fail_on_warning);
         assert_eq!(
             resolved.sources["fail_on_warning"].winner(),
             Source::LocalFile
         );
 
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &off,
-            &Overrides::default(),
-            &|name| (name == "BATTEN_FAIL_ON_WARNING").then(|| "true".to_owned()),
-        )
+        let resolved = resolve_with_env(off.cache(), &off, &Overrides::default(), &|name| {
+            (name == "BATTEN_FAIL_ON_WARNING").then(|| "true".to_owned())
+        })
         .unwrap();
         assert!(resolved.fail_on_warning);
         assert_eq!(resolved.sources["fail_on_warning"].winner(), Source::Env);
 
         let resolved = resolve_with_env(
-            &config::ParseCache::off(),
+            off.cache(),
             &off,
             &Overrides {
                 fail_on_warning: true,
@@ -3008,13 +2925,7 @@ mod tests {
             "version = 1\nfail_on_warning = true\n",
             Some("version = 1\nfail_on_warning = false\n"),
         );
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap_err();
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err));
         assert!(
             err.to_string().contains("fail_on_warning")
@@ -3028,7 +2939,7 @@ mod tests {
             None,
         );
         let err = resolve_with_env(
-            &config::ParseCache::off(),
+            committed.cache(),
             &committed,
             &Overrides::default(),
             &|name| (name == "BATTEN_FAIL_ON_WARNING").then(|| "false".to_owned()),
@@ -3039,7 +2950,7 @@ mod tests {
         // Restating the committed value is not a weakening: it is accepted and
         // re-attributed, exactly as a restated `strictness` is.
         let resolved = resolve_with_env(
-            &config::ParseCache::off(),
+            committed.cache(),
             &committed,
             &Overrides::default(),
             &|name| (name == "BATTEN_FAIL_ON_WARNING").then(|| "true".to_owned()),
@@ -3058,13 +2969,7 @@ mod tests {
             "version = 1\n",
             Some("version = 1\nfail_on_warning = false\n"),
         );
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert!(!resolved.fail_on_warning);
         assert_eq!(
             resolved.sources["fail_on_warning"].winner(),
@@ -3082,12 +2987,9 @@ mod tests {
             None,
         );
         for raw in ["", "   "] {
-            let resolved = resolve_with_env(
-                &config::ParseCache::off(),
-                &dir,
-                &Overrides::default(),
-                &|name| (name == "BATTEN_FAIL_ON_WARNING").then(|| raw.to_owned()),
-            )
+            let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &|name| {
+                (name == "BATTEN_FAIL_ON_WARNING").then(|| raw.to_owned())
+            })
             .expect("an empty env var is not a bad value");
             assert!(resolved.fail_on_warning);
             assert_eq!(
@@ -3103,12 +3005,9 @@ mod tests {
         // read as `true` would be a gate whose state nobody can predict.
         let dir = repo("fow-env-bad", "version = 1\n", None);
         for raw in ["1", "0", "yes", "TRUE", "on"] {
-            let err = resolve_with_env(
-                &config::ParseCache::off(),
-                &dir,
-                &Overrides::default(),
-                &|name| (name == "BATTEN_FAIL_ON_WARNING").then(|| raw.to_owned()),
-            )
+            let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &|name| {
+                (name == "BATTEN_FAIL_ON_WARNING").then(|| raw.to_owned())
+            })
             .unwrap_err();
             assert!(is_usage_error(&err), "{raw:?} must be refused");
             // Weakest-first, the same order `strictness` lists its variants in.
@@ -3131,14 +3030,9 @@ mod tests {
             None,
         );
         let child = parent.join("child");
-        fs::create_dir_all(&child).unwrap();
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &child,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        create_dir_all(&child).unwrap();
+        let resolved =
+            resolve_with_env(child.cache(), &child, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.authority, config::Authority::Absent);
         assert_eq!(
             resolved.strictness,
@@ -3152,14 +3046,8 @@ mod tests {
     fn an_unconfigured_repository_resolves_to_the_default_layer() {
         // CLOUD-70: absence of the authority IS layer 0, never an error.
         let dir = repo("resolve-zero-config", "version = 1\n", None);
-        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.authority, config::Authority::Absent);
         assert_eq!(resolved.version, crate::config_model::SUPPORTED_VERSION);
         assert_eq!(resolved.strictness, Strictness::Standard);
@@ -3173,14 +3061,8 @@ mod tests {
         // which used to be hard-coded `repo-config` because the file was
         // required — is the one this would most easily get wrong.
         let dir = repo("resolve-zero-config-sources", "version = 1\n", None);
-        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         let document = resolved
             .attributed()
             .expect("every emitted key is attributed");
@@ -3200,14 +3082,8 @@ mod tests {
         // The defaults are only worth having if they reach the runner: a rule
         // that loads and is dropped by the layering gates nothing.
         let dir = repo("resolve-zero-config-rules", "version = 1\n", None);
-        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.rules, config::defaults().rules_raw().clone());
         assert!(!resolved.rules.is_empty());
         assert_eq!(resolved.sources["rule"].winner(), Source::Default);
@@ -3219,13 +3095,7 @@ mod tests {
         // underneath a committed file would widen a policy its author wrote, and
         // §8 has no layer that may do that.
         let dir = repo("resolve-authority-no-rules", "version = 1\n", None);
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.authority, config::Authority::Present);
         assert!(resolved.rules.is_empty());
         assert_eq!(resolved.sources["version"].winner(), Source::RepoConfig);
@@ -3241,14 +3111,8 @@ mod tests {
             "version = 1\n",
             Some("version = 1\nstrictness = \"strict\"\n"),
         );
-        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
-        let resolved = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.strictness, Strictness::Strict);
         assert_eq!(resolved.sources["strictness"].winner(), Source::LocalFile);
 
@@ -3262,9 +3126,9 @@ mod tests {
                  glob = \"nothing/**\"\npattern = \"x\"\nseverity = \"deny\"\n",
             ),
         );
-        fs::remove_file(redefining.join(crate::config_model::CONFIG_FILE)).unwrap();
+        remove_file(redefining.join(crate::config_model::CONFIG_FILE)).unwrap();
         let err = resolve_with_env(
-            &config::ParseCache::off(),
+            redefining.cache(),
             &redefining,
             &Overrides::default(),
             &no_env,
@@ -3285,13 +3149,8 @@ mod tests {
             "version = 9\n",
         ] {
             let dir = repo("resolve-zero-config-invalid", text, None);
-            let err = resolve_with_env(
-                &config::ParseCache::off(),
-                &dir,
-                &Overrides::default(),
-                &no_env,
-            )
-            .unwrap_err();
+            let err =
+                resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap_err();
             assert!(is_usage_error(&err), "{text:?} must be refused");
         }
     }
@@ -3301,21 +3160,9 @@ mod tests {
         // §6, over the layer CLOUD-70 adds: the defaults are a compiled-in
         // constant, so two runs must not differ.
         let dir = repo("resolve-zero-config-stable", "version = 1\n", None);
-        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
-        let first = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
-        let second = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
+        let first = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
+        let second = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(
             batten_facts::json::to_string(&first).unwrap(),
             batten_facts::json::to_string(&second).unwrap()
@@ -3330,13 +3177,7 @@ mod tests {
             "version = 1\n",
             Some("version = 1\nbogus = true\n"),
         );
-        let err = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap_err();
+        let err = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err));
     }
 
@@ -3344,20 +3185,8 @@ mod tests {
     fn resolution_is_byte_stable() {
         // §6: the same input yields the same bytes, sources map included.
         let dir = repo("resolve-stable", "version = 1\n", None);
-        let first = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
-        let second = resolve_with_env(
-            &config::ParseCache::off(),
-            &dir,
-            &Overrides::default(),
-            &no_env,
-        )
-        .unwrap();
+        let first = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
+        let second = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(
             batten_facts::json::to_string(&first).unwrap(),
             batten_facts::json::to_string(&second).unwrap()
