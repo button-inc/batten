@@ -283,7 +283,7 @@ Reply counts stand in for HN comment scores, which the API does not give.
 | Property-based testing (proptest)                                                               | HN Hypothesis 231/161, Stevana 208/121; TWIR 11 picks incl. state-machine proptest                                        | finds subtle bugs (FsCheck, schemathesis, Hypothesis users)                                              | oracle problem (re-implementing the logic); generator DSL cost                                                                                   | candidate per slice; model-based state-machine tests first where a fake is the model                                                                                    |
 | Deterministic simulation (S2, WarpStream)                                                       | HN 107/10, 203/26 (thin); TWIR: turmoil, S2, Polar Signals                                                                | —                                                                                                        | —                                                                                                                                                | candidate; time as a stated value is adopted, the rest unjudged                                                                                                         |
 | Agent skills generally                                                                          | HN 816/427 (Claude Skills), 544/260 (agentskills.io), SkillsBench 364/171                                                 | per-problem loading keeps context small                                                                  | selection by blurb, skipped steps, no evaluation                                                                                                 | tier 5 stays: a skill's claim needs a second, higher-tier source                                                                                                        |
-| Rust for Rustaceans (Gjengset, No Starch 2021, 280 pp., reviewer D. Tolnay)                     | HN 47/8; TWIR 26 picks (reading groups)                                                                                   | "intermediate companion" after the Rust Book                                                             | too hard for beginners                                                                                                                           | chapter 6 "Testing" owed a read (connector or owned copy)                                                                                                               |
+| Rust for Rustaceans (Gjengset, No Starch 2021, 280 pp., reviewer D. Tolnay)                     | HN 47/8; TWIR 26 picks (reading groups)                                                                                   | "intermediate companion" after the Rust Book                                                             | too hard for beginners                                                                                                                           | chapter 6 "Testing" read in full 19 Dec 2026 from a copy the operator supplied (never committed); findings below                                                        |
 | Zero To Production in Rust (Palmieri, self-published)                                           | HN 258/193; TWIR 15 picks incl. "Principles for a maintainable test suite" (being read)                                   | —                                                                                                        | —                                                                                                                                                | its test-suite chapter being read                                                                                                                                       |
 | Programming Rust (Blandy, Orendorff, Tindall; O'Reilly, 2nd ed. 2021, 3rd ed. 2026-10, 730 pp.) | in the organisation's O'Reilly catalogue (connector, 19 Dec); no review measured yet                                      | —                                                                                                        | —                                                                                                                                                | text owed through the O'Reilly reader (the connector searches only)                                                                                                     |
 
@@ -437,9 +437,55 @@ Software_; Feathers, _Working Effectively with Legacy Code_ (seams);
 Khorikov, _Unit Testing Principles, Practices, and Patterns_ — the last
 three in the organisation's O'Reilly catalogue, text through the reader.
 
-Open rows: full texts of Spadini, Petrović and Ahmed; Programming Rust, Rust for Rustaceans
-ch. 6 and Async Rust (O'Reilly, both in the organisation's catalogue — the
-connector searches but does not serve text, so the reader is the next rung).
+**Jon Gjengset, _Rust for Rustaceans_ (No Starch 2021), chapter 6
+"Testing", read in full 19 Dec 2026** from a copy the operator supplied for
+this purpose; licensed text is never committed here, only these claims in
+our words with short attributed phrases. What it says, and where it lands:
+
+- Mocking in Rust goes through generics or trait objects: code generic over
+  what it depends on can be handed a generated double; where a generic
+  parameter would leak into the public API, the stateful part is moved into
+  a dedicated struct and the real or double version chosen by `cfg(test)` or
+  a test-only feature. HERE: the seam is a trait whose implementation the
+  run carries as a value — the trait-object route, with no generic leaking.
+  He uses "mock" for every kind of double; Meszaros's names are kept here.
+- No single mocking library or approach had won; `mockall` the "most
+  extensive and thorough" he knew (2021). HERE: corroborates `mockall` as
+  the generated double when no real one is feasible.
+- `#[cfg(test)]` is for test-only accessors to internal state and for
+  test-only bookkeeping held ON THE INSTANCE (his example: a writer counting
+  its own write-throughs in a field), never globally. HERE: this is the
+  shape AU26's parse counts take — a count on the loader value each case
+  owns, not a process static. He notes `cfg(test)` is set only for the
+  crate compiled as the test, so an integration test does not see the
+  library's `cfg(test)` items — which is why shared test utilities sit
+  behind a feature (corroborates the `test-util` row, AU34).
+- `compile_fail` doctests are "fairly crude" — they pass on any compile
+  error, a missing semicolon included — so fine-grained compile-failure
+  checks use `trybuild`. HERE: corroborates `trybuild` for the static gates
+  (AU32).
+- Clippy's correctness lints belong in CI; `rust_2018_idioms`,
+  `missing_docs` and `missing_debug_implementations` are worth enabling.
+- Fuzzing (`cargo-fuzz`, `arbitrary` to build structured inputs) finds
+  crashes; property testing (`proptest`) checks behaviour, commonly against
+  a simple naive implementation known to be right — differential testing;
+  sequences of operations are tested by generating a list of an
+  `Operation` enum and minimising failures. HERE: corroborates the
+  reference-model row (proptest state-machine).
+- Nondeterministic failures come from races and undefined behaviour; Miri
+  and Loom augment tests for them. HERE: `unsafe` is forbidden, so Miri's
+  case is mostly moot; Loom models `std` threads, not compio tasks — judged
+  only if a concurrency slice needs it.
+- Performance tests: look at the distribution over many runs, not one
+  (criterion, hdrhistogram); keep the compiler from optimising the measured
+  work away (`std::hint::black_box`); measure nothing but the target —
+  printing, random generation, clock reads and config reads dominate a
+  loop. HERE: the `perf-assert` ceilings and the profile skill.
+
+Open rows: full texts of Spadini, Petrović and Ahmed; Programming Rust and
+Async Rust (O'Reilly catalogue — the connector searches but does not serve
+text, so the reader is the next rung); the rest of Rust for Rustaceans
+where a slice touches it (chapter 10 did not survive the supplied copy).
 
 The Rust forums, title-restricted search, eight threads read in full or
 marked where only summarised (likes are the posts' own like counts):
