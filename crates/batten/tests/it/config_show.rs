@@ -81,7 +81,6 @@ token = "batten: allow-once"
 [budget.instructions]
 files = ["AGENTS.md"]
 max_tokens = 3500
-max_lines = 200
 
 [judge]
 raw = ["span_text"]

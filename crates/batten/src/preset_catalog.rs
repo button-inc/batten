@@ -2790,6 +2790,40 @@ workspace packages it may reach, `^$` for none",
         patterns: &[],
         codemods: &[],
     },
+    // DOCUMENTS AN AGENT IS MEANT TO READ WHOLE (CLOUD-2904): a governing
+    // document never past the spill threshold, judged by the spill's own counter
+    // through `prospective.spills`. Language-agnostic; a language preset ships
+    // the documents, this ships the rules about documents.
+    Manifest {
+        name: "doctrine",
+        activation: None,
+        version: semver::Version::new(0, 0, 1),
+        composition: None,
+        suggested: true,
+        install: None,
+        modules: &[PresetModule {
+            scope: RuleScope::MediatedCall,
+            provider: None,
+            pointer: "<preset:doctrine>/document-arrives-whole.rego",
+            embedded_source: include_str!("policy/presets/doctrine/document-arrives-whole.rego"),
+        }],
+        verdicts: &[VendoredVerdict {
+            id: "document spill exceeded",
+            gloss: "a write would grow a governing document past the spill threshold",
+            class: "A tool result past `[capture] result_max_tokens` reaches the reader as \
+a pointer to a saved copy, so a governing document that large is never read as itself, \
+and a rule read through a pointer does not bind. The write would land a document a read \
+of which spills.",
+            routes: &[run(
+                "document split first",
+                "split the document along what it governs (a language, its tests, one \
+crate), each part with its own `batten.governs` frontmatter and its binding rules first",
+            )],
+            applicability: Applicability::Advice,
+        }],
+        patterns: &[],
+        codemods: &[],
+    },
     // CLOUD-2270: a push replacing a head whose wait stopped red erases the
     // failed checks' verdicts, so each one's log is read before the push. The
     // record is the `red-head` fact `land` writes; its own bundle, so the row

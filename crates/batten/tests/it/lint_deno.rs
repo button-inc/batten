@@ -131,9 +131,9 @@ fn a_corrupt_file_under_tests_fixtures_leaves_it_green() {
 
 #[test]
 fn the_task_pins_prose_wrap_preserve_which_is_a_predicate_and_not_a_style() {
-    // The default (`always`, width 80) reflows AGENTS.md past
-    // `[budget.instructions]`'s `max_lines`, so `policy-budget` would red on
-    // line count alone.
+    // The default (`always`, width 80) reflows every paragraph of AGENTS.md,
+    // churning the authored text the instructions budget measures for no
+    // change in meaning.
     assert!(common::task_body("lint:deno").contains("--prose-wrap=preserve"));
 }
 

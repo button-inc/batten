@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "de9443975b07c3f75418cf37a77e632a0fa88d26f34bd60a9105bf4df24ccc8d" }
+engine = { source = "08943891bbea7418cc40f074a1e799e5f34a0d3a81540fbed4fdec0698ec5a34" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -5314,11 +5314,10 @@ redirect = "change the file through the surface that owns it"
 # means creating that directory AND adding the glob here in the same change: it
 # then costs exactly what an AGENTS.md section costs, which is the point.
 #
-# Both thresholds carry forward the shell gate's bar unchanged. `max_lines = 199`
-# is the documented 200-line CLAUDE.md target restated for a `<=` boundary — the
-# shell gate failed AT 200, so 199 is the same bar, not a loosening. Raising
-# either number is a visible diff in this file, pinned by a test in
-# `crates/batten/tests/cli.rs`.
+# Instruction prose is measured in `o200k` tokens alone, by the counter the
+# spill uses — never in lines or bytes, which only approximate what arrives in
+# context. Raising the number is a visible diff in this file, pinned by a test
+# in `crates/batten/tests/cli.rs`.
 # How `batten exec` presents what it dispatched (CLOUD-429), on two axes adopted
 # from tools this repo already pins: hk's `format` and mise's `style`. Both are
 # set here rather than left implicit, because "the default" is a decision this
@@ -5599,7 +5598,6 @@ inline_max_bytes = 1024
 [budget.instructions]
 files = ["AGENTS.md"]
 max_tokens = 3500
-max_lines = 199
 
 # The other half of what loads on every session, and the half `files` cannot
 # reach: Serena's project file documents `initial_prompt` as content that "will
@@ -5617,26 +5615,12 @@ max_lines = 199
 path = ".serena/project.yml"
 key = "initial_prompt"
 
-# What ONE memory may weigh (CLOUD-1934).
-#
-# A memory is read on demand, one `read_memory` call at a time, and a read past
-# the host's answer ceiling does not fail: it hands back a ~2 KB preview and the
-# session goes on to act on rules it never saw. So the bound that matters is per
-# FILE, not per set, and `instructions` above cannot express it — it caps what
-# loads on every session, where this caps what one read can carry.
-#
-# THE CEILING IS MEASURED, not chosen. `read_memory` returned
-# `toolchain-and-hooks` whole at 41,288 B on 2026-09-28, and CLOUD-1934 measured
-# `prior-art-and-issue-hygiene` coming back as a preview at 73,283 B. The bound
-# sits below the largest size measured to load whole, at 40 KiB, so every
-# memory under it is one that a read has already been seen to return.
-# `max_tokens` bounds the whole corpus, which is what a session reading every
-# memory would pay: measured at ~89,906 estimated tokens after the CLOUD-1934
-# split (2026-09-28), with room for growth rather than none. Raising either
-# number is a visible diff here.
+# What the memory corpus may weigh, in `o200k` tokens: what a session reading
+# every memory would pay. Whether ONE memory arrives whole is a different
+# question with a different bound — the spill threshold — and is the `doctrine`
+# preset's rule, judged by the spill's own counter, never a byte ceiling here.
 [budget.memories]
 files = [".serena/memories/*.md", ".serena/memories/**/*.md"]
-max_bytes_per_file = 40960
 max_tokens = 110000
 
 # What ONE emitted mediated refusal line may cost (CLOUD-1286, re-declared by
@@ -22801,3 +22785,11 @@ exclude = '"[^"]*PROCESS-BOUNDARY'
 severity = "deny"
 scope = "tree"
 no_fix_reason = "class 3 (a design change): move the spawn in process (the library's interface over a fixture, its boundaries faked); a process that is truly the subject is admitted, never marked (AGENTS.md rule 2, rules/rust.md seam table)"
+
+[[codemod]]
+name = "facts-spill-bound"
+file = "crates/batten-codemods/recipes/facts-spill-bound.toml"
+
+[[codemod]]
+name = "skill-budget-tokens"
+file = "crates/batten-codemods/recipes/skill-budget-tokens.toml"

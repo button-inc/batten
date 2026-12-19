@@ -2190,28 +2190,12 @@ pub struct BudgetSet {
     /// *together* is what `measure` refuses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
-    /// The ceiling on estimated tokens over the whole set. The boundary is
-    /// `<=`: exactly at budget passes.
+    /// The ceiling on `o200k` tokens over the whole set, counted by the same
+    /// counter the capture spill uses. The boundary is `<=`: exactly at budget
+    /// passes. Tokens are the one measure of prose an agent reads: no line or
+    /// byte ceiling, and a file read on demand arriving whole is the `doctrine`
+    /// preset's rule over `prospective.spills`, never a per-file number here.
     pub max_tokens: usize,
-    /// The optional ceiling on loaded lines, the second predicate the shell gate
-    /// this replaces carried. Absent means unenforced — a threshold nobody
-    /// declared is not a threshold of zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_lines: Option<usize>,
-    /// The optional ceiling on ONE file's loaded bytes (CLOUD-1934).
-    ///
-    /// **A different question from `max_tokens`, not a finer one.** The total
-    /// bounds what a set costs when all of it loads, which is the right question
-    /// for an always-loaded surface. A file that is read ON DEMAND, one call at a
-    /// time, costs nothing until it is read and then fails whole if it is larger
-    /// than one read can return — so its ceiling is per file, and a set total can
-    /// be comfortably under budget while every read of its largest member fails.
-    ///
-    /// Bytes rather than estimated tokens because the ceiling it stands for is
-    /// MEASURED in bytes: the largest file a host returned whole. Absent means
-    /// unenforced, and the boundary is `<=` like every other one here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_bytes_per_file: Option<usize>,
     /// Always-loaded strings carried *inside* a config file rather than in a
     /// file of their own. Empty by default: a repository with no such surface
     /// declares nothing (CLOUD-298).

@@ -3016,7 +3016,7 @@ impl Fact {
                 "description": "Fact::AgentSourced -- what a command the AGENT ran said (CLOUD-776), or null.",
             }),
             Fact::Prospective => batten_facts::json::json!({
-                "description": "Fact::Prospective -- the SHAPE of what a write would land (CLOUD-758): look, bytes, lines. Never the content, which is where rule 4 is decided rather than promised.",
+                "description": "Fact::Prospective -- the SHAPE of what a write would land (CLOUD-758): look, bytes, lines, and spills -- whether a tool read of the result would be replaced by a capture pointer, judged by the spill's own o200k counter and its configured bound ([capture] result_max_tokens), never a second number. Never the content, which is where rule 4 is decided rather than promised.",
             }),
             Fact::Written => batten_facts::json::json!({
                 "type": ["array", "null"],

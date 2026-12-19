@@ -1121,26 +1121,8 @@
             "maxLength": 1536
           }
         },
-        "max_bytes_per_file": {
-          "description": "The optional ceiling on ONE file's loaded bytes (CLOUD-1934).\n\n**A different question from `max_tokens`, not a finer one.** The total\nbounds what a set costs when all of it loads, which is the right question\nfor an always-loaded surface. A file that is read ON DEMAND, one call at a\ntime, costs nothing until it is read and then fails whole if it is larger\nthan one read can return — so its ceiling is per file, and a set total can\nbe comfortably under budget while every read of its largest member fails.\n\nBytes rather than estimated tokens because the ceiling it stands for is\nMEASURED in bytes: the largest file a host returned whole. Absent means\nunenforced, and the boundary is `<=` like every other one here.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
-        },
-        "max_lines": {
-          "description": "The optional ceiling on loaded lines, the second predicate the shell gate\nthis replaces carried. Absent means unenforced — a threshold nobody\ndeclared is not a threshold of zero.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0
-        },
         "max_tokens": {
-          "description": "The ceiling on estimated tokens over the whole set. The boundary is\n`<=`: exactly at budget passes.",
+          "description": "The ceiling on `o200k` tokens over the whole set, counted by the same\ncounter the capture spill uses. The boundary is `<=`: exactly at budget\npasses. Tokens are the one measure of prose an agent reads: no line or\nbyte ceiling, and a file read on demand arriving whole is the `doctrine`\npreset's rule over `prospective.spills`, never a per-file number here.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
@@ -5762,6 +5744,7 @@
             "linear-history",
             "rust-quality",
             "rust",
+            "doctrine",
             "red-head",
             "git",
             "claude-code-plan",
@@ -6710,6 +6693,7 @@
             "linear-history",
             "rust-quality",
             "rust",
+            "doctrine",
             "red-head",
             "git",
             "claude-code-plan",

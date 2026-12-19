@@ -456,6 +456,30 @@
           ]
         },
         {
+          "description": "Every struct literal of `ty` loses `field` where it sits alone on its\nline.",
+          "type": "object",
+          "properties": {
+            "field": {
+              "description": "The field to remove.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "remove-struct-field"
+            },
+            "ty": {
+              "description": "The type, as its literal's path ends.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "ty",
+            "field"
+          ]
+        },
+        {
           "description": "Every call of a function any `from` path names keeps only its first\n`keep` arguments.",
           "type": "object",
           "properties": {

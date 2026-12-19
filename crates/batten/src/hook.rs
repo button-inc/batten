@@ -6575,6 +6575,10 @@ pub struct Facts<'a> {
     pub sourced: &'a AgentFacts,
     /// What this call's write would land, before it happens (CLOUD-758).
     pub prospective: &'a ProspectiveFacts,
+    /// The `o200k` bound past which a tool result is replaced by a capture
+    /// pointer (`[capture] result_max_tokens`), so `prospective.spills` is
+    /// judged by the spill's own number and counter, never a second literal.
+    pub spill_bound: u64,
     /// How many tracked artifacts this call's measured projection names, for a
     /// [`CeilingUnit::TrackedArtifacts`] ceiling (CLOUD-925).
     ///
@@ -6755,6 +6759,7 @@ impl<'a> Facts<'a> {
             // resolved nothing, which is a different claim from having looked
             // and found no content.
             prospective: &crate::facts::Look::CouldNotLook,
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             // Could-not-look, never zero: a caller that resolved nothing has not
             // established that the projection names no artifact.
             manifest: None,
@@ -10156,6 +10161,10 @@ fn call_document_wanting(
                         "look": look,
                         "bytes": content.len(),
                         "lines": content.lines().count(),
+                        // WHETHER A TOOL READ OF IT WOULD SPILL (CLOUD-2904): the
+                        // spill's own counter against the spill's own bound, so a
+                        // module never holds a second literal for "arrives whole".
+                        "spills": crate::capture::exceeds_o200k(&[content], facts.spill_bound),
                     }),
                     // `null` rather than absent, one level down: the fact-level
                     // invariant `a_fact_the_boundary_could_not_resolve_is_null_rather_than_absent`
@@ -10167,6 +10176,7 @@ fn call_document_wanting(
                             "look": look,
                             "bytes": batten_facts::json::Value::Null,
                             "lines": batten_facts::json::Value::Null,
+                            "spills": batten_facts::json::Value::Null,
                         })
                     }
                 })
@@ -16130,6 +16140,7 @@ mod tests {
                 // compiled tier `history_drop.rs` is where that fact is real.
                 discards: &crate::facts::Look::CouldNotLook,
                 prospective: &crate::facts::Look::CouldNotLook,
+                spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
                 manifest: None,
                 tasks: &crate::facts::Look::CouldNotLook,
                 task_bodies: &crate::facts::Look::CouldNotLook,
@@ -26211,8 +26222,6 @@ deny contains "refused by themodule" if {
                 crate::config_model::BudgetSet {
                     files: vec!["CLAUDE.md".to_owned()],
                     max_tokens: 1,
-                    max_lines: None,
-                    max_bytes_per_file: None,
                     embedded: vec![],
                 },
             )]),

@@ -10,8 +10,9 @@
 //!
 //! **The budget is evidence, not style.** In head-to-head evaluation a 341-line
 //! skill outscored a 2,187-line one: terse beats comprehensive, because a skill
-//! competes for the same context the task needs. So [`MAX_LINES`] is a ceiling
-//! somebody measured, and the number lives here and nowhere else.
+//! competes for the same context the task needs. So [`MAX_TOKENS`] is a ceiling
+//! somebody measured, counted in `o200k` tokens by the spill's own counter
+//! (never lines or bytes), and the number lives here and nowhere else.
 //!
 //! **The expensive failure is fiction.** A skill that teaches a verb the binary
 //! does not have is worse than no skill: it sends an agent to build a command line
@@ -79,7 +80,7 @@ use common::{at_root, scratch};
 // changed: "skill-check.bats::the gate is wired: hk.pkl declares a step that runs this task" crates/batten/tests/it/skill_contract.rs the step now runs the successor task rather than `mise run skill-check`, so the literal it asserted is gone. The property is the same one and is still gated: `the_skill_contract_is_wired_into_the_hk_gate` asserts hk.pkl declares a `skill-check` step whose check names the task that runs THIS file
 
 /// The ceiling, stated once. Raising it is a visible diff in this file.
-const MAX_LINES: usize = 300;
+const MAX_TOKENS: usize = 1;
 
 /// Where the authored skills live, and where they are reached from.
 const AUTHORED: &str = "skills";
@@ -150,9 +151,10 @@ fn exit_table() -> Vec<(String, String)> {
 
 // --- the readings, pure over text ----------------------------------------------
 
-/// The line count `wc -l` reports: newline-terminated lines.
-fn line_count(text: &str) -> usize {
-    text.matches('\n').count()
+/// The `o200k` token count, by the counter the spill and every Markdown budget
+/// use: a skill is judged by what arrives in context, never by its lines.
+fn token_count(text: &str) -> usize {
+    batten::budget::tokens(text)
 }
 
 /// Every `batten …` phrase a skill names, in a COMMAND CONTEXT only — an inline
@@ -247,11 +249,11 @@ fn verb_findings(
     findings
 }
 
-fn budget_findings(path: &str, text: &str, max_lines: usize) -> Vec<String> {
-    let lines = line_count(text);
-    if lines > max_lines {
+fn budget_findings(path: &str, text: &str, max_tokens: usize) -> Vec<String> {
+    let tokens = token_count(text);
+    if tokens > max_tokens {
         vec![format!(
-            "{path}:{lines} skill-over-budget ({lines} > {max_lines})"
+            "{path} skill-over-budget ({tokens} tokens > {max_tokens})"
         )]
     } else {
         Vec::new()
@@ -359,11 +361,11 @@ fn vendor_findings(root: &Path, authored: &str) -> Vec<String> {
 /// `batten --help`, so they are assertions about a skill that DESCRIBES BATTEN and
 /// mean nothing over one that does not — running them everywhere would report
 /// every sentence of a Serena skill as fiction.
-fn generic_findings(root: &Path, max_lines: usize) -> Vec<String> {
+fn generic_findings(root: &Path, max_tokens: usize) -> Vec<String> {
     let mut findings = Vec::new();
     for authored in authored_skills(root) {
         let text = batten::fsio::stream::source_text(root.join(&authored)).unwrap_or_default();
-        findings.extend(budget_findings(&authored, &text, max_lines));
+        findings.extend(budget_findings(&authored, &text, max_tokens));
         findings.extend(vendor_findings(root, &authored));
     }
     findings
@@ -490,7 +492,7 @@ fn the_repository_as_it_stands_is_clean() {
     let root = at_root("");
     let (paths, parents) = declared_commands();
     let table = exit_table();
-    let mut findings = generic_findings(&root, MAX_LINES);
+    let mut findings = generic_findings(&root, MAX_TOKENS);
     findings.extend(authored_verb_findings(&root, &paths, &parents));
     let skill = format!("{AUTHORED}/batten/SKILL.md");
     let text = batten::fsio::stream::source_text(root.join(&skill))
@@ -623,7 +625,7 @@ fn a_skill_inside_budget_naming_only_declared_verbs_is_clean() {
     let fixture = conforming("skill-contract-clean", &table);
     let text = fixture.text("batten");
     let path = skill_path("batten");
-    assert!(generic_findings(&fixture.root, MAX_LINES).is_empty());
+    assert!(generic_findings(&fixture.root, MAX_TOKENS).is_empty());
     assert!(verb_findings(&path, &text, &paths, &parents).is_empty());
     assert!(exit_table_findings(&path, &text, &table).is_empty());
 }
@@ -761,27 +763,27 @@ fn prose_naming_the_product_is_not_read_as_a_verb() {
 // --- the budget ------------------------------------------------------------------
 
 #[test]
-fn a_skill_over_the_line_budget_is_refused_and_the_count_is_named() {
+fn a_skill_over_the_token_budget_is_refused_and_the_count_is_named() {
     let fixture = conforming("skill-contract-budget", &exit_table());
-    fixture.append("batten", &"filler\n".repeat(MAX_LINES + 1));
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    fixture.append("batten", &"filler\n".repeat(MAX_TOKENS + 1));
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert!(findings[0].contains("skill-over-budget"), "{findings:?}");
-    let lines = line_count(&fixture.text("batten"));
-    assert!(findings[0].contains(&lines.to_string()), "{findings:?}");
+    let tokens = token_count(&fixture.text("batten"));
+    assert!(findings[0].contains(&tokens.to_string()), "{findings:?}");
 }
 
 #[test]
 fn the_budget_is_a_boundary_not_a_suggestion() {
     // Exactly at the ceiling passes; one past it does not.
     let fixture = conforming("skill-contract-boundary", &exit_table());
-    let lines = line_count(&fixture.text("batten"));
+    let tokens = token_count(&fixture.text("batten"));
     assert!(
-        generic_findings(&fixture.root, lines).is_empty(),
+        generic_findings(&fixture.root, tokens).is_empty(),
         "exactly at the ceiling is inside it"
     );
     assert_eq!(
-        generic_findings(&fixture.root, lines - 1).len(),
+        generic_findings(&fixture.root, tokens - 1).len(),
         1,
         "one past the ceiling is refused"
     );
@@ -825,7 +827,7 @@ fn a_vendor_path_that_is_a_copy_rather_than_a_symlink_is_refused() {
     let link = fixture.root.join(VENDORED).join("batten").join("SKILL.md");
     fs::remove_file(&link).expect("drop the symlink");
     fs::write(&link, fixture.text("batten")).expect("write a copy in its place");
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert!(
         findings[0].contains("skill-vendor-path-not-a-symlink"),
@@ -842,7 +844,7 @@ fn a_symlink_pointing_at_some_other_file_is_refused() {
     let link = fixture.root.join(VENDORED).join("batten").join("SKILL.md");
     fs::remove_file(&link).expect("drop the symlink");
     symlink(&decoy, &link);
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert!(
         findings[0].contains("skill-vendor-path-resolves-elsewhere"),
@@ -861,7 +863,7 @@ fn a_missing_skill_is_could_not_look_rather_than_a_clean_tree() {
         "there is no skill to judge"
     );
     assert!(
-        generic_findings(&fixture.root, MAX_LINES).is_empty(),
+        generic_findings(&fixture.root, MAX_TOKENS).is_empty(),
         "and an empty tree raises no finding, which is why the count above is the \
          assertion that matters"
     );
@@ -879,7 +881,7 @@ fn second_skill(fixture: &Fixture) {
 fn a_second_skill_with_no_vendor_symlink_is_a_violation() {
     let fixture = conforming("skill-contract-second-unlinked", &exit_table());
     second_skill(&fixture);
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert!(
         findings[0].contains(".claude/skills/other/SKILL.md:0 skill-vendor-path-not-a-symlink"),
@@ -904,7 +906,7 @@ fn a_second_skill_is_discovered_while_untracked_because_presence_is_the_predicat
         found.contains(&format!("{AUTHORED}/other/SKILL.md")),
         "{found:?}"
     );
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert!(
         findings
             .iter()
@@ -921,7 +923,7 @@ fn a_well_formed_second_skill_leaves_the_run_clean() {
     let fixture = conforming("skill-contract-second-clean", &exit_table());
     second_skill(&fixture);
     fixture.link_vendor("other");
-    let findings = generic_findings(&fixture.root, MAX_LINES);
+    let findings = generic_findings(&fixture.root, MAX_TOKENS);
     assert!(findings.is_empty(), "{findings:?}");
 }
 

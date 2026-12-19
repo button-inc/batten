@@ -12167,7 +12167,7 @@ fn run_budget(
         ))
     })?;
     let reports = budget::measure_all(root, Some(declared))?;
-    let over = reports.iter().any(budget::Report::breached);
+    let over = reports.iter().any(budget::Report::over_budget);
 
     if json {
         // Emitted unconditionally, including for a run within budget: JSON that
@@ -12178,7 +12178,7 @@ fn run_budget(
     } else {
         // Silence is the success signal on the human channel (§6), so a set's
         // per-file breakdown is written only when it explains a verdict.
-        for report in reports.iter().filter(|report| report.breached()) {
+        for report in reports.iter().filter(|report| report.over_budget()) {
             output::lines(out, &report.files)?;
             output::line(out, report)?;
         }
@@ -26089,8 +26089,9 @@ fn dispatch_envelope(
     // future consumer" is the deferral this repository names a punt. CLOUD-892
     // moves the Stop surface into Rego and gives `Fact::Stop` a reachable
     // consumer; it resolves what it reads, where it reads it. `stop_facts` and
-    // its module stay — this drops the call, not the capability.
-    let stop = stop::StopFacts::default();
+    // its module stay — this drops the call, not the capability. Hence the
+    // default `stop` in the literal below.
+    //
     // The reading manifest (CLOUD-925), resolved here because the tracked set is
     // a property of a checkout and `adjudicate` is contractually pure.
     //
@@ -26115,9 +26116,10 @@ fn dispatch_envelope(
         reach: hook_reach(),
         receipts: &receipts,
         keys: &keys,
-        stop: &stop,
+        stop: &stop::StopFacts::default(),
         sourced: &agent_sourced,
         prospective: &call.prospective,
+        spill_bound: result_bound(),
         budgeted: &call.budgeted,
         ratcheted: &call.ratcheted,
         manifest: manifest_for(policy, &envelope),
@@ -38743,7 +38745,6 @@ fn engine_side_findings(
     let reports = budget::measure_all(root, config.budget.as_ref())?;
     let mut found: Vec<crate::findings::Finding> =
         reports.iter().filter_map(budget::Report::finding).collect();
-    found.extend(reports.iter().flat_map(budget::Report::file_findings));
     found.extend(ledger_findings(root, config)?);
     Ok(found)
 }
@@ -43935,8 +43936,6 @@ mod tests {
         let set = |files: &[&str], embedded: bool| crate::config_model::BudgetSet {
             files: files.iter().map(|file| (*file).to_owned()).collect(),
             max_tokens: 1,
-            max_lines: None,
-            max_bytes_per_file: None,
             embedded: if embedded {
                 vec![crate::config_model::EmbeddedDecl {
                     path: String::from("c.toml"),

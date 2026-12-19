@@ -65,7 +65,7 @@ run-name: "release-artifacts ${{ inputs.tag }}"
 # ONE dispatcher (CLOUD-2033): it creates the draft at the release head `sha`
 # and sends it here with that tag and that sha.
 #
-# THE RELEASE PATH (CLOUD-2033, `rules/commits.md`). Every build leg checks out
+# THE RELEASE PATH (CLOUD-2033, `rules/release.md`). Every build leg checks out
 # `inputs.sha` — the release head, never a tag (a draft may carry none) and
 # never whatever `main` has drifted to — and every `--clobber` upload first runs
 # `batten release guard`, which refuses a release that is not a draft of that

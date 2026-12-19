@@ -305,6 +305,14 @@ pub enum Step {
         /// Its value, as source.
         value: String,
     },
+    /// Every struct literal of `ty` loses `field` where it sits alone on its
+    /// line.
+    RemoveStructField {
+        /// The type, as its literal's path ends.
+        ty: String,
+        /// The field to remove.
+        field: String,
+    },
     /// Every call of a function any `from` path names keeps only its first
     /// `keep` arguments.
     KeepLeadingArguments {
@@ -772,18 +780,10 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
                 table,
             } => crate::codemod::split_dispatch(&text, edition, chunk_prefix, case_prefix, table)?,
             Step::ChainFlags { method, flags, to } => {
-                let rewrite = |chain: &[String]| {
-                    let set: Vec<(&String, bool)> = flags
-                        .iter()
-                        .map(|flag| (flag, chain.iter().any(|called| called == flag)))
-                        .collect();
-                    set.iter().any(|(_, on)| *on).then(|| {
-                        set.iter().fold(to.clone(), |spelled, (flag, on)| {
-                            spelled.replace(&format!("${flag}"), if *on { "true" } else { "false" })
-                        })
-                    })
-                };
-                crate::codemod::rewrite_calls_by_chain(&text, edition, method, &rewrite)?
+                chain_flags(&text, edition, method, (flags, to))?
+            }
+            Step::RemoveStructField { ty, field } => {
+                crate::codemod::remove_struct_field(&text, edition, ty, field)?
             }
             Step::CollapseChain {
                 root,
@@ -826,6 +826,28 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
         };
     }
     Ok(text)
+}
+
+/// The `chain-flags` step: each call ending `method` is respelled as `to`,
+/// with every `$flag` placeholder answered by whether the chain called it.
+fn chain_flags(
+    text: &str,
+    edition: crate::codemod::Edition,
+    method: &str,
+    (flags, to): (&[String], &str),
+) -> Result<String, crate::codemod::CouldNotLook> {
+    let rewrite = |chain: &[String]| {
+        let set: Vec<(&String, bool)> = flags
+            .iter()
+            .map(|flag| (flag, chain.iter().any(|called| called == flag)))
+            .collect();
+        set.iter().any(|(_, on)| *on).then(|| {
+            set.iter().fold(to.to_owned(), |spelled, (flag, on)| {
+                spelled.replace(&format!("${flag}"), if *on { "true" } else { "false" })
+            })
+        })
+    };
+    crate::codemod::rewrite_calls_by_chain(text, edition, method, &rewrite)
 }
 
 /// `source` with one leading argument threaded through each of `functions`,
@@ -896,7 +918,9 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
                 within: functions, ..
             } => functions.clone(),
             Step::RemoveConstItems { names } => names.clone(),
-            Step::AddStructField { ty, .. } => vec![format!("{ty} {{")],
+            Step::AddStructField { ty, .. } | Step::RemoveStructField { ty, .. } => {
+                vec![format!("{ty} {{")]
+            }
             Step::ImportForCalls { method, .. } | Step::ChainFlags { method, .. } => {
                 vec![method.clone()]
             }
@@ -1048,6 +1072,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::BindCalls { .. }
         | Step::BindAtEntry { .. }
         | Step::AddStructField { .. }
+        | Step::RemoveStructField { .. }
         | Step::PairArguments { .. }) => other.clone(),
         Step::RespellMacro { from, to } => Step::RespellMacro {
             from: from.clone(),

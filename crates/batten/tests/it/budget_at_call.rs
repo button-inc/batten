@@ -79,7 +79,7 @@ fn edit(dir: &Path, path: &str, old: &str, new: &str) -> Output {
 
 /// `[budget.always]` over `CLAUDE.md`, at exactly its current token count.
 fn always(name: &str, text: &str) -> PathBuf {
-    let tokens = batten::token_estimate::estimate_tokens(&batten::budget::loaded(text));
+    let tokens = batten::budget::tokens(&batten::budget::loaded(text));
     fixture(
         name,
         &format!(
@@ -134,40 +134,35 @@ fn an_edit_that_shrinks_an_over_budget_set_is_admitted() {
     );
 }
 
+/// The `doctrine` preset enabled, its documents being `docs/*.md`.
+const DOCTRINE: &str = "version = 1\n\n\
+    [[pattern]]\nid = \"doctrine-documents\"\nregex = '^docs/[^/]+\\.md$'\n\n\
+    [[rule]]\nid = \"document spill exceeded\"\n\
+    no_fix_reason = \"class 3 (a call rewrite)\"\n\
+    kind = \"policy\"\nscope = \"mediated_call\"\npreset = \"doctrine\"\nseverity = \"deny\"\n";
+
+/// A governing document arrives whole or not at all, so a write that leaves
+/// one past the spill threshold — the `o200k` count past which a read is
+/// replaced by a capture pointer — is refused; one at or under it, or any
+/// file the pattern does not name, is not. Judged in tokens by the spill's
+/// own counter and bound, never in lines or bytes.
 #[test]
-fn a_write_creating_a_file_over_its_per_file_ceiling_is_refused() {
-    let dir = fixture(
-        "budget-new-file",
-        "version = 1\n\n[budget.review]\nfiles = [\"REVIEW.md\"]\nmax_tokens = 1000000\nmax_bytes_per_file = 6000\n",
-        &[("README.md", "seed\n")],
-    );
-    let write = |bytes: usize| {
+fn a_document_written_past_the_spill_threshold_is_refused() {
+    let dir = fixture("doctrine-spill", DOCTRINE, &[("README.md", "seed\n")]);
+    let write = |path: &str, words: usize| {
         hook(
             &dir,
             "Write",
-            &batten_facts::json::json!({"file_path": dir.join("REVIEW.md"), "content": "a".repeat(bytes)}),
+            &batten_facts::json::json!({"file_path": dir.join(path), "content": "word ".repeat(words)}),
         )
     };
-    let reason = denied(&write(6001)).expect("6001 bytes is over the per-file ceiling");
-    assert!(reason.contains("budget.review"), "{reason}");
-    assert!(denied(&write(6000)).is_none(), "6000 bytes is at it");
-}
-
-#[test]
-fn a_glob_set_judges_bytes_but_not_totals_at_the_call() {
-    let dir = fixture(
-        "budget-glob",
-        "version = 1\n\n[budget.docs]\nfiles = [\"docs/*.md\"]\nmax_tokens = 1\nmax_bytes_per_file = 100\n",
-        &[("docs/a.md", "a\n")],
-    );
+    let reason = denied(&write("docs/rules.md", 5_000)).expect("past the threshold");
+    assert!(reason.contains("document spill exceeded"), "{reason}");
+    assert!(!reason.contains("word word"), "pointer-only: {reason}");
+    assert!(denied(&write("docs/rules.md", 100)).is_none(), "under it");
     assert!(
-        denied(&edit(&dir, "docs/a.md", "a", "abc")).is_none(),
-        "a glob set's totals are not judged at the call"
-    );
-    let big = "b".repeat(200);
-    assert!(
-        denied(&edit(&dir, "docs/a.md", "a", &big)).is_some(),
-        "but its per-file bytes are"
+        denied(&write("notes.md", 5_000)).is_none(),
+        "a file the pattern does not name"
     );
 }
 

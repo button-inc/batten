@@ -3362,18 +3362,6 @@ fn budget_weakenings(
             Some(set.max_tokens),
             Some(other.max_tokens),
         ));
-        found.extend(ceiling_raised(
-            WeakeningKind::BudgetLimitRaised,
-            &format!("budget[{name}].max_lines"),
-            set.max_lines,
-            other.max_lines,
-        ));
-        found.extend(ceiling_raised(
-            WeakeningKind::BudgetLimitRaised,
-            &format!("budget[{name}].max_bytes_per_file"),
-            set.max_bytes_per_file,
-            other.max_bytes_per_file,
-        ));
     }
     found
 }
@@ -5927,7 +5915,7 @@ mod tests {
         }
     }
 
-    const BUDGET: &str = "\n[budget.set]\nfiles = [\"a.md\", \"b.md\"]\nmax_tokens = 100\nmax_lines = 10\n\n[[budget.set.embedded]]\npath = \"x.toml\"\nkey = \"a.b\"\n";
+    const BUDGET: &str = "\n[budget.set]\nfiles = [\"a.md\", \"b.md\"]\nmax_tokens = 100\n\n[[budget.set.embedded]]\npath = \"x.toml\"\nkey = \"a.b\"\n";
 
     #[test]
     fn every_way_of_relaxing_a_budget_is_a_weakening() {
@@ -5979,17 +5967,6 @@ mod tests {
                 "budget[set].max_tokens",
                 "100",
                 "200",
-            )
-        );
-        // A ceiling deleted, which is wider still: the predicate stops
-        // participating.
-        assert_eq!(
-            only(&base, &config(&BUDGET.replace("max_lines = 10\n", ""))),
-            Weakening::new(
-                WeakeningKind::BudgetLimitRaised,
-                "budget[set].max_lines",
-                "10",
-                "absent",
             )
         );
         // Tightening in each direction is clean.

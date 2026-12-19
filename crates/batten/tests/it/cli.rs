@@ -9024,11 +9024,10 @@ fn a_config_declaring_no_budget_is_a_usage_error_not_a_silent_pass() {
 
 #[test]
 fn this_repos_own_budget_is_pinned_so_raising_it_is_a_visible_diff() {
-    // The acceptance's "pinned deliberately". These numbers are the bar the
-    // deleted `mise-tasks/context-budget.sh` carried, restated for a `<=`
-    // boundary — the shell gate failed AT 200 lines, so 199 is the same bar.
-    // Changing either one means changing this test in the same diff, which is
-    // what makes the change a decision rather than a drift.
+    // The acceptance's "pinned deliberately", in `o200k` tokens alone:
+    // instruction prose is measured by the counter the spill uses, never in
+    // lines or bytes. Changing the number means changing this test in the same
+    // diff, which is what makes the change a decision rather than a drift.
     let committed = batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -9039,7 +9038,7 @@ fn this_repos_own_budget_is_pinned_so_raising_it_is_a_visible_diff() {
     let instructions = &config["budget"]["instructions"];
 
     assert_eq!(instructions["max_tokens"].as_integer(), Some(3500));
-    assert_eq!(instructions["max_lines"].as_integer(), Some(199));
+    assert!(instructions.get("max_lines").is_none());
     assert_eq!(
         instructions["files"].as_array().map(Vec::len),
         Some(1),

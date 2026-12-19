@@ -828,6 +828,76 @@ pub fn add_struct_field(
     Ok(out)
 }
 
+/// Every struct literal of the type named `ty` (its path's last segment, or
+/// `Self` inside its `impl`) loses its `field`, when that field sits alone on
+/// its line: the whole line goes, so a second run rewrites nothing. A field
+/// sharing a line with others is left for a reader (19 Dec: limits retired
+/// from a type with many test literals).
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the source does not parse.
+pub fn remove_struct_field(
+    source: &str,
+    edition: Edition,
+    ty: &str,
+    field: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut cuts: Vec<std::ops::Range<usize>> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::RecordExpr::cast)
+        .filter(|literal| literal_of(literal, ty))
+        .filter_map(|literal| {
+            let item = literal
+                .record_expr_field_list()?
+                .fields()
+                .find(|item| item.field_name().is_some_and(|name| name.text() == field))?;
+            let start = usize::from(item.syntax().text_range().start());
+            let end = usize::from(item.syntax().text_range().end());
+            let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+            let line_end = source[end..].find('\n').map_or(source.len(), |at| end + at);
+            let rest = source[end..line_end].trim();
+            if !source[line_start..start].trim().is_empty() || !(rest.is_empty() || rest == ",") {
+                return None;
+            }
+            Some(line_start..(line_end + 1).min(source.len()))
+        })
+        .collect();
+    cuts.sort_by_key(|cut| std::cmp::Reverse(cut.start));
+    let mut out = source.to_owned();
+    for cut in cuts {
+        out.replace_range(cut, "");
+    }
+    Ok(out)
+}
+
+/// Whether `literal` builds the type named `ty`: its path's last segment, or
+/// `Self` inside an `impl` of that type.
+fn literal_of(literal: &ast::RecordExpr, ty: &str) -> bool {
+    let Some(segment) = literal.path().and_then(|path| path.segment()) else {
+        return false;
+    };
+    let spelled = segment.syntax().text();
+    spelled == ty
+        || (spelled == "Self"
+            && literal
+                .syntax()
+                .ancestors()
+                .find_map(ast::Impl::cast)
+                .and_then(|item| item.self_ty())
+                .is_some_and(|self_ty| {
+                    self_ty.syntax().text().to_string().rsplit("::").next() == Some(ty)
+                }))
+}
+
 /// Keep only the first `keep` arguments of every call whose callee is one of
 /// `from`'s paths, deleting the rest and the separators before them (S1,
 /// 18 Dec: a bound argument dropped when its read stops being bounded). The
@@ -4700,6 +4770,38 @@ mod add_struct_field_tests {
         let wanted = "impl Clone for Manifest {\n    fn clone(&self) -> Self {\n        Self {\n            name: self.name,\n            when: None,\n        }\n    }\n}\n\
                       impl Clone for Other {\n    fn clone(&self) -> Self {\n        Self {\n            name: self.name,\n        }\n    }\n}\n";
         assert_eq!(after, wanted);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod remove_struct_field_tests {
+    use super::{Edition, remove_struct_field};
+
+    /// Fails by: a literal of the named type keeping the field, a decoy
+    /// touched (another type, the struct's own definition, a comment, a
+    /// string, a one-line literal), or a second run rewriting again.
+    #[test]
+    fn each_literal_of_the_type_loses_the_field_on_its_own_line() -> Result<(), super::CouldNotLook>
+    {
+        let before = "// Set { max_lines: Some(1) }\n\
+                      struct Set {\n    max_lines: Option<usize>,\n}\n\
+                      const S: &str = \"Set { max_lines: None }\";\n\
+                      const A: Set = Set {\n    tokens: 1,\n    max_lines: Some(2),\n};\n\
+                      const B: Other = Other {\n    max_lines: None,\n};\n\
+                      const C: Set = Set { tokens: 3, max_lines: None };\n\
+                      impl Set {\n    fn new() -> Self {\n        Self {\n            max_lines: None,\n            tokens: 0,\n        }\n    }\n}\n";
+        let after = remove_struct_field(before, Edition::E2024, "Set", "max_lines")?;
+        let wanted = "// Set { max_lines: Some(1) }\n\
+                      struct Set {\n    max_lines: Option<usize>,\n}\n\
+                      const S: &str = \"Set { max_lines: None }\";\n\
+                      const A: Set = Set {\n    tokens: 1,\n};\n\
+                      const B: Other = Other {\n    max_lines: None,\n};\n\
+                      const C: Set = Set { tokens: 3, max_lines: None };\n\
+                      impl Set {\n    fn new() -> Self {\n        Self {\n            tokens: 0,\n        }\n    }\n}\n";
+        assert_eq!(after, wanted);
+        let again = remove_struct_field(&after, Edition::E2024, "Set", "max_lines")?;
+        assert_eq!(again, after);
         Ok(())
     }
 }
