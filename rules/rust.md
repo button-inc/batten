@@ -47,11 +47,60 @@ choice is about to be made.
       - r/rust and other subreddits: the post's score and the comment's
         score, read from the fetched page (the JSON API refuses this
         container, measured 19 Dec 2026).
+      - **The Rust ecosystem's own venues, ahead of general ones for a Rust
+        question** — found by starting from the venues the Rust Project
+        names on `rust-lang.org/community`, then the ones its practitioners
+        cite. Each with its signal and how it was reached here (measured 19
+        Dec 2026):
+        - users.rust-lang.org and internals.rust-lang.org (the Project's
+          Discourse forums): topic and post like counts, from
+          `/search.json?q=<terms> order:likes` — reachable;
+        - RFC discussions (`rust-lang/rfcs`) and the Project's Zulip: where
+          the language and tooling teams argue a practice before adopting
+          it; the RFC's acceptance is the signal. The GitHub API refuses
+          repositories outside this session's scope and Zulip answers only
+          HTML, so these are read through a fetched page;
+        - lobste.rs (invitation-only membership): story score and comment
+          count, from its search page and `/t/rust.json` — reachable;
+        - This Week in Rust: inclusion in the Project's edited weekly is the
+          signal — the site is reachable, its repository is not through the
+          API here;
+        - curated crate lists: blessed.rs (edited recommendations per
+          category, reachable), lib.rs (ranking; refuses this container) —
+          a crate's presence there corroborates adoption, never replaces
+          the evaluation below;
+        - acclaimed Rust books, with publisher, edition and independent
+          reviews recorded. Leads named from recall and NOT YET VERIFIED:
+          Rust for Rustaceans, Programming Rust, Zero To Production in Rust
+          (its testing chapters) — each stays a lead until its reception
+          is measured and its chapter read;
+        - conference talks (RustConf, EuroRust, RustNL): acceptance by the
+          programme committee is the signal; the talk is a lead until
+          watched or its transcript read.
    5. **Published agent skills** (`SKILL.md` repositories and skill
       marketplaces): a lead to claims, adopted only when tiers 1–4
       corroborate; licence and last commit recorded.
    6. **Unmeasured posts and answers** (blogs, gists, low-scored threads):
       leads only, never a source.
+      **A source that does not load is recovered, never dropped.** Refused,
+      blocked, paywalled, unlicensed, rate-limited or badly parsed is the start
+      of a recovery, not a reason to leave good information out — the
+      organisation owns paid licences, sources and assets this session cannot
+      see in advance. The ladder, each rung tried before the next and the route
+      that worked recorded beside the source:
+   7. another route from here: a different endpoint or format (JSON API,
+      HTML page, RSS, `.json` suffix, archive mirror), the web-fetch agent,
+      or a fixed parser (a parse that finds nothing is this session's
+      defect until shown otherwise);
+   8. attach the source to the session: a public repository through
+      `add_repo` (read), a host added to the environment's network, a
+      credential through `request_credential` for a paid API;
+   9. the organisation's own connectors and assets: the connectors already
+      attached (Notion, Google Drive, Hugging Face and others), the
+      connector registry searched for a publisher, library or community
+      connector;
+   10. one question to the operator naming the source, why it matters, and
+       every rung already tried — never a silent omission.
 2. **Discovery — the concrete steps:**
    - the pinned source: read the crate directory above; `cargo info <crate>`
      for features, licence and repository;
@@ -184,6 +233,46 @@ joshuadavidthomas `rust` (MIT).
 - Coverage percentage gates — ECC: 80% with `--fail-under-lines`; ck3mp3r: "A percent target creates perverse tests". Not adopted: neither is tier 1–4; mutation testing (cargo-mutants) is this repository's adequacy measure.
 - Limits the sources state themselves, kept with their claims: King calls parse-don't-validate "ideals to strive for, not strict requirements" (some invariants are impractical to encode); Firezone: sans-IO's hand-written state machines are tedious for sequential, multi-step work and there is "no silver-bullet"; S2: simulation needs every source of nondeterminism controlled, which took libc overrides and a single-threaded runtime; Stevana: stateful models take training and may grow toward the implementation; Yoric's code is illustrative, not compiled.
 - Where unit tests live — ck3mp3r bans `#[cfg(test)]` in `src/`; the other seven sources and the Rust Book put them there. The higher tier wins: `#[cfg(test)]` modules stay.
+
+**Reception of the sources relied on, measured 19 Dec 2026.** Venues and the
+route each was reached by: Hacker News (Algolia API; 16 threads' top-level
+comments read in full), This Week in Rust (repository read through the git
+proxy; an editor's pick is the signal), blessed.rs (page), the Rust RFCs
+(repository), r/rust (Pullpush archive and the old-site RSS after the JSON API
+and the fetch agent were refused), books (publisher pages, HN threads).
+Reply counts stand in for HN comment scores, which the API does not give.
+
+| Source                                                                      | Signal                                                                                  | Confirmed from use                                                                                       | Disputed                                                                                                                                         | Holds here                                                                                                                     |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| Microsoft Pragmatic Rust Guidelines                                         | HN 3 points, 0 comments; no TWIR pick; no forum thread found                            | none found                                                                                               | none found                                                                                                                                       | UNREVIEWED by practitioners: its claims enter only where a second source corroborates (as above)                               |
+| Effective Rust (Drysdale)                                                   | HN 395/204 (2023), 169/166 (2025); TWIR pick 2022                                       | idioms reference; "the subset application code needs"                                                    | panic-vs-`Result` guidance (bug vs recoverable, after Duffy's "The Error Model"); a wrong compiler error in ch. 1; C++ framing                   | used only for items 27, 29–32; its error-handling advice not adopted without a second source                                   |
+| Comprehensive Rust (Google)                                                 | HN 568/198, 383/72; TWIR pick 2022                                                      | none on testing                                                                                          | install advice; overlap with the Rust Book                                                                                                       | no testing claim taken from it                                                                                                 |
+| Rust API Guidelines                                                         | HN 82/24 (thin)                                                                         | the standard `std` holds itself to                                                                       | "eagerly implement common traits" (Copy on large structs, compile time)                                                                          | tier 2; C-COMMON-TRAITS not adopted wholesale                                                                                  |
+| Testing trophy (Dodds)                                                      | HN 362/331, 331/152                                                                     | integration over mocks for pass-through code; databases need real integration; bugs live between modules | "mostly integration" vs the pyramid; integration failures slow to localise; "no evidence either way"; Rainsberger, "Integrated Tests Are A Scam" | our middle is in-process integration over verified fakes — the disputed slowness is what the fakes and the 10 ms target answer |
+| Sans-IO (Firezone)                                                          | HN 233/86; TWIR pick 2024; counterpoint "sans-io: meh" (TWIR 2025)                      | parsers testable once fed bytes (`push(data)`); OpenSSL, rust-libp2p use it                              | async/await already generates the state machines; hand-written ones are error-prone; prior art (hexagonal, effect systems)                       | adopted for logic over byte streams; not a mandate to hand-write state machines async can express                              |
+| Parse, don't validate (King)                                                | HN 642/230, 398/219, 389/270, 321/102; TWIR picks 2024, 2026 (Bendersky, being read)    | parse-once pipelines; shotgun parsing in weak teams                                                      | blurry for contextual rules ("not yet in the DB"); keep validation for user-facing errors; over-parsing pass-through data                        | adopted at boundaries; contextual checks stay runtime and say so                                                               |
+| Typestate (Yoric; Cliffle)                                                  | HN 205/73; ACM 2026 125/50; TWIR 14 picks                                               | lifecycle guarantees in pipelines; fewer tests needed                                                    | maintenance cost while the state machine is in flux; state explosion (macro "bunkers")                                                           | adopted for settled lifecycles only                                                                                            |
+| cargo-nextest                                                               | HN 175/52; TWIR 7 picks incl. "Why nextest is process-per-test"; blessed.rs testing     | 32.5k-test suites; CI time                                                                               | process-per-test slows suites sharing a pool; doctests not run                                                                                   | in force; shared-resource cost answered by in-memory fakes; doctests refused locally (CLOUD-813)                               |
+| insta                                                                       | blessed.rs testing (with nextest, the only two); TWIR 2021                              | —                                                                                                        | —                                                                                                                                                | in force                                                                                                                       |
+| cargo-mutants                                                               | HN 105/17; TWIR 9 mutation-testing picks incl. Pool's RustConf 2024 talk                | found no-op suites; libsecp256k1 five years (HN 2021, other tools)                                       | rebuild per mutant is slow; property tests proposed as the cheaper alternative                                                                   | in force; the reach-keyed sweep answers the cost                                                                               |
+| mockall                                                                     | no HN thread; TWIR pick "Mockall and alternatives" (LogRocket 2023, being read)         | —                                                                                                        | —                                                                                                                                                | adoption measured on crates.io only; second in order behind a real double                                                      |
+| Property-based testing (proptest)                                           | HN Hypothesis 231/161, Stevana 208/121; TWIR 11 picks incl. state-machine proptest      | finds subtle bugs (FsCheck, schemathesis, Hypothesis users)                                              | oracle problem (re-implementing the logic); generator DSL cost                                                                                   | candidate per slice; model-based state-machine tests first where a fake is the model                                           |
+| Deterministic simulation (S2, WarpStream)                                   | HN 107/10, 203/26 (thin); TWIR: turmoil, S2, Polar Signals                              | —                                                                                                        | —                                                                                                                                                | candidate; time as a stated value is adopted, the rest unjudged                                                                |
+| Agent skills generally                                                      | HN 816/427 (Claude Skills), 544/260 (agentskills.io), SkillsBench 364/171               | per-problem loading keeps context small                                                                  | selection by blurb, skipped steps, no evaluation                                                                                                 | tier 5 stays: a skill's claim needs a second, higher-tier source                                                               |
+| Rust for Rustaceans (Gjengset, No Starch 2021, 280 pp., reviewer D. Tolnay) | HN 47/8; TWIR 26 picks (reading groups)                                                 | "intermediate companion" after the Rust Book                                                             | too hard for beginners                                                                                                                           | chapter 6 "Testing" owed a read (connector or owned copy)                                                                      |
+| Zero To Production in Rust (Palmieri, self-published)                       | HN 258/193; TWIR 15 picks incl. "Principles for a maintainable test suite" (being read) | —                                                                                                        | —                                                                                                                                                | its test-suite chapter being read                                                                                              |
+| Programming Rust (Blandy et al., O'Reilly)                                  | publisher page refused (403); no review found                                           | —                                                                                                        | —                                                                                                                                                | owed: through the O'Reilly connector or an owned copy                                                                          |
+
+Rust RFCs on testing, read by title and summary: 3455 (a testing team, T-test),
+3558 (libtest JSON output), 2318 (custom test frameworks), 1937 (`?` in tests).
+Their bodies are read when a slice touches the runner.
+
+The Discourse forums' search ranked unrelated topics for these terms; a
+title-restricted search is owed before the forums are judged silent. Leads
+named by two or more practitioners and not yet read: Rainsberger,
+"Integrated Tests Are A Scam" and Hynek, "Don't mock what you don't own"
+(being read); Bernhardt, "Boundaries" (functional core, imperative shell);
+Pool's RustConf 2024 cargo-mutants talk; Gjengset's property-testing video.
 
 **A crate named anywhere else in this file and absent from these tables is a
 CANDIDATE, not a decision**, until its slice reads it and adds its row with
