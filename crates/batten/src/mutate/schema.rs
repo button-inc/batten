@@ -11183,6 +11183,8 @@ pub struct Derived {
     /// The machine-wide store of this one's build, which a build's artifact
     /// falls back to and is kept in too ([`Derived::with_twin`]).
     twin: Option<Box<Derived>>,
+    /// Every artifact this store made rather than read ([`Derived::made`]).
+    made: std::sync::atomic::AtomicUsize,
 }
 
 /// A reader that hashes every byte it hands on ([`Derived::read`]).
@@ -11220,7 +11222,16 @@ impl Derived {
             touched: std::sync::Mutex::default(),
             shared: None,
             twin: None,
+            made: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// How many artifacts this store derived itself — each one a parse it
+    /// could not read back — counted on the value, so a case reads its own
+    /// store's work and never another case's (AU26). Counted, never timed.
+    #[must_use]
+    pub fn made(&self) -> usize {
+        self.made.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// This store with `twin`, the machine-wide store of the same build,
@@ -11262,8 +11273,17 @@ impl Derived {
         bytes: &[u8],
         make: impl FnOnce() -> T,
     ) -> T {
+        // THE SHARED STORE MAKES IT, AND COUNTS IT: a lookup there is not a
+        // derivation here, so this store only reads and keeps what it gets.
         match self.shared {
-            Some(shared) => self.derive(kind, bytes, || shared.derive(kind, bytes, make)),
+            Some(shared) => {
+                if let Some(held) = self.read(kind, bytes) {
+                    return held;
+                }
+                let artifact = shared.derive(kind, bytes, make);
+                self.write(kind, bytes, &artifact);
+                artifact
+            }
             None => self.derive(kind, bytes, make),
         }
     }
@@ -11395,6 +11415,7 @@ impl Derived {
         if let Some(held) = self.read(kind, bytes) {
             return held;
         }
+        self.made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let artifact = make();
         self.write(kind, bytes, &artifact);
         artifact
@@ -26138,8 +26159,17 @@ mod tests {
         let cases: BTreeSet<Case> = [t.clone(), u.clone()].into();
         let executed = [(t.clone(), BTreeSet::new()), (u.clone(), BTreeSet::new())].into();
         let dirs = [(String::from("fix"), String::new())].into();
+        // ITS OWN MACHINE STORE, COLD: what an earlier process left in the
+        // real one never decides a count here.
+        let shared: &'static Derived = Box::leak(Box::new(Derived::shared_in(
+            &crate::fixture_root::fixture_root("schema-derived-shared"),
+            "code",
+            SHARED_VERSIONS,
+        )));
+        // THE PARSES ARE THE STORES' OWN COUNTS (AU26): what this case's two
+        // stores derived, never a process-wide counter another case moves.
         let sweep = |store: Option<&Derived>| {
-            let before = batten_facts::source::parses();
+            let before = shared.made() + store.map_or(0, Derived::made);
             let digests = case_digests(
                 &Sources::new(&root),
                 &cases,
@@ -26150,15 +26180,9 @@ mod tests {
                     ..depends(&[])
                 },
             );
-            (digests, batten_facts::source::parses() - before)
+            let after = shared.made() + store.map_or(0, Derived::made);
+            (digests, after - before)
         };
-        // ITS OWN MACHINE STORE, COLD: what an earlier process left in the
-        // real one never decides a count here.
-        let shared: &'static Derived = Box::leak(Box::new(Derived::shared_in(
-            &crate::fixture_root::fixture_root("schema-derived-shared"),
-            "code",
-            SHARED_VERSIONS,
-        )));
         let at = |build: &str| Derived::at(&state, build).beside(Some(shared));
         let (first, parsed) = sweep(Some(&at("build")));
         assert!(parsed > 0, "a first sweep parses what it derives");
@@ -26762,8 +26786,9 @@ mod tests {
         let cases: BTreeSet<Case> = [t.clone(), u.clone()].into();
         let executed = [(t, BTreeSet::new()), (u, BTreeSet::new())].into();
         let dirs = [(String::from("fix"), String::new())].into();
+        // Parses are the store's own count (AU26), never a process counter.
         let sweep = |store: &Derived| {
-            let before = batten_facts::source::parses();
+            let before = store.made();
             let digests = case_digests(
                 &Sources::new(&root),
                 &cases,
@@ -26774,7 +26799,7 @@ mod tests {
                     ..depends(&[])
                 },
             );
-            (digests, batten_facts::source::parses() - before)
+            (digests, store.made() - before)
         };
         let artifacts = |store: &Derived| std::fs::read_dir(&store.dir).map_or(0, Iterator::count);
         let old = Derived::at(&state, "a former build");

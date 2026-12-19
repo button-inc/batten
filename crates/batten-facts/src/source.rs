@@ -96,23 +96,10 @@ pub fn rust_parse(
     source: &str,
     edition: ra_ap_syntax::Edition,
 ) -> ra_ap_syntax::Parse<ra_ap_syntax::SourceFile> {
-    PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // NO PROCESS-WIDE COUNT (AU26): a cache over parsed files is proven by
+    // the store that keeps them counting what it derived (`Derived::made` in
+    // the mutation schema), a value the case owns.
     ra_ap_syntax::SourceFile::parse(source, edition)
-}
-
-/// Every [`rust_parse`] this process has made: a count, never a value ambient
-/// to a thread (CLOUD-3135).
-static PARSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// How many sources this process has parsed ([`rust_parse`]).
-///
-/// COUNTED, NEVER TIMED (CLOUD-2904): a cache over parsed files is proven by
-/// a second pass over an unchanged tree parsing nothing, which a count states
-/// exactly and a clock only suggests. nextest runs one case to a process, so
-/// a case reads its own parses.
-#[must_use]
-pub fn parses() -> usize {
-    PARSES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// [`rust_parse`] in the shape a fact producer wants: the tree, or
