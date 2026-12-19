@@ -34,9 +34,15 @@ preapprove contains "watch drop now" if {
 
 unwatch_method(tool) if regex.match(`^mcp__[^_].*__unsubscribe_pr_activity$`, tool)
 
+# One mode per call, the `with` at the top of the helper's body: a `with`
+# nested inside `every` cannot be compiled to bytecode.
+unsubscribe_granted_in(mode) if {
+	"watch drop now" in preapprove with input as {"call": {"event": "pre-tool", "tool": "mcp__Claude_Code_Remote__unsubscribe_pr_activity", "permission-mode": mode}}
+}
+
 test_an_unsubscribe_is_granted_in_every_mode if {
 	every mode in ["plan", "auto", "default", "acceptEdits", null] {
-		"watch drop now" in preapprove with input as {"call": {"event": "pre-tool", "tool": "mcp__Claude_Code_Remote__unsubscribe_pr_activity", "permission-mode": mode}}
+		unsubscribe_granted_in(mode)
 	}
 }
 
