@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "b8618f6de117b2feb3d2314d8686de7bb51c82b62a334a2306191be9f8aa135e" }
+engine = { source = "0344bd175a26f7a024d80b94f30730215aa4d066ac66e296412c7e10ff6afd6b" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -20771,6 +20771,42 @@ inputs = [
   "vendor/regorus/Cargo.toml",
 ]
 tools = [["cargo", "hakari", "--version"], ["cargo", "--version"]]
+
+# ONE IO STACK, OVER THE RESOLVED SHIPPED GRAPH (CLOUD-2904). The ambient-
+# authority test read the crate's own `[dependencies]` only, so tokio arriving
+# through hyper and h2 passed it green. `deny-shipped.toml` judges what ships
+# (`exclude-dev`), transitively: a second HTTP stack or runtime crate, and
+# every tokio feature that is a runtime or reaches the OS. Shown red by banning
+# `sync`, which ships only through hyper.
+[[step]]
+id = "deny-shipped"
+group = "ci"
+depends_on = ["config-validator"]
+run = ["cargo", "deny", "--config", "deny-shipped.toml", "check", "bans"]
+inputs = [
+  "crates/batten/Cargo.toml",
+  "crates/batten-base/Cargo.toml",
+  "crates/batten-codemods/Cargo.toml",
+  "crates/batten-core/Cargo.toml",
+  "crates/batten-facts/Cargo.toml",
+  "crates/batten-fsio/Cargo.toml",
+  "crates/batten-stream/Cargo.toml",
+  "crates/batten-ambient",
+  "crates/workspace-hack",
+  "crates/batten-core/tests",
+  "crates/batten/tests",
+  "crates/batten/examples",
+  "crates/batten-codemods/examples",
+  "Cargo.toml",
+  "Cargo.lock",
+  "deny-shipped.toml",
+  ".cargo",
+  "deny.exceptions.toml",
+  "vendor/regorus/Cargo.toml",
+  ".deny.exceptions.toml",
+  ".config/deny.exceptions.toml",
+]
+tools = [["cargo", "deny", "--version"]]
 
 [[step]]
 id = "deny"

@@ -117,8 +117,15 @@ A crate named elsewhere in this file and not here is a candidate:
 | Adequacy                      | cargo-mutants; coverage is a pointer, never a target                                                                                                                                                                                                                                                                                                                                   | coverage-percentage gates                                                                                                                                                                                                       |
 
 **One IO stack, compio.** The network is hyper's `client::conn` over
-`cyper-core`'s adapter with rustls through `compio::tls`; tokio is never in the
-shipped closure (`tests/ambient_authority.rs`). `cyper`'s own client is out: its
+`cyper-core`'s adapter with rustls through `compio::tls`. No second runtime or
+IO stack ships: the tokio CRATE does, as library code (hyper's `sync`
+channels, non-optional; h2's `io-util` traits), and every tokio feature that
+is a runtime or reaches the OS is refused over the resolved shipped graph
+(`deny-shipped.toml`, step `deny-shipped`). The protocol is negotiated per
+environment, never fitted to one: HTTP/2 by ALPN, HTTP/1.1 last; HTTP/3 on
+compio's own QUIC (`compio` features `quic`, `h3`) where a direct path
+allows — QUIC cannot cross an HTTP CONNECT proxy. Either newer protocol pays
+only with connection reuse, which `fetch.rs` does not yet do. `cyper`'s own client is out: its
 `rustls` feature forces `rustls-platform-verifier`, which brings
 `security-framework` on macOS (CLOUD-745). A fake is proven against the real
 system's own recorded answer, never against another fake. httpmock's upstream

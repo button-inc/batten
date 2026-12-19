@@ -23,108 +23,15 @@ use std::path::PathBuf;
 use batten::facts::{Format, Look, Node};
 use common::{Fixture, at_root, rust_sources, stderr};
 
-/// Crates that would put ambient authority in the shipped binary's closure.
-///
-/// `jsonschema` is CLOUD-647's own constraint, and it is in the tree — as a
-/// **dev**-dependency, which is exactly the distinction this checks.
-///
-/// ## `hyper` and `tokio` left this list, and the bound did not weaken
-///
-/// This list was a PROXY. The property it protects is CLOUD-745 item 5 and
-/// CLOUD-747 constraint 3 — *"`batten hook` must build no runtime"* — and a
-/// manifest scan could stand in for it only while tokio resolved to nothing.
-/// Both `clippy.toml` and `rules/rust.md` say so in terms: the runtime
-/// bans are *"inert today, because tokio resolves to nothing, and both go live
-/// the day an HTTP client arrives"*. CLOUD-745 is the row that brings that day,
-/// deliberately, after measuring that every alternative fails a link gate.
-///
-/// So absence is replaced by REACHABILITY, which is the property all along and
-/// is strictly harder to satisfy by accident:
-///
-/// * `policy/module-layering.rego` forbids the edge `hook -> fetch` over the
-///   RESOLVED `use` graph (CLOUD-762's fact, not a line predicate), so the one
-///   module that builds a runtime is unreachable from the adjudicator. That is a
-///   live `deny` row in `batten check`, not a comment.
-/// * The `tokio` entry takes `default-features = false` without
-///   `rt-multi-thread` or `signal`, so `new_multi_thread` and `tokio::signal`
-///   are **compile errors** rather than lint findings — stronger than the
-///   `clippy.toml` rows that name them, which is why those rows now carry
-///   `allow-invalid` with that reason recorded.
-/// * `path measure wrong` holds the mediated path to CLOUD-689's ceiling, which is what
-///   a runtime on that path would break and what a manifest scan never measured.
-///
-/// The other clients stay listed. Nothing in this tree may reach the network
-/// through a second stack, and `fetch.rs` is the one adapter that reaches it at
-/// all.
-const AMBIENT_CRATES: &[&str] = &[
-    // TOKIO AND ITS HTTP GLUE ARE BACK ON THE LIST (CLOUD-3135): the network
-    // is compio's now, on the same runtime as files and children, so a tokio
-    // runtime anywhere in the shipped closure is a second IO stack.
-    "tokio",
-    "hyper-util",
-    "hyper-rustls",
-    "tokio-rustls",
-    "reqwest",
-    "ureq",
-    "curl",
-    "isahc",
-    "surf",
-    "attohttpc",
-    "async-std",
-    "smol",
-    "jsonschema",
-];
-
-/// The dependency tables that reach the shipped binary. `dev-dependencies` is
-/// deliberately absent: a test may link what the binary must not.
-const SHIPPED_TABLES: &[&str] = &[
-    "dependencies",
-    "target.cfg(unix).dependencies",
-    "target.cfg(windows).dependencies",
-];
-
-#[test]
-fn bound_two_no_ambient_crate_reaches_the_shipped_closure() {
-    // CLOUD-647's constraint, computed rather than promised — and computed with
-    // the document fact CLOUD-772 landed, so this gate is also the first
-    // consumer of it outside its own suite.
-    //
-    // Fails by: moving `jsonschema` out of `[dev-dependencies]`, or adding a
-    // SECOND HTTP stack beside the one `fetch.rs` adapts. The first stack is
-    // vendored on purpose (CLOUD-745) and its bound is reachability rather than
-    // absence — see the list above for what carries it now.
-    let text = batten::fsio::stream::source_text(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
-    )
-    .expect("read the crate manifest");
-    let Look::Is(manifest) = Format::Toml.read(&text) else {
-        panic!("the crate manifest did not parse");
-    };
-    let mut offenders = Vec::new();
-    for table in SHIPPED_TABLES {
-        let Look::Is(Node::Map(declared)) = manifest.at(table) else {
-            // A table this manifest does not carry is not a finding: the Windows
-            // target block genuinely does not exist here.
-            continue;
-        };
-        for name in declared.keys() {
-            if AMBIENT_CRATES.contains(&name.as_str()) {
-                // Pointer-only: the table and the crate name, never the row.
-                offenders.push(format!("{table}.{name}"));
-            }
-        }
-    }
-    assert!(
-        offenders.is_empty(),
-        "an ambient-authority crate reached the shipped closure, so `batten hook` would build a \
-         runtime it promises not to (CLOUD-763 bound 2, CLOUD-745 item 5):\n  {}",
-        offenders.join("\n  ")
-    );
-}
+// BOUND TWO LIVES IN `deny-shipped.toml`, judged by the `deny-shipped` step
+// (CLOUD-2904): cargo-deny over the RESOLVED graph of what ships. The case that
+// stood here read the crate's own `[dependencies]` only, so tokio arriving
+// through hyper and h2 passed it green while its name claimed the closure.
+// `jsonschema` stays CLOUD-647's dev-only exception, checked below.
 
 #[test]
 fn the_dev_only_exception_is_real_and_not_an_empty_allowance() {
-    // The bound above passes trivially if nothing it names is in the tree at all,
+    // `deny-shipped.toml` bans `jsonschema` from what ships; that passes trivially if it is not in the tree at all,
     // and an allowance nobody exercises is one nobody notices going stale. This
     // asserts the interesting half is live: `jsonschema` IS vendored, and it is
     // vendored where the binary does not link it.
