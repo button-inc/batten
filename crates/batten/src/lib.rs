@@ -119,6 +119,7 @@ pub use batten_base::exit;
 pub use batten_base::fast_forward;
 pub use batten_base::fetch;
 pub use batten_facts::facts;
+pub mod file_types;
 pub mod findings;
 pub use batten_base::forge;
 /// Declared `[[forge.query]]` reads, walked and reduced into a record family a

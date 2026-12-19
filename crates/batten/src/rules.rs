@@ -5651,6 +5651,8 @@ fn fact_value(
         | crate::facts::Fact::Stop
         | crate::facts::Fact::AgentSourced
         | crate::facts::Fact::Prospective
+        // Task #49: hook-surface; its question is about the call's writes.
+        | crate::facts::Fact::Written
         // CLOUD-1028: hook-surface, and its question is about a command the
         // tree surface does not have.
         | crate::facts::Fact::Pinned

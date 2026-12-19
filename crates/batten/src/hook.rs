@@ -8077,8 +8077,52 @@ pub fn write_sites(envelope: &Envelope, start: &Path) -> Option<Vec<(Value, std:
                 sites.push((batten_facts::json::json!({ "path": target }), resolved));
             }
         }
+        // A PROGRAM THAT WRITES ITS OPERANDS writes them as surely as a
+        // redirection does (`tee`, a `cp`/`mv`/`install`/`ln` destination,
+        // `sed -i`'s files), so a gate over writes sees both routes.
+        for target in program_writes(handed) {
+            if let Some(resolved) = shell_resolved(&target, Some(&current)) {
+                sites.push((batten_facts::json::json!({ "path": target }), resolved));
+            }
+        }
     }
     Some(sites)
+}
+
+/// Every file this call writes, by any route, each as
+/// `{"path": <path>, "types": [<type>…]}` (task #49): a write tool's target,
+/// each output redirection's, and each operand a program writes
+/// ([`write_sites`]). The path is repository-relative where it lies under
+/// `root`, else as resolved; `types` are ripgrep's type names for its file
+/// name ([`crate::file_types::Table`]), reported and never compared. `null`
+/// where the writes could not be placed (an unplaced `cd`, an unparsed
+/// command), so a module reads could-not-look rather than "writes nothing".
+#[must_use]
+pub fn written(envelope: &Envelope, root: &Path, start: &Path) -> Value {
+    let Some(sites) = write_sites(envelope, start) else {
+        return Value::Null;
+    };
+    let mut paths: Vec<std::path::PathBuf> = sites
+        .into_iter()
+        .filter(|(subject, _)| subject.get("path").is_some())
+        .map(|(_, at)| at)
+        .collect();
+    paths.dedup();
+    if paths.is_empty() {
+        return Value::Array(Vec::new());
+    }
+    let Ok(table) = crate::file_types::Table::defaults() else {
+        return Value::Null;
+    };
+    let entries: Vec<Value> = paths
+        .iter()
+        .map(|at| {
+            let shown = relative_to(root, &at.to_string_lossy())
+                .unwrap_or_else(|| at.to_string_lossy().into_owned());
+            batten_facts::json::json!({ "path": shown, "types": table.of(at) })
+        })
+        .collect();
+    Value::Array(entries)
 }
 
 /// The `git` verbs that create a commit, so stamp an author and a committer
@@ -10094,6 +10138,17 @@ fn call_document_wanting(
             //
             // What a rule can ask here is whether there is content, and how much
             // of it — enough to select, never enough to leak.
+            // EVERY FILE THE CALL WRITES, WITH ITS TYPES (task #49), by any
+            // route: a module keys a gate on what is written, never on which
+            // tool wrote it. Projected only for a reader, as every fact is.
+            crate::facts::Fact::Written => {
+                let start = envelope
+                    .cwd
+                    .clone()
+                    .filter(|dir| dir.is_dir())
+                    .unwrap_or_else(|| root.to_path_buf());
+                Some(written(envelope, root, &start))
+            }
             crate::facts::Fact::Prospective => {
                 let look = facts.prospective.as_str();
                 Some(match facts.prospective {
@@ -11167,6 +11222,9 @@ fn program_writes(argv: &[&str]) -> Vec<String> {
         return Vec::new();
     };
     let name = program_name(program_token(argv[at]));
+    if name == "sed" {
+        return sed_in_place(argv[at + 1..].iter().map(|word| program_token(word)));
+    }
     let mut operands = Vec::new();
     let mut target = None;
     let mut options_done = false;
@@ -11207,6 +11265,67 @@ fn program_writes(argv: &[&str]) -> Vec<String> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The files a `sed` invocation edits in place: its file operands, when an
+/// `-i`/`--in-place` option is present, and nothing otherwise.
+///
+/// As GNU and BSD `sed` read their own words: `-e`/`--expression` and
+/// `-f`/`--file` take a value (attached or the next word), and without either
+/// the first operand is the script, not a file. `-i` may carry a suffix
+/// attached (`-i.bak`, `--in-place=.bak`) or cluster with other short
+/// options (`-ni`); BSD's detached suffix (`-i ''`) is read as an operand,
+/// which reports one extra path rather than missing a written one.
+fn sed_in_place<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut in_place = false;
+    let mut scripted = false;
+    let mut operands = Vec::new();
+    let mut options_done = false;
+    let mut words = words.peekable();
+    while let Some(word) = words.next() {
+        if options_done || !word.starts_with('-') || word == "-" {
+            operands.push(word);
+        } else if word == "--" {
+            options_done = true;
+        } else if let Some(long) = word.strip_prefix("--") {
+            if long == "in-place" || long.starts_with("in-place=") {
+                in_place = true;
+            } else if long == "expression" || long == "file" {
+                scripted = true;
+                words.next();
+            } else if long.starts_with("expression=") || long.starts_with("file=") {
+                scripted = true;
+            }
+        } else {
+            // A cluster of short options: `i` may close it with a suffix,
+            // `e`/`f` take the rest of the word or the next one.
+            for (index, flag) in word[1..].char_indices() {
+                match flag {
+                    'i' => {
+                        in_place = true;
+                        break;
+                    }
+                    'e' | 'f' => {
+                        scripted = true;
+                        if index + 1 == word.len() - 1 {
+                            words.next();
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if !in_place {
+        return Vec::new();
+    }
+    let files = if scripted {
+        operands.as_slice()
+    } else {
+        operands.get(1..).unwrap_or_default()
+    };
+    files.iter().map(|file| (*file).to_owned()).collect()
 }
 
 /// How many constructs deep [`program_reach`] follows a program into the
@@ -16276,6 +16395,62 @@ mod tests {
 
     fn envelope(command: &str) -> Envelope {
         envelope_at(Event::PreTool, command)
+    }
+
+    /// The written-files fact (task #49) over a root that does not exist, so
+    /// every path stays as resolved and the case reads no disk.
+    fn written_by(envelope: &Envelope) -> Value {
+        written(envelope, Path::new("/nonexistent-root"), Path::new("/repo"))
+    }
+
+    /// Every route a shell call writes by is one entry, with the types its
+    /// file name is: a redirection, a program writing its operands, `sed -i`.
+    ///
+    /// Fails by: a route dropped from [`write_sites`] (the entry missing), or
+    /// types read from the directory rather than the file name.
+    #[test]
+    fn every_write_route_of_a_shell_call_is_a_typed_entry() {
+        let got = written_by(&envelope(
+            "echo x > out.rs && tee notes.md < in && sed -i s/a/b/ src/lib.rs && cp a.rego dest",
+        ));
+        let entry = |path: &str, types: &[&str]| batten_facts::json::json!({ "path": path, "types": types });
+        assert_eq!(
+            got,
+            Value::Array(vec![
+                entry("/repo/out.rs", &["rust"]),
+                entry("/repo/notes.md", &["markdown", "md"]),
+                entry("/repo/src/lib.rs", &["rust"]),
+                entry("/repo/dest", &[]),
+                entry("/repo/dest/a.rego", &["rego"]),
+            ])
+        );
+    }
+
+    /// A write tool's target is an entry as a shell write is: one fact over
+    /// every route, whatever the host calls its tool.
+    ///
+    /// Fails by: the tool route left out of the fact.
+    #[test]
+    fn a_write_tools_target_is_an_entry() {
+        let raw = r#"{"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"/repo/policy/a.rego","content":"x"}}"#;
+        let call = decode(Harness::ClaudeCode, raw).expect("decodes");
+        assert_eq!(
+            written_by(&call),
+            batten_facts::json::json!([{ "path": "/repo/policy/a.rego", "types": ["rego"] }])
+        );
+    }
+
+    /// Writing nothing is an empty list; writes that cannot be placed are
+    /// `null`, never "nothing" — the two answers a gate must not confuse.
+    ///
+    /// Fails by: an unplaced `cd` answered as an empty list.
+    #[test]
+    fn nothing_written_is_empty_and_unplaced_writes_are_null() {
+        assert_eq!(written_by(&envelope("ls -la")), Value::Array(Vec::new()));
+        assert_eq!(
+            written_by(&envelope("cd \"$(mktemp -d)\" && echo x > f.rs")),
+            Value::Null
+        );
     }
 
     /// Fails by: `mise`'s directory option read from its program word, so the
@@ -26771,6 +26946,33 @@ deny contains "refused by themodule" if {
     fn an_option_writes_nothing_and_a_lone_dash_is_an_operand() {
         assert_eq!(program_writes(&["tee", "-a", "out.log"]), vec!["out.log"]);
         assert_eq!(program_writes(&["tee", "-"]), vec!["-"]);
+    }
+
+    /// `sed` writes its files only in place, and its first operand is the
+    /// script unless `-e`/`-f` named one.
+    ///
+    /// Fails by: the script read as a file; an `-e` value read as a file; a
+    /// `sed` without `-i` reported as writing.
+    #[test]
+    fn sed_writes_its_files_only_in_place() {
+        assert!(program_writes(&["sed", "s/a/b/", "f"]).is_empty());
+        assert_eq!(
+            program_writes(&["sed", "-i", "s/a/b/", "f", "g"]),
+            vec!["f", "g"]
+        );
+        assert_eq!(
+            program_writes(&["sed", "-i.bak", "-e", "s/a/b/", "f"]),
+            vec!["f"]
+        );
+        assert_eq!(program_writes(&["sed", "-ni", "-es/a/b/", "f"]), vec!["f"]);
+        assert_eq!(
+            program_writes(&["sed", "--in-place=.b", "--expression=x", "f"]),
+            vec!["f"]
+        );
+        assert_eq!(
+            program_writes(&["sed", "-i", "-f", "script.sed", "f"]),
+            vec!["f"]
+        );
     }
 
     /// A Perl or Ruby spawn with no arguments spawns nothing a reader can name.

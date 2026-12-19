@@ -465,6 +465,10 @@ pub enum Fact {
     AgentSourced,
     /// What a write is about to put on disk, before it happens (CLOUD-758).
     Prospective,
+    /// Every file the call writes, by any route, each with the file types
+    /// ripgrep's type table gives its name (task #49): reported, never
+    /// compared — which type a gate cares about is the module's decision.
+    Written,
     /// What EARLIER runs produced, keyed (CLOUD-851) — the read half of
     /// [`Production::Baseline`] and of [`Production::Marker`]'s presence test.
     Produced,
@@ -1141,6 +1145,15 @@ pub const AGENT_SOURCED: Class = Class::new(Cost::Read, Surface::Hook);
 /// the one file a call names is not.
 pub const PROSPECTIVE: Class = Class::new(Cost::Read, Surface::Hook);
 
+/// [`Fact::Written`] — the files a call writes and their types (task #49).
+///
+/// `Read`, not `Free`: placing a shell call's targets follows its `cd`s and
+/// resolves each path against the filesystem, and naming types compiles
+/// ripgrep's table. Bounded by the call's own text, so it sits on the hook
+/// surface beside [`PROSPECTIVE`], and is projected only for a module that
+/// reads it.
+pub const WRITTEN: Class = Class::new(Cost::Read, Surface::Hook);
+
 /// [`Fact::Produced`] — the keyed records earlier runs asked the boundary to
 /// write (CLOUD-851).
 ///
@@ -1716,6 +1729,7 @@ impl Fact {
         Fact::External,
         Fact::AgentSourced,
         Fact::Prospective,
+        Fact::Written,
         Fact::Produced,
         Fact::GitHead,
         Fact::GitStatus,
@@ -1781,6 +1795,7 @@ impl Fact {
             Fact::External => "external",
             Fact::AgentSourced => "agent-sourced",
             Fact::Prospective => "prospective",
+            Fact::Written => "written",
             Fact::Produced => "produced",
             Fact::GitHead => "git-head",
             Fact::GitStatus => "git-status",
@@ -1854,6 +1869,7 @@ impl Fact {
             Fact::External => EXTERNAL,
             Fact::AgentSourced => AGENT_SOURCED,
             Fact::Prospective => PROSPECTIVE,
+            Fact::Written => WRITTEN,
             Fact::Produced => PRODUCED,
             Fact::GitHead => GIT_HEAD,
             Fact::GitStatus => GIT_STATUS,
@@ -1960,6 +1976,7 @@ impl Fact {
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
+            | Fact::Written
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -2151,6 +2168,7 @@ impl Fact {
             // there rather than being one the tree declines to answer.
             | Fact::Extracted
             | Fact::Prospective
+            | Fact::Written
             // CLOUD-1170, AND ITS `None` IS THE WHOLE OF THE DESIGN rather than
             // a surface it happens to miss. Every other fact here is absent
             // because the question does not arise on the tree; this one is
@@ -2236,6 +2254,7 @@ impl Fact {
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
+            | Fact::Written
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -2388,6 +2407,7 @@ impl Fact {
             | Fact::Stop
             | Fact::AgentSourced
             | Fact::Prospective
+            | Fact::Written
             | Fact::Tasks
             | Fact::Extracted => Self::described_schema_fragment(self),
             Fact::Pinned => Self::pinned_schema_fragment(),
@@ -2925,6 +2945,7 @@ impl Fact {
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
+            | Fact::Written
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
@@ -2996,6 +3017,19 @@ impl Fact {
             }),
             Fact::Prospective => batten_facts::json::json!({
                 "description": "Fact::Prospective -- the SHAPE of what a write would land (CLOUD-758): look, bytes, lines. Never the content, which is where rule 4 is decided rather than promised.",
+            }),
+            Fact::Written => batten_facts::json::json!({
+                "type": ["array", "null"],
+                "description": "Fact::Written (task #49) -- every file the call writes, by any route: a write tool's target, each output redirection's, each operand a program writes (tee, cp/mv/install/ln, sed -i). Each entry is {path, types}: path repository-relative where it lies in the repository, else as resolved; types the names ripgrep's type table gives its FILE NAME, sorted, every match (a .h is c and cpp), empty where no type claims it. Reported, never compared: which type a gate cares about is the module's decision. Empty array: the call writes nothing. NULL: the writes could not be placed (an unplaced cd, an unparsed command) -- could-not-look, never 'writes nothing'.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path", "types"],
+                    "properties": {
+                        "path": {"type": "string"},
+                        "types": {"type": "array", "items": {"type": "string"}},
+                    },
+                },
             }),
             Fact::Extracted => batten_facts::json::json!({
                 "type": ["object", "null"],
@@ -3257,6 +3291,7 @@ impl Fact {
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
+            | Fact::Written
             | Fact::Invocations
             | Fact::Units
             | Fact::Base
@@ -3536,6 +3571,7 @@ impl Fact {
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
+            | Fact::Written
             | Fact::Produced
             | Fact::Invocations
             | Fact::Units
@@ -3609,6 +3645,7 @@ impl Fact {
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
+            | Fact::Written
             | Fact::Produced
             | Fact::GitHead
             | Fact::GitStatus
