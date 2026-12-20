@@ -9160,7 +9160,7 @@ fn plan_next_step(text: &str) -> Option<String> {
 /// never the caller's words, so a turn that moved nothing cannot pass by
 /// rephrasing (operator, 8 Dec: "so you don't run the exact same shit twice in
 /// a row"; 60 reworded wakes passed the description check).
-fn wake_state(root: &Path, plan: Option<&str>) -> String {
+fn wake_state(files: &dyn crate::fsio::files::Files, root: &Path, plan: Option<&str>) -> String {
     let git = |args: &[&str]| {
         let argv: Vec<String> = std::iter::once("git")
             .chain(args.iter().copied())
@@ -9170,7 +9170,7 @@ fn wake_state(root: &Path, plan: Option<&str>) -> String {
             .map_or_default(|(_, out)| out)
     };
     let step = plan
-        .and_then(|plan| crate::fsio::stream::source_text(plan).ok())
+        .and_then(|plan| files.source_text(Path::new(plan)).ok())
         .and_then(|text| plan_next_step(&text))
         .unwrap_or_default();
     let head = git(&["rev-parse", "HEAD"]);
@@ -33256,8 +33256,8 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
 /// prompt.
 fn rearm_unlanded(files: &dyn crate::fsio::files::Files, root: &Path, envelope: &hook::Envelope) {
     if envelope.event == crate::config_model::Event::PostTool {
-        note_land_dispatch(root, envelope);
-        note_turn_wake(root, envelope);
+        note_land_dispatch(files, root, envelope);
+        note_turn_wake(files, root, envelope);
         return;
     }
     if envelope.event != crate::config_model::Event::UserPromptSubmit {
@@ -33935,7 +33935,11 @@ const LAND_DISPATCHED: &str = "land-dispatched";
 /// engine itself then denied. The task is matched by the engine's own singleton
 /// name, so a consumer whose landing task is spelled otherwise earns no excuse
 /// and is only exposed for the build before its land takes the lock.
-fn note_land_dispatch(root: &Path, envelope: &hook::Envelope) {
+fn note_land_dispatch(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    envelope: &hook::Envelope,
+) {
     // BACKGROUNDED ONLY: a foreground land's post-tool fires after it exited,
     // so it is no land waiting for its lock.
     let backgrounded = crate::config_model::Field::RunInBackground
@@ -33958,9 +33962,9 @@ fn note_land_dispatch(root: &Path, envelope: &hook::Envelope) {
         }
         let path = recorder::record_path(&git_dir, LAND_DISPATCHED, &branch, None);
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = files.create_dir_all(parent);
         }
-        let _ = crate::durable::append(&path, LAND_TASK);
+        let _ = files.append_whole_lines(&path, LAND_TASK);
     }
 }
 
@@ -33985,7 +33989,7 @@ const WAKE_REFUSED: &str = "wake-refused";
 
 /// Record a backgrounded `batten task wake` and its description, after the
 /// call (operator ruling, 8 Dec).
-fn note_turn_wake(root: &Path, envelope: &hook::Envelope) {
+fn note_turn_wake(files: &dyn crate::fsio::files::Files, root: &Path, envelope: &hook::Envelope) {
     let backgrounded = crate::config_model::Field::RunInBackground
         .read(envelope)
         .as_deref()
@@ -34003,13 +34007,13 @@ fn note_turn_wake(root: &Path, envelope: &hook::Envelope) {
     if !backgrounded || !is_wake_command(command) {
         // A CALL AFTER THE WAKE overtakes it: the wake's notice lands between
         // this turn's tool calls and starts no turn (8 Dec, measured).
-        let last = crate::fsio::stream::source_text(&path).unwrap_or_default();
+        let last = files.source_text(&path).unwrap_or_default();
         if last
             .lines()
             .last()
             .is_some_and(|line| line.starts_with("pending "))
         {
-            let _ = crate::durable::append(&path, OVERTAKEN);
+            let _ = files.append_whole_lines(&path, OVERTAKEN);
         }
         return;
     }
@@ -34020,11 +34024,11 @@ fn note_turn_wake(root: &Path, envelope: &hook::Envelope) {
         .split_whitespace()
         .find_map(|word| word.strip_prefix(&format!("{WAKE_PLAN}=")))
         .map(|plan| plan.trim_matches(['\'', '"']).to_owned());
-    let state = wake_state(root, plan.as_deref());
+    let state = wake_state(files, root, plan.as_deref());
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = files.create_dir_all(parent);
     }
-    let _ = crate::durable::append(&path, &format!("pending {state}"));
+    let _ = files.append_whole_lines(&path, &format!("pending {state}"));
 }
 
 /// Whether `command` runs `batten task wake`, by its words.
@@ -34082,16 +34086,16 @@ fn turn_wake_block(
     // unscoped, the gate refused every Stop of every consumer that never ran
     // `batten task wake` (seven `answer_operator` cases' fixture sessions). A
     // session's first backgrounded wake writes its record and arms the gate.
-    let Ok(text) = crate::fsio::stream::lines(&path) else {
+    let files = cache.files();
+    let Ok(text) = files.source_text(&path) else {
         return None;
     };
-    let owned: Vec<String> = text.map_while(Result::ok).collect();
-    let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let lines: Vec<&str> = text.lines().collect();
     let verdict = wake_verdict(&lines);
     let native = match verdict {
         WakeVerdict::Ready => {
             let pending = lines.last()?.strip_prefix("pending ")?;
-            let _ = crate::durable::append(&path, &format!("used {pending}"));
+            let _ = files.append_whole_lines(&path, &format!("used {pending}"));
             return None;
         }
         WakeVerdict::Missing => crate::error::Native::WakeCallMissing,
@@ -34104,13 +34108,13 @@ fn turn_wake_block(
     // was, so the next Stop passes, and a new wake line re-arms the gate.
     let refused = recorder::record_path(&git_dir, WAKE_REFUSED, session, None);
     let key = format!("{session} {}", lines.len());
-    if already_marked(cache.files(), Some(&refused), &key) {
+    if already_marked(files, Some(&refused), &key) {
         return None;
     }
     if let Some(parent) = refused.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = files.create_dir_all(parent);
     }
-    crate::durable::append(&refused, &key).ok()?;
+    files.append_whole_lines(&refused, &key).ok()?;
     Some(refusal::Refusal::engine(
         native,
         &[verdict::artifact(&key)],
@@ -46454,6 +46458,24 @@ mod stale_lap_tests {
         assert!(is_wake_command("cd x && /usr/bin/batten task wake"));
         assert!(!is_wake_command("batten task alive"));
         assert!(!is_wake_command("echo wake"));
+    }
+
+    /// The plan a wake names is read through the run's filesystem, so a case
+    /// holds it in memory.
+    ///
+    /// Fails by: the plan read from the disk, where `/plan.md` is absent and
+    /// the state carries no step.
+    #[test]
+    fn a_wakes_plan_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        assert!(
+            files
+                .replace(std::path::Path::new("/plan.md"), b"### 1. reuse [open]\n")
+                .is_ok()
+        );
+        let state = super::wake_state(&files, std::path::Path::new("/absent"), Some("/plan.md"));
+        assert!(state.starts_with("1. reuse [open]\t"), "{state}");
     }
 
     /// Fails by: a lap behind the pushed tip read as fresh, or an unread side
