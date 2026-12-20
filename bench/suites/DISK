@@ -62,4 +62,4 @@ crates/batten/src/step_state.rs 4
 crates/batten/src/taskset.rs 6
 crates/batten/src/tokens.rs 9
 crates/batten/src/transcript.rs 7
-crates/batten/src/wiring.rs 24
+crates/batten/src/wiring.rs 17

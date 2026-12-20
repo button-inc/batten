@@ -222,7 +222,7 @@ mod reclaim {
                 r#"{"hook_event_name":"SessionStart"}"#,
             )
             .expect("a SessionStart envelope");
-            batten::expire_wiring_record_at(&envelope, &self.repo);
+            batten::expire_wiring_record_at(&batten::fsio::files::Disk, &envelope, &self.repo);
             let rows: Vec<_> = batten::loader::resolve::resolve(
                 &batten::loader::config::ParseCache::off(),
                 &self.repo,

@@ -260,9 +260,9 @@ fn record_path(git_dir: &Path) -> PathBuf {
 ///
 /// Returns an error only when `dir` is not a git repository, since then there is
 /// no store to have looked in.
-pub fn read_at_load(dir: &Path) -> Result<Option<AtLoad>> {
+pub fn read_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<Option<AtLoad>> {
     let path = record_path(&crate::git::store_git_dir(dir)?);
-    let Ok(raw) = crate::fsio::stream::source_text(path) else {
+    let Ok(raw) = files.source_text(&path) else {
         return Ok(None);
     };
     Ok(batten_facts::json::from_str(&raw).ok())
@@ -280,13 +280,14 @@ pub fn read_at_load(dir: &Path) -> Result<Option<AtLoad>> {
 ///
 /// Returns an error when `dir` is not a git repository, or when a record exists
 /// and cannot be removed.
-pub fn clear_at_load(dir: &Path) -> Result<bool> {
+pub fn clear_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<bool> {
     let path = record_path(&crate::git::store_git_dir(dir)?);
-    if !path.exists() {
-        return Ok(false);
+    // ONE OPERATION, the check and the act: `NotFound` is "there was none".
+    match files.remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
     }
-    std::fs::remove_file(&path)?;
-    Ok(true)
 }
 
 /// What one [`reclaim`] did, or would do.
@@ -347,7 +348,13 @@ impl Reclaimed {
 /// `surfaces_read` and left alone, because a file this verb cannot parse is one
 /// it must not rewrite.
 pub fn reclaim(dir: &Path, home: &Path, dry_run: bool) -> Result<Reclaimed> {
-    reclaim_in(dir, home, dry_run, &hook::process_env)
+    reclaim_in(
+        &crate::fsio::files::Disk,
+        dir,
+        home,
+        dry_run,
+        &hook::process_env,
+    )
 }
 
 /// [`reclaim`] over an injected environment (CLOUD-2904).
@@ -356,6 +363,7 @@ pub fn reclaim(dir: &Path, home: &Path, dry_run: bool) -> Result<Reclaimed> {
 ///
 /// As [`reclaim`].
 pub(crate) fn reclaim_in(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     home: &Path,
     dry_run: bool,
@@ -399,7 +407,7 @@ pub(crate) fn reclaim_in(
             if same_file(&path, &dir.join(surface)) {
                 continue;
             }
-            let Ok(raw) = crate::fsio::stream::source_text(&path) else {
+            let Ok(raw) = files.source_text(&path) else {
                 continue;
             };
             let Ok(mut document) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw)
@@ -427,7 +435,7 @@ pub(crate) fn reclaim_in(
     if dry_run {
         return Ok(out);
     }
-    out.recorded = write_at_load(dir, &out.rows)?;
+    out.recorded = write_at_load(files, dir, &out.rows)?;
     for (path, document) in planned {
         // Pretty rather than compact, and a free choice here where it would not
         // be on a committed file: these surfaces are untracked, launcher-owned
@@ -443,12 +451,11 @@ pub(crate) fn reclaim_in(
         // which is the one thing worse than leaving a sibling registered. The
         // temporary sits in the SAME directory so the rename stays within one
         // filesystem and is therefore atomic.
-        let staged = path.with_extension("json.batten-tmp");
-        crate::durable::replace(
-            &staged,
-            format!("{}\n", batten_facts::json::to_string_pretty(&document)?),
+        // The seam's `replace` is that write-then-rename in the same directory.
+        files.replace(
+            &path,
+            format!("{}\n", batten_facts::json::to_string_pretty(&document)?).as_bytes(),
         )?;
-        std::fs::rename(&staged, &path)?;
         out.surfaces_written += 1;
     }
     Ok(out)
@@ -460,22 +467,25 @@ pub(crate) fn reclaim_in(
 /// the one that describes the wiring the running session loaded, and a second
 /// would describe the state after a repair — which is the false green this whole
 /// ordering exists to refuse.
-fn write_at_load(dir: &Path, rows: &[AtLoadRow]) -> Result<bool> {
+fn write_at_load(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    rows: &[AtLoadRow],
+) -> Result<bool> {
     let path = record_path(&crate::git::store_git_dir(dir)?);
-    if path.exists() {
-        return Ok(false);
-    }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
     let record = AtLoad {
         rows: rows.to_vec(),
     };
-    crate::durable::replace(
+    // NEVER OVERWRITES, and the check and the write are one exclusive create:
+    // a second repair racing the first cannot replace the record it found
+    // absent a moment ago.
+    Ok(files.create_exclusive(
         &path,
-        format!("{}\n", batten_facts::json::to_string_pretty(&record)?),
-    )?;
-    Ok(true)
+        format!("{}\n", batten_facts::json::to_string_pretty(&record)?).as_bytes(),
+    )?)
 }
 
 /// Strip every non-batten registration out of one wiring document.
@@ -1824,13 +1834,26 @@ mod tests {
             event: "e".to_owned(),
             siblings: 1,
         }];
-        assert_eq!(read_at_load(&dir).unwrap(), None);
-        assert!(write_at_load(&dir, &rows).unwrap());
-        assert!(!write_at_load(&dir, &[]).unwrap(), "never overwrites");
-        assert_eq!(read_at_load(&dir).unwrap(), Some(AtLoad { rows }));
-        assert!(clear_at_load(&dir).unwrap());
-        assert!(!clear_at_load(&dir).unwrap());
-        assert_eq!(read_at_load(&dir).unwrap(), None);
+        // THE RECORD LIVES IN THE FILESYSTEM IT IS HANDED: an in-memory store,
+        // which the disk never sees.
+        let files = crate::fsio::files::Memory::default();
+        assert_eq!(read_at_load(&files, &dir).unwrap(), None);
+        assert!(write_at_load(&files, &dir, &rows).unwrap());
+        assert!(
+            !crate::fsio::files::Files::exists(
+                &crate::fsio::files::Disk,
+                &record_path(&crate::git::store_git_dir(&dir).unwrap())
+            ),
+            "the record reached the disk"
+        );
+        assert!(
+            !write_at_load(&files, &dir, &[]).unwrap(),
+            "never overwrites"
+        );
+        assert_eq!(read_at_load(&files, &dir).unwrap(), Some(AtLoad { rows }));
+        assert!(clear_at_load(&files, &dir).unwrap());
+        assert!(!clear_at_load(&files, &dir).unwrap());
+        assert_eq!(read_at_load(&files, &dir).unwrap(), None);
     }
 
     /// A merged surface carrying a sibling is read, counted and, only in a

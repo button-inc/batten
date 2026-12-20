@@ -12392,7 +12392,7 @@ pub fn wiring_reclaim_on(
             "wiring reclaim: no home directory resolves, so there are no merged surfaces to read",
         )
     })?;
-    let done = wiring::reclaim_in(repo, home, dry_run, env)?;
+    let done = wiring::reclaim_in(cache.files(), repo, home, dry_run, env)?;
     let verb = if dry_run || !done.authoritative {
         "would remove"
     } else {
@@ -29536,7 +29536,7 @@ fn collect_batch_advice(
     // `expire_wiring_record` used to give for the repair living elsewhere: in one
     // process, in this order, the record describing what this session LOADED is
     // dropped before a repair can write one describing what it FIXED.
-    expire_wiring_record(envelope);
+    expire_wiring_record(cache.files(), envelope);
     expire_sightings(cache, envelope);
     expire_history_reads(cache.files(), envelope);
     expire_session_reads(cache.files(), envelope);
@@ -29673,17 +29673,21 @@ fn adopt_engine_key(
 /// refused a session over a stale bookkeeping file would be a gate on the wrong
 /// object; a record that outlives its session costs one extra red run of the
 /// consumer's gate, which names the remedy anyway.
-fn expire_wiring_record(envelope: &hook::Envelope) {
-    expire_wiring_record_at(envelope, hook_session_home());
+fn expire_wiring_record(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope) {
+    expire_wiring_record_at(files, envelope, hook_session_home());
 }
 
 /// [`expire_wiring_record`] over an injected session home (CLOUD-2904).
 #[doc(hidden)]
-pub fn expire_wiring_record_at(envelope: &hook::Envelope, home: &Path) {
+pub fn expire_wiring_record_at(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+    home: &Path,
+) {
     if envelope.event != crate::config_model::Event::SessionStart {
         return;
     }
-    let _ = wiring::clear_at_load(home);
+    let _ = wiring::clear_at_load(files, home);
 }
 
 /// Close this context's sighting epoch at a `SessionStart` that loses the window
