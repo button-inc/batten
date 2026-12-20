@@ -258,6 +258,81 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     }
 }
 
+/// [`Files`]' methods over any path and content a caller already holds, as
+/// `std::fs` takes them: an owned `PathBuf`, a `String`, a `&str`.
+///
+/// `Files` stays object-safe (it is carried as `&dyn Files`), so its own
+/// methods take `&Path` and `&[u8]`; this extension trait adds the generic
+/// forms on top, implemented once for every `Files`, the way `futures`'
+/// `AsyncReadExt` extends `AsyncRead`. A call moved off `std::fs` keeps its
+/// arguments unchanged.
+pub trait FilesAt {
+    /// [`Files::source_text`] at any path.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::source_text`].
+    fn source_text_at(&self, path: impl AsRef<Path>) -> io::Result<String>;
+
+    /// [`Files::replace`] at any path, with any byte content.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::replace`].
+    fn replace_at(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()>;
+
+    /// [`Files::append_whole_lines`] at any path.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::append_whole_lines`].
+    fn append_whole_lines_at(
+        &self,
+        path: impl AsRef<Path>,
+        text: impl AsRef<str>,
+    ) -> io::Result<()>;
+
+    /// [`Files::create_dir_all`] at any path.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::create_dir_all`].
+    fn create_dir_all_at(&self, path: impl AsRef<Path>) -> io::Result<()>;
+
+    /// [`Files::remove_file`] at any path.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::remove_file`].
+    fn remove_file_at(&self, path: impl AsRef<Path>) -> io::Result<()>;
+}
+
+impl<T: Files + ?Sized> FilesAt for T {
+    fn source_text_at(&self, path: impl AsRef<Path>) -> io::Result<String> {
+        self.source_text(path.as_ref())
+    }
+
+    fn replace_at(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+        self.replace(path.as_ref(), contents.as_ref())
+    }
+
+    fn append_whole_lines_at(
+        &self,
+        path: impl AsRef<Path>,
+        text: impl AsRef<str>,
+    ) -> io::Result<()> {
+        self.append_whole_lines(path.as_ref(), text.as_ref())
+    }
+
+    fn create_dir_all_at(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.create_dir_all(path.as_ref())
+    }
+
+    fn remove_file_at(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.remove_file(path.as_ref())
+    }
+}
+
 /// The real filesystem: this crate's own functions, unchanged.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Disk;
@@ -776,7 +851,31 @@ mod memory {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Disk, Files, Held, Kind, Memory};
+    use super::{Disk, Files, FilesAt, Held, Kind, Memory};
+
+    /// Each generic form reaches the method it wraps, from owned arguments as
+    /// `std::fs` takes them.
+    ///
+    /// Fails by: a form wired to the wrong method (the append replacing, the
+    /// directory never made), which leaves the text below unread.
+    #[test]
+    fn the_generic_forms_reach_the_methods_they_wrap() {
+        let files: &dyn Files = &Memory::new();
+        let dir = PathBuf::from("/d");
+        assert!(files.create_dir_all_at(dir.clone()).is_ok());
+        assert!(
+            files
+                .replace_at(dir.join("f"), String::from("one\n"))
+                .is_ok()
+        );
+        assert!(files.append_whole_lines_at(dir.join("f"), "two").is_ok());
+        assert_eq!(
+            files.source_text_at(dir.join("f")).ok().as_deref(),
+            Some("one\ntwo\n")
+        );
+        assert!(files.remove_file_at(dir.join("f")).is_ok());
+        assert!(!files.exists(&dir.join("f")));
+    }
 
     /// THE LOCK: taken once, refused to a second taker while held (on disk a
     /// second open file, as another process would hold), taken again once

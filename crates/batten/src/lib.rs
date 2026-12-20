@@ -12,6 +12,7 @@ use crate::attribution::AttributionExt as _;
 use crate::commit::CommitExt as _;
 use crate::config_check::mint::DeclaredExt as _;
 use crate::engine::PinExt as _;
+use crate::fsio::files::FilesAt as _;
 use crate::hook::EventExt as _;
 use crate::hook::FieldExt as _;
 use crate::hook::HarnessExt as _;
@@ -2359,7 +2360,7 @@ fn engine_update(
 ) -> Result<ExitCode> {
     let root = git::worktree_root(root)?;
     let path = root.join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::stream::source_text(&path).map_err(|why| {
+    let text = files.source_text_at(&path).map_err(|why| {
         UsageError::raise(format!(
             "engine update: cannot read {} ({why}), so there is no pin to move",
             path.display()
@@ -2405,7 +2406,7 @@ fn engine_update(
     let mut published = std::collections::BTreeSet::new();
     let mut stale = Vec::new();
     for workflow in workflow_files(&root)? {
-        let body = crate::fsio::stream::source_text(root.join(&workflow))?;
+        let body = files.source_text_at(root.join(&workflow))?;
         if !body.contains("BATTEN_") {
             continue;
         }
@@ -2811,7 +2812,7 @@ fn notice_once(
     }
     let outcome = if found.is_some() { "ok" } else { "failed" };
     if let Some(parent) = stamp.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all_at(parent)?;
     }
     durable::replace(&stamp, format!("{now}\t{tag}\t{outcome}\n"))?;
     let Some(found) = found else {
@@ -4412,7 +4413,7 @@ fn run_release(
     let root = Path::new(&root);
 
     let read = |path: &str| -> Result<String> {
-        crate::fsio::stream::source_text(root.join(path)).map_err(|_| {
+        cache.files().source_text_at(root.join(path)).map_err(|_| {
             UsageError::raise(format!(
                 "release install: cannot read {path}, so the install contract is unknown. That is \
                  a checkout problem, not a failing contract."
@@ -5111,9 +5112,9 @@ fn run_hk(
     match command {
         HkCommand::Contract => {
             if let Some(parent) = artifact.parent() {
-                std::fs::create_dir_all(parent)?;
+                cache.files().create_dir_all_at(parent)?;
             }
-            crate::durable::replace(&artifact, current.render()?)?;
+            cache.files().replace_at(&artifact, current.render()?)?;
             writeln!(out, "{}", hk::ARTIFACT)?;
             output::message(
                 mode,
@@ -5126,7 +5127,7 @@ fn run_hk(
         // Answered above, before the probe they must not pay for.
         HkCommand::Observe { .. } | HkCommand::Plan { .. } => Ok(ExitCode::Success),
         HkCommand::Drift => {
-            let Ok(text) = crate::fsio::stream::source_text(&artifact) else {
+            let Ok(text) = cache.files().source_text_at(&artifact) else {
                 writeln!(
                     err,
                     "::error:: hk: no committed contract at {path}, so there is nothing to compare — run `batten hk contract`",
@@ -5521,9 +5522,9 @@ fn run_defects_add(
         // Append, never rewrite: the file is opened in append mode, so this verb
         // is structurally incapable of the edit the gate refuses.
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            cache.files().create_dir_all_at(parent)?;
         }
-        crate::durable::append(&path, &body)?;
+        cache.files().append_whole_lines_at(&path, &body)?;
     }
     // Silence on the ordinary path (§5: `add` prints nothing on success). The
     // counts ride the ladder at `Verbose`, where a caller who asked for them
@@ -7171,7 +7172,9 @@ fn run_target(
     if here.join(".git").exists()
         && let Ok(git_dir) = crate::git::store_git_dir(here)
     {
-        let _ = std::fs::remove_file(git_dir.join("batten-prune").join("laps.json"));
+        let _ = cache
+            .files()
+            .remove_file_at(git_dir.join("batten-prune").join("laps.json"));
     }
     collect_on_demand(input.disk(), here, &declared, mode, err)
 }
@@ -11819,7 +11822,10 @@ fn run_claim_carry(
         git::BaseBlob::Found { text, .. } => text,
         git::BaseBlob::AbsentAtRef { .. } | git::BaseBlob::RefUnreachable { .. } => String::new(),
     };
-    let after = crate::fsio::stream::source_text(repo.join(carry::TABLE)).unwrap_or_default();
+    let after = cache
+        .files()
+        .source_text_at(repo.join(carry::TABLE))
+        .unwrap_or_default();
 
     // Every OTHER path this branch moved. `writes_in_range` answers per commit
     // over declared globs, so `**` is the whole tree and the table is filtered out
@@ -13336,7 +13342,9 @@ fn run_policy_hooks(
         ))
     })?;
     let label = path.display().to_string();
-    let body = crate::fsio::stream::source_text(&path)
+    let body = cache
+        .files()
+        .source_text_at(&path)
         .map_err(|_| UsageError::raise(format!("{}: {label}", transcript::UNREADABLE_NOTICE)))?;
     // A REFUSAL RATHER THAN A COULD-NOT-LOOK, and the difference is this verb's
     // subject (CLOUD-1624). `check` reads the transcript incidentally and must
@@ -24528,7 +24536,7 @@ fn commit_admissions(
             ))
         }
         (None, Some(message)) => {
-            let body = crate::fsio::stream::source_text(message).map_err(|error| {
+            let body = cache.files().source_text_at(message).map_err(|error| {
                 UsageError::raise(format!(
                     "commit check: cannot read the commit message file `{message}`: {error}"
                 ))
@@ -26411,7 +26419,7 @@ fn unread_history(
     };
     let (Ok(head), Ok(current)) = (
         git::show(root, "HEAD", crate::config_model::CONFIG_FILE),
-        crate::fsio::stream::source_text(root.join(crate::config_model::CONFIG_FILE)),
+        files.source_text_at(root.join(crate::config_model::CONFIG_FILE)),
     ) else {
         return facts::Look::CouldNotLook;
     };
@@ -28098,17 +28106,26 @@ fn config_write_breaks(
         "batten-config-probe-{}-{nanos}",
         std::process::id()
     ));
-    std::fs::create_dir_all(&scratch).ok()?;
+    cache.files().create_dir_all_at(&scratch).ok()?;
     let probe = scratch.join(crate::config_model::CONFIG_FILE);
-    let loaded = durable::replace(&probe, landed.as_bytes()).ok().map(|()| {
-        let mut moved = overrides.clone();
-        moved.config_in = Some(scratch.to_string_lossy().into_owned());
-        resolve::resolve(cache, root, &moved).and_then(|resolved| {
-            hook::Policy::from_resolved(cache.files(), &resolved, harness, root, None, &|server| {
-                mcp_answers(cache.files(), &resolved, root, server)
+    let loaded = cache
+        .files()
+        .replace_at(&probe, landed.as_bytes())
+        .ok()
+        .map(|()| {
+            let mut moved = overrides.clone();
+            moved.config_in = Some(scratch.to_string_lossy().into_owned());
+            resolve::resolve(cache, root, &moved).and_then(|resolved| {
+                hook::Policy::from_resolved(
+                    cache.files(),
+                    &resolved,
+                    harness,
+                    root,
+                    None,
+                    &|server| mcp_answers(cache.files(), &resolved, root, server),
+                )
             })
-        })
-    });
+        });
     let _removed = std::fs::remove_dir_all(&scratch);
     let refused = loaded?.err()?;
     // The cause, never the source excerpt (rule 4): the same filter the
@@ -29681,21 +29698,21 @@ fn adopt_engine_key(
     if engine::declared_file(&path)?.is_some() {
         return Ok(None);
     }
-    let text = crate::fsio::stream::source_text(&path)?;
+    let text = cache.files().source_text_at(&path)?;
     resolve::resolve(cache, root, overrides)?;
     let tag = engine::release();
     if !adoptable(&tag) {
         return Ok(None);
     }
-    let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let state_dir = state::repo_state_dir(&crate::git::state_checkout(root))?;
     let repository = releases_repository();
-    if engine::pinned_sums(answering, &cache, &repository, &tag).is_err() {
+    if engine::pinned_sums(answering, &state_dir, &repository, &tag).is_err() {
         return Ok(None);
     }
     let Some(adopted) = engine::adopted(&text, &tag) else {
         return Ok(None);
     };
-    durable::replace(&path, adopted)?;
+    cache.files().replace_at(&path, adopted)?;
     Ok(Some(tag))
 }
 
@@ -32776,13 +32793,10 @@ fn filed_rows_rung(
         return;
     };
     let read = |name: &str| {
-        crate::fsio::stream::source_text(recorder::record_path(
-            &git_dir,
-            name,
-            &branch,
-            Some(&claim),
-        ))
-        .unwrap_or_default()
+        cache
+            .files()
+            .source_text_at(recorder::record_path(&git_dir, name, &branch, Some(&claim)))
+            .unwrap_or_default()
     };
     let closed = subagent_report::pr_closed_keys(&read("pr-closes"));
     let keys: Vec<String> = filed
@@ -32907,11 +32921,11 @@ fn refresh_transcript_link(cache: &config::ParseCache, root: &Path, envelope: &h
     };
     let link = root.join(declared);
     if let Some(parent) = link.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = cache.files().create_dir_all_at(parent);
     }
     // Replaced rather than updated in place: `symlink` refuses an existing path,
     // and the old target is a session that has ended.
-    let _ = std::fs::remove_file(&link);
+    let _ = cache.files().remove_file_at(&link);
     #[cfg(unix)]
     let _ = std::os::unix::fs::symlink(source, &link);
 }
@@ -32989,9 +33003,9 @@ fn refresh_tasks_link(cache: &config::ParseCache, root: &Path, envelope: &hook::
         return;
     };
     if let Some(parent) = link.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = cache.files().create_dir_all_at(parent);
     }
-    let _ = std::fs::remove_file(&link);
+    let _ = cache.files().remove_file_at(&link);
     #[cfg(unix)]
     let _ = std::os::unix::fs::symlink(&source, &link);
 }
@@ -33620,11 +33634,11 @@ fn unanswered_operator_block(
         return None;
     }
     if let Some(parent) = receipt.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = cache.files().create_dir_all_at(parent);
     }
     // An unwritable receipt would refuse every Stop: a refusal that cannot
     // record itself is not issued.
-    crate::durable::append(&receipt, &key).ok()?;
+    cache.files().append_whole_lines_at(&receipt, &key).ok()?;
     Some(refusal::Refusal::from_class(
         TURN_ANSWER_MISSING,
         &config.verdicts,
@@ -33686,9 +33700,9 @@ fn idle_under_lap_block(
         return None;
     }
     if let Some(parent) = receipt.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = cache.files().create_dir_all_at(parent);
     }
-    crate::durable::append(&receipt, &key).ok()?;
+    cache.files().append_whole_lines_at(&receipt, &key).ok()?;
     Some(refusal::Refusal::engine(
         crate::error::Native::TurnSkipPending,
         &[verdict::artifact(&key)],
@@ -33764,9 +33778,9 @@ fn stale_lap_block(
         return None;
     }
     if let Some(parent) = receipt.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = cache.files().create_dir_all_at(parent);
     }
-    crate::durable::append(&receipt, &key).ok()?;
+    cache.files().append_whole_lines_at(&receipt, &key).ok()?;
     Some(refusal::Refusal::engine(
         crate::error::Native::LapRunStale,
         &[verdict::artifact(&key)],
@@ -33831,9 +33845,9 @@ fn unpushed_block(
         return None;
     }
     if let Some(parent) = receipt.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = cache.files().create_dir_all_at(parent);
     }
-    crate::durable::append(&receipt, &key).ok()?;
+    cache.files().append_whole_lines_at(&receipt, &key).ok()?;
     Some(refusal::Refusal::engine(
         crate::error::Native::CommitPushMissing,
         &[verdict::artifact(&key)],
@@ -34370,7 +34384,7 @@ fn watchdog_stop(
         }
     };
     if let Some(parent) = receipt.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = cache.files().create_dir_all_at(parent);
     }
     // A receipt that cannot record itself is not spoken: unbounded, it would
     // refuse every Stop, which is CLOUD-889's loop. The superseded records of
@@ -34380,7 +34394,11 @@ fn watchdog_stop(
         .filter(|record| record.task == entry.task)
         .map(spoken_key)
         .collect();
-    if crate::durable::append(&receipt, &keys.join("\n")).is_err() {
+    if cache
+        .files()
+        .append_whole_lines_at(&receipt, keys.join("\n"))
+        .is_err()
+    {
         return (None, None);
     }
     let said = refusal::Refusal::engine(
@@ -34683,7 +34701,7 @@ fn filed_here_rows(
     let claim = claim::claimed_token(cache.files(), &git_dir.join("batten-receipts"), &branch);
     let record = recorder::record_path(&git_dir, BOARD_RECORD, &branch, claim.as_deref());
     let mut seen = std::collections::BTreeSet::new();
-    let filed: Vec<String> = crate::fsio::stream::source_text(record).map_or_default(|text| {
+    let filed: Vec<String> = cache.files().source_text_at(record).map_or_default(|text| {
         text.lines()
             .filter_map(|line| {
                 let mut columns = line.split(' ');
@@ -35943,8 +35961,10 @@ fn mint_receipts(
         // `{field:<mint>:<n>}` reads THIS SUBJECT's receipt from the same store
         // this row is about to write into: the last line, field `n`, 1-based.
         let resolve_field = |source: &str, index: usize| -> Option<String> {
-            let text =
-                crate::fsio::stream::source_text(store.join(format!("{source}.{suffix}"))).ok()?;
+            let text = cache
+                .files()
+                .source_text_at(store.join(format!("{source}.{suffix}")))
+                .ok()?;
             let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
             line.split_whitespace()
                 .nth(index.checked_sub(1)?)
@@ -35964,7 +35984,7 @@ fn mint_receipts(
         let filename = format!("{}.{suffix}", mint.name);
         let path = store.join(&filename);
         if let Some(parent) = path.parent()
-            && std::fs::create_dir_all(parent).is_err()
+            && cache.files().create_dir_all_at(parent).is_err()
         {
             continue;
         }
@@ -36004,8 +36024,10 @@ fn mint_receipts(
             }
         };
         let written = match mint.mode {
-            crate::config_model::MintMode::Replace => crate::durable::replace(&path, &record),
-            crate::config_model::MintMode::Append => crate::durable::append(&path, &record),
+            crate::config_model::MintMode::Replace => cache.files().replace_at(&path, &record),
+            crate::config_model::MintMode::Append => {
+                cache.files().append_whole_lines_at(&path, &record)
+            }
             crate::config_model::MintMode::Clear => clear_minted(&path),
         };
         if written.is_ok() {
@@ -42062,7 +42084,7 @@ fn run_ci_suites(
     let mut subjects: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         std::collections::BTreeMap::new();
     for suite in &suites {
-        let Ok(text) = crate::fsio::stream::source_text(root.join(suite)) else {
+        let Ok(text) = cache.files().source_text_at(root.join(suite)) else {
             return widest(&format!("{suite} could not be read"), out, err);
         };
         subjects.insert(suite.clone(), rules::declared_subject(&text, "# subject:"));
