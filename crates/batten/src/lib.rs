@@ -1526,7 +1526,7 @@ pub fn run(
                 crate::step::run_exists(std::path::Path::new("."), &specs, out, err)
             }
             cli::StepCommand::Config { parts } => {
-                crate::step::run_config(std::path::Path::new("."), &parts, out, err)
+                crate::step::run_config(cache, std::path::Path::new("."), &parts, out, err)
             }
         },
         Some(Command::Modules {

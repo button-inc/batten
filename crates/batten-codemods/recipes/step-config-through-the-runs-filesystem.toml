@@ -1,0 +1,35 @@
+requires = "^1.16"
+summary = "`step config` and the config lines a step's tools and observed reads ask read the committed config through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/step.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_config",
+    "step::run_config",
+    "crate::step::run_config",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "add-leading-argument", functions = [
+    "config_said",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]
+fixtures = [
+  { before = """
+pub fn run_config(root: &Path, parts: &[String]) -> Result<ExitCode> {
+    let s = "config_said(root, x)";
+    config_said(root, &ConfigAsk::Parts(parts))
+}
+fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
+    None
+}
+fn other() { mutate::run_config(a, b); }
+""", after = """
+pub fn run_config(cache: &crate::config::ParseCache, root: &Path, parts: &[String]) -> Result<ExitCode> {
+    let s = "config_said(root, x)";
+    config_said(cache.files(), root, &ConfigAsk::Parts(parts))
+}
+fn config_said(files: &dyn crate::fsio::files::Files, root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
+    None
+}
+fn other() { mutate::run_config(a, b); }
+""" },
+]

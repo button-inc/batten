@@ -1822,13 +1822,17 @@ pub fn config_digest(text: &str, parts: &[String]) -> Option<String> {
 /// [`config_digest`] over the config committed at `root`. The worktree must
 /// agree with the index over the file, as for `inputs`; `None` otherwise, or
 /// where the file is absent or unreadable.
-fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
+fn config_said(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    ask: &ConfigAsk<'_>,
+) -> Option<String> {
     let facts = crate::git::index_facts(root, &[String::from(CONFIG_FILE)]).ok()?;
     let fact = facts.values().next()?;
     if !(fact.diverged.is_empty() && fact.untracked.is_empty()) || fact.entries.is_empty() {
         return None;
     }
-    let read = || crate::fsio::stream::source_text(root.join(CONFIG_FILE)).ok();
+    let read = || files.source_text(&root.join(CONFIG_FILE)).ok();
     // THE BLOB ID NAMES THE BYTES (CLOUD-2904): the file agrees with its
     // index entry, checked above, so the entry's id is its content key, and
     // a hit reads, parses and hashes none of its bytes (13M of the release
@@ -1895,6 +1899,7 @@ fn config_raw_said(
 ///
 /// `out` or `err` cannot be written.
 pub fn run_config(
+    cache: &crate::config::ParseCache,
     root: &Path,
     parts: &[String],
     out: &mut dyn Write,
@@ -1904,7 +1909,7 @@ pub fn run_config(
         writeln!(err, "step config: a part name may not be empty")?;
         return Ok(ExitCode::Usage);
     }
-    let Some(lines) = config_said(root, &ConfigAsk::Parts(parts)) else {
+    let Some(lines) = config_said(cache.files(), root, &ConfigAsk::Parts(parts)) else {
         writeln!(
             err,
             "step config: the config is not committed, not TOML, or the worktree disagrees with \
@@ -2100,7 +2105,7 @@ fn tool_said(
         return answered(exists_ask(words).and_then(|specs| exists_said(root, specs)));
     }
     if let Some(words) = after(tool, &CONFIG) {
-        return answered(config_ask(words).and_then(|ask| config_said(root, &ask)));
+        return answered(config_ask(words).and_then(|ask| config_said(cache.files(), root, &ask)));
     }
     if let Some(words) = after(tool, &crate::mutate::resume::ENV) {
         return answered(
@@ -3725,7 +3730,7 @@ fn observed_config_said(
     {
         return None;
     }
-    let said = config_said(root, &ConfigAsk::Parts(&parts))?;
+    let said = config_said(cache.files(), root, &ConfigAsk::Parts(&parts))?;
     let loads = crate::resolve::committed_here(cache, root).is_ok();
     Some(format!("{said}\nconfig loads {loads}"))
 }
@@ -9488,6 +9493,33 @@ mod tests {
             material(&root, &row, &[], None),
             Some(held),
             "a moved local config moves the key"
+        );
+    }
+
+    /// Fails by: the committed config read off the disk, so a config only the
+    /// run's filesystem holds goes unread and one it lacks is read anyway
+    /// (AU31).
+    #[test]
+    fn the_committed_config_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let root = crate::scratch::scratch("step-config-files");
+        crate::testing::contain_state(&root.join("state"));
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join(CONFIG_FILE), "version = 1\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from(CONFIG_FILE)], "config").unwrap();
+        let files = crate::fsio::files::Memory::new();
+        assert_eq!(
+            config_said(&files, &root, &ConfigAsk::Raw),
+            None,
+            "a config the run's filesystem lacks is unread"
+        );
+        files.create_dir_all(&root).unwrap();
+        files
+            .replace(&root.join(CONFIG_FILE), b"version = 1\n")
+            .unwrap();
+        assert!(
+            config_said(&files, &root, &ConfigAsk::Raw).is_some(),
+            "the config the run's filesystem holds is read"
         );
     }
 
