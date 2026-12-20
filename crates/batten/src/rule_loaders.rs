@@ -225,7 +225,7 @@ pub fn preset_documents(rules: &[crate::config_model::Rule]) -> Vec<Loader> {
             manifest.documents.iter().map(move |document| Loader {
                 path: format!("{PRESET_DOCUMENTS}/{}/{}", manifest.name, document.name),
                 text: marked(
-                    document.embedded_source,
+                    &crate::preset::PresetDocumentExt::text(document, manifest.name),
                     &format!("<preset:{}>/{}", manifest.name, document.name),
                 ),
             })

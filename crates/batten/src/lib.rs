@@ -13158,7 +13158,7 @@ fn run_preset_eject(
 ) -> Result<ExitCode> {
     let site = config::authority_site(root, None);
     let (committed, _) = config::load_site(cache, &site)?;
-    let ejection = preset::eject(root, &site.path, committed.rules(), target)?;
+    let ejection = preset::eject(cache.files(), root, &site.path, committed.rules(), target)?;
     for path in &ejection.written {
         writeln!(out, "{path} ejected")?;
     }

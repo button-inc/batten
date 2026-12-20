@@ -27,8 +27,6 @@
 
 use batten::config_edit::{self, Edit, Format, Scalar};
 
-use crate::common;
-
 /// Comments, a blank line between sections, hand-aligned `=` signs and keys in
 /// neither alphabetical nor any other order: everything a serde round-trip
 /// throws away.
@@ -304,25 +302,27 @@ fn an_appended_row_lands_after_the_plain_tables() {
 
 #[test]
 fn apply_file_writes_only_a_change_and_nothing_on_a_refusal() {
-    let dir = common::scratch("config-edit-apply-file");
-    let file = dir.join("Cargo.toml");
-    std::fs::write(&file, FIXTURE).unwrap();
+    use batten::fsio::files::Files as _;
+    let files = batten::fsio::files::Memory::new();
+    let file = std::path::PathBuf::from("/repo/Cargo.toml");
+    files.create_dir_all(std::path::Path::new("/repo")).unwrap();
+    files.replace(&file, FIXTURE.as_bytes()).unwrap();
 
     let noop = Edit::Remove {
         path: path(&["dependencies", "omega"]),
     };
-    assert!(!config_edit::apply_file(Format::Toml, &file, &[noop]).unwrap());
-    assert_eq!(batten::fsio::stream::source_text(&file).unwrap(), FIXTURE);
+    assert!(!config_edit::apply_file(&files, Format::Toml, &file, &[noop]).unwrap());
+    assert_eq!(files.source_text(&file).unwrap(), FIXTURE);
 
-    assert!(config_edit::apply_file(Format::Toml, &file, &[raise_unsafe_code()]).unwrap());
-    let written = batten::fsio::stream::source_text(&file).unwrap();
+    assert!(config_edit::apply_file(&files, Format::Toml, &file, &[raise_unsafe_code()]).unwrap());
+    let written = files.source_text(&file).unwrap();
     assert_eq!(
         only_changed_lines(FIXTURE, &written),
         Some(vec![EDITED_LINE])
     );
 
     let broken = "not = [toml\n";
-    std::fs::write(&file, broken).unwrap();
-    assert!(config_edit::apply_file(Format::Toml, &file, &[raise_unsafe_code()]).is_err());
-    assert_eq!(batten::fsio::stream::source_text(&file).unwrap(), broken);
+    files.replace(&file, broken.as_bytes()).unwrap();
+    assert!(config_edit::apply_file(&files, Format::Toml, &file, &[raise_unsafe_code()]).is_err());
+    assert_eq!(files.source_text(&file).unwrap(), broken);
 }

@@ -147,22 +147,30 @@ pub fn apply(format: Format, source: &str, edits: &[Edit]) -> Result<String> {
 /// Apply `edits` to the file at `path`, and write it back only if it changed.
 ///
 /// Returns whether the file was written. An edit set that changes nothing leaves
-/// the file untouched, including its modification time.
+/// the file untouched, including its modification time. Both the read and the
+/// write go through `files`, the run's filesystem.
 ///
 /// # Errors
 ///
 /// When the file cannot be read or written, or for any reason [`apply`]
 /// refuses. A refused edit writes nothing.
-pub fn apply_file(format: Format, path: &Path, edits: &[Edit]) -> Result<bool> {
-    let source = crate::fsio::stream::source_text(path)
+pub fn apply_file(
+    files: &dyn crate::fsio::files::Files,
+    format: Format,
+    path: &Path,
+    edits: &[Edit],
+) -> Result<bool> {
+    let source = files
+        .source_text(path)
         .with_context(|| format!("reading `{}`", path.display()))?;
     let edited = apply(format, &source, edits)?;
     if edited == source {
         return Ok(false);
     }
-    // Through `durable::replace` (temp, fsync, rename): a repair that a crash
-    // leaves half-written has destroyed the file it was meant to fix.
-    crate::durable::replace(path, edited)
+    // `Files::replace` is atomic (on disk: temp, fsync, rename): a repair that
+    // a crash leaves half-written has destroyed the file it was meant to fix.
+    files
+        .replace(path, edited.as_bytes())
         .with_context(|| format!("writing `{}`", path.display()))?;
     Ok(true)
 }

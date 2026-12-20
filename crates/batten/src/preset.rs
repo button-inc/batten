@@ -152,7 +152,6 @@ pub fn library_text(
     match read_overlay(overlay, path) {
         Overlaid::Mutated(text) => return std::borrow::Cow::Owned(text),
         Overlaid::Unreadable(copy) => {
-            use std::io::Write as _;
             let _ = writeln!(
                 crate::exec::stderr(),
                 "batten: library overlay: {} will not read; could-not-look",
@@ -190,31 +189,46 @@ pub trait PresetModuleExt: Sized {
     fn name(&self) -> &'static str;
 }
 
+/// The overlay's copy of the preset file at `relative` (`<preset>/<file>`),
+/// where a mutation sweep wrote one; `None` reads the embedded text. Always
+/// `None` without the `preset-overlay` feature.
+#[cfg_attr(
+    not(feature = "preset-overlay"),
+    expect(
+        clippy::missing_const_for_fn,
+        unused_variables,
+        reason = "the overlay read exists only under the preset-overlay feature"
+    )
+)]
+fn overlay_text(relative: &str) -> Option<String> {
+    #[cfg(feature = "preset-overlay")]
+    {
+        let dir = batten_ambient::host::var("BATTEN_PRESET_OVERLAY").map(std::ffi::OsString::from);
+        match read_overlay(dir.as_deref().map(Path::new), relative) {
+            Overlaid::Mutated(text) => return Some(text),
+            // COULD-NOT-LOOK, EXIT 3 (CLOUD-2839): the embedded text is the
+            // file unmutated, and judging it is the laundered verdict. The run
+            // leaves no receipt, so the sweep reads it as unjudged.
+            Overlaid::Unreadable(copy) => {
+                let _ = writeln!(
+                    crate::exec::stderr(),
+                    "batten: preset overlay: {} will not read; could-not-look",
+                    copy.display()
+                );
+                std::process::exit(3);
+            }
+            Overlaid::Embedded => {}
+        }
+    }
+    None
+}
+
 impl PresetModuleExt for PresetModule {
     fn text(&self) -> std::borrow::Cow<'static, str> {
-        #[cfg(feature = "preset-overlay")]
-        if let Some(relative) = self.pointer.strip_prefix("<preset:") {
-            let dir =
-                batten_ambient::host::var("BATTEN_PRESET_OVERLAY").map(std::ffi::OsString::from);
-            match read_overlay(
-                dir.as_deref().map(Path::new),
-                &relative.replacen('>', "", 1),
-            ) {
-                Overlaid::Mutated(text) => return std::borrow::Cow::Owned(text),
-                // COULD-NOT-LOOK, EXIT 3 (CLOUD-2839): the embedded text is the
-                // module unmutated, and judging it is the laundered verdict. The
-                // run leaves no receipt, so the sweep reads it as unjudged.
-                Overlaid::Unreadable(copy) => {
-                    use std::io::Write as _;
-                    let _ = writeln!(
-                        crate::exec::stderr(),
-                        "batten: preset overlay: {} will not read; could-not-look",
-                        copy.display()
-                    );
-                    std::process::exit(3);
-                }
-                Overlaid::Embedded => {}
-            }
+        if let Some(relative) = self.pointer.strip_prefix("<preset:")
+            && let Some(text) = overlay_text(&relative.replacen('>', "", 1))
+        {
+            return std::borrow::Cow::Owned(text);
         }
         std::borrow::Cow::Borrowed(self.embedded_source)
     }
@@ -222,6 +236,24 @@ impl PresetModuleExt for PresetModule {
     fn name(&self) -> &'static str {
         let file = self.pointer.rsplit('/').next().unwrap_or(self.pointer);
         file.strip_suffix(".rego").unwrap_or(file)
+    }
+}
+
+/// `PresetDocument` behaviour that belongs to this module's layer.
+pub trait PresetDocumentExt: Sized {
+    /// The document's text, read as a module's is ([`PresetModuleExt::text`]):
+    /// the embedded one, or the overlay's copy of `<preset>/<name>` where a
+    /// mutation sweep wrote one.
+    #[must_use]
+    fn text(&self, preset: &str) -> std::borrow::Cow<'static, str>;
+}
+
+impl PresetDocumentExt for crate::preset_catalog::PresetDocument {
+    fn text(&self, preset: &str) -> std::borrow::Cow<'static, str> {
+        if let Some(text) = overlay_text(&format!("{preset}/{}", self.name)) {
+            return std::borrow::Cow::Owned(text);
+        }
+        std::borrow::Cow::Borrowed(self.embedded_source)
     }
 }
 
@@ -534,13 +566,20 @@ pub struct Ejection {
 ///
 /// Everything is decided before anything is written: an unknown name, a
 /// preset no row enables at the module's scope, a copy already on disk, or a
-/// copy row at another scope is refused with nothing changed.
+/// copy row at another scope is refused with nothing changed. Every read and
+/// write goes through `files`, the run's filesystem.
 ///
 /// # Errors
 ///
 /// A [`UsageError`] for any of the refusals above; an internal error when a file
 /// or `config` cannot be written.
-pub fn eject(root: &Path, config: &Path, rules: &[Rule], target: &str) -> anyhow::Result<Ejection> {
+pub fn eject(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    config: &Path,
+    rules: &[Rule],
+    target: &str,
+) -> anyhow::Result<Ejection> {
     let (preset, name) = target.split_once('/').ok_or_else(|| {
         UsageError::raise(format!(
             "preset eject: `{target}` is not `<preset>/<module>`"
@@ -592,7 +631,7 @@ pub fn eject(root: &Path, config: &Path, rules: &[Rule], target: &str) -> anyhow
         .iter()
         .map(|member| format!("{folder}/{}.rego", member.name()))
         .collect();
-    if let Some(present) = written.iter().find(|path| root.join(path).exists()) {
+    if let Some(present) = written.iter().find(|path| files.exists(&root.join(path))) {
         return Err(UsageError::raise(format!(
             "preset eject: `{present}` already exists; this repository already holds a copy"
         )));
@@ -604,9 +643,12 @@ pub fn eject(root: &Path, config: &Path, rules: &[Rule], target: &str) -> anyhow
         )));
     }
 
-    std::fs::create_dir_all(root.join(&folder))?;
+    files.create_dir_all(&root.join(&folder))?;
     for (member, path) in closure.iter().zip(&written) {
-        crate::durable::replace(root.join(path), ejected_source(manifest, member))?;
+        files.replace(
+            &root.join(path),
+            ejected_source(manifest, member).as_bytes(),
+        )?;
     }
 
     let (preset_edit, emptied) = switch_off(manifest, row, &closure);
@@ -618,7 +660,7 @@ pub fn eject(root: &Path, config: &Path, rules: &[Rule], target: &str) -> anyhow
             fields: copy_row(row, &copies, &folder),
         });
     }
-    crate::config_edit::apply_file(crate::config_edit::Format::Toml, config, &edits)?;
+    crate::config_edit::apply_file(files, crate::config_edit::Format::Toml, config, &edits)?;
     Ok(Ejection {
         written,
         row: row.id.clone(),
@@ -1060,10 +1102,13 @@ mod tests {
     /// appends the row loading the copy; every refusal changes nothing.
     #[test]
     fn an_eject_copies_the_module_and_switches_the_vendored_one_off() {
-        let root = crate::scratch::scratch("preset-eject");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/repo");
         let config = root.join("batten.toml");
         let text = format!("version = 1\n\n[[rule]]\n{GIT_ROW}");
-        std::fs::write(&config, &text).unwrap();
+        files.create_dir_all(&root).unwrap();
+        files.replace(&config, text.as_bytes()).unwrap();
         let target = "git/git-call-is-preapproved";
         let tree_row = rule(
             &GIT_ROW
@@ -1073,8 +1118,8 @@ mod tests {
         let shape_row = rule(&GIT_ROW.replace("policy", "shape").replace("git calls", "s"));
 
         let refused = |rules: &[Rule]| {
-            assert!(eject(&root, &config, rules, target).is_err());
-            assert_eq!(crate::fsio::stream::source_text(&config).unwrap(), text);
+            assert!(eject(&files, &root, &config, rules, target).is_err());
+            assert_eq!(files.source_text(&config).unwrap(), text);
         };
         refused(&[rule(GIT_ROW), rule(&GIT_ROW.replace("git calls", "again"))]);
         refused(&[
@@ -1096,6 +1141,7 @@ mod tests {
         ]);
 
         let done = eject(
+            &files,
             &root,
             &config,
             &[rule(GIT_ROW), tree_row, shape_row],
@@ -1124,9 +1170,9 @@ mod tests {
             ),
             ("git calls", true, "git ejected", true)
         );
-        let copy = crate::fsio::stream::source_text(root.join(&done.written[0])).unwrap();
+        let copy = files.source_text(&root.join(&done.written[0])).unwrap();
         assert!(copy.starts_with("# batten-ejected: git/git-call-is-preapproved version "));
-        let edited = crate::fsio::stream::source_text(&config).unwrap();
+        let edited = files.source_text(&config).unwrap();
         assert!(
             !edited.contains("id = \"git calls\"") && !edited.contains("except"),
             "the emptied preset row is gone: {edited}"
@@ -1137,7 +1183,7 @@ mod tests {
             "no empty selector is copied: {edited}"
         );
         assert!(
-            eject(&root, &config, &[rule(GIT_ROW)], target).is_err(),
+            eject(&files, &root, &config, &[rule(GIT_ROW)], target).is_err(),
             "a copy already on disk"
         );
     }

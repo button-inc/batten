@@ -2,7 +2,6 @@ crates/batten-ambient/src/lock_wait.rs 2
 crates/batten-ambient/src/stop.rs 4
 crates/batten-base/src/background.rs 8
 crates/batten-base/src/carry.rs 1
-crates/batten-base/src/config_edit.rs 1
 crates/batten-base/src/config_reads.rs 2
 crates/batten-base/src/crate_cut.rs 5
 crates/batten-base/src/forge.rs 5
@@ -74,7 +73,7 @@ crates/batten/src/own_image.rs 1
 crates/batten/src/perf.rs 48
 crates/batten/src/pinned.rs 21
 crates/batten/src/policy.rs 11
-crates/batten/src/preset.rs 4
+crates/batten/src/preset.rs 2
 crates/batten/src/provision.rs 50
 crates/batten/src/prune.rs 39
 crates/batten/src/receipt.rs 10
