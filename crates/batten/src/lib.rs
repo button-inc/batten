@@ -33131,7 +33131,7 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
     let seen = git_dir
         .as_deref()
         .map(|dir| recorder::record_path(dir, "unlanded-nudged", &branch, None));
-    let marked = already_marked(seen.as_deref(), &key);
+    let marked = already_marked(cache.files(), seen.as_deref(), &key);
     if !marked && let Some(path) = seen.as_deref() {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -33166,7 +33166,7 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
     let spoken = git_dir
         .as_deref()
         .map(|dir| recorder::record_path(dir, UNLANDED_SPOKEN, &branch, None));
-    if already_marked(spoken.as_deref(), &key) {
+    if already_marked(cache.files(), spoken.as_deref(), &key) {
         return None;
     }
     if let Some(path) = spoken.as_deref() {
@@ -33543,7 +33543,7 @@ fn unanswered_operator_block(
     let session = envelope.session.as_deref().unwrap_or("-");
     let receipt = recorder::record_path(&git_dir, ANSWER_REFUSED, session, None);
     let key = format!("{session} {line}");
-    if already_marked(Some(&receipt), &key) {
+    if already_marked(cache.files(), Some(&receipt), &key) {
         return None;
     }
     if let Some(parent) = receipt.parent() {
@@ -33609,7 +33609,7 @@ fn idle_under_lap_block(
     let session = envelope.session.as_deref().unwrap_or("-");
     let receipt = recorder::record_path(&git_dir, IDLE_REFUSED, session, None);
     let key = format!("{session} {}", stream.turns_ended());
-    if already_marked(Some(&receipt), &key) {
+    if already_marked(cache.files(), Some(&receipt), &key) {
         return None;
     }
     if let Some(parent) = receipt.parent() {
@@ -33687,7 +33687,7 @@ fn stale_lap_block(
         lapped.as_deref().unwrap_or("-"),
         tip.as_deref().unwrap_or("-")
     );
-    if already_marked(Some(&receipt), &key) {
+    if already_marked(cache.files(), Some(&receipt), &key) {
         return None;
     }
     if let Some(parent) = receipt.parent() {
@@ -33754,7 +33754,7 @@ fn unpushed_block(
     let session = envelope.session.as_deref().unwrap_or("-");
     let receipt = recorder::record_path(&git_dir, UNPUSHED_REFUSED, session, None);
     let key = format!("{session} {}", head.as_deref().unwrap_or("-"));
-    if already_marked(Some(&receipt), &key) {
+    if already_marked(cache.files(), Some(&receipt), &key) {
         return None;
     }
     if let Some(parent) = receipt.parent() {
@@ -33817,7 +33817,13 @@ fn unread_session_block(
     let unread: Vec<&str> = named
         .into_iter()
         .filter(|id| !read.contains(*id))
-        .filter(|id| !already_marked(Some(&receipt), &format!("{session} {id}")))
+        .filter(|id| {
+            !already_marked(
+                &crate::fsio::files::Disk,
+                Some(&receipt),
+                &format!("{session} {id}"),
+            )
+        })
         .collect();
     if unread.is_empty() {
         return None;
@@ -34025,7 +34031,7 @@ fn turn_wake_block(
     // was, so the next Stop passes, and a new wake line re-arms the gate.
     let refused = recorder::record_path(&git_dir, WAKE_REFUSED, session, None);
     let key = format!("{session} {}", lines.len());
-    if already_marked(Some(&refused), &key) {
+    if already_marked(cache.files(), Some(&refused), &key) {
         return None;
     }
     if let Some(parent) = refused.parent() {
@@ -34131,7 +34137,9 @@ fn unlanded_stop_block(cache: &config::ParseCache, root: &Path) -> Option<refusa
     let key = format!("{key} {}", step.as_str());
     let spoken = recorder::record_path(&git_dir, UNLANDED_SPOKEN, &branch, None);
     let refused = recorder::record_path(&git_dir, UNLANDED_REFUSED, &branch, None);
-    if !already_marked(Some(&spoken), &key) || already_marked(Some(&refused), &key) {
+    if !already_marked(cache.files(), Some(&spoken), &key)
+        || already_marked(cache.files(), Some(&refused), &key)
+    {
         return None;
     }
     // Only now, where this Stop would be refused, does a land started since and
@@ -34244,7 +34252,7 @@ fn watchdog_stop(
     let mut unspoken: Vec<task::Entry> = abandoned
         .into_iter()
         .filter(|entry| table.relaunch.contains(&entry.task))
-        .filter(|entry| !already_marked(Some(&receipt), &spoken_key(entry)))
+        .filter(|entry| !already_marked(cache.files(), Some(&receipt), &spoken_key(entry)))
         .collect();
     if unspoken.is_empty() {
         return (None, None);
@@ -34331,36 +34339,37 @@ fn spoken_key(entry: &task::Entry) -> String {
 }
 
 /// Whether the claim `key` is already recorded in the marker at `seen`.
-fn already_marked(seen: Option<&Path>, key: &str) -> bool {
+fn already_marked(files: &dyn crate::fsio::files::Files, seen: Option<&Path>, key: &str) -> bool {
     seen.is_some_and(|path| {
-        crate::fsio::stream::source_text(path)
+        files
+            .source_text(path)
             .is_ok_and(|text| text.lines().any(|line| line == key))
     })
 }
 
 /// The digest of the records the filed-here row reads, by content: a new
 /// board write or closing read changes a finding without changing a path.
-fn filed_records_digest(root: &Path, config: &resolve::Resolved) -> blake3::Hash {
+fn filed_records_digest(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    config: &resolve::Resolved,
+) -> blake3::Hash {
     // THE RECORDS THE ROW READS, by content: a new board write or closing
     // read changes a finding without changing a path.
     let mut hasher = blake3::Hasher::new();
     let git_dir = crate::git::found_store_git_dir(root);
     let branch = git::current_branch(root).ok().flatten();
     if let (Some(git_dir), Some(branch)) = (git_dir, branch) {
-        // THE REAL FILESYSTEM, WITH THE RECORDS HASHED BELOW: the filed scan
-        // holds no run's cache yet, so the claim is read from the same disk as
-        // the records until the filed scan's slice moves both.
-        let claim = claim::claimed_token(
-            &crate::fsio::files::Disk,
-            &git_dir.join("batten-receipts"),
-            &branch,
-        );
+        // THE CLAIM AND THE RECORDS FROM ONE FILESYSTEM, the run's.
+        let claim = claim::claimed_token(files, &git_dir.join("batten-receipts"), &branch);
         for name in [BOARD_RECORD, "pr-closes", "closing-key"] {
             let at = recorder::record_path(&git_dir, name, &branch, claim.as_deref());
             // An unreadable record contributes nothing, as before.
-            let _unread = crate::fsio::stream::each_chunk(at, |chunk| {
-                hasher.update(chunk);
-            });
+            if let Ok(stream) = files.open(&at) {
+                let _unread = crate::fsio::stream::each_chunk_of(stream, |chunk| {
+                    hasher.update(chunk);
+                });
+            }
             hasher.update(b"\0");
         }
     }
@@ -34436,12 +34445,17 @@ impl FiledScan {
 /// Only the paths changed since the last scan's cursor (CLOUD-3141), the
 /// earlier findings kept for every path not re-read. A cursor the head does
 /// not descend from, or a different record, scans the whole tree once.
-fn filed_scan(root: &Path, config: &resolve::Resolved, work: &mut hook_work::Work) -> FiledScan {
+fn filed_scan(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    config: &resolve::Resolved,
+    work: &mut hook_work::Work,
+) -> FiledScan {
     let cache = crate::state::state_root()
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
     let label = root.to_string_lossy().into_owned();
-    let records = filed_records_digest(root, config);
+    let records = filed_records_digest(files, root, config);
     let inputs =
         |label: &str| -> [Vec<u8>; 2] { [label.as_bytes().to_vec(), records.as_bytes().to_vec()] };
     let keyed = inputs(&label);
@@ -34548,7 +34562,7 @@ fn filed_here_rows(
     // one is a boundary and does. Latent here only because no `[[rule.minted]]`
     // row is declared today.
     let mut work = hook_work::Work::default();
-    let mut filed = filed_scan(root, &config, &mut work);
+    let mut filed = filed_scan(cache.files(), root, &config, &mut work);
     let scope = std::mem::replace(&mut filed.scope, rules::Scope::Tree);
     let kept = std::mem::take(&mut filed.kept);
     let scan = rules::run_static_over(
@@ -38825,7 +38839,7 @@ fn unlanded_unknown_pointer(root: &Path) -> Option<refusal::Refusal> {
     };
     let key = format!("{key} {}", Step::Shallow.as_str());
     let spoken = recorder::record_path(&git_dir, UNLANDED_SPOKEN, &branch, None);
-    if already_marked(Some(&spoken), &key) {
+    if already_marked(&crate::fsio::files::Disk, Some(&spoken), &key) {
         return None;
     }
     if let Some(parent) = spoken.parent() {
@@ -43416,6 +43430,25 @@ mod tests {
         drop(hold);
         assert_eq!(super::task::singleton_holder(&git_dir, task_name), None);
         assert_eq!(super::task::read_field(&git_dir, &pid, "phase"), None);
+    }
+
+    /// Fails by: a Stop gate's marker read off the disk instead of the run's
+    /// filesystem, or a key matched as a prefix of a longer line.
+    #[test]
+    fn a_marker_is_read_from_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let marker = Path::new("/state/spoken");
+        assert!(!super::already_marked(&files, Some(marker), "s1 CLOUD-1"));
+        files.create_dir_all(Path::new("/state")).unwrap();
+        files.replace(marker, b"s1 CLOUD-12\ns1 CLOUD-1\n").unwrap();
+        assert!(super::already_marked(&files, Some(marker), "s1 CLOUD-1"));
+        assert!(!super::already_marked(&files, Some(marker), "s1 CLOUD-2"));
+        assert!(!super::already_marked(&files, None, "s1 CLOUD-1"));
+        assert!(
+            !super::already_marked(&crate::fsio::files::Disk, Some(marker), "s1 CLOUD-1"),
+            "the marker is the run's filesystem's alone"
+        );
     }
 
     /// Fails by: the decided-mechanism line said for a claim that recorded
