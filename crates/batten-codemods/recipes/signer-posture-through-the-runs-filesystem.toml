@@ -1,0 +1,11 @@
+requires = "^1.16"
+summary = "The signing-key posture asks the run's filesystem about the key file (AU31)"
+edition = "2024"
+roots = ["crates/batten-core/src/signer_posture.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "posture",
+    "read",
+    "repair",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

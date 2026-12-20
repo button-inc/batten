@@ -148,7 +148,11 @@ fn unattached(
     if servers.is_empty() {
         return Ok(Vec::new());
     }
-    let is_dir = |path: &Path| files.meta(path).is_ok_and(|meta| meta.is_dir);
+    let is_dir = |path: &Path| {
+        files
+            .meta(path)
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::Dir)
+    };
     let Some(root) = session.logs.as_deref().filter(|root| is_dir(root)) else {
         writeln!(
             err,
@@ -191,7 +195,11 @@ fn newest_log(files: &dyn crate::fsio::files::Files, dir: &Path) -> Option<(Stri
         .list(dir)
         .ok()?
         .into_iter()
-        .filter(|name| files.meta(&dir.join(name)).is_ok_and(|meta| !meta.is_dir))
+        .filter(|name| {
+            files
+                .meta(&dir.join(name))
+                .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+        })
         .filter(|name| {
             Path::new(name)
                 .extension()

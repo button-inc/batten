@@ -88,7 +88,7 @@ impl Posture {
 /// test because a literal is not a path and stating it as one would report the
 /// healthiest configuration as broken.
 #[must_use]
-pub fn posture(signingkey: &str, program: &str) -> Posture {
+pub fn posture(files: &dyn crate::fsio::files::Files, signingkey: &str, program: &str) -> Posture {
     if program.starts_with(RECLAIMED_PREFIX) {
         return Posture::Broken(
             "the signer resolves inside /tmp, which the container reclaims, so the key is not \
@@ -104,13 +104,13 @@ pub fn posture(signingkey: &str, program: &str) -> Posture {
     }
 
     let path = Path::new(signingkey);
-    let Ok(found) = path.metadata() else {
+    let Ok(found) = files.meta(path) else {
         return Posture::Broken(
             "user.signingkey names a path that does not exist, so the public half cannot be read \
              or published",
         );
     };
-    if !found.is_file() {
+    if found.kind != crate::fsio::files::Kind::File {
         return Posture::Broken(
             "user.signingkey names something that is not a regular file, so the public half \
              cannot be read or published",
@@ -120,13 +120,13 @@ pub fn posture(signingkey: &str, program: &str) -> Posture {
     // authority over what this process may read — ACLs, capabilities and running
     // as root all make the bits and the outcome disagree, and the outcome is the
     // condition being named.
-    if std::fs::File::open(path).is_err() {
+    if files.open(path).is_err() {
         return Posture::Broken(
             "user.signingkey names a file this checkout cannot read, so the public half cannot be \
              read or published",
         );
     }
-    if found.len() == 0 {
+    if found.len == 0 {
         return Posture::Broken(
             "user.signingkey names an empty file, so the public half cannot be read or published",
         );
@@ -145,10 +145,10 @@ pub fn posture(signingkey: &str, program: &str) -> Posture {
 ///
 /// Raises when `dir` is not inside a repository this binary can open — the
 /// could-not-look the retired producer spelled as exit 2 and wrote nothing on.
-pub fn read(dir: &Path) -> anyhow::Result<Posture> {
+pub fn read(files: &dyn crate::fsio::files::Files, dir: &Path) -> anyhow::Result<Posture> {
     let signingkey = crate::git::config_value(dir, "user.signingkey")?.unwrap_or_default();
     let program = crate::git::config_value(dir, "gpg.ssh.program")?.unwrap_or_default();
-    Ok(posture(&signingkey, &program))
+    Ok(posture(files, &signingkey, &program))
 }
 
 /// What [`repair`] did to this checkout.
@@ -187,8 +187,8 @@ impl Repair {
 ///
 /// Raises when `dir` is not a repository, or when the local write fails; a
 /// repair that did not happen is never reported as one.
-pub fn repair(dir: &Path) -> anyhow::Result<Repair> {
-    match read(dir)? {
+pub fn repair(files: &dyn crate::fsio::files::Files, dir: &Path) -> anyhow::Result<Repair> {
+    match read(files, dir)? {
         Posture::Verifiable => Ok(Repair::LeftOn),
         Posture::Broken(why) => {
             crate::git::set_config_local(dir, "commit.gpgsign", "false")?;
@@ -218,11 +218,15 @@ mod tests {
     const LITERAL: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample";
     const SIGNER: &str = "/usr/bin/ssh-keygen";
 
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-signer-posture-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+    use crate::fsio::files::{Files as _, Memory};
+
+    /// A fresh in-memory store per case, holding `/keys`.
+    fn keys() -> Memory {
+        let files = Memory::new();
+        files
+            .create_dir_all(std::path::Path::new("/keys"))
+            .expect("keys dir");
+        files
     }
 
     #[test]
@@ -234,7 +238,7 @@ mod tests {
             "sk-ecdsa-sha2-nistp256@openssh.com AAAAInexample",
         ] {
             assert_eq!(
-                posture(literal, SIGNER),
+                posture(&crate::fsio::files::Disk, literal, SIGNER),
                 Posture::Verifiable,
                 "a literal is already the public half: {literal}"
             );
@@ -244,17 +248,18 @@ mod tests {
     #[test]
     fn a_signer_under_tmp_is_unverifiable_because_the_container_reclaims_it() {
         // ORDER: the key here is perfectly healthy, and the signer still decides.
-        let broken = posture(LITERAL, "/tmp/code-sign");
+        let broken = posture(&crate::fsio::files::Disk, LITERAL, "/tmp/code-sign");
         assert!(matches!(broken, Posture::Broken(_)), "{broken:?}");
         assert!(broken.token().contains("/tmp"), "{}", broken.token());
     }
 
     #[test]
     fn an_empty_signing_key_is_what_makes_it_unverifiable() {
-        let dir = scratch("empty");
-        let key = dir.join("key.pub");
-        std::fs::write(&key, "").expect("write empty key");
-        let broken = posture(key.to_str().expect("utf8 path"), SIGNER);
+        let files = keys();
+        files
+            .replace(std::path::Path::new("/keys/key.pub"), b"")
+            .expect("write empty key");
+        let broken = posture(&files, "/keys/key.pub", SIGNER);
         assert!(matches!(broken, Posture::Broken(_)), "{broken:?}");
         assert!(broken.token().contains("empty file"), "{}", broken.token());
     }
@@ -263,10 +268,11 @@ mod tests {
     /// `stat` sizes one happily and the public half is still unreadable.
     #[test]
     fn a_signing_key_that_is_a_directory_is_unverifiable() {
-        let dir = scratch("directory");
-        let keydir = dir.join("keydir");
-        std::fs::create_dir_all(&keydir).expect("scratch keydir");
-        let broken = posture(keydir.to_str().expect("utf8 path"), SIGNER);
+        let files = keys();
+        files
+            .create_dir_all(std::path::Path::new("/keys/keydir"))
+            .expect("keydir");
+        let broken = posture(&files, "/keys/keydir", SIGNER);
         assert!(matches!(broken, Posture::Broken(_)), "{broken:?}");
         assert!(
             broken.token().contains("regular file"),
@@ -277,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_signing_key_naming_a_path_that_does_not_exist_is_unverifiable() {
-        let broken = posture("/nowhere/at/all/key.pub", SIGNER);
+        let broken = posture(&keys(), "/nowhere/at/all/key.pub", SIGNER);
         assert!(matches!(broken, Posture::Broken(_)), "{broken:?}");
         assert!(
             broken.token().contains("does not exist"),
@@ -290,12 +296,15 @@ mod tests {
     /// function returns `Broken` for everything.
     #[test]
     fn a_signer_failing_neither_test_is_left_alone() {
-        let dir = scratch("healthy");
-        let key = dir.join("key.pub");
-        std::fs::write(&key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample\n")
+        let files = keys();
+        files
+            .replace(
+                std::path::Path::new("/keys/key.pub"),
+                b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample\n",
+            )
             .expect("write real key");
         assert_eq!(
-            posture(key.to_str().expect("utf8 path"), SIGNER),
+            posture(&files, "/keys/key.pub", SIGNER),
             Posture::Verifiable
         );
     }
@@ -304,14 +313,20 @@ mod tests {
     /// with it, so there is no unverifiable signature to name.
     #[test]
     fn an_unset_signing_key_is_not_a_finding() {
-        assert_eq!(posture("", SIGNER), Posture::Verifiable);
+        assert_eq!(
+            posture(&crate::fsio::files::Disk, "", SIGNER),
+            Posture::Verifiable
+        );
     }
 
     /// A signer merely NAMED `/tmpfoo` is not under `/tmp/`. Without the
     /// trailing separator the prefix test would catch a sibling directory.
     #[test]
     fn a_signer_whose_name_merely_starts_with_tmp_is_not_under_tmp() {
-        assert_eq!(posture(LITERAL, "/tmpfoo/code-sign"), Posture::Verifiable);
+        assert_eq!(
+            posture(&crate::fsio::files::Disk, LITERAL, "/tmpfoo/code-sign"),
+            Posture::Verifiable
+        );
     }
 
     // --- the record's own shape -------------------------------------------
@@ -319,7 +334,7 @@ mod tests {
     #[test]
     fn a_healthy_signer_is_one_verifiable_line() {
         assert_eq!(
-            super::record(&posture(LITERAL, SIGNER)),
+            super::record(&posture(&crate::fsio::files::Disk, LITERAL, SIGNER)),
             "signer verifiable\n"
         );
     }
@@ -327,7 +342,11 @@ mod tests {
     /// One line whatever the reason, and the reason never carries the key.
     #[test]
     fn a_broken_signer_is_one_line_naming_why_and_never_the_key() {
-        let written = super::record(&posture("/nowhere/at/all/key.pub", SIGNER));
+        let written = super::record(&posture(
+            &crate::fsio::files::Disk,
+            "/nowhere/at/all/key.pub",
+            SIGNER,
+        ));
         assert!(written.starts_with("signer broken "), "{written}");
         assert_eq!(written.lines().count(), 1, "{written}");
         assert!(!written.contains("/nowhere/at/all"), "{written}");
@@ -350,7 +369,7 @@ mod tests {
     #[test]
     fn no_reason_echoes_the_key_or_the_signer_path() {
         let secret = "/tmp/SECRET-SIGNER-PATH";
-        let broken = posture("SECRET-KEY-MATERIAL", secret);
+        let broken = posture(&crate::fsio::files::Disk, "SECRET-KEY-MATERIAL", secret);
         let said = broken.token();
         assert!(!said.contains("SECRET-SIGNER-PATH"), "{said}");
         assert!(!said.contains("SECRET-KEY-MATERIAL"), "{said}");

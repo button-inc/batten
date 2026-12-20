@@ -4825,7 +4825,7 @@ pub fn load_site_shared(
     let is_file = cache
         .files()
         .meta(&site.path)
-        .is_ok_and(|meta| !meta.is_dir);
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File);
     if site.required && !is_file {
         return Err(UsageError::raise(format!(
             "no {} in the named config directory ({}), so the committed authority \

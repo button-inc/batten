@@ -21,8 +21,35 @@ use std::path::{Path, PathBuf};
 pub struct Meta {
     /// Length in bytes; 0 for a directory.
     pub len: u64,
-    /// Whether the path is a directory.
-    pub is_dir: bool,
+    /// What the path names, a symbolic link followed.
+    pub kind: Kind,
+}
+
+/// What a path names: one answer, never two flags that could both hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Dir,
+    /// Anything else the disk can hold: a device, a socket, a pipe, or (from
+    /// [`Files::symlink_meta`]) the link itself.
+    Other,
+}
+
+/// The disk's metadata as one [`Meta`]: its file type decides the kind.
+fn disk_meta(meta: &std::fs::Metadata) -> Meta {
+    let kind = if meta.is_dir() {
+        Kind::Dir
+    } else if meta.is_file() {
+        Kind::File
+    } else {
+        Kind::Other
+    };
+    Meta {
+        len: if kind == Kind::Dir { 0 } else { meta.len() },
+        kind,
+    }
 }
 
 /// A lock [`Files::try_lock`] took, released when this is dropped.
@@ -273,11 +300,7 @@ impl Files for Disk {
     }
 
     fn meta(&self, path: &Path) -> io::Result<Meta> {
-        let meta = std::fs::metadata(path)?;
-        Ok(Meta {
-            len: if meta.is_dir() { 0 } else { meta.len() },
-            is_dir: meta.is_dir(),
-        })
+        Ok(disk_meta(&std::fs::metadata(path)?))
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -305,11 +328,7 @@ impl Files for Disk {
     }
 
     fn symlink_meta(&self, path: &Path) -> io::Result<Meta> {
-        let meta = std::fs::symlink_metadata(path)?;
-        Ok(Meta {
-            len: if meta.is_dir() { 0 } else { meta.len() },
-            is_dir: meta.is_dir(),
-        })
+        Ok(disk_meta(&std::fs::symlink_metadata(path)?))
     }
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
@@ -369,7 +388,7 @@ mod memory {
     use std::io::{self, Write as _};
     use std::path::{Path, PathBuf};
 
-    use super::{Files, Meta};
+    use super::{Files, Kind, Meta};
 
     /// An in-memory filesystem, one per case: `vfs`'s `MemoryFS`. Cloning it
     /// shares the same files, so a factory hands a run and its assertions one
@@ -611,10 +630,15 @@ mod memory {
 
         fn meta(&self, path: &Path) -> io::Result<Meta> {
             let meta = self.at(path)?.metadata().map_err(io_error)?;
-            let is_dir = meta.file_type == vfs::VfsFileType::Directory;
-            Ok(Meta {
-                len: if is_dir { 0 } else { meta.len },
-                is_dir,
+            Ok(match meta.file_type {
+                vfs::VfsFileType::Directory => Meta {
+                    len: 0,
+                    kind: Kind::Dir,
+                },
+                vfs::VfsFileType::File => Meta {
+                    len: meta.len,
+                    kind: Kind::File,
+                },
             })
         }
 
@@ -724,7 +748,7 @@ mod memory {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Disk, Files, Held, Memory};
+    use super::{Disk, Files, Held, Kind, Memory};
 
     /// THE LOCK: taken once, refused to a second taker while held (on disk a
     /// second open file, as another process would hold), taken again once
@@ -845,7 +869,7 @@ mod tests {
             format!("{:?}", files.list(&at("a")).ok()),
             format!("{:?}", files.list(&at("nowhere")).map_err(|e| e.kind())),
             format!("{:?}", files.meta(&at("a/b/f")).ok()),
-            format!("{:?}", files.meta(&at("a")).map(|meta| meta.is_dir).ok()),
+            format!("{:?}", files.meta(&at("a")).map(|meta| meta.kind).ok()),
             format!("{:?}", files.meta(&at("nowhere")).map_err(|e| e.kind())),
             kind(files.rename(&at("a/b/f"), &at("a/g"))),
             kind(files.replace(&at("a/h"), b"old")),
@@ -920,7 +944,7 @@ mod tests {
         let mut held = Vec::new();
         for name in files.list(root).expect("a listed directory") {
             let path = root.join(&name);
-            if files.meta(&path).expect("a listed path").is_dir {
+            if files.meta(&path).expect("a listed path").kind == Kind::Dir {
                 held.push((path.clone(), Vec::new()));
                 held.extend(tree(files, &path));
             } else {

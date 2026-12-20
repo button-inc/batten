@@ -113,7 +113,7 @@ impl Inputs<'_> {
     pub fn settings_is_file(&self) -> bool {
         self.files
             .meta(self.settings)
-            .is_ok_and(|meta| !meta.is_dir)
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
     }
 }
 

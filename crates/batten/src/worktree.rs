@@ -340,7 +340,7 @@ pub fn declared_trunk(cache: &crate::config::ParseCache, root: &Path) -> Result<
     let declared = if cache
         .files()
         .meta(&site.path)
-        .is_ok_and(|meta| !meta.is_dir)
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
     {
         crate::config::load_site(cache, &site)?
             .0

@@ -527,6 +527,7 @@ fn stamped_pair(dir: &Path) -> Result<(String, String)> {
 ///
 /// Returns an error when the deny list does not compile.
 pub fn commit_stamp(
+    files: &dyn crate::fsio::files::Files,
     site: &crate::hook::CommitSite,
     attribution: &Attribution,
 ) -> Result<batten_facts::json::Value> {
@@ -545,7 +546,7 @@ pub fn commit_stamp(
         "placed": true,
         "denied_half": denied_half,
         "unresolved": author.is_none() || committer.is_none(),
-        "signer_refused": signer_refused(site),
+        "signer_refused": signer_refused(files, site),
     }))
 }
 
@@ -602,7 +603,7 @@ fn stamped_half(site: &crate::hook::CommitSite, half: &str) -> Option<String> {
 
 /// Whether `site` signs, with the call's overrides, and its signer is one
 /// [`batten_core::signer_posture::posture`] refuses.
-fn signer_refused(site: &crate::hook::CommitSite) -> bool {
+fn signer_refused(files: &dyn crate::fsio::files::Files, site: &crate::hook::CommitSite) -> bool {
     let value = |key: &str| {
         site.config
             .iter()
@@ -630,7 +631,7 @@ fn signer_refused(site: &crate::hook::CommitSite) -> bool {
         .unwrap_or_default();
     let program = value("gpg.ssh.program").unwrap_or_default();
     matches!(
-        batten_core::signer_posture::posture(&key, &program),
+        batten_core::signer_posture::posture(files, &key, &program),
         batten_core::signer_posture::Posture::Broken(_)
     )
 }

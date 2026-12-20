@@ -100,7 +100,7 @@ const PATTERN_KEY: &str = "ripcord-admitted-a-refused-call";
 pub fn present(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
     files
         .meta(&root.join(SENTINEL))
-        .is_ok_and(|meta| !meta.is_dir)
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
 }
 
 /// Whether this call is the one that CREATES the sentinel.

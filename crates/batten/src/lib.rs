@@ -25078,7 +25078,7 @@ fn run_attribution(
         AttributionCommand::Identity => {
             run_attribution_identity(cache, fixture, Path::new("."), overrides, err)
         }
-        AttributionCommand::Signing => run_attribution_signing(Path::new("."), err),
+        AttributionCommand::Signing => run_attribution_signing(cache, Path::new("."), err),
     }
 }
 
@@ -25088,8 +25088,12 @@ fn run_attribution(
 /// The report goes to stderr for `attribution identity`'s reason: it is a
 /// statement about what Batten did to the clone, not a verdict. Outside a
 /// repository this refuses and writes nothing — the retired body's exit 2.
-fn run_attribution_signing(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
-    let repaired = signer_posture::repair(root).map_err(|_| {
+fn run_attribution_signing(
+    cache: &config::ParseCache,
+    root: &Path,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let repaired = signer_posture::repair(cache.files(), root).map_err(|_| {
         UsageError::raise(
             "attribution signing: not a git repository, or its config could not be written, \
              so the signing posture was left as it was"
@@ -25721,7 +25725,7 @@ fn commit_stamp_for(
     hook::CommitStamp::Placed(
         sites
             .iter()
-            .filter_map(|site| attribution::commit_stamp(site, &attribution).ok())
+            .filter_map(|site| attribution::commit_stamp(cache.files(), site, &attribution).ok())
             .collect(),
     )
 }

@@ -737,7 +737,7 @@ pub fn is_recorded(
     cache
         .files()
         .meta(&record_path(store_dir, fingerprint))
-        .is_ok_and(|meta| !meta.is_dir)
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
 }
 
 /// Publish one record.
