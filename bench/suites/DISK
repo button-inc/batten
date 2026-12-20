@@ -25,7 +25,6 @@ crates/batten/src/build_lease.rs 11
 crates/batten/src/capture.rs 57
 crates/batten/src/census.rs 6
 crates/batten/src/claim.rs 17
-crates/batten/src/codemod_recipe.rs 3
 crates/batten/src/collect.rs 53
 crates/batten/src/config.rs 1
 crates/batten/src/contract.rs 1

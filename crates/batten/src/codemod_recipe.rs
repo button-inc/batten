@@ -34,7 +34,11 @@ pub struct Available {
 /// (a preset is enabled when a rule row names it), then each `[[codemod]]`
 /// row's file.
 #[must_use]
-pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Available> {
+pub fn available(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    config: &crate::config_model::Config,
+) -> Vec<Available> {
     let mut enabled: Vec<&str> = config
         .rules()
         .iter()
@@ -55,7 +59,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
     let declared = config.codemods().iter().map(|row| Available {
         name: row.name.clone(),
         file: row.file.clone(),
-        text: crate::fsio::stream::source_text(root.join(&row.file)).ok(),
+        text: files.source_text(&root.join(&row.file)).ok(),
     });
     shipped.chain(declared).collect()
 }
@@ -988,8 +992,11 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
 
 /// Whether the file at `path` holds any of `literals`, read as a stream that
 /// stops at the first line holding one: the lazy half of [`run`].
-fn is_candidate(path: &Path, literals: &[String]) -> bool {
-    crate::fsio::stream::fold_lines(path, false, |_, line| {
+fn is_candidate(files: &dyn crate::fsio::files::Files, path: &Path, literals: &[String]) -> bool {
+    let Ok(source) = files.open(path) else {
+        return false;
+    };
+    crate::fsio::stream::fold_lines_of(source, false, |_, line| {
         if literals
             .iter()
             .any(|literal| line.contains(literal.as_str()))
@@ -1179,7 +1186,12 @@ pub enum NotRun {
 ///
 /// [`NotRun`] when a fixture refuses or the tree cannot be listed; nothing is
 /// written then.
-pub fn run(recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
+pub fn run(
+    files_seam: &dyn crate::fsio::files::Files,
+    recipe: &Recipe,
+    root: &Path,
+    write: bool,
+) -> Result<Ran, NotRun> {
     let first = recipe
         .bases
         .first()
@@ -1207,17 +1219,17 @@ pub fn run(recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
         let Some(recipe) = for_file(recipe, relative) else {
             continue;
         };
-        if !is_candidate(&file, &literals) {
+        if !is_candidate(files_seam, &file, &literals) {
             continue;
         }
-        let Some(source) = read_whole(&file) else {
+        let Some(source) = read_whole(files_seam, &file) else {
             ran.refused += 1;
             continue;
         };
         ran.parsed += 1;
         match apply(&recipe, &source) {
             Ok(edited) if edited != source => {
-                if !write || crate::durable::replace(&file, edited).is_ok() {
+                if !write || files_seam.replace(&file, edited.as_bytes()).is_ok() {
                     ran.rewritten += 1;
                 } else {
                     ran.refused += 1;
@@ -1243,7 +1255,7 @@ pub fn run(recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
             } else {
                 continue;
             };
-            match read_whole(&root.join(relative)) {
+            match read_whole(files_seam, &root.join(relative)) {
                 Some(text) => {
                     into.insert(relative.clone(), text);
                 }
@@ -1252,7 +1264,11 @@ pub fn run(recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
         }
         ran.parsed += sources.len();
         for (relative, text) in apply_tree(&recipe.tree, &sources, &manifests) {
-            if !write || crate::durable::replace(root.join(&relative), text).is_ok() {
+            if !write
+                || files_seam
+                    .replace(&root.join(&relative), text.as_bytes())
+                    .is_ok()
+            {
                 ran.rewritten += 1;
             } else {
                 ran.refused += 1;
@@ -1264,8 +1280,8 @@ pub fn run(recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
 
 /// A file read whole: the one whole-file read of a codemod run (owner-admitted
 /// 16 Dec), reached only for a candidate or a tree recipe's inputs.
-fn read_whole(path: &Path) -> Option<String> {
-    crate::fsio::stream::source_text(path).ok()
+fn read_whole(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<String> {
+    files.source_text(path).ok()
 }
 
 /// [`run`] over an [`Available`] recipe: parsed from its text first.
@@ -1273,10 +1289,15 @@ fn read_whole(path: &Path) -> Option<String> {
 /// # Errors
 ///
 /// [`NotRun::NotARecipe`] when its text is missing or no recipe, else as [`run`].
-pub fn run_available(available: &Available, root: &Path, write: bool) -> Result<Ran, NotRun> {
+pub fn run_available(
+    files: &dyn crate::fsio::files::Files,
+    available: &Available,
+    root: &Path,
+    write: bool,
+) -> Result<Ran, NotRun> {
     let text = available.text.as_deref().ok_or(NotRun::NotARecipe)?;
     let recipe = parse(&available.file, text).map_err(|_| NotRun::NotARecipe)?;
-    run(&recipe, root, write)
+    run(files, &recipe, root, write)
 }
 
 /// The schema every recipe file is read against, as `schema-check` diffs it.
@@ -1347,7 +1368,12 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
 "#,
         )
         .expect("the recipe");
-        assert_eq!(run(&recipe, &root, true).expect("a run").rewritten, 2);
+        assert_eq!(
+            run(&crate::fsio::files::Disk, &recipe, &root, true)
+                .expect("a run")
+                .rewritten,
+            2
+        );
         let read = |path: &str| crate::fsio::stream::source_text(root.join(path)).expect("read");
         assert_eq!(
             read("k/src/a.rs"),
@@ -1370,19 +1396,29 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         std::fs::write(root.join("miss.rs"), "fn g() {}\n").expect("write");
         let recipe = parse("r.toml", TOML).expect("the recipe");
         assert_eq!(literals(&recipe), ["host"]);
-        let dry = run(&recipe, &root, false).expect("a dry run");
+        let dry = run(&crate::fsio::files::Disk, &recipe, &root, false).expect("a dry run");
         assert_eq!((dry.scanned, dry.parsed, dry.rewritten), (2, 1, 1));
         assert_eq!(
             crate::fsio::stream::source_text(root.join("hit.rs")).expect("read"),
             "fn f() { a::host::v(); }\n",
             "a dry run writes nothing"
         );
-        assert_eq!(run(&recipe, &root, true).expect("a run").rewritten, 1);
+        assert_eq!(
+            run(&crate::fsio::files::Disk, &recipe, &root, true)
+                .expect("a run")
+                .rewritten,
+            1
+        );
         assert_eq!(
             crate::fsio::stream::source_text(root.join("hit.rs")).expect("read"),
             "fn f() { z::host::v(); }\n"
         );
-        assert_eq!(run(&recipe, &root, false).expect("again").rewritten, 0);
+        assert_eq!(
+            run(&crate::fsio::files::Disk, &recipe, &root, false)
+                .expect("again")
+                .rewritten,
+            0
+        );
     }
 
     /// One recipe, three languages, one value: the extension picks the
@@ -1456,7 +1492,12 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
             fixtures = [{ before = \"fn a() { h(&get) }\\n\", after = \"fn a() { h(&get(&f)) }\\n\" }]\n";
         let recipe = parse("r.toml", DOUBLING).expect("parses");
         assert_eq!(
-            run(&recipe, Path::new("/nonexistent"), false),
+            run(
+                &crate::fsio::files::Disk,
+                &recipe,
+                Path::new("/nonexistent"),
+                false
+            ),
             Err(NotRun::FixtureRewritesAgain(0))
         );
     }

@@ -1569,7 +1569,7 @@ pub fn diagnose_codemods(cache: &crate::config::ParseCache, dir: &Path) -> Check
     };
     // A TREE RECIPE IS A RESTRUCTURING CHOSEN, NEVER A MIGRATION OWED: dry-
     // running one parses the whole tree, so the diagnosis skips it.
-    let pending: Vec<String> = crate::codemod_recipe::available(&root, &config)
+    let pending: Vec<String> = crate::codemod_recipe::available(cache.files(), &root, &config)
         .iter()
         .filter(|recipe| {
             recipe
@@ -1579,7 +1579,7 @@ pub fn diagnose_codemods(cache: &crate::config::ParseCache, dir: &Path) -> Check
                 .is_some_and(|parsed| parsed.tree.is_empty())
         })
         .filter_map(|recipe| {
-            crate::codemod_recipe::run_available(recipe, &root, false)
+            crate::codemod_recipe::run_available(cache.files(), recipe, &root, false)
                 .ok()
                 .filter(|ran| ran.rewritten > 0)
                 .map(|ran| format!("{}:{}", recipe.name, ran.rewritten))

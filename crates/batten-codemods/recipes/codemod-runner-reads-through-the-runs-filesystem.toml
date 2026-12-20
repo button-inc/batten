@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "The codemod runner reads and writes through the run's filesystem (AU31): `codemod_recipe::run` takes it; its own cases pass the disk, since its listing is the git tree"
+edition = "2024"
+roots = ["crates/batten/src/codemod_recipe.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run",
+  ], param = "files_seam: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

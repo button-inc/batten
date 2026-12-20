@@ -41378,7 +41378,7 @@ fn run_codemod(
 ) -> Result<ExitCode> {
     let root = git::repo_root(root)?;
     let config = config::load(cache, &root.join(config_model::CONFIG_FILE))?;
-    let available = codemod_recipe::available(&root, &config);
+    let available = codemod_recipe::available(cache.files(), &root, &config);
     let refused = |name: &str, why: codemod_recipe::NotRun| {
         let why = match why {
             codemod_recipe::NotRun::NotARecipe => String::from("not a readable recipe"),
@@ -41394,7 +41394,7 @@ fn run_codemod(
         cli::CodemodCommand::List => {
             let mut code = ExitCode::Success;
             for recipe in &available {
-                match codemod_recipe::run_available(recipe, &root, false) {
+                match codemod_recipe::run_available(cache.files(), recipe, &root, false) {
                     Ok(ran) if ran.rewritten > 0 => {
                         writeln!(out, "{} pending {}", recipe.name, ran.rewritten)?;
                     }
@@ -41427,7 +41427,7 @@ fn run_codemod(
                     "codemod run: {name} is no registered recipe and no recipe file; `batten codemod list` names the registered ones"
                 )));
             };
-            match codemod_recipe::run_available(recipe, &root, true) {
+            match codemod_recipe::run_available(cache.files(), recipe, &root, true) {
                 Ok(ran) => {
                     writeln!(
                         out,
