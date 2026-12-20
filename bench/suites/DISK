@@ -75,5 +75,4 @@ crates/batten/src/store.rs 9
 crates/batten/src/taskset.rs 6
 crates/batten/src/tokens.rs 9
 crates/batten/src/transcript.rs 7
-crates/batten/src/trust_pin.rs 5
 crates/batten/src/wiring.rs 24

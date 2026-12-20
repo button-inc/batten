@@ -49,8 +49,13 @@ pub type ParseBase<'a> = &'a dyn Fn(&str, &str) -> Result<Config>;
 /// Returns a [`crate::UsageError`] (→ exit `1`) when the ref is unknown, the
 /// config is absent at that ref, or it fails to parse — every one a statement
 /// about the *invocation*, never a policy verdict.
-pub fn load_base(dir: &Path, reference: &str, parse: ParseBase<'_>) -> Result<Config> {
-    match load(dir, reference, OfflineFallback::Refuse, parse)? {
+pub fn load_base(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    reference: &str,
+    parse: ParseBase<'_>,
+) -> Result<Config> {
+    match load(files, dir, reference, OfflineFallback::Refuse, parse)? {
         Load::Loaded(loaded) => Ok(loaded.config),
         Load::RefUnreachable { reference } => Err(UsageError::raise(format!(
             "cannot resolve {reference} in this repository"
@@ -193,6 +198,7 @@ pub enum OfflineFallback {
 /// exists for this ref and cannot be honoured — see [`Pin::verify`] for why an
 /// unreadable *pin* is loud where an unreadable cache is silent.
 pub fn load(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     reference: &str,
     fallback: OfflineFallback,
@@ -222,7 +228,7 @@ pub fn load(
             if fallback == OfflineFallback::Refuse {
                 return Ok(Load::RefUnreachable { reference });
             }
-            let Some(pin) = Pin::read(dir, &reference)? else {
+            let Some(pin) = Pin::read(files, dir, &reference)? else {
                 return Ok(Load::RefUnreachable { reference });
             };
             let (config, evidence) = pin.verify(&reference, parse)?;
@@ -289,8 +295,8 @@ impl Pin {
     /// Canonicalized first for `epoch::cache_path`'s reason: callers reach here
     /// with `Path::new(".")`, whose final component is `None`, so
     /// [`crate::state::derive_repo_name`] would refuse it.
-    fn path(dir: &Path) -> Option<std::path::PathBuf> {
-        let absolute = std::fs::canonicalize(dir).ok()?;
+    fn path(files: &dyn crate::fsio::files::Files, dir: &Path) -> Option<std::path::PathBuf> {
+        let absolute = files.canonicalize(dir).ok()?;
         crate::state::repo_state_dir(&crate::git::state_checkout(&absolute))
             .ok()
             .map(|state| state.join(PIN_FILE))
@@ -310,11 +316,15 @@ impl Pin {
     ///
     /// Returns a [`crate::UsageError`] (→ exit `1`) when the file exists and
     /// cannot be read or parsed.
-    fn read(dir: &Path, reference: &str) -> Result<Option<Self>> {
-        let Some(path) = Self::path(dir) else {
+    fn read(
+        files: &dyn crate::fsio::files::Files,
+        dir: &Path,
+        reference: &str,
+    ) -> Result<Option<Self>> {
+        let Some(path) = Self::path(files, dir) else {
             return Ok(None);
         };
-        let text = match crate::fsio::stream::source_text(&path) {
+        let text = match files.source_text(&path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => {
@@ -400,16 +410,18 @@ fn pin_digest(config: &str) -> String {
 /// only place this shares the epoch cache's posture, and for a different
 /// reason: the verdict is already computed and correct, so refusing to publish
 /// it over a full disk would discard an answer to protect a future one.
-pub fn record_pin(dir: &Path, loaded: &Loaded) {
+pub fn record_pin(files: &dyn crate::fsio::files::Files, dir: &Path, loaded: &Loaded) {
     let Provenance::Ref { reference, commit } = &loaded.provenance else {
         return;
     };
     let Ok(text) = toml::to_string(&loaded.config) else {
         return;
     };
-    let Some(path) = Pin::path(dir) else { return };
+    let Some(path) = Pin::path(files, dir) else {
+        return;
+    };
     let Some(parent) = path.parent() else { return };
-    if std::fs::create_dir_all(parent).is_err() {
+    if files.create_dir_all(parent).is_err() {
         return;
     }
     let pin = Pin {
@@ -426,11 +438,14 @@ pub fn record_pin(dir: &Path, loaded: &Loaded) {
     // `store::write_record` uses: a concurrent reader sees the old pin or the
     // new one, never a torn one — which `Pin::read` would refuse loudly.
     let temp = parent.join(format!("{PIN_FILE}.{}.tmp", std::process::id()));
-    if crate::durable::replace(&temp, format!("{json}\n")).is_err() {
+    if files
+        .replace(&temp, format!("{json}\n").as_bytes())
+        .is_err()
+    {
         return;
     }
-    if std::fs::rename(&temp, &path).is_err() {
-        let _ = std::fs::remove_file(&temp);
+    if files.rename(&temp, &path).is_err() {
+        let _ = files.remove_file(&temp);
     }
 }
 
@@ -456,6 +471,7 @@ pub fn pinned_note(evidence: &PinEvidence) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
     use crate::loader::config;
 
     /// The base parser over a fresh parse cache, as each case hands it.
@@ -475,13 +491,16 @@ mod tests {
     /// verified against its digest, and noted by its ref and short commit.
     #[test]
     fn a_recorded_pin_answers_its_own_ref_and_refuses_tampering() {
+        let files = crate::fsio::files::Memory::new();
         crate::testing::contain_state(&crate::scratch::scratch("trust-data"));
-        let dir = crate::scratch::scratch("trust-pin-roundtrip");
-        let path = Pin::path(&dir).expect("a state directory resolves");
+        let dir = std::path::PathBuf::from("/trust-pin-roundtrip");
+        files
+            .create_dir_all(&dir)
+            .expect("the checkout exists in memory");
+        let path = Pin::path(&files, &dir).expect("a state directory resolves");
         assert!(path.ends_with(PIN_FILE), "{}", path.display());
-        let _ = std::fs::remove_file(&path);
         assert!(
-            Pin::read(&dir, "origin/main").unwrap().is_none(),
+            Pin::read(&files, &dir, "origin/main").unwrap().is_none(),
             "no pin yet"
         );
 
@@ -492,9 +511,11 @@ mod tests {
                 commit: "0123456789abcdef0123".to_owned(),
             },
         };
-        record_pin(&dir, &loaded);
-        assert!(Pin::read(&dir, "origin/other").unwrap().is_none());
-        let pin = Pin::read(&dir, "origin/main").unwrap().expect("the pin");
+        record_pin(&files, &dir, &loaded);
+        assert!(Pin::read(&files, &dir, "origin/other").unwrap().is_none());
+        let pin = Pin::read(&files, &dir, "origin/main")
+            .unwrap()
+            .expect("the pin");
         let (pinned, evidence) = pin.clone().verify("origin/main", BASE).unwrap();
         assert!(offline_fallback(&pinned));
         assert_eq!(evidence.reference(), "origin/main");
@@ -511,25 +532,26 @@ mod tests {
         tampered.config.push_str("\n# edited\n");
         assert!(tampered.verify("origin/main", BASE).is_err());
 
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir_all(&path).unwrap();
+        files.remove_file(&path).unwrap();
+        files.create_dir_all(&path).unwrap();
         assert!(
-            Pin::read(&dir, "origin/main").is_err(),
+            Pin::read(&files, &dir, "origin/main").is_err(),
             "an unreadable pin is loud"
         );
-        std::fs::remove_dir_all(&path).unwrap();
     }
 
     /// An unreachable ref is answered from its pin only where the call permits
     /// it and the pinned config declares the fallback.
     #[test]
     fn an_unreachable_ref_is_served_from_its_pin_only_where_both_permit() {
+        let files = crate::fsio::files::Disk;
         crate::testing::contain_state(&crate::scratch::scratch("trust-data"));
         let dir = crate::scratch::scratch("trust-pin-load");
         crate::gitwrite::init_on_main(&dir).unwrap();
         let reference = "origin/nowhere";
         let pin = |extra: &str| {
             record_pin(
+                &files,
                 &dir,
                 &Loaded {
                     config: config(extra),
@@ -542,17 +564,18 @@ mod tests {
         };
         pin("[trust]\noffline_fallback = true\n");
         assert!(matches!(
-            load(&dir, reference, OfflineFallback::Refuse, BASE).unwrap(),
+            load(&files, &dir, reference, OfflineFallback::Refuse, BASE).unwrap(),
             Load::RefUnreachable { .. }
         ));
-        let Load::Loaded(served) = load(&dir, reference, OfflineFallback::Permitted, BASE).unwrap()
+        let Load::Loaded(served) =
+            load(&files, &dir, reference, OfflineFallback::Permitted, BASE).unwrap()
         else {
             panic!("a permitted call with a valid pin is served from it");
         };
         assert!(matches!(served.provenance, Provenance::Pin(_)));
         pin("");
         assert!(matches!(
-            load(&dir, reference, OfflineFallback::Permitted, BASE).unwrap(),
+            load(&files, &dir, reference, OfflineFallback::Permitted, BASE).unwrap(),
             Load::RefUnreachable { .. }
         ));
     }

@@ -1,0 +1,17 @@
+requires = "^1.16"
+summary = "Every reader and minter of the offline config pin hands it the parse cache's filesystem (AU31): the resolve chain, the epoch authority, `config lint` and the rule run"
+edition = "2024"
+roots = [
+  "crates/batten/src/resolve.rs",
+  "crates/batten/src/epoch.rs",
+  "crates/batten/src/lint.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "trust_pin::load",
+    "trust_pin::load_base",
+    "trust_pin::record_pin",
+    "crate::trust_pin::load",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Memory::new()" },
+]

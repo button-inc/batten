@@ -1,0 +1,22 @@
+requires = "^1.16"
+summary = "The offline config pin is read and minted through the run's filesystem (AU31): `trust_pin::load`, `load_base`, `record_pin` and the pin's own path and read take it; the pin round-trip case owns an in-memory store, the unreachable-ref case keeps a real repository"
+edition = "2024"
+roots = ["crates/batten/src/trust_pin.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_recorded_pin_answers_its_own_ref_and_refuses_tampering",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "bind-at-entry", within = [
+    "an_unreachable_ref_is_served_from_its_pin_only_where_both_permit",
+  ], statement = "let files = crate::fsio::files::Disk;" },
+  { primitive = "add-leading-argument", functions = [
+    "path",
+    "Self::path",
+    "Pin::path",
+    "read",
+    "Pin::read",
+    "record_pin",
+    "load",
+    "load_base",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+]

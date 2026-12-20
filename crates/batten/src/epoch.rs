@@ -297,7 +297,7 @@ fn authority(
     base_ref: Option<&str>,
 ) -> Result<Config> {
     match base_ref {
-        Some(reference) => trust_pin::load_base(dir, reference, &|text, source| {
+        Some(reference) => trust_pin::load_base(cache.files(), dir, reference, &|text, source| {
             crate::config::parse_base(cache, text, source)
         }),
         None => crate::config::load(cache, &dir.join(crate::config_model::CONFIG_FILE)),
