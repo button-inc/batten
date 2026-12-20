@@ -1325,6 +1325,7 @@ pub fn run(
         Some(Command::Record {
             command: cli::RecordCommand::Release { tag, manifest },
         }) => release::run_record(
+            cache.files(),
             fixture,
             std::path::Path::new("."),
             tag.as_deref(),
@@ -1338,7 +1339,14 @@ pub fn run(
                     binary,
                     verifier,
                 },
-        }) => attestation::run(fixture, tag.as_deref(), &binary, verifier.as_deref(), err),
+        }) => attestation::run(
+            cache.files(),
+            fixture,
+            tag.as_deref(),
+            &binary,
+            verifier.as_deref(),
+            err,
+        ),
         Some(Command::Record {
             command: cli::RecordCommand::Census { command },
         }) => reclaim::run(cache, command, input.boot_time(), out, err),
@@ -2344,6 +2352,7 @@ fn say_follow_once(
 /// install can fail after it has replaced a binary, and a restored pin would
 /// then disagree with the engine on disk.
 fn engine_update(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     root: &Path,
     out: &mut dyn Write,
@@ -2449,7 +2458,7 @@ fn engine_update(
             .filter_map(|doc| doc.get("record")?.as_array_of_tables())
             .flat_map(toml_edit::ArrayOfTables::iter)
             .filter_map(|row| row.get("record")?.as_str());
-        cleared = record::clear_kind("engine update", "engine-fresh", families);
+        cleared = record::clear_kind(files, "engine update", "engine-fresh", families);
     }
     let installed = install_wanted(answering, want, Some(root), &repository, out)?;
     cleared?;
@@ -2716,7 +2725,13 @@ fn notice_stamp(root: &Path, branch: Option<&str>) -> Result<std::path::PathBuf>
 /// Write the `engine-fresh` line into the record's family: stale when the pin
 /// is more releases or more days behind than it allows. Days count from the
 /// date of the first release newer than the pin.
-fn record_freshness(record: &Record, tag: &str, found: &Distance, now: u64) -> Result<()> {
+fn record_freshness(
+    files: &dyn crate::fsio::files::Files,
+    record: &Record,
+    tag: &str,
+    found: &Distance,
+    now: u64,
+) -> Result<()> {
     let behind = found.newer.len();
     let days = found
         .newer
@@ -2728,6 +2743,7 @@ fn record_freshness(record: &Record, tag: &str, found: &Distance, now: u64) -> R
         u64::try_from(behind).unwrap_or(u64::MAX) > record.max_releases || days > record.max_days;
     let verdict = if stale { "stale" } else { "fresh" };
     record::store_named(
+        files,
         "engine outdated",
         &record.family,
         &format!(
@@ -2739,9 +2755,9 @@ fn record_freshness(record: &Record, tag: &str, found: &Distance, now: u64) -> R
 
 /// Remove the record `--record` names, where one was asked for: a run that
 /// could not look leaves no reading standing in for a fresh one.
-fn clear_outdated(ask: &Outdated) -> Result<()> {
+fn clear_outdated(files: &dyn crate::fsio::files::Files, ask: &Outdated) -> Result<()> {
     match &ask.record {
-        Some(record) => record::clear_named("engine outdated", &record.family),
+        Some(record) => record::clear_named(files, "engine outdated", &record.family),
         None => Ok(()),
     }
 }
@@ -2763,10 +2779,14 @@ fn declared_release(
 /// window spends no network — the record it last wrote stands, and the notice
 /// it last spoke is not repeated. A suppressed notice with no record to write
 /// looks at nothing. Fallible here; its caller makes it best-effort.
-fn notice_once(ask: &Outdated, out: &mut dyn Write) -> Result<()> {
+fn notice_once(
+    files: &dyn crate::fsio::files::Files,
+    ask: &Outdated,
+    out: &mut dyn Write,
+) -> Result<()> {
     let (root, text, pin) = declared_release(Path::new("."))?;
     let Some(engine::PinKind::Release(tag)) = pin.map(crate::config_model::Pin::kind) else {
-        return clear_outdated(ask);
+        return clear_outdated(files, ask);
     };
     let now = now_unix();
     let branch = git::current_branch(&root)?;
@@ -2784,10 +2804,10 @@ fn notice_once(ask: &Outdated, out: &mut dyn Write) -> Result<()> {
     match &found {
         Some(found) => {
             if let Some(record) = &ask.record {
-                record_freshness(record, &tag, found, now)?;
+                record_freshness(files, record, &tag, found, now)?;
             }
         }
-        None => clear_outdated(ask)?,
+        None => clear_outdated(files, ask)?,
     }
     let outcome = if found.is_some() { "ok" } else { "failed" };
     if let Some(parent) = stamp.parent() {
@@ -2827,6 +2847,7 @@ fn notice_once(ask: &Outdated, out: &mut dyn Write) -> Result<()> {
 /// looks at nothing, and a run that fails before it reads the pin (no worktree,
 /// no branch), which cannot name the record it would clear.
 fn engine_outdated(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     ask: &Outdated,
     out: &mut dyn Write,
@@ -2835,7 +2856,7 @@ fn engine_outdated(
         // BEST-EFFORT, AND SO DISCARDED: a store it cannot write, a worktree it
         // cannot find or a lookup that does not answer is never a session
         // start's failure.
-        let _ = notice_once(ask, out);
+        let _ = notice_once(files, ask, out);
         return Ok(ExitCode::Success);
     }
     let (root, _, pin) = declared_release(Path::new("."))?;
@@ -2845,12 +2866,12 @@ fn engine_outdated(
         // A SOURCE PIN names a build, not a release: no release distance to
         // measure, and nothing wrong with the config.
         Some(engine::PinKind::Source(_)) => {
-            return clear_outdated(ask).map(|()| ExitCode::Success);
+            return clear_outdated(files, ask).map(|()| ExitCode::Success);
         }
         // No release pin is nothing to be fresh against, and a finding about
         // the config: absent, or naming both or neither.
         unpinned @ (Some(engine::PinKind::Malformed) | None) => {
-            clear_outdated(ask)?;
+            clear_outdated(files, ask)?;
             let path = root.join(crate::config_model::CONFIG_FILE);
             let what = if unpinned.is_some() {
                 engine::MALFORMED_PIN
@@ -2867,11 +2888,11 @@ fn engine_outdated(
         Err(why) => {
             let blind =
                 anyhow::anyhow!("engine outdated: could not look up the latest release ({why:#})");
-            return clear_outdated(ask).and(Err(blind));
+            return clear_outdated(files, ask).and(Err(blind));
         }
     };
     if let Some(record) = &ask.record {
-        record_freshness(record, &tag, &found, now_unix())?;
+        record_freshness(files, record, &tag, &found, now_unix())?;
     }
     if found.newer.is_empty() {
         return Ok(ExitCode::Success);
@@ -3498,13 +3519,23 @@ fn run_engine(
                 out,
             );
         }
-        cli::EngineCommand::Update => return engine_update(answering, root, out),
+        cli::EngineCommand::Update => return engine_update(cache.files(), answering, root, out),
         cli::EngineCommand::Outdated {
             notice,
             record,
             max_releases,
             max_days,
-        } => return run_outdated(answering, notice, record, max_releases, max_days, out),
+        } => {
+            return run_outdated(
+                cache.files(),
+                answering,
+                notice,
+                record,
+                max_releases,
+                max_days,
+                out,
+            );
+        }
         cli::EngineCommand::ToolsOutdated { held } => {
             return engine_tools_outdated(root, &held, out);
         }
@@ -3527,7 +3558,9 @@ fn run_engine(
             engine::stamp(&binary, &digest)?;
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
-        cli::EngineCommand::Update => return engine_update(answering, Path::new("."), out),
+        cli::EngineCommand::Update => {
+            return engine_update(cache.files(), answering, Path::new("."), out);
+        }
         cli::EngineCommand::Path => return engine_path(answering, &root, out),
         cli::EngineCommand::Pin {
             require_source: true,
@@ -3553,7 +3586,17 @@ fn run_engine(
             record,
             max_releases,
             max_days,
-        } => return run_outdated(answering, notice, record, max_releases, max_days, out),
+        } => {
+            return run_outdated(
+                cache.files(),
+                answering,
+                notice,
+                record,
+                max_releases,
+                max_days,
+                out,
+            );
+        }
         cli::EngineCommand::ToolsOutdated { held } => {
             return engine_tools_outdated(Path::new("."), &held, out);
         }
@@ -3594,6 +3637,7 @@ impl output::Line for engine::ToolsReading {
 /// `engine outdated`'s flags, read into an [`Outdated`] request: `--record` and
 /// its two thresholds arrive together or are refused.
 fn run_outdated(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     notice: bool,
     record: Option<String>,
@@ -3630,7 +3674,7 @@ fn run_outdated(
             )));
         }
     };
-    engine_outdated(answering, &Outdated { notice, record }, out)
+    engine_outdated(files, answering, &Outdated { notice, record }, out)
 }
 
 /// `batten engine pin` (CLOUD-2063): write the config's one `engine` line.
@@ -9395,6 +9439,7 @@ fn run_record_decide(
     // which the retired body (stderr and an exit code, no record) never was.
     // Removed whatever the decision said, so no rule reads it afterwards.
     record::clear_named(
+        cache.files(),
         "record decide",
         &crate::config_check::record::safe_component("family", family)?,
     )?;
@@ -9442,7 +9487,7 @@ fn run_pr_unsubscribed(
                 ));
             };
             let reading = unsubscribe::reading(cache, &git_dir, &host, pr);
-            record::store_named("pr unsubscribed", &host.family, &reading)?;
+            record::store_named(cache.files(), "pr unsubscribed", &host.family, &reading)?;
             let flags = cli::CheckFlags {
                 rule: vec![rule],
                 ..cli::CheckFlags::default()
@@ -26156,6 +26201,7 @@ impl CallFacts {
             commit_subject: &self.commit_subject,
             reach: hook_reach(),
             prospective: &self.prospective,
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             budgeted: &self.budgeted,
             ratcheted: &self.ratcheted,
             pinned: &self.pinned,
@@ -39805,6 +39851,7 @@ fn release_assets_missing(
 ) -> Result<Vec<String>, String> {
     const RULE: &str = "release grade other";
     if release::run_record(
+        cache.files(),
         fixture,
         std::path::Path::new("."),
         Some(tag),

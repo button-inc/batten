@@ -2953,7 +2953,8 @@ fn record_as(
     // clone that hits still has the record a policy reads.
     if failed.is_none()
         && let Some(family) = row.as_ref().and_then(|row| row.replays.as_deref())
-        && let Some(text) = crate::record::stored_derived(std::path::Path::new("."), family)
+        && let Some(text) =
+            crate::record::stored_derived(cache.files(), std::path::Path::new("."), family)
     {
         receipt.push_str(&replay_lines(&text));
     }
@@ -3735,7 +3736,7 @@ fn answer_hit(
     // nothing, so a row whose command writes a record leaves it only this way.
     if let Some(family) = declared(cache, root, step).and_then(|row| row.replays)
         && let Some(text) = body.as_deref().and_then(replayed)
-        && crate::record::restore_derived(&family, &text).is_err()
+        && crate::record::restore_derived(cache.files(), &family, &text).is_err()
     {
         let _ = writeln!(
             err,

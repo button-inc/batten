@@ -477,6 +477,7 @@ fn manifest_name(verb: &str, name: &str) -> Result<()> {
 /// be written. Could-not-look is not an error: it removes any stale record, names
 /// what could not be asked on `err`, and answers [`ExitCode::Internal`].
 pub fn run_record(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: Option<&str>,
@@ -494,11 +495,11 @@ pub fn run_record(
     );
     match produced {
         Ok(body) => {
-            crate::record::store_named(RECORD_VERB, FAMILY, &body)?;
+            crate::record::store_named(files, RECORD_VERB, FAMILY, &body)?;
             Ok(ExitCode::Success)
         }
         Err(why) => {
-            crate::record::clear_named(RECORD_VERB, FAMILY)?;
+            crate::record::clear_named(files, RECORD_VERB, FAMILY)?;
             writeln!(err, "batten: {RECORD_VERB}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }

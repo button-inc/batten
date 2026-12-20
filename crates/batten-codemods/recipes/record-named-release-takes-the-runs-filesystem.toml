@@ -1,0 +1,17 @@
+requires = "^1.16"
+summary = "the release record verb writes its named record through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/release.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record::store_named",
+    "record::load_named",
+    "record::clear_named",
+    "record::clear_kind",
+    "record::stored_derived",
+    "record::restore_derived",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "run_record",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

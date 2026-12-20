@@ -362,7 +362,7 @@ pub fn run(
         Err(error) => match error.downcast::<CouldNotLook>() {
             Ok(CouldNotLook(why)) => {
                 if let Some(family) = stale_record(&mode, declared) {
-                    crate::record::clear_named(VERB, family)?;
+                    crate::record::clear_named(cache.files(), VERB, family)?;
                 }
                 writeln!(err, "batten: {VERB}: could not look: {why}")?;
                 Ok(ExitCode::Internal)
@@ -423,7 +423,14 @@ fn answer(
         Mode::Binary { binary, target } => {
             let version = manifest_version_for_binary(root, binary)?;
             let asset = binary_asset(binary_out, &declared.subject, &version, target);
-            let count = derive_binary(declared, root, binary, &version, &root.join(&asset))?;
+            let count = derive_binary(
+                cache.files(),
+                declared,
+                root,
+                binary,
+                &version,
+                &root.join(&asset),
+            )?;
             Ok(vec![format!("sbom={asset}"), format!("packages={count}")])
         }
         Mode::Record => {
@@ -431,7 +438,7 @@ fn answer(
             Ok(Vec::new())
         }
         Mode::Conformance => {
-            record_conformance(declared, root)?;
+            record_conformance(cache.files(), declared, root)?;
             Ok(Vec::new())
         }
     }
@@ -1254,6 +1261,7 @@ impl Drop for Scratch {
 /// Scan a built binary: write its asset, and record the asset's name and one
 /// `crate\t<name> <version>` line per recovered `rust-crate` artifact.
 fn derive_binary(
+    files: &dyn crate::fsio::files::Files,
     declared: &Declared,
     root: &Path,
     binary: &str,
@@ -1297,7 +1305,7 @@ fn derive_binary(
     for entry in &recovered {
         let _ = writeln!(body, "crate\t{entry}");
     }
-    crate::record::store_named(VERB, BINARY_FAMILY, &body)?;
+    crate::record::store_named(files, VERB, BINARY_FAMILY, &body)?;
     Ok(recovered.len())
 }
 
@@ -1593,7 +1601,11 @@ fn report_counts(report: &Value) -> String {
 
 /// Derive the SPDX document into scratch and record the declared checker's exit
 /// code per standard (retiring `[tasks.ntia-record]`).
-fn record_conformance(declared: &Declared, root: &Path) -> Result<()> {
+fn record_conformance(
+    files: &dyn crate::fsio::files::Files,
+    declared: &Declared,
+    root: &Path,
+) -> Result<()> {
     let Some(conformance) = &declared.conformance else {
         return Err(UsageError::raise(format!(
             "{VERB} --conformance: [sbom] declares no `conformance` table"
@@ -1662,7 +1674,7 @@ fn record_conformance(declared: &Declared, root: &Path) -> Result<()> {
         };
         let _ = writeln!(body, "standard\t{standard}\t{code}\t{counts}");
     }
-    crate::record::store_named(VERB, &conformance.record, &body)
+    crate::record::store_named(files, VERB, &conformance.record, &body)
 }
 
 /// A checker's exit code; a checker that cannot start or dies on a signal

@@ -282,6 +282,24 @@ pub fn add_leading_argument(
     function: &str,
     (param, arg, test_arg): (&str, &str, &str),
 ) -> Result<String, CouldNotLook> {
+    add_leading_argument_beside(source, edition, function, (param, arg, test_arg), &[])
+}
+
+/// [`add_leading_argument`], where a call whose first argument is spelled as
+/// one of `also` already passes it: the spellings a later step of the same
+/// recipe respells the argument into (`files` -> `cache.files()`), so a second
+/// run of the recipe rewrites nothing.
+///
+/// # Errors
+///
+/// As [`add_leading_argument`].
+pub fn add_leading_argument_beside(
+    source: &str,
+    edition: Edition,
+    function: &str,
+    (param, arg, test_arg): (&str, &str, &str),
+    also: &[&str],
+) -> Result<String, CouldNotLook> {
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
     if !errors.is_empty() {
@@ -379,8 +397,13 @@ pub fn add_leading_argument(
             // OTHER spelling: a production call deliberately pointed at the test
             // argument (the real filesystem where the run's is not carried yet)
             // already has it, and a second run must not add the run's beside it.
-            if args.args().next().is_some_and(|first| {
-                leads_with(&first, passed, param) || leads_with(&first, other, param)
+            // ANY POSITION (20 Dec): a later recipe may add another argument in
+            // front (`&Disk` before the run's cache), and the second run must
+            // still see the one this step added.
+            if args.args().any(|first| {
+                leads_with(&first, passed, param)
+                    || leads_with(&first, other, param)
+                    || also.iter().any(|one| leads_with(&first, one, param))
             }) {
                 continue;
             }
@@ -389,7 +412,7 @@ pub fn add_leading_argument(
             }
         }
     }
-    inserts.extend(macro_calls(&root, function, param, (arg, test_arg)));
+    inserts.extend(macro_calls(&root, function, param, (arg, test_arg), also));
     // Spliced from the end, so each offset still holds when it is used.
     inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     inserts.dedup();
@@ -409,6 +432,7 @@ fn macro_calls(
     function: &str,
     param: &str,
     (arg, test_arg): (&str, &str),
+    also: &[&str],
 ) -> Vec<(usize, String)> {
     use ra_ap_syntax::SyntaxKind;
     let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
@@ -473,8 +497,10 @@ fn macro_calls(
                 named.to_owned(),
                 format!("&{named}"),
             ]
-            .iter()
-            .any(|wanted| {
+            .into_iter()
+            .chain(also.iter().map(|one| spelled(one)))
+            .collect::<Vec<_>>();
+            let threaded = threaded.iter().any(|wanted| {
                 inside == wanted
                     || inside.starts_with(&format!("{wanted},"))
                     || inside.starts_with(&format!("({wanted},"))
@@ -1337,10 +1363,11 @@ pub fn drop_leading_argument(
     Ok(out)
 }
 
-/// Each bare call of `function` whose first argument's text (whitespace
-/// ignored) is one of `from` has that argument respelled `to` (schema 1.11).
-/// The definition, a method of the same name and a qualified call of another
-/// path are left; a bare call inside a macro's tokens is respelled like any
+/// Each call of `function` whose first argument's text (whitespace ignored)
+/// is one of `from` has that argument respelled `to` (schema 1.11). A call
+/// matches as [`add_leading_argument`]'s do: its path ends in `function`'s
+/// segments with only `crate`, `self` or `super` before them. The
+/// definition, a method of the same name and a call of another path are left; a bare call inside a macro's tokens is respelled like any
 /// other (18 Dec). `to` outside `from` makes
 /// a re-run rewrite nothing. A non-empty `within` respells only the calls
 /// inside a function of one of those names (schema 1.13): the binding `to`
@@ -1372,7 +1399,13 @@ pub fn respell_leading_argument(
         let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
             continue;
         };
-        if squeezed(&callee.syntax().text().to_string()) != function {
+        // THE SAME CALLEE MATCH AS `add_leading_argument` ([`names_function`]):
+        // `record::f` names `crate::record::f` too, so a recipe that threads a
+        // qualified name can respell the calls it threaded (20 Dec).
+        if !callee
+            .path()
+            .is_some_and(|path| names_function(&path, &squeezed(function)))
+        {
             continue;
         }
         let inside = call
@@ -4347,6 +4380,22 @@ fn bound_at(site: &ra_ap_syntax::SyntaxNode, owner: &ast::Fn, name: &str) -> boo
 /// Whether a call's first argument `first` already passes [`add_leading_argument`]'s
 /// value: spelled as `passed`, as `param`'s own name, or as a tuple leading
 /// with either, which is where [`pair_arguments`] folds it.
+/// Whether two spellings name the same expression up to a path's leading
+/// segments: `&config::ParseCache::off()` and `&crate::config::ParseCache::off()`
+/// are one argument, spelled from two places (20 Dec).
+fn same_path(spelt: &str, wanted: &str) -> bool {
+    let (spelt_borrow, spelt) = spelt
+        .strip_prefix('&')
+        .map_or((false, spelt), |rest| (true, rest));
+    let (wanted_borrow, wanted) = wanted
+        .strip_prefix('&')
+        .map_or((false, wanted), |rest| (true, rest));
+    spelt_borrow == wanted_borrow
+        && (spelt == wanted
+            || spelt.ends_with(&format!("::{wanted}"))
+            || wanted.ends_with(&format!("::{spelt}")))
+}
+
 fn leads_with(first: &ast::Expr, passed: &str, param: &str) -> bool {
     let named = param.split(':').next().unwrap_or(param).trim();
     // The argument, the parameter's own name, or a borrow of a binding of that
@@ -4354,7 +4403,7 @@ fn leads_with(first: &ast::Expr, passed: &str, param: &str) -> bool {
     let borrowed = format!("&{named}");
     let threaded = |expr: &ast::Expr| {
         let spelt = spelled(&expr.syntax().to_string());
-        spelt == spelled(passed) || spelt == named || spelt == borrowed
+        same_path(&spelt, &spelled(passed)) || spelt == named || spelt == borrowed
     };
     threaded(first)
         || matches!(first, ast::Expr::TupleExpr(tuple)

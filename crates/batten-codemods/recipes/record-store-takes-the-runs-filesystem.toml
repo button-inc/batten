@@ -38,11 +38,7 @@ steps = [
     "files",
   ], to = "&crate::fsio::files::Disk", within = [
     "family_path",
-    "named_path",
     "plan_mechanisms",
-    "stored_derived",
-    "store_derived",
-    "store_named",
     "keyed_write",
     "keyed_group_write",
   ] },

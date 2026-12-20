@@ -746,6 +746,7 @@ fn bounded(verb: &str, flag: &str, value: &str, ceiling: u32) -> Result<u32> {
 
 /// Write a produced window, or clear the stale one and say what could not be asked.
 fn settle(
+    files: &dyn crate::fsio::files::Files,
     verb: &str,
     family: &str,
     produced: Produced,
@@ -754,7 +755,7 @@ fn settle(
 ) -> Result<ExitCode> {
     match produced {
         Produced::Recorded(body) => {
-            crate::record::store_named(verb, family, &body)?;
+            crate::record::store_named(files, verb, family, &body)?;
             // THE SAME BYTES TO STDOUT, where a scheduled job publishes them: the
             // numbers are the point, and a summary that only appears on green is a
             // report nobody reads at the moment it matters.
@@ -762,7 +763,7 @@ fn settle(
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(verb, family)?;
+            crate::record::clear_named(files, verb, family)?;
             writeln!(err, "batten: {verb}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }
@@ -836,7 +837,7 @@ pub fn run_divergence(
         (text.trim().to_owned(), at)
     } else {
         let Some(window) = day_before(crate::clock::now_unix()) else {
-            crate::record::clear_named(DIVERGENCE, DIVERGENCE_FAMILY)?;
+            crate::record::clear_named(files, DIVERGENCE, DIVERGENCE_FAMILY)?;
             writeln!(
                 err,
                 "batten: {DIVERGENCE}: could not look: the clock did not read, so the window has no start"
@@ -861,7 +862,7 @@ pub fn run_divergence(
             "no forge remote names the repository the window is about",
         )),
     };
-    settle(DIVERGENCE, DIVERGENCE_FAMILY, produced, out, err)
+    settle(files, DIVERGENCE, DIVERGENCE_FAMILY, produced, out, err)
 }
 
 /// `batten record nonverdict`: classify the window and write `nonverdict`.
@@ -918,7 +919,7 @@ pub fn run_nonverdict(
             "no forge remote names the repository the window is about",
         )),
     };
-    settle(NONVERDICT, NONVERDICT_FAMILY, produced, out, err)
+    settle(files, NONVERDICT, NONVERDICT_FAMILY, produced, out, err)
 }
 
 #[cfg(test)]

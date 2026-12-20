@@ -834,7 +834,10 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
                 param,
                 arg,
                 test_arg,
-            } => threaded(&text, edition, functions, (param, arg, test_arg))?,
+            } => {
+                let also = respelled_into(&recipe.steps, functions);
+                threaded(&text, edition, functions, (param, arg, test_arg), &also)?
+            }
             Step::RespellMacro { from, to } => {
                 crate::codemod::respell_macro(&text, edition, &strs(from), to)?
             }
@@ -893,13 +896,39 @@ fn threaded(
     edition: crate::codemod::Edition,
     functions: &[String],
     (param, arg, test_arg): (&str, &str, &str),
+    also: &[&str],
 ) -> Result<String, crate::codemod::CouldNotLook> {
     let mut text = source.to_owned();
     for function in functions {
-        text =
-            crate::codemod::add_leading_argument(&text, edition, function, (param, arg, test_arg))?;
+        text = crate::codemod::add_leading_argument_beside(
+            &text,
+            edition,
+            function,
+            (param, arg, test_arg),
+            also,
+        )?;
     }
     Ok(text)
+}
+
+/// The spellings a `respell-leading-argument` step of the recipe turns a
+/// leading argument of one of `functions` into, matched by last path segment
+/// (`crate::record::f` is `record::f`): an add step counts a call already
+/// passing one of them as threaded, so the recipe re-runs to nothing.
+fn respelled_into<'a>(steps: &'a [Step], functions: &[String]) -> Vec<&'a str> {
+    let last = |name: &str| name.rsplit("::").next().unwrap_or(name).to_owned();
+    let wanted: Vec<String> = functions.iter().map(|one| last(one)).collect();
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::RespellLeadingArgument { functions, to, .. }
+                if functions.iter().any(|one| wanted.contains(&last(one))) =>
+            {
+                Some(to.as_str())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether `path` is one the recipe skips.

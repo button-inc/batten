@@ -582,6 +582,80 @@ fn a_call_in_a_macro_folds_into_its_pair() {
     );
 }
 
+/// A recipe that threads a qualified function's argument and then respells it
+/// where a caller holds a carrier (`files` -> `cache.files()`) rewrites nothing
+/// the second time: the respelled argument already passes it.
+///
+/// Fails by: a second run inserting the argument again before the respelled
+/// one (`f(cache.files(), cache.files(), x)`), as `step.rs` measured.
+#[test]
+fn an_argument_a_later_step_respelled_is_already_threaded() {
+    const RECIPE: &str = "requires = \"^1.16\"\nsummary = \"s\"\nedition = \"2024\"\nsteps = [\n\
+        { primitive = \"add-leading-argument\", functions = [\"record::f\"], param = \"files: &F\", arg = \"files\", test_arg = \"&Disk\" },\n\
+        { primitive = \"respell-leading-argument\", functions = [\"record::f\"], from = [\"files\"], to = \"cache.files()\", within = [\"held\"] },\n]\n";
+    const SOURCE: &str =
+        "fn held(cache: &C) { record::f(x); }\nfn other(files: &F) { record::f(y); }\n";
+    let recipe = batten::codemod_recipe::parse("recipe.toml", RECIPE).unwrap();
+    let once = batten::codemod_recipe::apply(&recipe, SOURCE).unwrap();
+    assert_eq!(
+        once,
+        "fn held(cache: &C) { record::f(cache.files(), x); }\nfn other(files: &F) { record::f(files, y); }\n"
+    );
+    assert_eq!(
+        batten::codemod_recipe::apply(&recipe, &once).unwrap(),
+        once,
+        "a second run rewrites nothing"
+    );
+}
+
+/// A respell names a call as `add-leading-argument` does: `record::f` is
+/// `crate::record::f` too, and another module's `f` is not.
+///
+/// Fails by: a `crate::`-led call left with the argument a recipe meant to
+/// respell, or another path's function of the same name respelled.
+#[test]
+fn a_respell_names_a_crate_led_call_as_the_thread_does() {
+    const SOURCE: &str = "fn held(cache: &C) { crate::record::f(files, x); record::f(files, y); other::f(files, z); }\n";
+    let respelled = codemod::respell_leading_argument(
+        SOURCE,
+        Edition::E2024,
+        "record::f",
+        (&["files"], "cache.files()", &["held"]),
+    )
+    .expect("parses");
+    assert_eq!(
+        respelled,
+        "fn held(cache: &C) { crate::record::f(cache.files(), x); record::f(cache.files(), y); other::f(files, z); }\n"
+    );
+}
+
+/// An argument already present second (a later recipe put another in front),
+/// or spelled through a longer path, is already threaded; a call without it,
+/// or with a different value, still gains it.
+#[test]
+fn an_argument_already_present_anywhere_or_by_a_longer_path_is_threaded() {
+    const CALLER: &str = "fn w() { land::go(&Disk, &crate::config::Cache::off(), x); land::go(&config::Cache::off(), y); land::go(&Cache::on(), z); land::go(x); }\n";
+    let thread = |source: &str| {
+        codemod::add_leading_argument(
+            source,
+            Edition::E2024,
+            "land::go",
+            (
+                "cache: &Cache",
+                "&config::Cache::off()",
+                "&config::Cache::off()",
+            ),
+        )
+        .expect("parses")
+    };
+    let threaded = thread(CALLER);
+    assert_eq!(
+        threaded,
+        "fn w() { land::go(&Disk, &crate::config::Cache::off(), x); land::go(&config::Cache::off(), y); land::go(&config::Cache::off(), &Cache::on(), z); land::go(&config::Cache::off(), x); }\n"
+    );
+    assert_eq!(thread(&threaded), threaded, "a second run rewrites nothing");
+}
+
 /// A production call deliberately pointed at the recipe's test argument (the
 /// real filesystem, where the run's is not yet carried) already has its
 /// argument: a second run leaves it, and a call missing it still gains it.

@@ -1,0 +1,52 @@
+requires = "^1.16"
+summary = "record's named store and derived readings take the run's filesystem: written, read, cleared and keyed by its claim through the run's own; the record verbs hand it on from the run's parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/record.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "store_named",
+    "load_named",
+    "clear_named",
+    "clear_kind",
+    "named_path",
+    "remove_stale",
+    "store_derived",
+    "stored_derived",
+    "restore_derived",
+    "run_named",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "store_named",
+    "clear_named",
+    "named_path",
+    "remove_stale",
+    "store_derived",
+    "run_named",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run",
+    "decide_record",
+    "run_derive",
+    "run_probe",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "remove_stale",
+  ], from = [
+    "files",
+  ], to = "&crate::fsio::files::Disk", within = [
+    "keyed_remove",
+    "keyed_group_remove",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "store",
+    "claim_of",
+  ], from = [
+    "&crate::fsio::files::Disk",
+  ], to = "files", within = [
+    "named_path",
+    "store_named",
+    "stored_derived",
+    "store_derived",
+  ] },
+]

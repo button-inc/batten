@@ -1,0 +1,23 @@
+requires = "^1.16"
+summary = "a step's derived reading is recorded and restored through the run's filesystem, from the parse cache the step already holds (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record::store_named",
+    "record::load_named",
+    "record::clear_named",
+    "record::clear_kind",
+    "record::stored_derived",
+    "record::restore_derived",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::stored_derived",
+    "crate::record::restore_derived",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "record_as",
+    "answer_hit",
+  ] },
+]

@@ -1,0 +1,28 @@
+requires = "^1.16"
+summary = "the sbom verb's named records go through the run's filesystem, handed on from the run's parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/sbom.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record::store_named",
+    "record::load_named",
+    "record::clear_named",
+    "record::clear_kind",
+    "record::stored_derived",
+    "record::restore_derived",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "derive_binary",
+    "record_conformance",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::clear_named",
+    "derive_binary",
+    "record_conformance",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run",
+    "answer",
+  ] },
+]

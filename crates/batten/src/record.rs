@@ -948,7 +948,7 @@ pub fn run(
             run_plan(cache.files(), Path::new("."), input, replace, out)
         }
         crate::cli::RecordCommand::Closes => run_closes(cache, Path::new("."), input, overrides),
-        crate::cli::RecordCommand::Named { family } => run_named(input, &family),
+        crate::cli::RecordCommand::Named { family } => run_named(cache.files(), input, &family),
         crate::cli::RecordCommand::Derive { family, inputs } => {
             run_derive(cache, input, &family, &inputs, overrides, out)
         }
@@ -1821,7 +1821,7 @@ pub fn run_derive(
             .iter()
             .chain(&[crate::released::FAMILY])
         {
-            clear_named("record derive", sibling)?;
+            clear_named(cache.files(), "record derive", sibling)?;
         }
     }
     let derived = derive_reading(
@@ -1834,7 +1834,7 @@ pub fn run_derive(
         None,
     )?;
     let family = safe_component("family", family)?;
-    store_derived(Path::new("."), &family, &derived)?;
+    store_derived(cache.files(), Path::new("."), &family, &derived)?;
     emit_derived(&derived, out)
 }
 
@@ -1901,7 +1901,7 @@ pub fn run_probe(
         overrides,
         Some(&ran.log),
     )?;
-    store_derived(Path::new("."), &family, &derived)?;
+    store_derived(cache.files(), Path::new("."), &family, &derived)?;
     emit_derived(&derived, out)
 }
 
@@ -1951,7 +1951,7 @@ pub fn decide_record(
     let family = safe_component("family", family)?;
     if family != TURN_FAMILY {
         let derived = derive_reading(cache, root, input, &family, &inputs, overrides, None)?;
-        store_named("record decide", &family, &derived)?;
+        store_named(cache.files(), "record decide", &family, &derived)?;
         return Ok(Decision::Recorded);
     }
     // OUTSIDE A CHECKOUT THERE IS NO STORE TO DECIDE OVER, and a `stop` handler
@@ -1978,8 +1978,8 @@ pub fn decide_record(
         && overrides.config_in.is_none()
         && !Path::new(crate::config_model::CONFIG_FILE).is_file()
     {
-        if let Ok(path) = named_path(root, "record decide", &family) {
-            remove_stale(&path)?;
+        if let Ok(path) = named_path(cache.files(), root, "record decide", &family) {
+            remove_stale(cache.files(), &path)?;
         }
         return Ok(Decision::Abstained(
             "no committed authority in this directory",
@@ -1987,11 +1987,11 @@ pub fn decide_record(
     }
     match turn_reading(cache, root, input, &family, &inputs, overrides)? {
         None => {
-            clear_named("record decide", &family)?;
+            clear_named(cache.files(), "record decide", &family)?;
             Ok(Decision::Abstained("no readable transcript"))
         }
         Some((body, turns)) => {
-            store_named("record decide", &family, &body)?;
+            store_named(cache.files(), "record decide", &family, &body)?;
             Ok(if turns == 0 {
                 Decision::Empty
             } else {
@@ -2407,17 +2407,22 @@ fn macos_link_reading(
 /// [`store_derived`] wrote it; `None` where none is stored or none can be keyed.
 /// What a step row that `replays` the family carries in its receipt (CLOUD-2789).
 #[must_use]
-pub(crate) fn stored_derived(root: &Path, family: &str) -> Option<String> {
+pub(crate) fn stored_derived(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    family: &str,
+) -> Option<String> {
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let branch = crate::lap_tree::record_key(root).ok()?;
-    let claim = claim_of(&crate::fsio::files::Disk, &git_dir, &branch);
-    crate::fsio::stream::source_text(crate::recorder::record_path(
-        &git_dir,
-        family,
-        &branch,
-        claim.as_deref(),
-    ))
-    .ok()
+    let claim = claim_of(files, &git_dir, &branch);
+    files
+        .source_text(&crate::recorder::record_path(
+            &git_dir,
+            family,
+            &branch,
+            claim.as_deref(),
+        ))
+        .ok()
 }
 
 /// Store `derived` as `family`'s reading for this branch: a hit replaying the
@@ -2426,9 +2431,13 @@ pub(crate) fn stored_derived(root: &Path, family: &str) -> Option<String> {
 /// # Errors
 ///
 /// As [`store_derived`].
-pub(crate) fn restore_derived(family: &str, derived: &str) -> Result<()> {
+pub(crate) fn restore_derived(
+    files: &dyn crate::fsio::files::Files,
+    family: &str,
+    derived: &str,
+) -> Result<()> {
     let family = safe_component("family", family)?;
-    store_derived(Path::new("."), &family, derived)
+    store_derived(files, Path::new("."), &family, derived)
 }
 
 /// Write a derived reading into the policy-readable store for this branch.
@@ -2437,7 +2446,12 @@ pub(crate) fn restore_derived(family: &str, derived: &str) -> Result<()> {
 ///
 /// A [`UsageError`] for a tree that is not a repository or a detached HEAD with
 /// no branch to key on; an internal error when the store cannot be written.
-fn store_derived(root: &Path, family: &str, derived: &str) -> Result<()> {
+fn store_derived(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    family: &str,
+    derived: &str,
+) -> Result<()> {
     let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(
             "record derive: not a git repository, so there is nothing to key on".to_owned(),
@@ -2449,9 +2463,9 @@ fn store_derived(root: &Path, family: &str, derived: &str) -> Result<()> {
                 .to_owned(),
         ));
     };
-    let claim = claim_of(&crate::fsio::files::Disk, &git_dir, &branch);
+    let claim = claim_of(files, &git_dir, &branch);
     store(
-        &crate::fsio::files::Disk,
+        files,
         root,
         &crate::recorder::record_path(&git_dir, family, &branch, claim.as_deref()),
         derived,
@@ -2509,10 +2523,14 @@ fn emit_derived(derived: &str, out: &mut dyn std::io::Write) -> Result<ExitCode>
 /// A [`UsageError`] when the family is not a single path component, when the
 /// repository has no branch to key on, or when this is not a git repository; an
 /// internal error when the store cannot be written.
-pub fn run_named(input: &mut crate::input::Input, family: &str) -> Result<ExitCode> {
+pub fn run_named(
+    files: &dyn crate::fsio::files::Files,
+    input: &mut crate::input::Input,
+    family: &str,
+) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
     let raw = verdict_lines(input)?;
-    store_named("record named", &family, &raw)?;
+    store_named(files, "record named", &family, &raw)?;
     Ok(ExitCode::Success)
 }
 
@@ -2528,7 +2546,12 @@ pub fn run_named(input: &mut crate::input::Input, family: &str) -> Result<ExitCo
 ///
 /// A [`UsageError`] naming `verb` when this is not a git repository or HEAD
 /// resolves to no commit, so there is nothing to key on.
-fn named_path(root: &Path, verb: &str, family: &str) -> Result<PathBuf> {
+fn named_path(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    verb: &str,
+    family: &str,
+) -> Result<PathBuf> {
     let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(format!(
             "{verb}: not a git repository, so there is nothing to key on"
@@ -2539,7 +2562,7 @@ fn named_path(root: &Path, verb: &str, family: &str) -> Result<PathBuf> {
             "{verb}: HEAD resolves to no commit, so there is nothing to key the record on"
         )));
     };
-    let claim = claim_of(&crate::fsio::files::Disk, &git_dir, &branch);
+    let claim = claim_of(files, &git_dir, &branch);
     Ok(crate::recorder::record_path(
         &git_dir,
         family,
@@ -2556,11 +2579,16 @@ fn named_path(root: &Path, verb: &str, family: &str) -> Result<PathBuf> {
 /// # Errors
 ///
 /// As [`named_path`], and an internal error when the store cannot be written.
-pub(crate) fn store_named(verb: &str, family: &str, body: &str) -> Result<()> {
+pub(crate) fn store_named(
+    files: &dyn crate::fsio::files::Files,
+    verb: &str,
+    family: &str,
+    body: &str,
+) -> Result<()> {
     store(
-        &crate::fsio::files::Disk,
+        files,
         Path::new("."),
-        &named_path(Path::new("."), verb, family)?,
+        &named_path(files, Path::new("."), verb, family)?,
         body,
     )
 }
@@ -2576,9 +2604,13 @@ pub(crate) fn store_named(verb: &str, family: &str, body: &str) -> Result<()> {
 ///
 /// As [`named_path`], and an internal error when a record exists and will not
 /// read — which is not the same answer as one that is absent.
-pub(crate) fn load_named(verb: &str, family: &str) -> Result<Option<String>> {
-    let path = named_path(Path::new("."), verb, family)?;
-    match crate::fsio::stream::source_text(&path) {
+pub(crate) fn load_named(
+    files: &dyn crate::fsio::files::Files,
+    verb: &str,
+    family: &str,
+) -> Result<Option<String>> {
+    let path = named_path(files, Path::new("."), verb, family)?;
+    match files.source_text(&path) {
         Ok(body) => Ok(Some(body)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("read the record {}", path.display())),
@@ -2599,8 +2631,12 @@ pub(crate) fn load_named(verb: &str, family: &str) -> Result<Option<String>> {
 ///
 /// As [`named_path`], and an internal error when an existing record cannot be
 /// removed.
-pub(crate) fn clear_named(verb: &str, family: &str) -> Result<()> {
-    remove_stale(&named_path(Path::new("."), verb, family)?)
+pub(crate) fn clear_named(
+    files: &dyn crate::fsio::files::Files,
+    verb: &str,
+    family: &str,
+) -> Result<()> {
+    remove_stale(files, &named_path(files, Path::new("."), verb, family)?)
 }
 
 /// Remove this branch's record in each of `families` whose line is of `kind`
@@ -2617,6 +2653,7 @@ pub(crate) fn clear_named(verb: &str, family: &str) -> Result<()> {
 /// As [`named_path`], and an internal error when a matching record cannot be
 /// removed.
 pub(crate) fn clear_kind<'a>(
+    files: &dyn crate::fsio::files::Files,
     verb: &str,
     kind: &str,
     families: impl IntoIterator<Item = &'a str>,
@@ -2626,12 +2663,13 @@ pub(crate) fn clear_kind<'a>(
         // A FAMILY READ OFF THE RAW CONFIG is held to the grammar validation
         // holds it to, so it can never name a path outside the store.
         let path = named_path(
+            files,
             Path::new("."),
             verb,
             &safe_component("record family", family)?,
         )?;
         if crate::fsio::stream::begins_with(&path, line.as_bytes()) {
-            remove_stale(&path)?;
+            remove_stale(files, &path)?;
         }
     }
     Ok(())
@@ -2716,8 +2754,8 @@ pub(crate) fn hold_decide(
 }
 
 /// Remove the record at `path`, where an absent one is already the answer.
-fn remove_stale(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
+fn remove_stale(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<()> {
+    match files.remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => {
@@ -2771,7 +2809,7 @@ pub(crate) fn keyed_write(git_dir: &Path, family: &str, key: &str, value: &str) 
 ///
 /// An internal error when a present record cannot be removed.
 pub(crate) fn keyed_remove(git_dir: &Path, family: &str, key: &str) -> Result<()> {
-    remove_stale(&keyed_path(git_dir, family, key))
+    remove_stale(&crate::fsio::files::Disk, &keyed_path(git_dir, family, key))
 }
 
 /// The directory one group of a grouped family occupies.
@@ -2844,7 +2882,10 @@ pub(crate) fn keyed_group_remove(
     group: &str,
     name: &str,
 ) -> Result<()> {
-    remove_stale(&keyed_group_dir(git_dir, family, group).join(name))
+    remove_stale(
+        &crate::fsio::files::Disk,
+        &keyed_group_dir(git_dir, family, group).join(name),
+    )
 }
 
 /// Put one value into the keyed family, read from stdin.
@@ -3265,9 +3306,12 @@ mod tests {
     /// Fails by: a stale record that will not remove reported as removed.
     #[test]
     fn a_stale_record_that_cannot_be_removed_is_an_error() {
-        let dir = crate::scratch::scratch("record-remove-stale");
-        assert!(remove_stale(&dir.join("absent")).is_ok());
-        assert!(remove_stale(&dir).is_err());
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let dir = Path::new("/store");
+        files.create_dir_all(dir).unwrap();
+        assert!(remove_stale(&files, &dir.join("absent")).is_ok());
+        assert!(remove_stale(&files, dir).is_err());
     }
 
     /// Fails by: a derived reading that is not written where the named store
@@ -3275,17 +3319,26 @@ mod tests {
     /// absent.
     #[test]
     fn a_derived_reading_is_read_back_from_the_named_store() {
+        use crate::fsio::files::Files as _;
         enter_repo("record-named-store", &[("README", "x\n")]);
-        assert_eq!(load_named("v", "fam").unwrap(), None);
-        store_derived(Path::new("."), "fam", "reading 1\n").unwrap();
+        let files = crate::fsio::files::Memory::default();
+        assert_eq!(load_named(&files, "v", "fam").unwrap(), None);
+        store_derived(&files, Path::new("."), "fam", "reading 1\n").unwrap();
         assert_eq!(
-            load_named("v", "fam").unwrap(),
+            load_named(&files, "v", "fam").unwrap(),
             Some("reading 1\n".to_owned())
+        );
+        let written = named_path(&files, Path::new("."), "v", "fam").unwrap();
+        assert!(
+            crate::fsio::files::Disk.source_text(&written).is_err(),
+            "the record is the run's filesystem's alone"
         );
         // A directory where the record should be will not read: that is an
         // error, never an absence.
-        std::fs::create_dir_all(named_path(Path::new("."), "v", "hollow").unwrap()).unwrap();
-        assert!(load_named("v", "hollow").is_err());
+        files
+            .create_dir_all(&named_path(&files, Path::new("."), "v", "hollow").unwrap())
+            .unwrap();
+        assert!(load_named(&files, "v", "hollow").is_err());
     }
 
     /// Fails by: an unknown family let into the tracker arm, which resolves the
