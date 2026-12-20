@@ -81,7 +81,7 @@ fn refused(dir: &Path, payload: &str) -> bool {
 /// The fact the binary decides for this payload, by the same producer.
 fn fact(dir: &Path, payload: &str) -> Look<&'static str> {
     let envelope = decode(Harness::ClaudeCode, payload).expect("the payload decodes");
-    shell_introduced(dir, &envelope)
+    shell_introduced(&batten::fsio::files::Disk, dir, &envelope)
 }
 
 #[test]

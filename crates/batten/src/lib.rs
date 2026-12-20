@@ -26255,8 +26255,13 @@ fn call_facts(
         red_head: red_head_for(policy, envelope),
         commit_subject: commit_subject_for(policy, envelope),
         pathspec_status: pathspec_status_for(policy, envelope),
-        shell_introduced: hook::shell_introduced_for(policy, envelope, hook_authority_root()),
-        prospective: prospective_for(policy, envelope),
+        shell_introduced: hook::shell_introduced_for(
+            cache.files(),
+            policy,
+            envelope,
+            hook_authority_root(),
+        ),
+        prospective: prospective_for(cache.files(), policy, envelope),
         budgeted: budgeted_for(policy, envelope),
         ratcheted: ratcheted_for(cache.files(), policy, envelope),
         frontmatter: frontmatter_facts(policy, envelope, hook_authority_root()),
@@ -28060,7 +28065,8 @@ fn config_write_breaks(
         return None;
     }
     let root = hook_authority_root();
-    let crate::facts::Look::Is(landed) = hook::prospective_facts(root, envelope) else {
+    let crate::facts::Look::Is(landed) = hook::prospective_facts(cache.files(), root, envelope)
+    else {
         return None;
     };
     let nanos = std::time::SystemTime::now()
@@ -31519,9 +31525,13 @@ fn read_capped(path: &Path) -> std::io::Result<String> {
     crate::fsio::stream::source_text(path)
 }
 
-fn prospective_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::ProspectiveFacts {
+fn prospective_for(
+    files: &dyn crate::fsio::files::Files,
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> hook::ProspectiveFacts {
     if policy.reads_prospective(envelope) {
-        hook::prospective_facts(hook_authority_root(), envelope)
+        hook::prospective_facts(files, hook_authority_root(), envelope)
     } else {
         facts::Look::CouldNotLook
     }

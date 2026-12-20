@@ -6286,7 +6286,11 @@ pub fn landed_from(current: &str, input: &Value) -> crate::facts::Look<String> {
 }
 
 #[must_use]
-pub fn prospective_facts(root: &std::path::Path, envelope: &Envelope) -> ProspectiveFacts {
+pub fn prospective_facts(
+    files: &dyn crate::fsio::files::Files,
+    root: &std::path::Path,
+    envelope: &Envelope,
+) -> ProspectiveFacts {
     use crate::facts::Look;
 
     if envelope.operation != Operation::Write {
@@ -6311,10 +6315,13 @@ pub fn prospective_facts(root: &std::path::Path, envelope: &Envelope) -> Prospec
     // would pay the whole allocation plus a full regex scan inside CLOUD-689's
     // 100ms budget. Past it the answer is could-not-look — a gate that declines
     // to look is better than one that blows the budget it is measured against.
-    if std::fs::metadata(&target).is_ok_and(|meta| meta.len() > MAX_PROSPECTIVE_BYTES) {
+    if files
+        .meta(&target)
+        .is_ok_and(|meta| meta.len > MAX_PROSPECTIVE_BYTES)
+    {
         return crate::facts::Look::CouldNotLook;
     }
-    let Ok(current) = crate::fsio::stream::source_text(&target) else {
+    let Ok(current) = files.source_text(&target) else {
         return crate::facts::Look::CouldNotLook;
     };
     landed_from(&current, &envelope.input)
@@ -6324,6 +6331,7 @@ pub fn prospective_facts(root: &std::path::Path, envelope: &Envelope) -> Prospec
 /// pre-tool write some policy row selects, so every other call reads nothing.
 #[must_use]
 pub(crate) fn shell_introduced_for(
+    files: &dyn crate::fsio::files::Files,
     policy: &Policy,
     envelope: &Envelope,
     root: &std::path::Path,
@@ -6332,7 +6340,7 @@ pub(crate) fn shell_introduced_for(
         && envelope.operation == Operation::Write
         && policy.reads_pinned(envelope)
     {
-        shell_introduced(root, envelope)
+        shell_introduced(files, root, envelope)
     } else {
         crate::facts::Look::CouldNotLook
     }
@@ -6380,7 +6388,11 @@ pub const SHEBANG: &str = "shebang";
 /// ruling the row records), and a path still rooted after
 /// [`Envelope::relativise_writes`] is not in the tree.
 #[must_use]
-pub fn shell_introduced(root: &std::path::Path, envelope: &Envelope) -> ShellIntroducedFacts {
+pub fn shell_introduced(
+    files: &dyn crate::fsio::files::Files,
+    root: &std::path::Path,
+    envelope: &Envelope,
+) -> ShellIntroducedFacts {
     use crate::facts::Look;
 
     if envelope.operation != Operation::Write {
@@ -6398,10 +6410,15 @@ pub fn shell_introduced(root: &std::path::Path, envelope: &Envelope) -> ShellInt
         return Look::IsNot;
     }
     let on_disk = root.join(target);
-    let current = match std::fs::metadata(&on_disk) {
+    let current = match files.meta(&on_disk) {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_PROSPECTIVE_BYTES => {
-            let Ok(bytes) = crate::fsio::stream::source_bytes(&on_disk) else {
+        Ok(meta)
+            if meta.kind == crate::fsio::files::Kind::File && meta.len <= MAX_PROSPECTIVE_BYTES =>
+        {
+            let Ok(bytes) = files
+                .open(&on_disk)
+                .and_then(crate::fsio::stream::whole_bytes_of)
+            else {
                 return Look::CouldNotLook;
             };
             Some(bytes)
@@ -24145,13 +24162,23 @@ deny contains "refused by themodule" if {
             "premise: a policy row selects it"
         );
         assert_eq!(
-            shell_introduced_for(&policy, &post, std::path::Path::new(".")),
+            shell_introduced_for(
+                &crate::fsio::files::Disk,
+                &policy,
+                &post,
+                std::path::Path::new(".")
+            ),
             Look::CouldNotLook
         );
         // ANTI-VACUITY: the same write before the tool runs is looked at.
         let pre = write_envelope("Write", "x.sh");
         assert_ne!(
-            shell_introduced_for(&policy, &pre, std::path::Path::new(".")),
+            shell_introduced_for(
+                &crate::fsio::files::Disk,
+                &policy,
+                &pre,
+                std::path::Path::new(".")
+            ),
             Look::CouldNotLook
         );
     }
@@ -24512,6 +24539,51 @@ deny contains "refused by themodule" if {
         assert_eq!(advice, 0);
     }
 
+    /// An edit's landed text and the shell it introduces are read through the
+    /// run's filesystem: the current text only an in-memory store holds is the
+    /// one the edit splices, and a shebang it holds is the shell introduced.
+    ///
+    /// Fails by: either reader opening the disk, which holds neither file.
+    #[test]
+    fn an_edits_current_text_is_read_from_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let root = Path::new("/r");
+        files.create_dir_all(root).expect("an in-memory directory");
+        files
+            .replace(&root.join("a.txt"), b"one two")
+            .expect("an in-memory file");
+        files
+            .replace(&root.join("run"), b"echo old\n")
+            .expect("an in-memory script");
+        let mut edit = write_envelope("Edit", "a.txt");
+        edit.input = batten_facts::json::json!({ "old_string": "two", "new_string": "three" });
+        assert_eq!(
+            prospective_facts(&files, root, &edit),
+            crate::facts::Look::Is(String::from("one three"))
+        );
+        assert_eq!(
+            prospective_facts(&crate::fsio::files::Disk, root, &edit),
+            crate::facts::Look::CouldNotLook,
+            "the disk holds no such file"
+        );
+        let mut script = write_envelope("Edit", "run");
+        script.input = batten_facts::json::json!({
+            "old_string": "echo old",
+            "new_string": "#!/bin/sh\necho new"
+        });
+        assert_eq!(
+            shell_introduced(&files, root, &script),
+            crate::facts::Look::Is(SHEBANG),
+            "the edit puts a shebang on a file only the in-memory store holds"
+        );
+        assert_eq!(
+            shell_introduced(&crate::fsio::files::Disk, root, &script),
+            crate::facts::Look::CouldNotLook,
+            "the disk holds no such file"
+        );
+    }
+
     /// The prospective content of a write is the content it carries, and a
     /// call that writes nothing has none.
     ///
@@ -24522,13 +24594,13 @@ deny contains "refused by themodule" if {
         let mut write = write_envelope("Write", "a.txt");
         write.input = batten_facts::json::json!({ "content": "landed" });
         assert_eq!(
-            prospective_facts(&root, &write),
+            prospective_facts(&crate::fsio::files::Disk, &root, &write),
             crate::facts::Look::Is(String::from("landed"))
         );
         let mut read = envelope("cat a.txt");
         read.input = batten_facts::json::json!({ "content": "landed" });
         assert_eq!(
-            prospective_facts(&root, &read),
+            prospective_facts(&crate::fsio::files::Disk, &root, &read),
             crate::facts::Look::CouldNotLook
         );
     }
@@ -24544,18 +24616,20 @@ deny contains "refused by themodule" if {
         let mut edit = write_envelope("Edit", "big.txt");
         edit.input = batten_facts::json::json!({ "old_string": "a", "new_string": "b" });
         std::fs::write(root.join("big.txt"), "a".repeat(at)).expect("write");
-        let crate::facts::Look::Is(landed) = prospective_facts(&root, &edit) else {
+        let crate::facts::Look::Is(landed) =
+            prospective_facts(&crate::fsio::files::Disk, &root, &edit)
+        else {
             panic!("a file at the ceiling is read");
         };
         assert!(landed.starts_with("ba"), "the first span was applied");
         std::fs::write(root.join("big.txt"), "a".repeat(at + 1)).expect("write");
         assert_eq!(
-            prospective_facts(&root, &edit),
+            prospective_facts(&crate::fsio::files::Disk, &root, &edit),
             crate::facts::Look::CouldNotLook
         );
         std::fs::write(root.join("big.txt"), "xay").expect("write");
         assert_eq!(
-            prospective_facts(&root, &edit),
+            prospective_facts(&crate::fsio::files::Disk, &root, &edit),
             crate::facts::Look::Is(String::from("xby"))
         );
     }
@@ -26510,7 +26584,7 @@ deny contains "refused by themodule" if {
         let with = |input: Value| {
             let mut write = write_envelope("Write", "n.ipynb");
             write.input = input;
-            shell_introduced(&root, &write)
+            shell_introduced(&crate::fsio::files::Disk, &root, &write)
         };
         assert!(
             matches!(
@@ -26599,13 +26673,13 @@ deny contains "refused by themodule" if {
         envelope.input = batten_facts::json::json!({"content": "echo hi\n"});
         // ANTI-VACUITY: the same write without a notebook key is the path arm's.
         assert_eq!(
-            shell_introduced(&root, &envelope),
+            shell_introduced(&crate::fsio::files::Disk, &root, &envelope),
             crate::facts::Look::Is(SHELL_PATH)
         );
         for key in ["notebook_path", "new_source"] {
             envelope.input = batten_facts::json::json!({ key: "new.sh" });
             assert_eq!(
-                shell_introduced(&root, &envelope),
+                shell_introduced(&crate::fsio::files::Disk, &root, &envelope),
                 crate::facts::Look::CouldNotLook,
                 "{key}"
             );
