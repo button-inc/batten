@@ -8815,8 +8815,10 @@ fn carry(
         let producer = attribution::producer(here, &carry_attribution(cache, root, overrides)?)?
             .unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-        let local =
-            land::receipts::produced_by(&land::receipts::local_set(&stores, &branch), &producer)?;
+        let local = land::receipts::produced_by(
+            &land::receipts::local_set(cache.files(), &stores, &branch),
+            &producer,
+        )?;
         land::receipts::pushing_alone(|| {
             Ok(vec![
                 land::receipts::publish(

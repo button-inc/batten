@@ -160,7 +160,7 @@ fn publish(
     name: &str,
     seconds: i64,
 ) -> receipts::Moved {
-    let local = receipts::local_set(&stores(state, repo), BRANCH);
+    let local = receipts::local_set(&batten::fsio::files::Disk, &stores(state, repo), BRANCH);
     let local = receipts::produced_by(&local, PRODUCER).expect("a producer");
     receipts::publish(
         (&batten::loader::config::ParseCache::off(), forge),

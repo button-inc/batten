@@ -387,18 +387,28 @@ fn prev_of(bytes: &[u8]) -> Option<String> {
         .and_then(|record| record.binding.prev)
 }
 
-/// The top-level files of `dir`, by name; an absent directory is an empty set.
-fn files(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+/// The top-level files of `dir` through `files`, by name; an absent directory
+/// is an empty set. A link's own kind decides, as `DirEntry::file_type` did.
+fn top_files(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(names) = files.list(dir) else {
         return Vec::new();
     };
-    let mut found: Vec<_> = entries
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
-        .collect();
-    found.sort();
-    found
+    // `list` is sorted, so the pairs are too.
+    names
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(&name);
+            (name, path)
+        })
+        .filter(|(_, path)| {
+            files
+                .symlink_meta(path)
+                .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+        })
+        .collect()
 }
 
 /// Where one checkout keeps what is carried: every path [`local_set`],
@@ -429,19 +439,23 @@ pub struct Stores {
 /// unreadable receipt must not stop the rest travelling, and it would read
 /// `Missing` wherever it landed.
 #[must_use]
-pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
+pub fn local_set(
+    files: &dyn crate::fsio::files::Files,
+    stores: &Stores,
+    branch: &str,
+) -> BTreeMap<String, Vec<u8>> {
     let receipts_dir = stores.receipts.as_path();
     let compat_dir = stores.compat.as_path();
     let claim = claim_of(branch);
     let mut set = BTreeMap::new();
-    for (name, path) in files(receipts_dir) {
+    for (name, path) in top_files(files, receipts_dir) {
         if !Path::new(&name)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
         {
             continue;
         }
-        let Ok(bytes) = crate::fsio::stream::whole_text(&path).map(String::into_bytes) else {
+        let Ok(bytes) = files.source_text(&path).map(String::into_bytes) else {
             continue;
         };
         let Ok(statement) = batten_facts::json::from_slice::<crate::receipt::Statement>(&bytes)
@@ -459,11 +473,11 @@ pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
     // admission on that subject read chain-broken there. One read per record:
     // the spent ones seed the walk and the rest are looked up from it.
     let mut held = BTreeMap::new();
-    for (name, path) in files(&receipts_dir.join("overrides")) {
+    for (name, path) in top_files(files, &receipts_dir.join("overrides")) {
         if !plain(&name) {
             continue;
         }
-        if let Ok(bytes) = crate::fsio::stream::whole_text(&path).map(String::into_bytes) {
+        if let Ok(bytes) = files.source_text(&path).map(String::into_bytes) {
             held.insert(name, bytes);
         }
     }
@@ -483,9 +497,9 @@ pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
         pending.extend(prev_of(bytes).map(|link| format!("{link}.json")));
         set.insert(key, bytes.clone());
     }
-    for (name, path) in files(compat_dir) {
+    for (name, path) in top_files(files, compat_dir) {
         if carried_compat(&name, &claim)
-            && let Ok(bytes) = crate::fsio::stream::whole_text(&path).map(String::into_bytes)
+            && let Ok(bytes) = files.source_text(&path).map(String::into_bytes)
         {
             set.insert(format!("{COMPAT}/{name}"), bytes);
         }
@@ -2949,7 +2963,12 @@ fn step_into(units: &batten_facts::unit_store::Units, path: &str, bytes: &[u8]) 
 /// file is this checkout's own reading and a pulled one never displaces it —
 /// except an ISSUED override a pulled SPENT one supersedes, which is the
 /// direction that can only refuse a re-spend.
-fn destination(path: &str, stores: &Stores, head: &str) -> Option<std::path::PathBuf> {
+fn destination(
+    files: &dyn crate::fsio::files::Files,
+    path: &str,
+    stores: &Stores,
+    head: &str,
+) -> Option<std::path::PathBuf> {
     let (receipts_dir, compat_dir) = (stores.receipts.as_path(), stores.compat.as_path());
     let (kind, name) = path.split_once('/')?;
     match kind {
@@ -2963,11 +2982,11 @@ fn destination(path: &str, stores: &Stores, head: &str) -> Option<std::path::Pat
         }
         COMPAT => {
             let target = compat_dir.join(name);
-            (!target.exists()).then_some(target)
+            (!files.exists(&target)).then_some(target)
         }
         OVERRIDE => {
             let target = receipts_dir.join("overrides").join(name);
-            let local = crate::fsio::stream::source_bytes(&target).ok();
+            let local = files.source_text(&target).ok().map(String::into_bytes);
             local.is_none_or(|bytes| !spent(&bytes)).then_some(target)
         }
         // A step receipt is a row, filed by `step_into`, never a file.
@@ -3002,13 +3021,13 @@ pub fn pull(
             count += 1;
             continue;
         }
-        let Some(target) = destination(path, stores, head) else {
+        let Some(target) = destination(cache.files(), path, stores, head) else {
             continue;
         };
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            cache.files().create_dir_all(parent)?;
         }
-        crate::durable::replace(&target, bytes)?;
+        cache.files().replace(&target, bytes)?;
         count += 1;
     }
     Ok(Moved {
@@ -3953,8 +3972,9 @@ mod tests {
             steps: std::path::PathBuf::from("/g/units.redb"),
             mutate: std::path::PathBuf::from("/s/mutate"),
         };
+        let files = crate::fsio::files::Memory::default();
         assert_eq!(
-            super::destination("statement/fp.head1.json", &stores, "head1"),
+            super::destination(&files, "statement/fp.head1.json", &stores, "head1"),
             Some(
                 std::path::PathBuf::from("/s/receipts")
                     .join(crate::receipt::PUBLISHED_DIR)
@@ -3962,9 +3982,65 @@ mod tests {
             )
         );
         assert_eq!(
-            super::destination("statement/fp.head2.json", &stores, "head1"),
+            super::destination(&files, "statement/fp.head2.json", &stores, "head1"),
             None,
             "another head's receipt is not filed"
+        );
+    }
+
+    /// A PULLED FILE NEVER DISPLACES ITS LOCAL TWIN, and the twin is looked up
+    /// in the filesystem the pull is handed. Fails by: the twin read off the
+    /// disk, so a checkout whose store is elsewhere overwrites its own spent
+    /// override and its compatibility files with the remote's.
+    #[test]
+    fn a_local_twin_in_the_handed_store_keeps_a_pulled_file_out() {
+        use crate::fsio::files::Files as _;
+        let stores = super::Stores {
+            receipts: std::path::PathBuf::from("/s/receipts"),
+            compat: std::path::PathBuf::from("/g/compat"),
+            steps: std::path::PathBuf::from("/g/units.redb"),
+            mutate: std::path::PathBuf::from("/s/mutate"),
+        };
+        let files = crate::fsio::files::Memory::default();
+        let compat = format!("{}/claim.main", super::COMPAT);
+        let spent_override = format!("{}/a.json", super::OVERRIDE);
+        assert!(super::destination(&files, &compat, &stores, "h").is_some());
+        assert!(super::destination(&files, &spent_override, &stores, "h").is_some());
+        files.create_dir_all(&stores.compat).unwrap();
+        files
+            .replace(&stores.compat.join("claim.main"), b"local\n")
+            .unwrap();
+        files
+            .create_dir_all(&stores.receipts.join("overrides"))
+            .unwrap();
+        let mut record = crate::admission::Record::issue(crate::admission::Binding {
+            rule: "r".to_owned(),
+            verdict: "v".to_owned(),
+            subject: "s".to_owned(),
+            anchor: crate::admission::Anchor::Call {
+                head: "0123456789abcdef".to_owned(),
+            },
+            epoch: "e".to_owned(),
+            answers: std::collections::BTreeMap::new(),
+            prev: None,
+            author: "a".to_owned(),
+        });
+        record.state = crate::admission::State::Spent;
+        files
+            .replace(
+                &stores.receipts.join("overrides").join("a.json"),
+                &batten_facts::json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            super::destination(&files, &compat, &stores, "h"),
+            None,
+            "a local compatibility file is kept"
+        );
+        assert_eq!(
+            super::destination(&files, &spent_override, &stores, "h"),
+            None,
+            "a local spent override is kept"
         );
     }
 
@@ -3977,10 +4053,16 @@ mod tests {
     #[test]
     fn a_spent_override_carries_its_unspent_ancestor() {
         use crate::admission::{Anchor, Binding, Record, State};
+        use crate::fsio::files::Files as _;
+        // THE SET IS READ FROM THE FILESYSTEM IT IS HANDED: an in-memory store
+        // the disk does not hold.
+        // The step table is a redb file `local_set` opens (and creates), so its
+        // root is a scratch directory; the receipts live only in memory there.
+        let files = crate::fsio::files::Memory::default();
         let dir = crate::scratch::scratch("receipts-override-chain");
         let receipts = dir.join("receipts");
         let overrides = receipts.join("overrides");
-        std::fs::create_dir_all(&overrides).unwrap();
+        files.create_dir_all(&overrides).unwrap();
         let binding = |prev: Option<&Record>| Binding {
             rule: "protected-mutation".to_owned(),
             verdict: "path write refused".to_owned(),
@@ -4000,11 +4082,12 @@ mod tests {
         loose.binding.subject = "policy/b.rego Edit".to_owned();
         loose = Record::issue(loose.binding);
         for record in [&root, &child, &loose] {
-            std::fs::write(
-                overrides.join(format!("{}.json", record.admission)),
-                batten_facts::json::to_vec(record).unwrap(),
-            )
-            .unwrap();
+            files
+                .replace(
+                    &overrides.join(format!("{}.json", record.admission)),
+                    &batten_facts::json::to_vec(record).unwrap(),
+                )
+                .unwrap();
         }
         let stores = super::Stores {
             receipts,
@@ -4012,7 +4095,11 @@ mod tests {
             steps: dir.join("units.redb"),
             mutate: dir.join("mutate"),
         };
-        let set = super::local_set(&stores, "main");
+        assert!(
+            super::local_set(&crate::fsio::files::Disk, &stores, "main").is_empty(),
+            "the disk holds none of it"
+        );
+        let set = super::local_set(&files, &stores, "main");
         let carried = |record: &Record| {
             set.contains_key(&format!("{}/{}.json", super::OVERRIDE, record.admission))
         };
