@@ -412,3 +412,104 @@ fn a_checkout_that_cannot_be_judged_is_not_reported_as_an_unverified_head() {
         "exit 2 would report the WORK as unverified when the checkout is what could not be read"
     );
 }
+
+/// **A recorded receipt is written through the run's filesystem and nowhere
+/// else** (AU31).
+///
+/// The repository is real — its HEAD, refs and committed config are git's, read
+/// through gix — but the run's filesystem is a fresh in-memory store the case
+/// owns. Both stores `receipt record` writes (the canonical receipt and the
+/// compatibility file under the git directory) must land in that store, and the
+/// disk must hold neither: a write that went around the seam would show up on
+/// disk and be missing from the store.
+#[test]
+fn a_recorded_receipt_lands_only_in_the_runs_filesystem() {
+    use batten::fsio::files::Files as _;
+
+    let dir = repo("receipt-verified-held");
+    let git_dir = std::path::PathBuf::from(out_of(&dir, &["rev-parse", "--absolute-git-dir"]));
+    let head = out_of(&dir, &["rev-parse", "HEAD"]);
+    let (files, cache) = held_store(&dir);
+
+    let mut err = Vec::new();
+    let code =
+        batten::receipt::run_record(&cache, &dir, "verify", batten::Mode::default(), &mut err)
+            .expect("record a receipt");
+    assert_eq!(
+        code,
+        batten::exit::ExitCode::Success,
+        "{}",
+        String::from_utf8_lossy(&err)
+    );
+
+    let compat = git_dir
+        .join("batten-receipts")
+        .join(format!("verify.{head}"));
+    assert!(
+        files.exists(&compat),
+        "the compatibility receipt is in the run's filesystem"
+    );
+    assert!(
+        !compat.exists(),
+        "nothing reached the disk: {}",
+        compat.display()
+    );
+}
+
+/// A run's filesystem for the fixture at `dir`: a fresh in-memory store the
+/// case owns, holding the fixture's own `batten.toml` (with the `must_land_on`
+/// the fixture adds) at the same path, because the working tree's config is the
+/// run's input, read through its filesystem.
+fn held_store(
+    dir: &Path,
+) -> (
+    std::sync::Arc<batten::fsio::files::Memory>,
+    batten::loader::config::ParseCache,
+) {
+    use batten::fsio::files::Files as _;
+
+    let config = batten::fsio::files::Disk
+        .source_text(&dir.join("batten.toml"))
+        .expect("the fixture's config");
+    let files = std::sync::Arc::new(batten::fsio::files::Memory::new());
+    files
+        .create_dir_all(dir)
+        .expect("the worktree root in the store");
+    files
+        .replace(&dir.join("batten.toml"), config.as_bytes())
+        .expect("the config in the store");
+    let cache = batten::loader::config::ParseCache::off().with_files(files.clone());
+    (files, cache)
+}
+
+/// **A record judges the tree it records, never the process's directory.**
+///
+/// The fixture's working tree differs from HEAD, so its record is refused.
+/// The check used to read `.`, the checkout the process stood in, so a dirty
+/// fixture recorded whenever the process's own checkout was clean — and a clean
+/// fixture was refused whenever it was not.
+#[test]
+fn a_record_refuses_the_dirty_tree_it_records_wherever_the_process_stands() {
+    use batten::fsio::files::Files as _;
+
+    let dir = repo("receipt-verified-dirty");
+    // THE GIT WORKING TREE IS THE SUBJECT, so the edit is on disk: `status` is
+    // git's answer about real files.
+    batten::fsio::files::Disk
+        .replace(&dir.join("src.rs"), b"fn main() { let _ = 1; }\n")
+        .expect("dirty the fixture");
+    let (_files, cache) = held_store(&dir);
+
+    let refused = batten::receipt::run_record(
+        &cache,
+        &dir,
+        "verify",
+        batten::Mode::default(),
+        &mut Vec::new(),
+    )
+    .expect_err("a dirty tree is refused");
+    assert!(
+        refused.to_string().contains("1 uncommitted path(s)"),
+        "the fixture's one changed path is counted: {refused}"
+    );
+}

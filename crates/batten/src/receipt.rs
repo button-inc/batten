@@ -1767,14 +1767,16 @@ pub fn run_clean(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resul
 ///
 /// A [`UsageError`] (exit `1`) when the tree differs from HEAD — a statement
 /// about this invocation, never a policy verdict, so never exit `2`.
-fn tree_is_head(facts: &RepoFacts, err: &mut dyn Write) -> Result<()> {
+fn tree_is_head(root: &Path, facts: &RepoFacts, err: &mut dyn Write) -> Result<()> {
     // Could-not-look degrades to permitting the write rather than refusing it.
     // `repo_facts` has already resolved the repository, so a failure here is the
     // status read alone — and a receipt verb that refused because it could not
     // run `status` would fail the lap for its own bookkeeping. `receipt clean`
     // takes the opposite arm on the same fact, and the difference is the caller:
     // asked directly, could-not-look is an answer worth reporting.
-    let Ok(Some(dirty)) = tree_state(Path::new(".")) else {
+    // THE TREE BEING RECORDED, never the process's directory: a record at a
+    // root other than `.` judged whichever checkout the process stood in.
+    let Ok(Some(dirty)) = tree_state(root) else {
         return Ok(());
     };
     // A COUNT AND THE HEAD, never a path list and never a diff (rule 4). The
@@ -1818,7 +1820,7 @@ pub fn run_record(
 ) -> Result<ExitCode> {
     validate_check_name(check)?;
     let facts = repo_facts(cache, root)?;
-    tree_is_head(&facts, err)?;
+    tree_is_head(root, &facts, err)?;
     let policy = git::show(root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(
@@ -1869,10 +1871,13 @@ pub fn run_record(
 
     let canonical = receipt_path(&facts.repo_root, check)?;
     let receipts_dir = canonical.parent().map_or_default(Path::to_path_buf);
-    std::fs::create_dir_all(&receipts_dir)
+    let files = cache.files();
+    files
+        .create_dir_all(&receipts_dir)
         .with_context(|| format!("create the receipt store {}", receipts_dir.display()))?;
     let json = batten_facts::json::to_string_pretty(&statement)?;
-    crate::durable::replace(&canonical, format!("{json}\n"))
+    files
+        .replace(&canonical, format!("{json}\n").as_bytes())
         .with_context(|| format!("write the receipt {}", canonical.display()))?;
     // AND ITS (HEAD, BASE) SLOT, so a return to a pair already judged is a hit
     // however many receipts were written since (CLOUD-2253 A3). A speculative
@@ -1886,12 +1891,14 @@ pub fn run_record(
     }
 
     let compat_dir = Path::new(&facts.git_dir).join("batten-receipts");
-    std::fs::create_dir_all(&compat_dir)
+    files
+        .create_dir_all(&compat_dir)
         .with_context(|| format!("create the compatibility store {}", compat_dir.display()))?;
     let compat = compat_dir.join(format!("{check}.{}", facts.head));
     // The recorded main, no trailing newline — the exact bytes ready-guard
     // compares against `git rev-parse origin/main`.
-    crate::durable::replace(&compat, &facts.main)
+    files
+        .replace(&compat, facts.main.as_bytes())
         .with_context(|| format!("write the compatibility receipt {}", compat.display()))?;
 
     record_agent_context(
@@ -1951,7 +1958,10 @@ fn record_agent_context(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<()> {
-    let config = crate::config::load(cache, Path::new(crate::config_model::CONFIG_FILE))?;
+    // THE AUTHORITY FOR `root`, never `./batten.toml`: a record at another root
+    // read the config of whichever checkout the process stood in.
+    let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let config = crate::config::load(cache, &authority.join(crate::config_model::CONFIG_FILE))?;
     let declared = config
         .transcript()
         .as_ref()
@@ -2331,7 +2341,11 @@ pub(crate) const VERIFIED_BY: [&str; 2] = ["verify", "linear-check"];
 /// Propagates [`crate::config::load_site`] where the file is there and unreadable.
 fn verified_by(cache: &crate::config::ParseCache, root: &Path) -> Result<Vec<String>> {
     let site = crate::config::authority_site(root, None);
-    let declared = if site.path.is_file() {
+    let declared = if cache
+        .files()
+        .meta(&site.path)
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+    {
         crate::config::load_site(cache, &site)?
             .0
             .receipt()
@@ -3754,26 +3768,29 @@ mod tests {
     /// evidence reported verified.
     #[test]
     fn an_unreadable_config_is_could_not_look_and_an_absent_one_takes_the_default() {
-        let dir = std::env::temp_dir().join(format!("batten-verified-by-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        use crate::fsio::files::Files as _;
+        // THE CONFIG IS HELD ONLY BY THE RUN'S FILESYSTEM: a fresh in-memory
+        // store the cache reads through, on no disk.
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let dir = std::path::PathBuf::from("/verified-by");
+        files.create_dir_all(&dir).expect("the store's directory");
 
         // ABSENT: the fixture repository with no `batten.toml` at all, which is
         // the case the default exists for.
         assert_eq!(
-            verified_by(&crate::config::ParseCache::off(), &dir)
-                .expect("an absent config is not a failure"),
+            verified_by(&cache, &dir).expect("an absent config is not a failure"),
             VERIFIED_BY.map(str::to_owned).to_vec()
         );
 
         // PRESENT AND UNREADABLE: could-not-look, reported rather than defaulted.
-        std::fs::write(dir.join("batten.toml"), "this is not toml [[[").expect("write");
+        files
+            .replace(&dir.join("batten.toml"), b"this is not toml [[[")
+            .expect("write");
         assert!(
-            verified_by(&crate::config::ParseCache::off(), &dir).is_err(),
+            verified_by(&cache, &dir).is_err(),
             "a config that will not load must not be answered with the compiled default"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Older is strictly older: a receipt exactly at its bound is still fresh,
