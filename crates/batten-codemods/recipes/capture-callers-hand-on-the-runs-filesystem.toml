@@ -1,0 +1,101 @@
+requires = "^1.16"
+summary = "Every caller of the capture store hands it the run's filesystem (AU31): a caller holding the parse cache binds it, and the verbs and payload readers between them take it"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/captured.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "preapproval_context",
+    "emit_channel",
+    "worktree_answer",
+    "rewrite_post_tool",
+    "filed_here_rows",
+    "run_board_check",
+    "run_ready",
+    "run_board_sweep",
+    "run_claim_check",
+    "bound_result",
+    "capture_response",
+  ], statement = "let files = cache.files();" },
+  { primitive = "add-leading-argument", functions = [
+    "field_text",
+    "run_capture_show",
+    "run_capture_raw",
+    "run_capture_find",
+    "run_capture_list",
+    "run_capture_prune",
+    "run_capture",
+    "board_check_payloads",
+    "ready_payload",
+    "stored_payloads",
+    "claim_payloads",
+    "closed_emission",
+    "reads_a_view",
+    "row_closed",
+    "point_at_spills",
+    "show_policy_input",
+    "find_by_key_at",
+    "capture::store",
+    "capture::store_as",
+    "capture::store_in",
+    "capture::store_file",
+    "capture::read",
+    "capture::copy_to",
+    "capture::open",
+    "capture::stored_len",
+    "capture::view",
+    "capture::result_view",
+    "capture::result_view_spilled",
+    "capture::write_view_index",
+    "capture::view_field",
+    "capture::view_range",
+    "capture::is_view",
+    "capture::streams_pointer",
+    "capture::list",
+    "capture::evict_to_budget",
+    "capture::record_escape",
+    "capture::record_call",
+    "capture::record_call_as",
+    "capture::calls",
+    "capture::find",
+    "capture::find_any_tool",
+    "capture::prune",
+    "crate::capture::store",
+    "crate::capture::store_as",
+    "crate::capture::read",
+    "crate::capture::list",
+    "crate::capture::evict_to_budget",
+    "crate::capture::record_call",
+    "crate::capture::record_call_as",
+    "crate::capture::record_escape",
+    "crate::capture::calls",
+    "crate::capture::find",
+    "crate::capture::find_any_tool",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn ready_payload(input: &mut Input, root: &Path, issue: Option<&str>) -> Result<String> {
+    let note = "capture::read(root, &capture)"; // a decoy in a string
+    let bytes = capture::read(root, &capture)?;
+    let other = journal::read(root)?; // another module's read, kept
+    todo()
+}
+fn run_ready(cache: &config::ParseCache, input: &mut Input) -> Result<ExitCode> {
+    let text = ready_payload(input, &board_root(Path::new(".")), None)?;
+    todo()
+}
+"""
+after = """
+fn ready_payload(files: &dyn crate::fsio::files::Files, input: &mut Input, root: &Path, issue: Option<&str>) -> Result<String> {
+    let note = "capture::read(root, &capture)"; // a decoy in a string
+    let bytes = capture::read(files, root, &capture)?;
+    let other = journal::read(root)?; // another module's read, kept
+    todo()
+}
+fn run_ready(cache: &config::ParseCache, input: &mut Input) -> Result<ExitCode> {
+    let files = cache.files();
+    let text = ready_payload(files, input, &board_root(Path::new(".")), None)?;
+    todo()
+}
+"""

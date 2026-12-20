@@ -1,0 +1,36 @@
+requires = "^1.16"
+summary = "The response recorders write their call rows through the run's filesystem (AU31): each takes it from the response capture that holds the parse cache, and the MCP filer binds it from its own"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "file_and_report",
+  ], statement = "let files = cache.files();" },
+  { primitive = "add-leading-argument", functions = [
+    "record_stored",
+    "record_absent_response",
+    "record_absence",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn record_stored(root: &Path, stored: &capture::Capture) {
+    let note = "record_stored(root, stored)"; // a decoy in a string
+    let _ = capture::record_call_as(files, root, &row, durable::Persist::Atomic);
+}
+fn capture_response(cache: &ParseCache, root: &Path) {
+    let files = cache.files();
+    record_stored(root, &stored);
+}
+"""
+after = """
+fn record_stored(files: &dyn crate::fsio::files::Files, root: &Path, stored: &capture::Capture) {
+    let note = "record_stored(root, stored)"; // a decoy in a string
+    let _ = capture::record_call_as(files, root, &row, durable::Persist::Atomic);
+}
+fn capture_response(cache: &ParseCache, root: &Path) {
+    let files = cache.files();
+    record_stored(files, root, &stored);
+}
+"""

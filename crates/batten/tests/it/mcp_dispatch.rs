@@ -936,9 +936,14 @@ fn a_reduced_read_points_at_a_view_whose_lines_hold_each_field() {
         "c": "null",
     });
     let bytes = document.to_string().into_bytes();
-    let stored = batten::capture::store(&repo, batten::capture::Stream::Response, &bytes)
-        .expect("store the response");
-    let (path, index) = batten::capture::view(&repo, &stored, &bytes)
+    let stored = batten::capture::store(
+        &batten::fsio::files::Disk,
+        &repo,
+        batten::capture::Stream::Response,
+        &bytes,
+    )
+    .expect("store the response");
+    let (path, index) = batten::capture::view(&batten::fsio::files::Disk, &repo, &stored, &bytes)
         .expect("write the view")
         .expect("a JSON object has a view");
     let lines: Vec<String> = batten::fsio::stream::source_text(&path)
@@ -1115,4 +1120,44 @@ fn a_servers_error_is_printed_whole() {
         report.stdout.contains(&text),
         "with the server's whole text"
     );
+}
+
+/// A capture held only by the run's filesystem is what `capture show --raw`
+/// prints: the store is read through the seam the run carries, and the disk
+/// under the same path holds nothing.
+///
+/// Fails by: a stored record opened from the disk past the run's filesystem,
+/// which here finds no record and refuses the handle.
+#[test]
+fn a_capture_held_only_by_the_runs_filesystem_is_shown() {
+    use batten::fsio::files::FilesAt as _;
+
+    let dir = common::scratch_repo("capture-in-memory");
+    common::write(&dir, "batten.toml", "version = 1\n");
+    let files = batten::fsio::files::Memory::new();
+    files
+        .create_dir_all_at(&dir)
+        .expect("the fixture directory is in the store");
+    // The run reads its authority at the relative `./batten.toml` (task 58).
+    for at in [dir.join("batten.toml"), PathBuf::from("batten.toml")] {
+        files
+            .replace_at(at, "version = 1\n")
+            .expect("the config is in the store");
+    }
+    let stored = batten::capture::store(
+        &files,
+        &dir,
+        batten::capture::Stream::Response,
+        b"held only in memory\n",
+    )
+    .expect("store the response");
+    let handle = stored.handle();
+    let ran = common::run_in_entry(
+        &dir,
+        &["capture", "show", &handle, "--raw"],
+        batten::Entry::in_process().with_files(std::sync::Arc::new(files.clone())),
+    );
+
+    assert_eq!(Some(ran.code), Some(0), "{}", ran.err);
+    assert_eq!(ran.out, "held only in memory\n");
 }

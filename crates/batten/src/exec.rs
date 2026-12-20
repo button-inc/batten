@@ -4762,7 +4762,13 @@ fn report_bundle(
         // takes, a view read in one hop.
         if !settings.tee && settings.format == OutputFormat::Human {
             for outcome in outcomes {
-                if let Some(line) = capture::streams_pointer(repo_root, &outcome.captures) {
+                // A CHILD'S STREAMS, sealed from its live spool onto the disk:
+                // they move with the child-output slice (CLOUD-2904 AU31).
+                if let Some(line) = capture::streams_pointer(
+                    &crate::fsio::files::Disk,
+                    repo_root,
+                    &outcome.captures,
+                ) {
                     writeln!(report, "{line}")?;
                 }
             }

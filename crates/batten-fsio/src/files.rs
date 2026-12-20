@@ -259,6 +259,17 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// `NotFound` when nothing is there.
     fn is_private(&self, path: &Path) -> io::Result<bool>;
 
+    /// Make the file at `path`, already written, as durable as `persist`
+    /// asks: on disk the `Synced` tier waits for the device, `Atomic` does
+    /// nothing. A streamed writer ([`Files::create`]) has no sync of its own,
+    /// so a record staged through one is persisted here before it is renamed
+    /// into place.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there; the device's refusal.
+    fn persist(&self, path: &Path, persist: crate::durable::Persist) -> io::Result<()>;
+
     /// Whether anything is at `path`.
     fn exists(&self, path: &Path) -> bool {
         self.meta(path).is_ok()
@@ -302,6 +313,15 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// on it never believes an entry — the default for an implementation that
     /// records none.
     fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {
+        let _ = path;
+        None
+    }
+
+    /// The file's modification time, which a writer may set on purpose (an
+    /// age given to a record) where [`Files::identity`]'s later change time
+    /// cannot be. `None` where it cannot be stat'ed or this filesystem
+    /// records none, so an age read from it is never believed.
+    fn modified(&self, path: &Path) -> Option<std::time::SystemTime> {
         let _ = path;
         None
     }
@@ -481,6 +501,10 @@ impl Files for Disk {
         Ok(private_mode(&std::fs::metadata(path)?))
     }
 
+    fn persist(&self, path: &Path, persist: crate::durable::Persist) -> io::Result<()> {
+        persist.sync(&std::fs::File::open(path)?, path)
+    }
+
     fn is_host(&self) -> bool {
         true
     }
@@ -571,6 +595,10 @@ impl Files for Disk {
                 modified.max(created),
             ))
         }
+    }
+
+    fn modified(&self, path: &Path) -> Option<std::time::SystemTime> {
+        std::fs::metadata(path).ok()?.modified().ok()
     }
 }
 
@@ -818,6 +846,12 @@ mod memory {
             Ok(self.marked()?.contains(&Self::parts(path)))
         }
 
+        // Memory holds nothing a power failure could lose: every tier is
+        // already met once the path is there.
+        fn persist(&self, path: &Path, _persist: crate::durable::Persist) -> io::Result<()> {
+            self.meta(path).map(drop)
+        }
+
         // vfs's own writer: its bytes land on flush and on drop, as a
         // buffered disk file's do.
         fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
@@ -1063,6 +1097,10 @@ mod memory {
                 modified,
             ))
         }
+
+        fn modified(&self, path: &Path) -> Option<std::time::SystemTime> {
+            self.at(path).ok()?.metadata().ok()?.modified
+        }
     }
 }
 
@@ -1153,12 +1191,16 @@ mod tests {
         let renamed = kind(files.rename(&file, &moved));
         let moved_private = private(&moved);
         let copy = files.copy(&moved, &copied).map_err(|error| error.kind());
+        let synced = crate::durable::Persist::Synced;
         format!(
             "restrict {made:?} {written:?} private {dir_private:?} {file_private:?} \
-             renamed {renamed:?} {moved_private:?} copied {copy:?} {:?} missing {:?} {:?}",
+             renamed {renamed:?} {moved_private:?} copied {copy:?} {:?} missing {:?} {:?} \
+             persist {:?} {:?}",
             private(&copied),
             kind(files.restrict(&nowhere)),
             private(&nowhere),
+            kind(files.persist(&copied, synced)),
+            kind(files.persist(&nowhere, synced)),
         )
     }
 
@@ -1259,6 +1301,35 @@ mod tests {
         format!("unsynced append {torn:?} {appended:?} {text:?} missing {missing:?}")
     }
 
+    /// A file's identity and modification time, over an existing `file` and a
+    /// `missing` path. The identity is present for a file, the same until the
+    /// file is written and different after — what a cache keyed on it relies
+    /// on; the values are each side's own. The modification time is present
+    /// for a file just written and within a minute of now. Both are absent
+    /// for a missing path.
+    fn time_answers(files: &dyn Files, file: &Path, missing: &Path) -> String {
+        let identity = |path: &Path| files.identity(path).map(|(fields, _)| fields);
+        let before = identity(file);
+        let again = identity(file);
+        let written = files.replace(file, b"three").map_err(|error| error.kind());
+        let after = identity(file);
+        let now = std::time::SystemTime::now();
+        let recent = files.modified(file).is_some_and(|at| {
+            let gap = now
+                .duration_since(at)
+                .unwrap_or_else(|ahead| ahead.duration());
+            gap < std::time::Duration::from_secs(60)
+        });
+        format!(
+            "identity {} {} {written:?} {} missing {}; modified {recent} missing {}",
+            before.is_some(),
+            before == again,
+            before != after,
+            identity(missing).is_some(),
+            files.modified(missing).is_some()
+        )
+    }
+
     /// One script of operations, every answer written down, so two
     /// filesystems are compared by what they said, not by how.
     fn transcript(files: &dyn Files, root: &Path) -> Vec<String> {
@@ -1296,23 +1367,7 @@ mod tests {
             under_a_file(files, &at("a/b/f/under")),
             kind(files.replace(&at("a/b/f"), b"two")),
             read(&at("a/b/f")),
-            // A FILE'S IDENTITY: present for a file, absent for a missing path,
-            // the same until the file is written, and different after — what a
-            // cache keyed on it relies on. The values are each side's own.
-            {
-                let identity = |path: &Path| files.identity(path).map(|(fields, _)| fields);
-                let before = identity(&at("a/b/f"));
-                let again = identity(&at("a/b/f"));
-                let written = kind(files.replace(&at("a/b/f"), b"three"));
-                let after = identity(&at("a/b/f"));
-                format!(
-                    "identity {} {} {written} {} missing {}",
-                    before.is_some(),
-                    before == again,
-                    before != after,
-                    identity(&at("a/nowhere")).is_some()
-                )
-            },
+            time_answers(files, &at("a/b/f"), &at("a/nowhere")),
             kind(files.append(&at("a/log"), "x")),
             kind(files.append(&at("a/log"), "y\n")),
             read(&at("a/log")),

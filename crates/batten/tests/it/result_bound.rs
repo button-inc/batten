@@ -92,8 +92,10 @@ fn stored(dir: &Path, handle: &str) -> String {
         bytes: 0,
         digest: parsed.digest.clone(),
     };
-    String::from_utf8_lossy(&batten::capture::read(dir, &record).expect("the stored leaf"))
-        .into_owned()
+    String::from_utf8_lossy(
+        &batten::capture::read(&batten::fsio::files::Disk, dir, &record).expect("the stored leaf"),
+    )
+    .into_owned()
 }
 
 /// Lines distinct enough that one of them found in the output is the payload.
@@ -509,17 +511,28 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
     use batten::capture::{CallRow, Stream};
     use batten::config_model::CaptureConfig;
     let store = common::scratch(name);
-    let row_less = batten::capture::store_in(&store, Stream::Response, b"a capture no row names")
-        .expect("store the row-less record");
+    let row_less = batten::capture::store_in(
+        &batten::fsio::files::Disk,
+        &store,
+        Stream::Response,
+        b"a capture no row names",
+    )
+    .expect("store the row-less record");
     let row_less_path = store.join(format!("response-{}", row_less.digest));
     std::fs::File::options()
         .write(true)
         .open(&row_less_path)
         .and_then(|file| file.set_modified(std::time::SystemTime::now() - age))
         .expect("age the row-less record");
-    let read = batten::capture::store_in(&store, Stream::Response, b"{\"id\":\"CLOUD-9\"}")
-        .expect("store the read");
+    let read = batten::capture::store_in(
+        &batten::fsio::files::Disk,
+        &store,
+        Stream::Response,
+        b"{\"id\":\"CLOUD-9\"}",
+    )
+    .expect("store the read");
     batten::capture::record_call_in(
+        &batten::fsio::files::Disk,
         &store,
         &CallRow {
             order: 0,
@@ -542,7 +555,8 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
         inline_max_bytes: None,
         result_max_tokens: None,
     };
-    batten::capture::evict_to_budget_in(&store, Some(&one)).expect("evict");
+    batten::capture::evict_to_budget_in(&batten::fsio::files::Disk, &store, Some(&one))
+        .expect("evict");
     (
         row_less_path.exists(),
         store.join(format!("response-{}", read.digest)).exists(),

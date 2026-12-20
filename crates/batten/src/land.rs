@@ -3011,9 +3011,12 @@ pub fn verify(
                         crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
                     // STORED AND POINTED AT, as the spawned gate's output is
                     // (CLOUD-2223): an in-process graph named no log (#1276).
-                    if let Ok(capture) =
-                        crate::capture::store(&started, crate::capture::Stream::Stderr, &bytes)
-                    {
+                    if let Ok(capture) = crate::capture::store(
+                        cache.files(),
+                        &started,
+                        crate::capture::Stream::Stderr,
+                        &bytes,
+                    ) {
                         log = vec![capture.handle()];
                     }
                     (code, found)

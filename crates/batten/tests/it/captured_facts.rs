@@ -223,6 +223,7 @@ fn fixture(name: &str, capture: bool) -> (PathBuf, PathBuf) {
             .join("captures");
         std::fs::create_dir_all(&store).expect("create the capture store");
         batten::capture::store_in(
+            &batten::fsio::files::Disk,
             &store,
             batten::capture::Stream::Response,
             payload().as_bytes(),
@@ -436,10 +437,15 @@ test_the_mentions_answer_fires_the_other_class if {
 /// leaves a store no `find` can resolve — which is a shape no consumer produces,
 /// since `mcp call` always writes both.
 fn store_call(store: &Path, tool: &str, body: &str) -> String {
-    let capture =
-        batten::capture::store_in(store, batten::capture::Stream::Response, body.as_bytes())
-            .expect("store the response");
+    let capture = batten::capture::store_in(
+        &batten::fsio::files::Disk,
+        store,
+        batten::capture::Stream::Response,
+        body.as_bytes(),
+    )
+    .expect("store the response");
     batten::capture::record_call_in(
+        &batten::fsio::files::Disk,
         store,
         &batten::capture::CallRow {
             order: 0,
@@ -505,6 +511,7 @@ fn a_mentioning_document_does_not_answer_for_the_key() {
         .to_string();
         let probe = scratch(&format!("captured-subject-probe-{nonce}"));
         let digest = batten::capture::store_in(
+            &batten::fsio::files::Disk,
             &probe,
             batten::capture::Stream::Response,
             mention.as_bytes(),

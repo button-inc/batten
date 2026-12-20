@@ -7061,9 +7061,9 @@ async fn run_node(
     // AN IN-PROCESS NODE'S LINES ARE STORED AS A SPAWNED NODE'S ARE (A7): its
     // graph line points at them, where the lap's reader finds the step's own
     // words; echoed only, a red read `-` and named no cause.
-    let stored = crate::git::repo_root(root)
-        .ok()
-        .and_then(|root| crate::capture::store(&root, crate::capture::Stream::Stderr, &lines).ok());
+    let stored = crate::git::repo_root(root).ok().and_then(|root| {
+        crate::capture::store(cache.files(), &root, crate::capture::Stream::Stderr, &lines).ok()
+    });
     if let Some(capture) = stored {
         let _ = writeln!(
             report,
