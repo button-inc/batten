@@ -7,8 +7,9 @@ steps = [
     "load",
     "issued_at",
     "store",
-    # `issue` is threaded by hand: `Record::issue`, an associated function of
-    # the same name, would take the parameter too.
+    # `Record::issue`, an associated function of the same name, is another
+    # item: the primitive leaves it.
+    "issue",
     "consume",
     "chain_terminates",
     "chain_head",

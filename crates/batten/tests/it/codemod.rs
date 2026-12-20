@@ -800,6 +800,31 @@ fn a_nested_modules_same_named_function_is_another_item() {
     );
 }
 
+/// A bare name is the file's free function (CLOUD-2904): an associated
+/// function of the same name in an `impl` or a `trait` (`Record::issue`, no
+/// `self`) is another item, and a call of it through its type is left.
+///
+/// Fails by: `impl Record { pub fn issue(binding) }` taking the parameter, as
+/// the `override-store-through-the-runs-filesystem` recipe did to
+/// `admission.rs`.
+#[test]
+fn an_associated_function_of_the_same_name_is_another_item() {
+    const ASSOC: &str = "fn issue(r: u8) -> O { o(r) }\n\
+                         impl Record { pub fn issue(b: u8) -> Self { q(b) } }\n\
+                         trait Mint { fn issue(b: u8) -> Self; }\n\
+                         fn cas() { issue(1); Record::issue(2); }\n";
+    let threaded =
+        codemod::add_leading_argument(ASSOC, Edition::E2024, "issue", ("f: &F", "f", "f"))
+            .expect("parses");
+    assert_eq!(
+        threaded,
+        "fn issue(f: &F, r: u8) -> O { o(r) }\n\
+         impl Record { pub fn issue(b: u8) -> Self { q(b) } }\n\
+         trait Mint { fn issue(b: u8) -> Self; }\n\
+         fn cas() { issue(f, 1); Record::issue(2); }\n"
+    );
+}
+
 /// A scope a case installed becomes a value it holds (CLOUD-2904 AU19): a
 /// block body is spliced, an expression body kept, a call inside a macro's
 /// arguments rewritten, and a qualified call of another function, a call whose

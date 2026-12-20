@@ -333,7 +333,13 @@ pub fn add_leading_argument_beside(
     {
         let named = ast::HasName::name(&definition).is_some_and(|name| name.text() == defined);
         // A same-named function of a nested module is another item (CLOUD-2904).
-        if !named || in_a_module_defining(definition.syntax(), defined) {
+        // So is an associated function of an `impl` or a `trait`
+        // (`Record::issue`): its calls go through its type, never a bare name.
+        let associated = definition
+            .syntax()
+            .parent()
+            .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()));
+        if !named || associated || in_a_module_defining(definition.syntax(), defined) {
             continue;
         }
         if let Some(params) = definition.param_list() {
