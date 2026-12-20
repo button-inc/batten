@@ -3625,6 +3625,19 @@ fn engine_pin(
     // under an unstamped binary is a cold `--release` build. So only a binary
     // stamped with the digest writes it, and installs itself in the same call.
     let source = pin.source.clone();
+    // AN UNTRACKED INPUT IS NOT IN THE DIGEST: pinned now, the commit that
+    // adds it digests to something else, so no committed tree matches the pin.
+    // Measured 20 Dec: three commits on #1276 carried such a pin, each from a
+    // new recipe file staged only after the stamp.
+    if source.is_some()
+        && let Some(first) = engine::untracked_inputs(root)?.first()
+    {
+        return Err(UsageError::raise(format!(
+            "engine pin: {first} is an engine input this tree does not track, so the digest \
+             leaves it out and the commit that adds it will not match the pin; `git add` it, \
+             then build, `batten engine stamp` and `engine pin source`"
+        )));
+    }
     if let Some(digest) = &source
         && engine::running_stamp().as_deref() != Some(digest.as_str())
     {

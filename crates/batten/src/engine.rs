@@ -304,6 +304,35 @@ pub fn digest(root: &Path) -> Result<String> {
     Ok(hex(&hasher.finalize()))
 }
 
+/// The engine inputs in `changed` that `tracked` does not hold, in path order.
+///
+/// The source digest folds TRACKED inputs only, so an input present in the
+/// tree but untracked is left out of a pin taken now, and the commit that adds
+/// it digests to something else: a pin no committed tree matches.
+#[must_use]
+pub fn untracked_among(
+    tracked: &std::collections::BTreeSet<String>,
+    changed: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    changed
+        .iter()
+        .filter(|path| is_input(path) && !tracked.contains(*path))
+        .cloned()
+        .collect()
+}
+
+/// The engine inputs present under `root` and not tracked there.
+///
+/// # Errors
+///
+/// When `root` is not inside a repository.
+pub fn untracked_inputs(root: &Path) -> Result<Vec<String>> {
+    Ok(untracked_among(
+        &crate::git::tracked_paths(root)?,
+        &crate::git::changed_paths(root)?,
+    ))
+}
+
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut text, byte| {
@@ -2931,6 +2960,28 @@ check = "regal lint"
             declared,
             true
         ));
+    }
+
+    /// Fails by: an untracked engine input passed over (a pin that omits it),
+    /// a tracked one or a non-input reported.
+    #[test]
+    fn an_untracked_engine_input_is_named_and_nothing_else() {
+        let set = |paths: &[&str]| -> std::collections::BTreeSet<String> {
+            paths.iter().map(|path| (*path).to_owned()).collect()
+        };
+        let tracked = set(&["crates/a/src/lib.rs", "Cargo.toml"]);
+        let changed = set(&[
+            "crates/a/src/lib.rs",
+            "crates/a/recipes/new.toml",
+            "Cargo.lock",
+            "rules/notes.md",
+            crate::build_identity::DERIVED_FROM_PIN,
+        ]);
+        assert_eq!(
+            untracked_among(&tracked, &changed),
+            ["Cargo.lock", "crates/a/recipes/new.toml"]
+        );
+        assert!(untracked_among(&tracked, &set(&["crates/a/src/lib.rs"])).is_empty());
     }
 
     /// `engine stamp` refuses a binary whose embedded digest is not the tree's
