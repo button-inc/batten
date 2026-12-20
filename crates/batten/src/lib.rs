@@ -26337,7 +26337,7 @@ fn call_facts(
         row_rulings: row_rulings_for(cache.files(), envelope),
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(cache.files(), policy, envelope),
-        commit_subject: commit_subject_for(policy, envelope),
+        commit_subject: commit_subject_for(files, policy, envelope),
         pathspec_status: pathspec_status_for(policy, envelope),
         shell_introduced: hook::shell_introduced_for(
             cache.files(),
@@ -26423,22 +26423,29 @@ fn placed_pathspecs(call: &hook::PathspecCall) -> Option<Vec<batten_facts::json:
 /// read only where `[commit]` is declared: a repository with no convention
 /// opens nothing. The parse is [`hook::commit_message`]'s; this half reads a
 /// `-F` file, bounded to its first line within 64 KiB.
-fn commit_subject_for(policy: &hook::Policy, envelope: &hook::Envelope) -> facts::Look<String> {
+fn commit_subject_for(
+    files: &dyn crate::fsio::files::Files,
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> facts::Look<String> {
     if policy.commit.is_none() || envelope.event != crate::config_model::Event::PreTool {
         return facts::Look::CouldNotLook;
     }
     match hook::commit_message(envelope) {
         None => facts::Look::CouldNotLook,
         Some(hook::CommitMessage::Text(text)) => hook::commit_subject(&text),
-        Some(hook::CommitMessage::File(path)) => first_line(&path),
+        Some(hook::CommitMessage::File(path)) => first_line(files, &path),
     }
 }
 
 /// The subject of the message file at `path`: could-not-look where it is
 /// missing, unreadable, not UTF-8, or has no line end within 64 KiB.
-fn first_line(path: &std::path::Path) -> facts::Look<String> {
+fn first_line(
+    files: &dyn crate::fsio::files::Files,
+    path: &std::path::Path,
+) -> facts::Look<String> {
     use std::io::Read as _;
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(file) = files.open(path) else {
         return facts::Look::CouldNotLook;
     };
     let mut bytes = Vec::new();
@@ -43921,16 +43928,17 @@ mod tests {
             claims: None,
         });
         let (pre, post) = (call("PreToolUse"), call("PostToolUse"));
+        let disk = &crate::fsio::files::Disk;
         assert_eq!(
-            super::commit_subject_for(&declared, &pre),
+            super::commit_subject_for(disk, &declared, &pre),
             super::facts::Look::Is(String::from("feat: x"))
         );
         assert_eq!(
-            super::commit_subject_for(&bare, &pre),
+            super::commit_subject_for(disk, &bare, &pre),
             super::facts::Look::CouldNotLook
         );
         assert_eq!(
-            super::commit_subject_for(&declared, &post),
+            super::commit_subject_for(disk, &declared, &post),
             super::facts::Look::CouldNotLook
         );
     }
@@ -45885,29 +45893,40 @@ mod tests {
     /// under the cap needs no line end, one at it does.
     #[test]
     fn a_message_files_subject_is_read_within_its_first_64_kib() {
-        let dir = crate::scratch::scratch("first-line");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("first-line");
         let write = |name: &str, body: &[u8]| {
             let path = dir.join(name);
-            std::fs::write(&path, body).unwrap();
+            crate::fsio::files::FilesAt::replace_at(&files, &path, body).unwrap();
             path
         };
         let is = |text: &str| facts::Look::Is(text.to_owned());
-        assert_eq!(first_line(&write("short", b"subject\nbody")), is("subject"));
-        assert_eq!(first_line(&write("unended", b"subject")), is("subject"));
         assert_eq!(
-            first_line(&write("mid", &[b'a'; 2_000])),
+            first_line(&files, &write("short", b"subject\nbody")),
+            is("subject")
+        );
+        assert_eq!(
+            first_line(&files, &write("unended", b"subject")),
+            is("subject")
+        );
+        assert_eq!(
+            first_line(&files, &write("mid", &[b'a'; 2_000])),
             is(&"a".repeat(2_000)),
             "under the cap, no line end is needed"
         );
         let mut early = b"s\n".to_vec();
         early.extend(vec![b'a'; 70_000]);
-        assert_eq!(first_line(&write("early", &early)), is("s"));
+        assert_eq!(first_line(&files, &write("early", &early)), is("s"));
         assert_eq!(
-            first_line(&write("long", &vec![b'a'; 70_000])),
+            first_line(&files, &write("long", &vec![b'a'; 70_000])),
             facts::Look::CouldNotLook,
             "no line end within the cap"
         );
-        assert_eq!(first_line(&dir.join("missing")), facts::Look::CouldNotLook);
+        assert_eq!(
+            first_line(&files, &dir.join("missing")),
+            facts::Look::CouldNotLook
+        );
+        assert!(!dir.exists(), "every message file lives in the store alone");
     }
 
     #[test]
