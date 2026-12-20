@@ -41,7 +41,7 @@ crates/batten/src/land.rs 13
 crates/batten/src/land/receipts.rs 41
 crates/batten/src/lap_corpus.rs 7
 crates/batten/src/lap_tree.rs 7
-crates/batten/src/lib.rs 163
+crates/batten/src/lib.rs 161
 crates/batten/src/mcp.rs 6
 crates/batten/src/mutate.rs 72
 crates/batten/src/mutate/cover.rs 10
@@ -66,7 +66,6 @@ crates/batten/src/rules.rs 16
 crates/batten/src/sbom.rs 27
 crates/batten/src/secrets.rs 12
 crates/batten/src/semver.rs 9
-crates/batten/src/session_reads.rs 6
 crates/batten/src/session_setup.rs 23
 crates/batten/src/step.rs 31
 crates/batten/src/step_state.rs 4

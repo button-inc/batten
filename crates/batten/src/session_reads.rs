@@ -12,6 +12,7 @@
 //! whether it has changed since; which file must be read before which write is
 //! a policy module's decision, never this module's.
 
+use crate::fsio::files::Files;
 use std::path::{Path, PathBuf};
 
 /// The receipt name's prefix; the rest is the path's and the context's digests.
@@ -183,23 +184,26 @@ fn receipt_path(git_dir: &Path, context: &str, path: &str) -> PathBuf {
 ///
 /// When the receipt directory cannot be written.
 pub fn note(
+    files: &dyn Files,
     git_dir: &Path,
     context: &str,
     path: &str,
-    digest: &str,
-    total: u64,
-    span: Span,
+    (digest, total, span): (&str, u64, Span),
 ) -> std::io::Result<()> {
     let receipt = receipt_path(git_dir, context, path);
-    let held = crate::fsio::stream::source_text(&receipt)
+    let held = files
+        .source_text(&receipt)
         .ok()
         .and_then(|text| Account::parse(&text))
         .filter(|account| account.path == path)
         .unwrap_or_else(|| Account::new(path, digest, total));
     if let Some(dir) = receipt.parent() {
-        std::fs::create_dir_all(dir)?;
+        files.create_dir_all(dir)?;
     }
-    crate::durable::replace(receipt, held.with_read(digest, total, span).render())
+    files.replace(
+        &receipt,
+        held.with_read(digest, total, span).render().as_bytes(),
+    )
 }
 
 /// Every account `context` holds.
@@ -207,26 +211,30 @@ pub fn note(
 /// # Errors
 ///
 /// When the receipt directory exists and cannot be listed.
-pub fn accounts(git_dir: &Path, context: &str) -> std::io::Result<Vec<Account>> {
-    let suffix = format!(".{}", short(context));
+pub fn accounts(files: &dyn Files, git_dir: &Path, context: &str) -> std::io::Result<Vec<Account>> {
     let dir = git_dir.join("batten-receipts");
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut accounts: Vec<Account> = entries
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with(PREFIX) && name.ends_with(&suffix)
-        })
-        .filter_map(|entry| crate::fsio::stream::source_text(entry.path()).ok())
+    let mut accounts: Vec<Account> = held_receipts(files, &dir, context)?
+        .into_iter()
+        .filter_map(|name| files.source_text(&dir.join(name)).ok())
         .filter_map(|text| Account::parse(&text))
         .collect();
     accounts.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(accounts)
+}
+
+/// The names of the receipts `context` holds in `dir`; none when `dir` is
+/// absent.
+fn held_receipts(files: &dyn Files, dir: &Path, context: &str) -> std::io::Result<Vec<String>> {
+    let suffix = format!(".{}", short(context));
+    let names = match files.list(dir) {
+        Ok(names) => names,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    Ok(names
+        .into_iter()
+        .filter(|name| name.starts_with(PREFIX) && name.ends_with(&suffix))
+        .collect())
 }
 
 /// Drop every account `context` holds, for a startup, `/clear` or compaction.
@@ -235,17 +243,10 @@ pub fn accounts(git_dir: &Path, context: &str) -> std::io::Result<Vec<Account>> 
 ///
 /// When the receipt directory exists and cannot be listed, or a receipt
 /// cannot be removed.
-pub fn forget_context(git_dir: &Path, context: &str) -> std::io::Result<()> {
-    let suffix = format!(".{}", short(context));
-    let Ok(entries) = std::fs::read_dir(git_dir.join("batten-receipts")) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(PREFIX) && name.ends_with(&suffix) {
-            std::fs::remove_file(entry.path())?;
-        }
+pub fn forget_context(files: &dyn Files, git_dir: &Path, context: &str) -> std::io::Result<()> {
+    let dir = git_dir.join("batten-receipts");
+    for name in held_receipts(files, &dir, context)? {
+        files.remove_file(&dir.join(name))?;
     }
     Ok(())
 }
@@ -255,10 +256,13 @@ pub fn forget_context(git_dir: &Path, context: &str) -> std::io::Result<()> {
 /// digest now differs, or it is gone). A file the session never read is
 /// absent, which a module reads as wholly unread.
 #[must_use]
-pub fn fact(accounts: &[Account], root: &Path) -> batten_facts::json::Value {
+pub fn fact(files: &dyn Files, accounts: &[Account], root: &Path) -> batten_facts::json::Value {
     let mut out = batten_facts::json::Map::new();
     for account in accounts {
-        let now = crate::digest::sha256_hex_file(root.join(&account.path)).ok();
+        let now = files
+            .open(&root.join(&account.path))
+            .and_then(crate::digest::sha256_hex_of)
+            .ok();
         out.insert(
             account.path.clone(),
             batten_facts::json::json!({
@@ -272,7 +276,8 @@ pub fn fact(accounts: &[Account], root: &Path) -> batten_facts::json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Account, Span};
+    use super::{Account, Span, accounts, forget_context, note};
+    use std::path::Path;
 
     fn span(first: u64, count: u64) -> Span {
         Span { first, count }
@@ -335,5 +340,27 @@ mod tests {
         assert_eq!(Account::parse(&account.render()), Some(account));
         assert_eq!(Account::parse("only-a-path\n1 2\n"), None);
         assert_eq!(Account::parse(""), None);
+    }
+
+    /// Fails by: a read not kept across calls, another session's receipts
+    /// listed or forgotten with this one's, or an absent store not read as
+    /// empty.
+    #[test]
+    fn a_sessions_reads_are_kept_listed_and_forgotten_alone() -> std::io::Result<()> {
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/session-reads/.git");
+        assert_eq!(accounts(&files, git_dir, "mine")?, vec![]);
+        note(&files, git_dir, "mine", "a.md", ("d", 9, span(1, 3)))?;
+        note(&files, git_dir, "mine", "a.md", ("d", 9, span(4, 6)))?;
+        note(&files, git_dir, "theirs", "a.md", ("d", 9, span(1, 9)))?;
+        let mine = accounts(&files, git_dir, "mine")?;
+        assert_eq!(
+            mine.iter().map(Account::unread).collect::<Vec<_>>(),
+            vec![0]
+        );
+        forget_context(&files, git_dir, "mine")?;
+        assert_eq!(accounts(&files, git_dir, "mine")?, vec![]);
+        assert_eq!(accounts(&files, git_dir, "theirs")?.len(), 1);
+        Ok(())
     }
 }

@@ -10208,9 +10208,9 @@ fn call_document_wanting(
                 Some(
                     match (envelope.context(), crate::git::store_git_dir(home)) {
                         (Some(context), Ok(git_dir)) => {
-                            crate::session_reads::accounts(&git_dir, &context).map_or(
+                            crate::session_reads::accounts(facts.files, &git_dir, &context).map_or(
                                 batten_facts::json::Value::Null,
-                                |accounts| crate::session_reads::fact(&accounts, home),
+                                |accounts| crate::session_reads::fact(facts.files, &accounts, home),
                             )
                         }
                         _ => batten_facts::json::Value::Null,

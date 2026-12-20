@@ -32,8 +32,18 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 ///
 /// The file cannot be opened or read.
 pub fn sha256_hex_file(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    sha256_hex_of(crate::fsio::stream::open(path)?)
+}
+
+/// [`sha256_hex`] of a byte source, STREAMED chunk by chunk: what a reader
+/// handed by a filesystem seam digests through.
+///
+/// # Errors
+///
+/// The source fails a read.
+pub fn sha256_hex_of(source: impl std::io::Read) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
-    crate::fsio::stream::each_chunk(path, |chunk| hasher.update(chunk))?;
+    crate::fsio::stream::each_chunk_of(source, |chunk| hasher.update(chunk))?;
     Ok(hex(&hasher.finalize()))
 }
 

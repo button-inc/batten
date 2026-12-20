@@ -29360,7 +29360,7 @@ fn collect_batch_advice(
     expire_wiring_record(envelope);
     expire_sightings(cache, envelope);
     expire_history_reads(cache.files(), envelope);
-    expire_session_reads(envelope);
+    expire_session_reads(cache.files(), envelope);
     report_directives(Path::new("."), envelope, advice);
     Ok(())
 }
@@ -33147,13 +33147,14 @@ fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &h
     }
     let base = envelope.cwd.as_deref().unwrap_or(root);
     let absolute = base.join(asked);
-    let Ok(digest) = crate::digest::sha256_hex_file(&absolute) else {
+    let files = cache.files();
+    let Ok(digest) = files.open(&absolute).and_then(crate::digest::sha256_hex_of) else {
         return;
     };
     // COUNTED FROM DISK, never from the host's `totalLines`: a read of a view
     // credits the same file counted the same way, so the two never disagree
     // about which text an account is of.
-    let Ok(text) = crate::fsio::stream::source_text(&absolute) else {
+    let Ok(text) = files.source_text(&absolute) else {
         return;
     };
     let total = text.lines().count() as u64;
@@ -33168,13 +33169,13 @@ fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &h
         _ => return,
     };
     if crate::capture::is_view(root, &absolute) {
-        note_view_read(root, &git_dir, &context, &absolute, span);
+        note_view_read(files, root, (&git_dir, &context), &absolute, span);
         return;
     }
     // Best-effort: a receipt that cannot be written leaves the file unread,
     // the direction a gate over this account may err in.
     let key = session_reads::key(root, &absolute);
-    let _ = session_reads::note(&git_dir, &context, &key, &digest, total, span);
+    let _ = session_reads::note(files, &git_dir, &context, &key, (&digest, total, span));
 }
 
 /// Credit a read of a capture view to the file whose read it holds (task #49):
@@ -33184,9 +33185,9 @@ fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &h
 /// Credited only where every credited line of the view still equals the
 /// file's line now, so a view of an older text credits nothing.
 fn note_view_read(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
-    git_dir: &Path,
-    context: &str,
+    (git_dir, context): (&Path, &str),
     view: &Path,
     read: session_reads::Span,
 ) {
@@ -33210,7 +33211,7 @@ fn note_view_read(
         return;
     };
     let source = PathBuf::from(source.trim());
-    let Ok(text) = crate::fsio::stream::source_text(&source) else {
+    let Ok(text) = files.source_text(&source) else {
         return;
     };
     let now: Vec<&str> = text.lines().collect();
@@ -33227,20 +33228,20 @@ fn note_view_read(
             (None, _) => false,
         }
     });
-    let Ok(file_digest) = crate::digest::sha256_hex_file(&source) else {
+    let Ok(file_digest) = files.open(&source).and_then(crate::digest::sha256_hex_of) else {
         return;
     };
     if still_the_file {
         let total = now.len() as u64;
         let key = session_reads::key(root, &source);
-        let _ = session_reads::note(git_dir, context, &key, &file_digest, total, span);
+        let _ = session_reads::note(files, git_dir, context, &key, (&file_digest, total, span));
     }
 }
 
 /// Forget what this session read at a start whose context holds none of it:
 /// startup, `/clear` and compaction (task #49). Resume and fork carry the
 /// context, so they carry the reads.
-fn expire_session_reads(envelope: &hook::Envelope) {
+fn expire_session_reads(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope) {
     let carried = matches!(envelope.start_source.as_deref(), Some("resume" | "fork"));
     if envelope.event != crate::config_model::Event::SessionStart || carried {
         return;
@@ -33252,7 +33253,7 @@ fn expire_session_reads(envelope: &hook::Envelope) {
         return;
     };
     // Best-effort, for `expire_history_reads`' reason.
-    let _ = session_reads::forget_context(&git_dir, &context);
+    let _ = session_reads::forget_context(files, &git_dir, &context);
 }
 
 /// The receipt family recording that the unlanded pointer spoke (CLOUD-2332).

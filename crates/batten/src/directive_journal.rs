@@ -63,7 +63,7 @@ pub(crate) fn directives_owed(
     let key = crate::session_reads::key(home, &journal);
     let spans = context
         .zip(crate::git::store_git_dir(home).ok())
-        .and_then(|(context, reads)| crate::session_reads::accounts(&reads, context).ok())
+        .and_then(|(context, reads)| crate::session_reads::accounts(files, &reads, context).ok())
         .and_then(|accounts| accounts.into_iter().find(|account| account.path == key))
         .map_or_else(Vec::new, |account| account.spans);
     let unread = crate::session_reads::unread_of(total, &spans);
