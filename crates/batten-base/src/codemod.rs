@@ -4923,17 +4923,25 @@ mod add_pattern_alternative_tests {
 
     /// Fails by: an or-pattern holding `after` not gaining `add`, a decoy
     /// touched (a lone arm, a longer path, a comment, a string, an or-pattern
-    /// already holding `add`), or a second run rewriting again.
+    /// already holding `add`, a `match` where `add` already has an arm), or a
+    /// second run rewriting again.
     #[test]
     fn each_or_pattern_holding_the_neighbour_gains_the_variant() -> Result<(), super::CouldNotLook>
     {
+        // Three matches: the first gains `F::B` beside `F::A`; the second
+        // already joins them; the third gives `F::B` an arm of its own, so
+        // joining it to the earlier arm would make that arm unreachable.
         let before = "// F::A | F::B\n\
                       const S: &str = \"F::A | F::B\";\n\
-                      fn f(x: F) -> u8 {\n    match x {\n        F::A => 1,\n        F::Z | F::A => 2,\n        F::AA | F::C => 3,\n        F::D | F::A | F::B => 4,\n    }\n}\n";
+                      fn f(x: F) -> u8 {\n    match x {\n        F::A => 1,\n        F::Z | F::A => 2,\n        F::AA | F::C => 3,\n    }\n}\n\
+                      fn g(x: F) -> u8 {\n    match x {\n        F::D | F::A | F::B => 4,\n    }\n}\n\
+                      fn h(x: F) -> u8 {\n    match x {\n        F::Z | F::A => 5,\n        F::B => 6,\n    }\n}\n";
         let after = add_pattern_alternative(before, Edition::E2024, "F::A", "F::B")?;
         let wanted = "// F::A | F::B\n\
                       const S: &str = \"F::A | F::B\";\n\
-                      fn f(x: F) -> u8 {\n    match x {\n        F::A => 1,\n        F::Z | F::A | F::B => 2,\n        F::AA | F::C => 3,\n        F::D | F::A | F::B => 4,\n    }\n}\n";
+                      fn f(x: F) -> u8 {\n    match x {\n        F::A => 1,\n        F::Z | F::A | F::B => 2,\n        F::AA | F::C => 3,\n    }\n}\n\
+                      fn g(x: F) -> u8 {\n    match x {\n        F::D | F::A | F::B => 4,\n    }\n}\n\
+                      fn h(x: F) -> u8 {\n    match x {\n        F::Z | F::A => 5,\n        F::B => 6,\n    }\n}\n";
         assert_eq!(after, wanted);
         let again = add_pattern_alternative(&after, Edition::E2024, "F::A", "F::B")?;
         assert_eq!(again, after);

@@ -1,0 +1,15 @@
+requires = "^1.16"
+summary = "The suite runners' reports are read through the run's filesystem (AU31): `suites::derive` and `suites::derive_nextest` take it, `record suites` passes the parse cache's, and their cases own an in-memory store"
+edition = "2024"
+roots = ["crates/batten-base/src/suites.rs", "crates/batten/src/record.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "derive",
+    "derive_nextest",
+    "crate::suites::derive",
+    "crate::suites::derive_nextest",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+  { primitive = "add-leading-argument", functions = [
+    "run_suites",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

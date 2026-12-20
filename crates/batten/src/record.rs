@@ -745,6 +745,7 @@ fn profile_or_default(named: Option<String>) -> String {
 /// all four are could-not-look and none is an empty corpus. An internal error
 /// when the corpus cannot be written.
 pub fn run_suites(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     write: bool,
     out: &mut dyn Write,
@@ -770,7 +771,7 @@ pub fn run_suites(
     // bats lane's contract alone.
     if tracked.is_empty() {
         let profile = profile_or_default(batten_ambient::host::var("NEXTEST_PROFILE"));
-        let (rows, text) = crate::suites::derive_nextest(root, &profile)?;
+        let (rows, text) = crate::suites::derive_nextest(files, root, &profile)?;
         write!(out, "{text}")?;
         if write {
             writeln!(
@@ -781,7 +782,7 @@ pub fn run_suites(
         }
         return flag_ratchet(root, &profile, write, err);
     }
-    let (rows, text) = crate::suites::derive(root, &tracked)?;
+    let (rows, text) = crate::suites::derive(files, root, &tracked)?;
     if !write {
         write!(out, "{text}")?;
         return Ok(ExitCode::Success);
@@ -886,7 +887,9 @@ pub fn run(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match command {
-        crate::cli::RecordCommand::Suites { write } => run_suites(Path::new("."), write, out, err),
+        crate::cli::RecordCommand::Suites { write } => {
+            run_suites(cache.files(), Path::new("."), write, out, err)
+        }
         crate::cli::RecordCommand::Tool { id } => run_tool(cache, input, &id, overrides),
         crate::cli::RecordCommand::ToolPicked { id, pick } => {
             run_tool_picked(cache, input, &id, &pick, overrides)
@@ -3493,12 +3496,26 @@ mod tests {
         let corpus = crate::suites::corpus_path(&repo);
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        run_suites(Path::new("."), false, &mut out, &mut err).unwrap();
+        run_suites(
+            &crate::fsio::files::Disk,
+            Path::new("."),
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
         assert!(!out.is_empty());
         assert!(!corpus.exists());
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        run_suites(Path::new("."), true, &mut out, &mut err).unwrap();
+        run_suites(
+            &crate::fsio::files::Disk,
+            Path::new("."),
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
         assert!(out.is_empty());
         assert!(corpus.is_file());
     }

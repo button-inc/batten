@@ -6,7 +6,6 @@ crates/batten-base/src/crate_cut.rs 5
 crates/batten-base/src/forge.rs 5
 crates/batten-base/src/module_graph.rs 8
 crates/batten-base/src/rest.rs 8
-crates/batten-base/src/suites.rs 2
 crates/batten-base/src/task.rs 22
 crates/batten-base/src/tools.rs 3
 crates/batten-core/src/git.rs 60

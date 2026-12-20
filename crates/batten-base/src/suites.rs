@@ -211,9 +211,13 @@ pub fn stale(rows: &[Row], tracked: &BTreeSet<String>) -> Vec<String> {
 /// An internal error (exit `3`) when the report is absent, carries no readable
 /// `<testsuite>` element, or names a suite this tree does not track. All three
 /// are could-not-look, and none of them is an empty corpus.
-pub fn derive(root: &Path, tracked: &BTreeSet<String>) -> Result<(Vec<Row>, String)> {
+pub fn derive(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    tracked: &BTreeSet<String>,
+) -> Result<(Vec<Row>, String)> {
     let path = root.join(REPORT);
-    let Ok(report) = crate::fsio::stream::source_text(&path) else {
+    let Ok(report) = files.source_text(&path) else {
         return Err(UsageError::raise(format!(
             "record suites: no report at {REPORT} — the suite runner has not written one in this \
              tree, or a receipt let it skip. Run the suite first; this reads a report and measures \
@@ -515,9 +519,13 @@ pub fn flagged(report: &str, period: f64) -> usize {
 ///
 /// A usage error when the report is absent or carries no readable case: both are
 /// could-not-look, never an empty suite.
-pub fn derive_nextest(root: &Path, profile: &str) -> Result<(Vec<Row>, String)> {
+pub fn derive_nextest(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    profile: &str,
+) -> Result<(Vec<Row>, String)> {
     let relative = format!("{NEXTEST_REPORT_DIR}/{profile}/{NEXTEST_REPORT_FILE}");
-    let Ok(report) = crate::fsio::stream::source_text(root.join(&relative)) else {
+    let Ok(report) = files.source_text(&root.join(&relative)) else {
         return Err(UsageError::raise(format!(
             "record suites: no report at {relative} — nextest has not written one for profile \
              `{profile}` in this tree. Run the suite first; this reads a report and measures \
@@ -702,19 +710,27 @@ mod tests {
     #[test]
     #[allow(clippy::expect_used)]
     fn the_corpus_derives_only_from_a_report_over_tracked_suites() {
-        let root = crate::scratch::scratch("suites-derive");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = Path::new("/repo").to_path_buf();
         let live = tracked(&["tests/live.bats"]);
-        assert!(derive(&root, &live).is_err(), "no report");
+        assert!(derive(&files, &root, &live).is_err(), "no report");
         let report = root.join(REPORT);
-        std::fs::create_dir_all(report.parent().expect("a parent")).expect("dir");
-        std::fs::write(&report, "<testsuites>\n</testsuites>\n").expect("write");
-        assert!(derive(&root, &live).is_err(), "no suite in it");
-        std::fs::write(&report, "<testsuite name=\"live.bats\" time=\"2.0\">\n").expect("write");
-        let (rows, text) = derive(&root, &live).expect("a tracked suite derives");
+        files
+            .create_dir_all(report.parent().expect("a parent"))
+            .expect("dir");
+        files
+            .replace(&report, b"<testsuites>\n</testsuites>\n")
+            .expect("write");
+        assert!(derive(&files, &root, &live).is_err(), "no suite in it");
+        files
+            .replace(&report, b"<testsuite name=\"live.bats\" time=\"2.0\">\n")
+            .expect("write");
+        let (rows, text) = derive(&files, &root, &live).expect("a tracked suite derives");
         assert_eq!(rows.len(), 1);
         assert_eq!(text, render(&rows));
         assert!(
-            derive(&root, &tracked(&["tests/other.bats"])).is_err(),
+            derive(&files, &root, &tracked(&["tests/other.bats"])).is_err(),
             "stale"
         );
     }
@@ -724,20 +740,31 @@ mod tests {
     #[test]
     #[allow(clippy::expect_used)]
     fn the_nextest_table_derives_from_the_profiles_report() {
-        let root = crate::scratch::scratch("suites-derive-nextest");
-        assert!(derive_nextest(&root, "default").is_err(), "no report");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = Path::new("/repo").to_path_buf();
+        assert!(
+            derive_nextest(&files, &root, "default").is_err(),
+            "no report"
+        );
         let report = root.join(format!(
             "{NEXTEST_REPORT_DIR}/default/{NEXTEST_REPORT_FILE}"
         ));
-        std::fs::create_dir_all(report.parent().expect("a parent")).expect("dir");
-        std::fs::write(&report, "<testsuites/>\n").expect("write");
-        assert!(derive_nextest(&root, "default").is_err(), "no case in it");
-        std::fs::write(
-            &report,
-            "<testcase name=\"cli::a\" classname=\"batten::it\" time=\"1.5\"/>\n",
-        )
-        .expect("write");
-        let (rows, text) = derive_nextest(&root, "default").expect("derives");
+        files
+            .create_dir_all(report.parent().expect("a parent"))
+            .expect("dir");
+        files.replace(&report, b"<testsuites/>\n").expect("write");
+        assert!(
+            derive_nextest(&files, &root, "default").is_err(),
+            "no case in it"
+        );
+        files
+            .replace(
+                &report,
+                b"<testcase name=\"cli::a\" classname=\"batten::it\" time=\"1.5\"/>\n",
+            )
+            .expect("write");
+        let (rows, text) = derive_nextest(&files, &root, "default").expect("derives");
         assert_eq!(rows.len(), 1);
         assert_eq!(text, nextest_table(&rows));
     }
