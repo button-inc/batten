@@ -28849,7 +28849,8 @@ fn pull_ripcord(
     // are the whole contract — arming is unconditional, a pull is floored — and a
     // reader checking that the ripcord is not a global allow should be able to see
     // the floor in the predicate rather than reconstruct it through a `!`.
-    let admits = bootstrap || (ripcord::present(root) && recoverable_without_rules(envelope));
+    let admits =
+        bootstrap || (ripcord::present(cache.files(), root) && recoverable_without_rules(envelope));
     if !admits {
         return Ok(decision);
     }

@@ -7,11 +7,9 @@ crates/batten-base/src/crate_cut.rs 5
 crates/batten-base/src/forge.rs 5
 crates/batten-base/src/module_graph.rs 8
 crates/batten-base/src/rest.rs 8
-crates/batten-base/src/ripcord.rs 1
 crates/batten-base/src/suites.rs 2
 crates/batten-base/src/task.rs 22
 crates/batten-base/src/tools.rs 3
-crates/batten-base/src/turn.rs 1
 crates/batten-core/src/git.rs 60
 crates/batten-core/src/gitwrite.rs 50
 crates/batten-core/src/lease.rs 8
@@ -78,7 +76,7 @@ crates/batten/src/provision.rs 50
 crates/batten/src/prune.rs 39
 crates/batten/src/receipt.rs 10
 crates/batten/src/reclaim.rs 1
-crates/batten/src/record.rs 27
+crates/batten/src/record.rs 26
 crates/batten/src/recorder.rs 5
 crates/batten/src/replay.rs 34
 crates/batten/src/rules.rs 16

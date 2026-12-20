@@ -2016,7 +2016,7 @@ fn turn_reading(
     let Some(path) = crate::turn::transcript_of(&stdin) else {
         return Ok(None);
     };
-    let Ok(body) = crate::fsio::stream::source_text(&path) else {
+    let Ok(body) = cache.files().source_text(&path) else {
         return Ok(None);
     };
     let vocabulary = crate::turn::Vocabulary {
@@ -2029,7 +2029,7 @@ fn turn_reading(
     };
     let git_dir = crate::git::store_git_dir(root).ok();
     let rendered = crate::turn::render(&turn, &|row: &str| {
-        crate::turn::column(git_dir.as_deref(), &receipt, field, row)
+        crate::turn::column(cache.files(), git_dir.as_deref(), &receipt, field, row)
     });
     Ok(Some((rendered, turn.turns)))
 }

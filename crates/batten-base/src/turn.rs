@@ -278,7 +278,13 @@ pub fn read(body: &str, vocabulary: &Vocabulary<'_>) -> Reading {
 /// reads as no open row: could-not-look lands on the side of closed, or it buys
 /// silence (CLOUD-775).
 #[must_use]
-pub fn column(git_dir: Option<&Path>, receipt: &str, field: usize, key: &str) -> String {
+pub fn column(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: Option<&Path>,
+    receipt: &str,
+    field: usize,
+    key: &str,
+) -> String {
     let unsafe_key = key.is_empty()
         || key == "."
         || key == ".."
@@ -294,7 +300,8 @@ pub fn column(git_dir: Option<&Path>, receipt: &str, field: usize, key: &str) ->
     let path = git_dir
         .join("batten-receipts")
         .join(format!("{receipt}.{key}"));
-    crate::fsio::stream::source_text(path)
+    files
+        .source_text(&path)
         .ok()
         .and_then(|text| nth_field(&text, field))
         .unwrap_or_else(|| "-".to_owned())
@@ -475,15 +482,18 @@ mod tests {
 
     #[test]
     fn a_receipt_column_is_its_declared_field() {
-        let dir = std::env::temp_dir().join(format!("batten-turn-column-{}", std::process::id()));
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = PathBuf::from("/git");
         let store = dir.join("batten-receipts");
-        std::fs::create_dir_all(&store).unwrap();
-        std::fs::write(store.join("issue-read.ABC-1"), "ABC-1 t 1 - todo\n").unwrap();
-        assert_eq!(column(Some(&dir), "issue-read", 5, "ABC-1"), "todo");
-        assert_eq!(column(Some(&dir), "issue-read", 5, "ABC-2"), "-");
-        assert_eq!(column(Some(&dir), "issue-read", 5, "../x"), "-");
-        assert_eq!(column(None, "issue-read", 5, "ABC-1"), "-");
-        let _ = std::fs::remove_dir_all(&dir);
+        files.create_dir_all(&store).unwrap();
+        files
+            .replace(&store.join("issue-read.ABC-1"), b"ABC-1 t 1 - todo\n")
+            .unwrap();
+        assert_eq!(column(&files, Some(&dir), "issue-read", 5, "ABC-1"), "todo");
+        assert_eq!(column(&files, Some(&dir), "issue-read", 5, "ABC-2"), "-");
+        assert_eq!(column(&files, Some(&dir), "issue-read", 5, "../x"), "-");
+        assert_eq!(column(&files, None, "issue-read", 5, "ABC-1"), "-");
     }
 
     #[test]
@@ -550,17 +560,18 @@ mod tests {
     /// a file planted at the name it would form is then read.
     #[test]
     fn no_unsafe_key_reaches_the_store() {
-        let dir = crate::scratch::scratch("turn-unsafe");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = PathBuf::from("/git");
         let store = dir.join("batten-receipts");
-        std::fs::create_dir_all(store.join("r.a")).unwrap();
+        files.create_dir_all(&store.join("r.a")).unwrap();
         for planted in ["r.", "r..", "r...", "r.a/b", "r.a\\b", "r.ok"] {
-            std::fs::write(store.join(planted), "planted\n").unwrap();
+            files.replace(&store.join(planted), b"planted\n").unwrap();
         }
-        assert_eq!(column(Some(&dir), "r", 1, "ok"), "planted");
+        assert_eq!(column(&files, Some(&dir), "r", 1, "ok"), "planted");
         for key in ["", ".", "..", "a/b", "a\\b"] {
-            assert_eq!(column(Some(&dir), "r", 1, key), "-", "{key:?}");
+            assert_eq!(column(&files, Some(&dir), "r", 1, key), "-", "{key:?}");
         }
-        assert_eq!(column(Some(&dir), "r", 0, "ok"), "-");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(column(&files, Some(&dir), "r", 0, "ok"), "-");
     }
 }

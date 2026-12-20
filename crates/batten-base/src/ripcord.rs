@@ -94,9 +94,13 @@ const PATTERN_KEY: &str = "ripcord-admitted-a-refused-call";
 /// question gates a WEAKENING, so a could-not-look must not grant one — the
 /// opposite polarity to the receipt reads, where a could-not-look allows. A
 /// filesystem that cannot answer leaves the refusal exactly as it was.
+///
+/// Asked through `files`, the run's filesystem.
 #[must_use]
-pub fn present(root: &Path) -> bool {
-    root.join(SENTINEL).is_file()
+pub fn present(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
+    files
+        .meta(&root.join(SENTINEL))
+        .is_ok_and(|meta| !meta.is_dir)
 }
 
 /// Whether this call is the one that CREATES the sentinel.
@@ -161,16 +165,26 @@ mod tests {
     }
 
     /// Fails by: presence answered as a constant, so the ripcord is pulled in
-    /// every tree or in none. A scratch tree of its own rather than a fixture,
-    /// so this leaf gains no edge onto the crate.
+    /// every tree or in none; or a directory at the sentinel's path counted as
+    /// the sentinel. An in-memory tree the case owns.
     #[test]
     fn the_sentinel_is_present_only_where_the_file_is() {
-        let root = std::env::temp_dir().join(format!("batten-ripcord-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("scratch tree");
-        assert!(!present(&root));
-        std::fs::write(root.join(SENTINEL), "").expect("write sentinel");
-        assert!(present(&root));
-        let _ = std::fs::remove_dir_all(&root);
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = Path::new("/repo");
+        files.create_dir_all(root).expect("seed the tree");
+        assert!(!present(&files, root));
+        files
+            .create_dir_all(&root.join(SENTINEL))
+            .expect("a directory in the sentinel's place");
+        assert!(!present(&files, root), "a directory is not the sentinel");
+        let file_root = Path::new("/other");
+        files
+            .create_dir_all(file_root)
+            .expect("seed the second tree");
+        files
+            .replace(&file_root.join(SENTINEL), b"")
+            .expect("write sentinel");
+        assert!(present(&files, file_root));
     }
 }
