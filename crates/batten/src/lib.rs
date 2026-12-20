@@ -22817,6 +22817,7 @@ fn narrow_to_change(
         match resolved {
             Some(baseline) => {
                 let chosen = since::chosen(
+                    cache.files(),
                     root,
                     &mutate_store(root)?,
                     MUTANT_DECLARED,
@@ -23393,7 +23394,7 @@ fn run_mutate_cargo(
     let head = crate::git::head_commit(root)?;
     let whole_range = shard.is_none() && !mutate::whole_tree();
     let baseline = base.clone();
-    let base = mutate_incremental(root, (&store, &head), base, whole_range, out)?;
+    let base = mutate_incremental(cache.files(), root, (&store, &head), base, whole_range, out)?;
     let Some((sources, listing)) = mutate_scope(root, &registry, base.as_deref(), &diff, out)?
     else {
         return Ok(ExitCode::Success);
@@ -23449,7 +23450,7 @@ fn run_mutate_cargo(
     let code = recorded(pass.as_ref(), mutate::schema::exit_of(swept.code));
     if whole_range && base.is_some() && matches!(code, ExitCode::Success) {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-        since::record(&store, MUTANT_CHANGED, &head, seconds)?;
+        since::record(cache.files(), &store, MUTANT_CHANGED, &head, seconds)?;
     }
     Ok(code)
 }
@@ -23483,7 +23484,14 @@ fn run_test_replay(
         .and_then(|lap| crate::git::rev_ids(root, &[lap.trim()]).ok())
         .and_then(|ids| ids.into_iter().flatten().next());
     let chosen = if since::is_commit(&resolved) && lap.as_deref() == Some(resolved.as_str()) {
-        since::chosen(root, &store, step, (&resolved, &head), since::under_ci())?
+        since::chosen(
+            cache.files(),
+            root,
+            &store,
+            step,
+            (&resolved, &head),
+            since::under_ci(),
+        )?
     } else {
         base.to_owned()
     };
@@ -23504,7 +23512,7 @@ fn run_test_replay(
         .is_some_and(|state| state.join("replay").exists());
     if matches!(code, ExitCode::Success) && judged {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-        since::record(&store, step, &head, seconds)?;
+        since::record(cache.files(), &store, step, &head, seconds)?;
     }
     Ok(code)
 }
@@ -23513,6 +23521,7 @@ fn run_test_replay(
 /// its last passing run where one is in `base..head` (CLOUD-2973), said on
 /// `out` where it is not the baseline; `base` unchanged otherwise.
 fn mutate_incremental(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     (store, head): (&Path, &str),
     base: Option<String>,
@@ -23526,6 +23535,7 @@ fn mutate_incremental(
         return Ok(Some(baseline));
     }
     let chosen = since::chosen(
+        files,
         root,
         store,
         MUTANT_CHANGED,
@@ -23814,6 +23824,7 @@ fn run_mutate_sweep(
     if matches!(swept, Ok(ExitCode::Success)) && whole_range {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         since::record(
+            cache.files(),
             &mutate_store(root)?,
             MUTANT_DECLARED,
             &crate::git::head_commit(root)?,

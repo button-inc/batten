@@ -43,15 +43,11 @@ pub fn is_step(step: &str) -> bool {
 
 /// The commits recorded for `step` under the mutate store `store`, sorted.
 #[must_use]
-pub fn recorded(store: &Path, step: &str) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(store.join(DIR).join(step)) else {
+pub fn recorded(files: &dyn crate::fsio::files::Files, store: &Path, step: &str) -> Vec<String> {
+    let Ok(entries) = files.list(&store.join(DIR).join(step)) else {
         return Vec::new();
     };
-    let mut commits: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| is_commit(name))
-        .collect();
+    let mut commits: Vec<String> = entries.into_iter().filter(|name| is_commit(name)).collect();
     commits.sort();
     commits
 }
@@ -62,27 +58,36 @@ pub fn recorded(store: &Path, step: &str) -> Vec<String> {
 /// # Errors
 ///
 /// The store cannot be written.
-pub fn record(store: &Path, step: &str, commit: &str, seconds: i64) -> std::io::Result<()> {
+pub fn record(
+    files: &dyn crate::fsio::files::Files,
+    store: &Path,
+    step: &str,
+    commit: &str,
+    seconds: i64,
+) -> std::io::Result<()> {
     if !is_step(step) || !is_commit(commit) {
         return Ok(());
     }
     let dir = store.join(DIR).join(step);
-    std::fs::create_dir_all(&dir)?;
-    batten_facts::durable::replace(dir.join(commit), format!("{seconds}\n"))?;
-    let mut held: Vec<(i64, PathBuf)> = std::fs::read_dir(&dir)?
-        .filter_map(Result::ok)
-        .map(|entry| {
-            let at = crate::fsio::stream::whole_text(entry.path())
+    files.create_dir_all(&dir)?;
+    files.replace(&dir.join(commit), format!("{seconds}\n").as_bytes())?;
+    let mut held: Vec<(i64, PathBuf)> = files
+        .list(&dir)?
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(name);
+            let at = files
+                .source_text(&path)
                 .ok()
                 .and_then(|text| text.trim().parse().ok())
                 .unwrap_or(0);
-            (at, entry.path())
+            (at, path)
         })
         .collect();
     if held.len() > KEPT {
         held.sort();
         for (_, path) in &held[..held.len() - KEPT] {
-            let _ = std::fs::remove_file(path);
+            let _ = files.remove_file(path);
         }
     }
     Ok(())
@@ -95,13 +100,14 @@ pub fn record(store: &Path, step: &str, commit: &str, seconds: i64) -> std::io::
 ///
 /// The history cannot be walked.
 pub fn chosen(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     store: &Path,
     step: &str,
     (base, head): (&str, &str),
     ci: bool,
 ) -> anyhow::Result<String> {
-    let candidates = recorded(store, step);
+    let candidates = recorded(files, store, step);
     if ci || candidates.is_empty() {
         return Ok(base.to_owned());
     }
@@ -141,9 +147,7 @@ mod tests {
     fn repo(tag: &str) -> (PathBuf, PathBuf) {
         let dir = gix_testtools::scripted_fixture_read_only("since_history.sh")
             .expect("the fixture builds");
-        let store = crate::scratch::scratch(&format!("since-store-{tag}"));
-        let _ = std::fs::remove_dir_all(&store);
-        (dir, store)
+        (dir, PathBuf::from(format!("/since-store-{tag}")))
     }
 
     /// The commit the fixture tagged `name`.
@@ -158,13 +162,22 @@ mod tests {
     /// `base..head`.
     #[test]
     fn a_second_run_one_commit_later_judges_from_the_recorded_commit() {
+        let files = crate::fsio::files::Memory::new();
         let (dir, store) = repo("second");
         let base = commit(&dir, "a");
         commit(&dir, "b");
         let ran = commit(&dir, "c");
-        record(&store, "mutant-changed", &ran, 1).unwrap();
+        record(&files, &store, "mutant-changed", &ran, 1).unwrap();
         let head = commit(&dir, "d");
-        let chosen = chosen(&dir, &store, "mutant-changed", (&base, &head), false).unwrap();
+        let chosen = chosen(
+            &files,
+            &dir,
+            &store,
+            "mutant-changed",
+            (&base, &head),
+            false,
+        )
+        .unwrap();
         assert_eq!(chosen, ran);
         let diff = batten_core::git::paths_changed_between(&dir, &chosen, &head).unwrap();
         assert_eq!(
@@ -177,11 +190,20 @@ mod tests {
     /// Fails by: a step with no record judging from anything but the baseline.
     #[test]
     fn no_recorded_commit_takes_the_baseline() {
+        let files = crate::fsio::files::Memory::new();
         let (dir, store) = repo("none");
         let base = commit(&dir, "a");
         let head = commit(&dir, "b");
         assert_eq!(
-            chosen(&dir, &store, "mutant-changed", (&base, &head), false).unwrap(),
+            chosen(
+                &files,
+                &dir,
+                &store,
+                "mutant-changed",
+                (&base, &head),
+                false
+            )
+            .unwrap(),
             base
         );
     }
@@ -190,13 +212,22 @@ mod tests {
     /// rebase replaced) narrowing the range.
     #[test]
     fn a_recorded_commit_that_is_not_an_ancestor_takes_the_baseline() {
+        let files = crate::fsio::files::Memory::new();
         let (dir, store) = repo("stray");
         let base = commit(&dir, "a");
         let stray = commit(&dir, "x");
         let head = commit(&dir, "b");
-        record(&store, "mutant-changed", &stray, 1).unwrap();
+        record(&files, &store, "mutant-changed", &stray, 1).unwrap();
         assert_eq!(
-            chosen(&dir, &store, "mutant-changed", (&base, &head), false).unwrap(),
+            chosen(
+                &files,
+                &dir,
+                &store,
+                "mutant-changed",
+                (&base, &head),
+                false
+            )
+            .unwrap(),
             base
         );
     }
@@ -205,17 +236,18 @@ mod tests {
     /// narrowing another's.
     #[test]
     fn ci_and_other_steps_take_the_baseline() {
+        let files = crate::fsio::files::Memory::new();
         let (dir, store) = repo("ci");
         let base = commit(&dir, "a");
         let ran = commit(&dir, "b");
-        record(&store, "mutant-changed", &ran, 1).unwrap();
+        record(&files, &store, "mutant-changed", &ran, 1).unwrap();
         let head = commit(&dir, "c");
         assert_eq!(
-            chosen(&dir, &store, "mutant-changed", (&base, &head), true).unwrap(),
+            chosen(&files, &dir, &store, "mutant-changed", (&base, &head), true).unwrap(),
             base
         );
         assert_eq!(
-            chosen(&dir, &store, "test-replay", (&base, &head), false).unwrap(),
+            chosen(&files, &dir, &store, "test-replay", (&base, &head), false).unwrap(),
             base
         );
     }
@@ -223,9 +255,11 @@ mod tests {
     /// Fails by: the store growing without bound, or keeping the oldest.
     #[test]
     fn a_step_keeps_only_its_newest_records() {
+        let files = crate::fsio::files::Memory::new();
         let (_, store) = repo("kept");
         for at in 0..(KEPT + 3) {
             record(
+                &files,
                 &store,
                 "s",
                 &format!("{at:040x}"),
@@ -233,7 +267,7 @@ mod tests {
             )
             .unwrap();
         }
-        let held = recorded(&store, "s");
+        let held = recorded(&files, &store, "s");
         assert_eq!(held.len(), KEPT);
         assert!(!held.contains(&format!("{:040x}", 0)));
     }

@@ -3056,7 +3056,7 @@ fn since_additions(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> BTreeMa
         let Ok(step) = step.file_name().into_string() else {
             continue;
         };
-        for commit in crate::since::recorded(mutate, &step) {
+        for commit in crate::since::recorded(&crate::fsio::files::Disk, mutate, &step) {
             let path = format!("{SINCE}/{step}.{commit}");
             if !theirs.contains_key(&path) {
                 let at = crate::fsio::stream::source_bytes(
@@ -3081,10 +3081,13 @@ fn since_pull(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> usize {
             .ok()
             .and_then(|text| text.trim().parse().ok())
             .unwrap_or(0);
-        if !crate::since::recorded(mutate, step)
+        // THE MUTATE CARRY STILL READS THE DISK DIRECTLY (its own slice);
+        // the since store takes the disk here until that slice lands.
+        if !crate::since::recorded(&crate::fsio::files::Disk, mutate, step)
             .iter()
             .any(|held| held == commit)
-            && crate::since::record(mutate, step, commit, seconds).is_ok()
+            && crate::since::record(&crate::fsio::files::Disk, mutate, step, commit, seconds)
+                .is_ok()
         {
             count += 1;
         }
