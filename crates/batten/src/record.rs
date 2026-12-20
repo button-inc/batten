@@ -370,7 +370,7 @@ pub fn run_validate(
     let record = tools::record_path(&git_dir, &key);
     let receipt = git_dir.join(RECEIPTS).join(&key);
     let asked = tools::digest(row.run.join("\0").as_bytes());
-    if already_clean(&record, &receipt, &asked) {
+    if already_clean(cache.files(), &record, &receipt, &asked) {
         writeln!(
             err,
             "record validate {id}: these bytes already answered 0 to this argv; not asked again"
@@ -394,7 +394,7 @@ pub fn run_validate(
     // THE RECEIPT GOES FIRST AND COMES BACK LAST, `forge::conditional_get`'s
     // commit-point order: an interruption between the two writes leaves no
     // receipt, which costs one re-run and never replays a stale answer.
-    if let Err(error) = std::fs::remove_file(&receipt)
+    if let Err(error) = cache.files().remove_file(&receipt)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         return Err(error).context("remove a stale validate receipt");
@@ -435,10 +435,18 @@ pub(crate) const RECEIPTS: &str = "batten-tools-asked";
 // THE RECEIPT'S DISCRIMINATION, over the compiled binary: skipping the check
 // re-runs a validator whose inputs did not move, and an unkeyed argv replays an
 // answer to a question nobody is asking.
-fn already_clean(record: &Path, receipt: &Path, asked: &str) -> bool {
-    let answered_zero = crate::fsio::stream::holds(record, b"exit 0\n");
-    let same_argv = crate::fsio::stream::holds(receipt, asked.as_bytes());
-    answered_zero && same_argv
+fn already_clean(
+    files: &dyn crate::fsio::files::Files,
+    record: &Path,
+    receipt: &Path,
+    asked: &str,
+) -> bool {
+    let holds = |path: &Path, expected: &[u8]| {
+        files
+            .open(path)
+            .is_ok_and(|stream| crate::fsio::stream::holds_of(stream, expected))
+    };
+    holds(record, b"exit 0\n") && holds(receipt, asked.as_bytes())
 }
 
 /// The forge's latest ANSWERED conclusion per check name, as `forge-verdict`
@@ -842,14 +850,15 @@ fn flag_ratchet(
 ) -> Result<ExitCode> {
     const CONFIG: &str = ".config/nextest.toml";
     let path = root.join(crate::suites::FLAGGED);
-    let committed = crate::fsio::stream::whole_text(&path)
+    let committed = files
+        .source_text(&path)
         .ok()
         .and_then(|text| text.trim().parse::<usize>().ok());
     // NO RATCHET AND NOTHING TO ESTABLISH: the table above is the whole answer.
     if committed.is_none() && !write {
         return Ok(ExitCode::Success);
     }
-    let config = crate::fsio::stream::source_text(root.join(CONFIG)).unwrap_or_default();
+    let config = files.source_text(&root.join(CONFIG)).unwrap_or_default();
     let Some(period) = crate::suites::slow_period(&config, profile) else {
         return Err(UsageError::raise(format!(
             "record suites: {CONFIG} declares no slow-timeout period for profile `{profile}` \
@@ -861,7 +870,8 @@ fn flag_ratchet(
         crate::suites::NEXTEST_REPORT_DIR,
         crate::suites::NEXTEST_REPORT_FILE
     );
-    let report = crate::fsio::stream::source_text(root.join(&relative))
+    let report = files
+        .source_text(&root.join(&relative))
         .with_context(|| format!("record suites: read {relative}"))?;
     let now = crate::suites::flagged(&report, period);
     // STDERR, so the printed table stays the bytes its readers compare.
@@ -1150,7 +1160,7 @@ pub fn run_plan(
     let held = if replace {
         String::new()
     } else {
-        crate::fsio::stream::source_text(&path).unwrap_or_default()
+        files.source_text(&path).unwrap_or_default()
     };
     let merged = plan_merged(&held, &raw);
     store(files, root, &path, &merged.body)?;
@@ -3370,6 +3380,25 @@ mod tests {
             .create_dir_all(&named_path(&files, Path::new("."), "v", "hollow").unwrap())
             .unwrap();
         assert!(load_named(&files, "v", "hollow").is_err());
+    }
+
+    /// Fails by: the clean-answer check reading the disk instead of the
+    /// filesystem it was handed, or skipping a validator whose argv moved or
+    /// whose last answer was not `0`.
+    #[test]
+    fn a_clean_answer_is_judged_in_the_filesystem_it_is_handed() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let (record, receipt) = (Path::new("/g/tools/k"), Path::new("/g/asked/k"));
+        assert!(!already_clean(&files, record, receipt, "argv"));
+        files.create_dir_all(Path::new("/g/tools")).unwrap();
+        files.create_dir_all(Path::new("/g/asked")).unwrap();
+        files.replace(record, b"exit 0\n").unwrap();
+        files.replace(receipt, b"argv").unwrap();
+        assert!(already_clean(&files, record, receipt, "argv"));
+        assert!(!already_clean(&files, record, receipt, "moved"));
+        files.replace(record, b"exit 1\n").unwrap();
+        assert!(!already_clean(&files, record, receipt, "argv"));
     }
 
     /// Fails by: a decided mechanism planned onto the disk instead of the
