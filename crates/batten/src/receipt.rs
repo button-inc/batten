@@ -650,10 +650,14 @@ fn head_bound(cache: &crate::config::ParseCache, root: &Path) -> Result<Bound> {
 ///
 /// The mediated path reads this half only: it computes no config epoch, so the
 /// published fallback below stays off the hot path.
-fn local_head_validity(facts: &RepoFacts, check: &str) -> Validity {
+fn local_head_validity(
+    files: &dyn crate::fsio::files::Files,
+    facts: &RepoFacts,
+    check: &str,
+) -> Validity {
     let canonical = receipt_path(&facts.repo_root, check)
         .ok()
-        .and_then(|path| load_statement(&path));
+        .and_then(|path| load_statement(files, &path));
     let verdict = validity(
         canonical.as_ref(),
         check,
@@ -688,7 +692,8 @@ fn head_validity(
     facts: &RepoFacts,
     check: &str,
 ) -> Result<Validity> {
-    let local = local_head_validity(facts, check);
+    let files = cache.files();
+    let local = local_head_validity(files, facts, check);
     if local != Validity::Missing {
         return Ok(local);
     }
@@ -700,7 +705,7 @@ fn head_validity(
         load_slot(&facts.repo_root, check, &facts.head, &facts.main).or_else(|| {
             published_path(&facts.repo_root, check)
                 .ok()
-                .and_then(|path| load_statement(&path))
+                .and_then(|path| load_statement(files, &path))
         })
     else {
         return Ok(local);
@@ -1131,7 +1136,7 @@ pub(crate) fn verdicts(
                     None
                 };
                 let verdict = match key {
-                    ReceiptKey::Head => local_head_validity(&facts, check),
+                    ReceiptKey::Head => local_head_validity(files, &facts, check),
                     // `None` above is could-not-look for this check: allow it.
                     ReceiptKey::Branch => {
                         branch.as_ref().map_or(Validity::Valid, |(branch, own)| {
@@ -1207,7 +1212,7 @@ pub(crate) fn verdicts(
                         delta_identity.as_deref(),
                     )
                     .map_or(Validity::Valid, |path| {
-                        if field_refutes(&path, bound) {
+                        if field_refutes(files, &path, bound) {
                             Validity::Refuted
                         } else {
                             Validity::Valid
@@ -1627,8 +1632,8 @@ pub fn head_receipt_valid(cache: &crate::config::ParseCache, check: &str) -> boo
     head_validity(cache, &facts, check).is_ok_and(|verdict| verdict == Validity::Valid)
 }
 
-fn load_statement(path: &Path) -> Option<Statement> {
-    let bytes = crate::fsio::stream::source_bytes(path).ok()?;
+fn load_statement(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<Statement> {
+    let bytes = crate::fsio::stream::whole_bytes_of(files.open(path).ok()?).ok()?;
     let statement: Statement = batten_facts::json::from_slice(&bytes).ok()?;
     (statement.statement_type == STATEMENT_TYPE && statement.predicate_type == PREDICATE_TYPE)
         .then_some(statement)
@@ -2477,10 +2482,15 @@ pub fn run_verified(
 /// of its lines carries the verdict is a different question with a different
 /// answer; a `mode = "replace"` receipt has exactly one line, which is the family
 /// this column is for.
-fn field_refutes(path: &Path, bound: &crate::config_model::FieldBound) -> bool {
-    let Ok(text) = crate::fsio::stream::lines(path) else {
+fn field_refutes(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    bound: &crate::config_model::FieldBound,
+) -> bool {
+    let Ok(reader) = files.open(path) else {
         return false;
     };
+    let text = crate::fsio::stream::lines_of(reader);
     let Some(line) = text.map_while(Result::ok).next() else {
         return false;
     };
@@ -2529,16 +2539,22 @@ mod tests {
     /// left to the integration tier, because the direction is the whole design.
     #[test]
     fn a_field_bound_refutes_only_a_field_that_says_something_else() {
-        let dir = std::env::temp_dir().join(format!("batten-field-bound-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("the scratch directory is creatable");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = std::path::PathBuf::from("/field-bound");
+        files
+            .create_dir_all(&dir)
+            .expect("the store's directory is creatable");
         let bound = crate::config_model::FieldBound {
             at: 6,
             is: "ready".to_owned(),
         };
         let case = |body: &str| {
             let path = dir.join("receipt");
-            std::fs::write(&path, body).expect("the receipt is writable");
-            field_refutes(&path, &bound)
+            files
+                .replace(&path, body.as_bytes())
+                .expect("the receipt is writable");
+            field_refutes(&files, &path, &bound)
         };
 
         assert!(
@@ -2562,7 +2578,7 @@ mod tests {
             "an empty receipt is could-not-look, never a refusal"
         );
         assert!(
-            !field_refutes(&dir.join("nothing-here"), &bound),
+            !field_refutes(&files, &dir.join("nothing-here"), &bound),
             "and so is a receipt that cannot be read at all"
         );
 
@@ -2574,8 +2590,6 @@ mod tests {
             !case("CLOUD-1 t 1 - todo ready\nCLOUD-1 t 2 - todo unready\n"),
             "the first line decides, so a later one cannot outrank it"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
     use super::*;
 
@@ -2946,19 +2960,38 @@ mod tests {
     // -- Fail closed: junk bytes and foreign statement types are no receipt. --
     #[test]
     fn loading_rejects_junk_and_foreign_types() {
-        let dir = std::env::temp_dir().join("batten-receipt-unit");
-        std::fs::create_dir_all(&dir).unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = std::path::Path::new("/receipt-statements");
+        files.create_dir_all(dir).unwrap();
         let junk = dir.join("junk.json");
-        std::fs::write(&junk, "not json").unwrap();
-        assert!(load_statement(&junk).is_none());
+        files.replace(&junk, b"not json").unwrap();
+        assert!(load_statement(&files, &junk).is_none());
 
         let foreign = dir.join("foreign.json");
         let mut wrong = statement("h", "m", "/g");
         wrong.predicate_type = "https://example.com/other/v1".to_owned();
-        std::fs::write(&foreign, batten_facts::json::to_string(&wrong).unwrap()).unwrap();
-        assert!(load_statement(&foreign).is_none());
+        files
+            .replace(
+                &foreign,
+                batten_facts::json::to_string(&wrong).unwrap().as_bytes(),
+            )
+            .unwrap();
+        assert!(load_statement(&files, &foreign).is_none());
 
-        assert!(load_statement(&dir.join("absent.json")).is_none());
+        assert!(load_statement(&files, &dir.join("absent.json")).is_none());
+
+        // AND A RECEIPT THE RUN'S FILESYSTEM HOLDS IS READ FROM IT: the same
+        // store answers a well-formed statement the disk never saw.
+        let held = dir.join("held.json");
+        let receipt = statement("h", "m", "/g");
+        files
+            .replace(
+                &held,
+                batten_facts::json::to_string(&receipt).unwrap().as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(load_statement(&files, &held), Some(receipt));
     }
 
     #[test]
@@ -3061,7 +3094,7 @@ mod tests {
         });
         std::fs::write(&path, batten_facts::json::to_string(&legacy).unwrap()).unwrap();
 
-        let loaded = load_statement(&path);
+        let loaded = load_statement(&crate::fsio::files::Disk, &path);
         assert!(
             loaded.is_none(),
             "a predicate missing configEpoch is unusable"
