@@ -5939,7 +5939,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     // which is what CLOUD-312's differential suite asserts, and a spelling the
     // consumer never declared now denies with the path-class remedy instead of
     // not denying at all.
-    match protected_write(policy, envelope, WriteStage::ToolNamed) {
+    match protected_write(facts.files, policy, envelope, WriteStage::ToolNamed) {
         decided @ Decision::Deny(_) => return decided,
         // `protected_write` renders exactly one verdict; the others are stated as
         // arms rather than wildcarded so a fifth `Decision` variant has to come
@@ -6138,7 +6138,12 @@ fn command_line_gates(policy: &Policy, envelope: &Envelope, receipts: &ReceiptFa
             match receipt_rules(policy, envelope, receipts) {
                 decided @ (Decision::Deny(_) | Decision::Ask(_)) => decided,
                 Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {
-                    protected_write(policy, envelope, WriteStage::CommandParsed)
+                    protected_write(
+                        &crate::fsio::files::Disk,
+                        policy,
+                        envelope,
+                        WriteStage::CommandParsed,
+                    )
                 }
             }
         }
@@ -13496,12 +13501,17 @@ impl Operation {
 /// targets, so the question "does this call write a protected path" has a single
 /// implementation rather than one per shape of call (CLOUD-779). What varies per
 /// stage is only *where the targets are read from*, never what makes them refused.
-fn protected_write(policy: &Policy, envelope: &Envelope, stage: WriteStage) -> Decision {
+fn protected_write(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+    stage: WriteStage,
+) -> Decision {
     if !envelope.operation.names_targets_through(stage) {
         return Decision::Allow;
     }
     match stage {
-        WriteStage::ToolNamed => protected_tool_write(policy, envelope),
+        WriteStage::ToolNamed => protected_tool_write(files, policy, envelope),
         WriteStage::CommandParsed => protected_mutation(policy, &envelope.command),
     }
 }
@@ -13568,7 +13578,11 @@ fn redirected_read(policy: &Policy, envelope: &Envelope) -> Decision {
 /// fact the old `verbs::classify(raw_tool)` was failing to reconstruct from a
 /// consumer's config. The `[[verb]]` row is consulted only for its remedy text,
 /// and its absence costs a more specific sentence rather than the whole gate.
-fn protected_tool_write(policy: &Policy, envelope: &Envelope) -> Decision {
+fn protected_tool_write(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+) -> Decision {
     let Some(path) = envelope.writes.as_deref() else {
         return Decision::Allow;
     };
@@ -13586,7 +13600,7 @@ fn protected_tool_write(policy: &Policy, envelope: &Envelope) -> Decision {
     // asks for and needs no admission. Anything else stays refused, and so does
     // a write this cannot replay or a module either side of which will not parse.
     if Path::new(path).extension().is_some_and(|ext| ext == "rego")
-        && proposed_write(envelope)
+        && proposed_write(files, envelope)
             .is_some_and(|(before, after)| crate::policy::tests_only_change(&before, &after))
     {
         return Decision::Allow;
@@ -13615,10 +13629,13 @@ fn protected_tool_write(policy: &Policy, envelope: &Envelope) -> Decision {
 /// (once, or every time under `replace_all`), `MultiEdit`'s edits in order.
 /// `None` where the file cannot be read, an edit's text is not there exactly
 /// once without `replace_all`, or the input has another shape.
-fn proposed_write(envelope: &Envelope) -> Option<(String, String)> {
+fn proposed_write(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &Envelope,
+) -> Option<(String, String)> {
     let input = &envelope.input;
     let file = input.get("file_path")?.as_str()?;
-    let before = crate::fsio::stream::source_text(Path::new(file)).unwrap_or_default();
+    let before = files.source_text(Path::new(file)).unwrap_or_default();
     if let Some(content) = input.get("content").and_then(Value::as_str) {
         return Some((before, content.to_owned()));
     }
@@ -22902,6 +22919,7 @@ deny contains "refused by themodule" if {
         );
         assert_eq!(
             protected_write(
+                &crate::fsio::files::Disk,
                 &protected_policy(vec![verb("rm", Some("restore it with git"))]),
                 &envelope,
                 WriteStage::ToolNamed
@@ -22912,6 +22930,7 @@ deny contains "refused by themodule" if {
         assert!(
             matches!(
                 protected_write(
+                    &crate::fsio::files::Disk,
                     &protected_policy(vec![verb("rm", Some("restore it with git"))]),
                     &envelope,
                     WriteStage::CommandParsed
@@ -24581,6 +24600,41 @@ deny contains "refused by themodule" if {
             shell_introduced(&crate::fsio::files::Disk, root, &script),
             crate::facts::Look::CouldNotLook,
             "the disk holds no such file"
+        );
+    }
+
+    /// A protected write is replayed from the text the run's filesystem holds,
+    /// so the rego tests-only allowance judges the module the store has.
+    ///
+    /// Fails by: the replay reading the disk, where the module is absent and
+    /// the edit's old text is found nowhere.
+    #[test]
+    fn a_protected_write_is_replayed_from_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        files
+            .create_dir_all(Path::new("/r"))
+            .expect("an in-memory directory");
+        files
+            .replace(Path::new("/r/m.rego"), b"package m\nallow := true\n")
+            .expect("an in-memory module");
+        let mut edit = write_envelope("Edit", "/r/m.rego");
+        edit.input = batten_facts::json::json!({
+            "file_path": "/r/m.rego",
+            "old_string": "allow := true",
+            "new_string": "allow := false"
+        });
+        assert_eq!(
+            proposed_write(&files, &edit),
+            Some((
+                String::from("package m\nallow := true\n"),
+                String::from("package m\nallow := false\n")
+            ))
+        );
+        assert_eq!(
+            proposed_write(&crate::fsio::files::Disk, &edit),
+            None,
+            "the disk holds no such module"
         );
     }
 

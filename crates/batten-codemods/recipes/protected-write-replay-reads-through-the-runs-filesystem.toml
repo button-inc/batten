@@ -1,0 +1,64 @@
+requires = "^1.16"
+summary = "the protected-write gate replays a rego write's before-text through the run's filesystem: the tool-named gate hands on its facts' filesystem, the command-line gate (whose stage reads no file) the disk (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "protected_write",
+    "protected_tool_write",
+    "proposed_write",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "facts.files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "protected_tool_write",
+    "proposed_write",
+  ], from = [
+    "facts.files",
+  ], to = "files", within = [
+    "protected_write",
+    "protected_tool_write",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "protected_write",
+  ], from = [
+    "facts.files",
+  ], to = "&crate::fsio::files::Disk", within = [
+    "command_line_gates",
+  ] },
+]
+fixtures = [
+  { before = """
+fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
+    protected_write(policy, envelope, WriteStage::ToolNamed)
+}
+fn command_line_gates(policy: &Policy, envelope: &Envelope) -> Decision {
+    protected_write(policy, envelope, WriteStage::CommandParsed)
+}
+fn protected_write(policy: &Policy, envelope: &Envelope, stage: WriteStage) -> Decision {
+    let s = "protected_tool_write(policy, envelope)";
+    protected_tool_write(policy, envelope)
+}
+fn protected_tool_write(policy: &Policy, envelope: &Envelope) -> Decision {
+    proposed_write(envelope)
+}
+fn proposed_write(envelope: &Envelope) -> Option<(String, String)> {
+    None
+}
+""", after = """
+fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
+    protected_write(facts.files, policy, envelope, WriteStage::ToolNamed)
+}
+fn command_line_gates(policy: &Policy, envelope: &Envelope) -> Decision {
+    protected_write(&crate::fsio::files::Disk, policy, envelope, WriteStage::CommandParsed)
+}
+fn protected_write(files: &dyn crate::fsio::files::Files, policy: &Policy, envelope: &Envelope, stage: WriteStage) -> Decision {
+    let s = "protected_tool_write(policy, envelope)";
+    protected_tool_write(files, policy, envelope)
+}
+fn protected_tool_write(files: &dyn crate::fsio::files::Files, policy: &Policy, envelope: &Envelope) -> Decision {
+    proposed_write(files, envelope)
+}
+fn proposed_write(files: &dyn crate::fsio::files::Files, envelope: &Envelope) -> Option<(String, String)> {
+    None
+}
+""" },
+]
