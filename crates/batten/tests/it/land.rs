@@ -2108,11 +2108,11 @@ fn a_sibling_commit_on_the_branch_is_never_admitted() {
     reset_to(&repo, &base);
     let head = commit_on(&repo, "ours");
     assert!(
-        !land::admitted(&repo, &branch, &sibling, &head),
+        !land::admitted(&batten::fsio::files::Disk, &repo, &branch, &sibling, &head),
         "a sibling's commit must not be overwritten"
     );
     assert!(
-        land::admitted(&repo, &branch, &base, &head),
+        land::admitted(&batten::fsio::files::Disk, &repo, &branch, &base, &head),
         "a remote this head descends from is a fast-forward"
     );
 }
@@ -2138,7 +2138,7 @@ fn a_hand_pushed_head_replayed_onto_trunk_is_admitted() {
     change_on(&repo, "trunk.txt", "someone else's\n", "trunk moved");
     let after = change_on(&repo, "ours.txt", "the fix\n", "ours, replayed");
     assert!(
-        land::admitted(&repo, &branch, &pushed, &after),
+        land::admitted(&batten::fsio::files::Disk, &repo, &branch, &pushed, &after),
         "every commit on the remote is a change the head already carries"
     );
 }
@@ -2156,11 +2156,17 @@ fn an_empty_sibling_commit_is_never_admitted_by_patch_identity() {
     reset_to(&repo, &base);
     let head = change_on(&repo, "ours.txt", "ours\n", "ours");
     assert!(
-        !land::admitted(&repo, &branch, &empty, &head),
+        !land::admitted(&batten::fsio::files::Disk, &repo, &branch, &empty, &head),
         "an empty commit proves nothing about what it carried"
     );
     assert!(
-        !land::admitted(&repo, &branch, &different, &head),
+        !land::admitted(
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &different,
+            &head
+        ),
         "a change the head does not carry is a sibling's work"
     );
 }
@@ -2175,7 +2181,7 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
     reset_to(&repo, &base);
     let after = commit_on(&repo, "ours, replayed");
     assert!(
-        !land::admitted(&repo, &branch, &before, &after),
+        !land::admitted(&batten::fsio::files::Disk, &repo, &branch, &before, &after),
         "with no replay on record the old head is unseen work"
     );
     land::record(
@@ -2189,7 +2195,13 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
         },
     )
     .expect("record the replay");
-    assert!(land::admitted(&repo, &branch, &before, &after));
+    assert!(land::admitted(
+        &batten::fsio::files::Disk,
+        &repo,
+        &branch,
+        &before,
+        &after
+    ));
 }
 
 /// Replays chain: a branch replayed twice before it pushes still replaces the
@@ -2221,11 +2233,11 @@ fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
         .expect("record the replay");
     }
     assert!(
-        land::admitted(&repo, &branch, &pushed, &after),
+        land::admitted(&batten::fsio::files::Disk, &repo, &branch, &pushed, &after),
         "the first replay's pre-rebase head is this clone's own work"
     );
     assert!(
-        !land::admitted(&repo, &branch, &sibling, &after),
+        !land::admitted(&batten::fsio::files::Disk, &repo, &branch, &sibling, &after),
         "following the chain admits nothing it does not reach"
     );
 }
@@ -2258,7 +2270,7 @@ fn a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head() {
     .expect("record the replay");
     std::fs::write(&claim, "CLOUD-1 CLOUD-2\n").expect("write the re-minted claim");
     assert!(
-        land::admitted(&repo, &branch, &before, &after),
+        land::admitted(&batten::fsio::files::Disk, &repo, &branch, &before, &after),
         "a re-claim hides the replay from the lap, never from the lease"
     );
 }
@@ -2285,7 +2297,13 @@ fn an_unpushed_commit_on_top_still_lands() {
         },
     )
     .expect("record the replay");
-    assert!(land::admitted(&repo, &branch, &pushed, &after));
+    assert!(land::admitted(
+        &batten::fsio::files::Disk,
+        &repo,
+        &branch,
+        &pushed,
+        &after
+    ));
 }
 
 /// A full `feature` clone whose COMMITTED `batten.toml` declares `stages` and

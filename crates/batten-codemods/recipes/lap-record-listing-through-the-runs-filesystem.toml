@@ -1,0 +1,87 @@
+requires = "^1.16"
+summary = "a branch's lap-record listing goes through the run's filesystem, handed down to the landing's admission, carries, last-verified and verify-log readers from the run's parse cache (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/land.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/land.rs",
+  "crates/batten/tests/it/land_lap.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "branch_lap_lines",
+    "land::branch_lap_lines",
+    "super::branch_lap_lines",
+    "land::admitted",
+    "super::admitted",
+    "carries",
+    "land::carries",
+    "last_verified",
+    "land::last_verified",
+    "super::last_verified",
+    "verify_log",
+    "land::verify_log",
+    "super::verify_log",
+    "trunk_replay",
+    "lap_published",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "land::carries",
+    "land::last_verified",
+    "land::verify_log",
+    "land::branch_lap_lines",
+    "trunk_replay",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "retire_the_lap",
+    "run_on_stop",
+    "run_land_verify_seen",
+    "run_land_verify_gate",
+    "spend_the_matrix",
+    "catch_up",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "land::admitted",
+    "land::last_verified",
+  ], from = [
+    "&crate::fsio::files::Disk",
+  ], to = "&batten::fsio::files::Disk", within = [
+    "a_branch_replayed_twice_replaces_its_first_pre_rebase_head",
+    "a_hand_pushed_head_replayed_onto_trunk_is_admitted",
+    "a_rebased_branch_replaces_its_own_pre_rebase_head",
+    "a_receipt_minted_in_the_lap_tree_hits_in_the_checkout",
+    "a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head",
+    "a_sibling_commit_on_the_branch_is_never_admitted",
+    "a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk",
+    "an_empty_sibling_commit_is_never_admitted_by_patch_identity",
+    "an_unpushed_commit_on_top_still_lands",
+  ] },
+]
+fixtures = [
+  { before = """
+fn run_on_stop(cache: &ParseCache, root: &Path, branch: &str) -> Vec<Carry> {
+    let s = "land::carries(root, branch)";
+    land::carries(root, branch)
+}
+pub fn carries(root: &Path, branch: &str) -> Vec<Carry> {
+    let tip = gitwrite::carries(root, branch);
+    open_carries(&branch_lap_lines(root, branch))
+}
+fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
+    Vec::new()
+}
+""", after = """
+fn run_on_stop(cache: &ParseCache, root: &Path, branch: &str) -> Vec<Carry> {
+    let s = "land::carries(root, branch)";
+    land::carries(cache.files(), root, branch)
+}
+pub fn carries(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) -> Vec<Carry> {
+    let tip = gitwrite::carries(root, branch);
+    open_carries(&branch_lap_lines(files, root, branch))
+}
+fn branch_lap_lines(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) -> Vec<String> {
+    Vec::new()
+}
+""" },
+]

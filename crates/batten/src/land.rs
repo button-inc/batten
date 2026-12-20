@@ -834,7 +834,11 @@ fn pre_replay_head(root: &Path, branch: &str) -> String {
 /// clone's own head. Whatever it reads, admission still requires containment or
 /// an exact sha this clone pushed, so an older partition can only admit this
 /// clone's own work.
-pub(crate) fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
+pub(crate) fn branch_lap_lines(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> Vec<String> {
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Vec::new();
     };
@@ -846,27 +850,27 @@ pub(crate) fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
         return Vec::new();
     };
     let prefix = format!("{name}.");
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = files.list(dir) else {
         return Vec::new();
     };
-    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|file| file == name || file.starts_with(&prefix))
-        })
-        .filter_map(|entry| {
-            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
-            Some((modified, entry.path()))
+    // Oldest partition first, by the seam's change identity (its modification
+    // time): a later claim's lines land after an earlier one's.
+    let mut partitions: Vec<(std::time::Duration, std::path::PathBuf)> = entries
+        .into_iter()
+        .filter(|file| file == name || file.starts_with(&prefix))
+        .filter_map(|file| {
+            let path = dir.join(file);
+            let (_, modified) = files.identity(&path)?;
+            Some((modified, path))
         })
         .collect();
-    files.sort();
-    files
+    partitions.sort();
+    partitions
         .iter()
         .filter_map(|(_, path)| {
-            crate::fsio::stream::lines(path)
+            files
+                .open(path)
+                .map(crate::fsio::stream::lines_of)
                 .ok()?
                 .collect::<std::io::Result<Vec<_>>>()
                 .ok()
@@ -899,7 +903,13 @@ fn contains(root: &Path, tip: &str, ancestor: &str) -> bool {
 /// An absent remote ref is admitted: there is nothing to lose, and the
 /// receive-pack CAS still refuses if it appears before the swap.
 #[must_use]
-pub fn admitted(root: &Path, branch: &str, remote: &str, head: &str) -> bool {
+pub fn admitted(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    remote: &str,
+    head: &str,
+) -> bool {
     if remote == crate::lease::ZERO || contains(root, head, remote) {
         return true;
     }
@@ -912,7 +922,7 @@ pub fn admitted(root: &Path, branch: &str, remote: &str, head: &str) -> bool {
     if contains(root, remote, head) {
         return false;
     }
-    let lines = branch_lap_lines(root, branch);
+    let lines = branch_lap_lines(files, root, branch);
     let last_pushed = lines.iter().rev().find_map(|line| {
         let columns: Vec<&str> = line.split(' ').collect();
         (columns.len() == 4 && columns[0] == "push" && columns[1] == "landed")
@@ -2184,7 +2194,7 @@ pub fn catch_up(
     tracking: &str,
     branch: &str,
 ) -> Result<Replay> {
-    let Some((head, from, tip)) = trunk_replay(root, tracking, branch) else {
+    let Some((head, from, tip)) = trunk_replay(cache.files(), root, tracking, branch) else {
         return replay_onto(cache, root, tracking, branch, &[]);
     };
     let outcome = gitwrite::graft(
@@ -2211,13 +2221,18 @@ pub fn catch_up(
 /// `(head, from, tip)` when `branch`'s head is the newest recorded replay and
 /// that replay's pre-image is behind the remote tip it never carried: a trunk
 /// replay a sibling pushed past. `None` for every other head.
-fn trunk_replay(root: &Path, tracking: &str, branch: &str) -> Option<(String, String, String)> {
+fn trunk_replay(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    tracking: &str,
+    branch: &str,
+) -> Option<(String, String, String)> {
     let head = pre_replay_head(root, branch);
     let tip = crate::git::resolve_ref(root, tracking).ok().flatten()?;
     if head == "-" || contains(root, &head, &tip) {
         return None;
     }
-    let from = branch_lap_lines(root, branch)
+    let from = branch_lap_lines(files, root, branch)
         .iter()
         .rev()
         .find_map(|line| {
@@ -2240,8 +2255,12 @@ fn trunk_replay(root: &Path, tracking: &str, branch: &str) -> Option<(String, St
 /// then refused is not one to publish, so a refused or stalled run after a
 /// clean one answers `None`.
 #[must_use]
-pub fn last_verified(root: &Path, branch: &str) -> Option<String> {
-    let lines = branch_lap_lines(root, branch);
+pub fn last_verified(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> Option<String> {
+    let lines = branch_lap_lines(files, root, branch);
     let latest = lines
         .iter()
         .rev()
@@ -2280,7 +2299,7 @@ pub fn push_verified(
     remote: &str,
     branch: &str,
 ) -> Result<Pushed> {
-    let verified = last_verified(root, branch).with_context(|| {
+    let verified = last_verified(files, root, branch).with_context(|| {
         format!("land: {branch}'s latest gate run did not pass, so there is no head to push")
     })?;
     push_commit(files, fixture, root, remote, branch, verified)
@@ -2296,7 +2315,7 @@ fn push_commit(
     head: String,
 ) -> Result<Pushed> {
     let reference = format!("refs/heads/{branch}");
-    let admit = |old: &str| admitted(root, branch, old, &head);
+    let admit = |old: &str| admitted(files, root, branch, old, &head);
     let outcome = crate::lease::push(fixture, remote, root, &reference, &head, &admit)
         .with_context(|| format!("land: push {reference}"))?;
     let pushed = match outcome {
@@ -3251,8 +3270,13 @@ const VERIFY_LOG: &str = "verify-log";
 /// read whole was 57,764 tokens, of which two lines were the verdict. This is the
 /// pointer the driver prints in its place.
 #[must_use]
-pub fn verify_log(root: &Path, branch: &str, sha: &str) -> Vec<String> {
-    branch_lap_lines(root, branch)
+pub fn verify_log(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    sha: &str,
+) -> Vec<String> {
+    branch_lap_lines(files, root, branch)
         .iter()
         .rev()
         .find_map(|line| {
@@ -4503,8 +4527,8 @@ pub fn open_carries(lines: &[String]) -> Vec<Carry> {
 
 /// The carries still open on this branch's lap record.
 #[must_use]
-pub fn carries(root: &Path, branch: &str) -> Vec<Carry> {
-    open_carries(&branch_lap_lines(root, branch))
+pub fn carries(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) -> Vec<Carry> {
+    open_carries(&branch_lap_lines(files, root, branch))
 }
 
 /// What a stop does with the carries it finds, given the merge re-read
@@ -7897,10 +7921,10 @@ mod tests {
         let root = crate::scratch::scratch("land-record-line");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        assert!(super::branch_lap_lines(&root, "work").is_empty());
+        assert!(super::branch_lap_lines(&crate::fsio::files::Disk, &root, "work").is_empty());
         super::record_line(&crate::fsio::files::Disk, &root, "work", "engine used x").unwrap();
         assert_eq!(
-            super::branch_lap_lines(&root, "work"),
+            super::branch_lap_lines(&crate::fsio::files::Disk, &root, "work"),
             [String::from("engine used x")]
         );
     }
@@ -7924,7 +7948,7 @@ mod tests {
             "the line is in the run's filesystem"
         );
         assert!(
-            super::branch_lap_lines(&root, "work").is_empty(),
+            super::branch_lap_lines(&crate::fsio::files::Disk, &root, "work").is_empty(),
             "and nothing reached the disk"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -7945,7 +7969,7 @@ mod tests {
         crate::recorder::record_wait_entry(&crate::fsio::files::Disk, &root, "ci abc");
         // EVERY WAIT IS TIMED (`5ba3d6bdc`): an `at <ms>` line goes first, so
         // the wait stays the record's last line.
-        let lines = super::branch_lap_lines(&root, "main");
+        let lines = super::branch_lap_lines(&crate::fsio::files::Disk, &root, "main");
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
             lines[0]
@@ -8006,7 +8030,7 @@ mod tests {
         std::fs::write(&path, torn).unwrap();
         super::record_line(&crate::fsio::files::Disk, &root, "work", "engine used y").unwrap();
         assert_eq!(
-            super::branch_lap_lines(&root, "work"),
+            super::branch_lap_lines(&crate::fsio::files::Disk, &root, "work"),
             [String::from("engine used x"), String::from("engine used y")]
         );
     }
@@ -8021,9 +8045,13 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let verified = |lines: &[String]| {
             super::record_disk(&crate::fsio::files::Disk, &root, "work", lines).unwrap();
-            super::last_verified(&root, "work")
+            super::last_verified(&crate::fsio::files::Disk, &root, "work")
         };
-        assert_eq!(super::last_verified(&root, "work"), None, "no run, no head");
+        assert_eq!(
+            super::last_verified(&crate::fsio::files::Disk, &root, "work"),
+            None,
+            "no run, no head"
+        );
         assert_eq!(
             verified(&[Verified::Clean(String::from("aaa")).line()]).as_deref(),
             Some("aaa")
@@ -8073,9 +8101,12 @@ mod tests {
         )
         .unwrap();
         let newer = tip();
-        assert_eq!(super::last_verified(&root, "work"), Some(verified.clone()));
+        assert_eq!(
+            super::last_verified(&crate::fsio::files::Disk, &root, "work"),
+            Some(verified.clone())
+        );
         assert!(
-            !super::admitted(&root, "work", &newer, &verified),
+            !super::admitted(&crate::fsio::files::Disk, &root, "work", &newer, &verified),
             "the verified push would rewind a head pushed while the gate ran"
         );
         super::record_disk(
@@ -8085,7 +8116,13 @@ mod tests {
             &[Verified::Clean(newer.clone()).line()],
         )
         .unwrap();
-        assert!(super::admitted(&root, "work", &verified, &newer));
+        assert!(super::admitted(
+            &crate::fsio::files::Disk,
+            &root,
+            "work",
+            &verified,
+            &newer
+        ));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -8113,11 +8150,17 @@ mod tests {
             let branch = format!("rewind-{n}");
             super::record_disk(&crate::fsio::files::Disk, &root, &branch, &lines).unwrap();
             assert!(
-                !super::admitted(&root, &branch, &remote, &frozen),
+                !super::admitted(&crate::fsio::files::Disk, &root, &branch, &remote, &frozen),
                 "{lines:?}"
             );
         }
-        assert!(super::admitted(&root, "rewind-forward", &frozen, &remote));
+        assert!(super::admitted(
+            &crate::fsio::files::Disk,
+            &root,
+            "rewind-forward",
+            &frozen,
+            &remote
+        ));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -8144,7 +8187,7 @@ mod tests {
             made.set(made.get() + 1);
             let branch = format!("work-{}", made.get());
             super::record_disk(&crate::fsio::files::Disk, &root, &branch, lines).unwrap();
-            super::admitted(&root, &branch, &remote, &head)
+            super::admitted(&crate::fsio::files::Disk, &root, &branch, &remote, &head)
         };
         assert!(!admitted(&[]), "a sibling's commit is refused");
         assert!(admitted(&[format!("push landed {remote} -")]));
@@ -8167,6 +8210,7 @@ mod tests {
             assert!(!admitted(&refused), "{refused:?}");
         }
         assert!(super::admitted(
+            &crate::fsio::files::Disk,
             &root,
             "work-none",
             crate::lease::ZERO,
@@ -8185,8 +8229,11 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(super::verify_log(&root, "logs", "abc"), vec!["h1", "h2"]);
-        assert!(super::verify_log(&root, "logs", "fed").is_empty());
+        assert_eq!(
+            super::verify_log(&crate::fsio::files::Disk, &root, "logs", "abc"),
+            vec!["h1", "h2"]
+        );
+        assert!(super::verify_log(&crate::fsio::files::Disk, &root, "logs", "fed").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -8265,6 +8312,43 @@ mod tests {
     fn only_a_named_workflow_is_a_declared_fan_in() {
         assert!(super::FanIn::from_workflow_path("fan-in.yml").declared());
         assert!(!super::FanIn::from_workflow_path("").declared());
+    }
+
+    /// A branch's lap record is every partition the branch wrote — the bare
+    /// name and each `name.<claim>` — read through the run's filesystem; a
+    /// sibling branch whose name merely starts the same is never folded in.
+    #[test]
+    fn a_branchs_lap_lines_are_listed_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31); the repository is real
+        // only so the record's path can be named under its git dir.
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-lap-lines");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let git_dir = crate::git::store_git_dir(&root).unwrap();
+        let path = |branch: &str, claim: Option<&str>| {
+            crate::recorder::record_path(&git_dir, super::LAP_RECORD, branch, claim)
+        };
+        files
+            .create_dir_all(path("work", None).parent().unwrap())
+            .unwrap();
+        files
+            .append_whole_lines(&path("work", None), "first\n")
+            .unwrap();
+        files
+            .append_whole_lines(&path("work", Some("claim")), "second\n")
+            .unwrap();
+        files
+            .append_whole_lines(&path("work-2", None), "sibling\n")
+            .unwrap();
+
+        let mut lines = super::branch_lap_lines(&files, &root, "work");
+        lines.sort();
+        assert_eq!(lines, vec!["first", "second"]);
+        assert!(
+            super::branch_lap_lines(&crate::fsio::files::Disk, &root, "work").is_empty(),
+            "the record was read from the run's filesystem, not the disk"
+        );
     }
 
     /// The writer, the reader and the clear share one path per branch, and a

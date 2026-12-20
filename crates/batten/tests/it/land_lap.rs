@@ -2013,7 +2013,7 @@ fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
     );
     drop(abandon);
     assert_eq!(
-        land::last_verified(&dir, "work").as_deref(),
+        land::last_verified(&batten::fsio::files::Disk, &dir, "work").as_deref(),
         Some(tip.as_str())
     );
 }
@@ -2328,7 +2328,7 @@ fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
         "the trunk's commit is carried once, not copied: {log}"
     );
     assert!(
-        land::admitted(&dir, "work", &sibling, &head),
+        land::admitted(&batten::fsio::files::Disk, &dir, "work", &sibling, &head),
         "the lease admits the caught-up head over the moved tip"
     );
 }

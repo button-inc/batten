@@ -17192,7 +17192,12 @@ fn retire_the_lap(
     abandon: &lap_tree::Abandon,
     out: &mut dyn Write,
 ) -> Result<()> {
-    spend_the_carries(cache, root, branch, &land::carries(root, branch))?;
+    spend_the_carries(
+        cache,
+        root,
+        branch,
+        &land::carries(cache.files(), root, branch),
+    )?;
     abandon.green(&git::head_commit(root)?)?;
     writeln!(
         out,
@@ -17277,7 +17282,7 @@ fn run_on_stop(
     // TAKEN HERE RATHER THAN AT EACH CALL SITE: clearing where the stop runs is
     // what keeps "this was run" and "this is still owed" from drifting apart.
     let own = pipeline.on_stop(last.take());
-    let open = land::carries(root, branch);
+    let open = land::carries(cache.files(), root, branch);
     let repo = repo_or_placeholder(root);
     let carried = carries_to_run(cache, fixture, root, branch, &repo, open, out)?;
     if own.is_empty() && carried.is_empty() {
@@ -19601,7 +19606,7 @@ fn run_land_verify_seen(
 ) -> Result<(ExitCode, bool)> {
     let VerifyGate { root, branch, .. } = *gate;
     // THE TWO FACTS, read before this lap records its own verdict.
-    let last = land::last_verified(root, branch);
+    let last = land::last_verified(cache.files(), root, branch);
     let receipt = land_verify_receipt(cache, root);
     let pulled = !receipt.is_empty() && receipt::head_receipt_valid(cache, &receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
@@ -19626,7 +19631,7 @@ fn run_land_verify_seen(
         let ledger = lap_counts::read_ledger(git_dir, *pid);
         // TARGETS FROM EVERY EARLIER ROW (plan G1), read before this lap's
         // rows are appended: 15 % under the fastest reuse and run ever seen.
-        let prior = land::branch_lap_lines(root, branch);
+        let prior = land::branch_lap_lines(cache.files(), root, branch);
         let best = lap_counts::Best::of(prior.iter().map(String::as_str));
         let mut rows: Vec<String> = ledger
             .iter()
@@ -19664,13 +19669,14 @@ fn run_land_verify_seen(
 /// (CLOUD-3123): its scenario, its rates from every earlier ledger row, and
 /// its change share since its last verified head.
 fn lap_published(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     branch: &str,
     last: Option<&str>,
     head: &str,
     scenario: land::Scenario,
 ) -> Vec<(String, String)> {
-    let prior = land::branch_lap_lines(root, branch);
+    let prior = land::branch_lap_lines(files, root, branch);
     let rates = lap_counts::Best::of(prior.iter().map(String::as_str)).rates();
     let mut published = vec![
         (
@@ -19875,7 +19881,8 @@ fn run_land_verify_gate(
     // THE LAP PUBLISHES WHAT ITS STEPS MAY NOT RECOMPUTE (CLOUD-3123): the
     // scenario it classified, and the rates and change share computed once
     // here, so `land corpus` reads no lap history.
-    published.extend(lap_published(root, branch, last, &head, scenario));
+    let files = cache.files();
+    published.extend(lap_published(files, root, branch, last, &head, scenario));
     // ONE LINE, so a conformance case's typed scenario is checked against
     // the one its lap is (CLOUD-3123).
     writeln!(err, "land: scenario {}", scenario.as_str())?;
@@ -19912,7 +19919,7 @@ fn run_land_verify_gate(
     )?;
     // THE GATE'S LOG AS A POINTER (CLOUD-2223): its bytes are stored, never
     // streamed, and this is the one line that names where.
-    let log = land::verify_log(root, branch, verified.sha());
+    let log = land::verify_log(cache.files(), root, branch, verified.sha());
     let gate_streams: Option<Vec<capture::Capture>> = log
         .iter()
         .map(|text| {
@@ -20756,7 +20763,10 @@ fn spend_the_matrix(
     // whatever was pushed last, by this lap or by hand while it ran; readying
     // a head no gate passed would spend a matrix on unverified work and let it
     // land on CI alone. A different head laps, and the next lap verifies it.
-    if !gate_passed(land::last_verified(root, branch).as_deref(), &head) {
+    if !gate_passed(
+        land::last_verified(cache.files(), root, branch).as_deref(),
+        &head,
+    ) {
         writeln!(
             out,
             "land: {branch}'s pull request is at {}, which no gate run passed; the next lap verifies it before any ready",
