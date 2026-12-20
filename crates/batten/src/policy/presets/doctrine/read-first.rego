@@ -125,9 +125,8 @@ test_types_and_paths_must_both_match if {
 }
 
 test_a_write_outside_the_root_is_governed_by_nothing if {
-	every_path := {"rules/sources.md": {"batten": {"governs": {"paths": ["**"]}}}}
-	count(violation) == 0 with input as write_of("/dev/null", [], every_path, {})
-	count(violation) == 1 with input as write_of("crates/a/x.toml", ["toml"], every_path, {})
+	count(violation) == 0 with input as write_of("/dev/null", [], {"rules/sources.md": {"batten": {"governs": {"paths": ["**"]}}}}, {})
+	count(violation) == 1 with input as write_of("crates/a/x.toml", ["toml"], {"rules/sources.md": {"batten": {"governs": {"paths": ["**"]}}}}, {})
 }
 
 test_a_document_governing_nothing_refuses_nothing if {
