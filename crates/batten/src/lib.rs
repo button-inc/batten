@@ -12532,7 +12532,7 @@ fn run_budget(
             crate::config_model::CONFIG_FILE
         ))
     })?;
-    let reports = budget::measure_all(root, Some(declared))?;
+    let reports = budget::measure_all(cache.files(), root, Some(declared))?;
     let over = reports.iter().any(budget::Report::over_budget);
 
     if json {
@@ -39866,7 +39866,7 @@ fn engine_side_findings(
     root: &Path,
     config: &resolve::Resolved,
 ) -> Result<Vec<crate::findings::Finding>> {
-    let reports = budget::measure_all(root, config.budget.as_ref())?;
+    let reports = budget::measure_all(cache.files(), root, config.budget.as_ref())?;
     let mut found: Vec<crate::findings::Finding> =
         reports.iter().filter_map(budget::Report::finding).collect();
     found.extend(ledger_findings(cache, root, config)?);

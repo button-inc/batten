@@ -62,6 +62,7 @@ use crate::config_check::budget::validate;
 use crate::config_model::{Budget, BudgetSet, EmbeddedDecl};
 use crate::error::UsageError;
 use crate::findings::Finding;
+use crate::fsio::files::Files;
 use crate::git::tree_files;
 use crate::identity::{self, FindingKind, StoredIdentity};
 use crate::selector::glob_match;
@@ -322,9 +323,14 @@ fn find_line_anchored(haystack: &str, needle: &str) -> Option<usize> {
 /// unknown or the document does not parse. That refusal is the whole point: an
 /// always-loaded surface the gate cannot read must never be reported as an empty
 /// one, which is the same false green a dead glob produced (CLOUD-298).
-fn embedded_value(root: &Path, name: &str, decl: &EmbeddedDecl) -> Result<Option<String>> {
+fn embedded_value(
+    files: &dyn Files,
+    root: &Path,
+    name: &str,
+    decl: &EmbeddedDecl,
+) -> Result<Option<String>> {
     let full = root.join(&decl.path);
-    let text = match crate::fsio::stream::source_text(&full) {
+    let text = match files.source_text(&full) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(UsageError::raise(format!(
@@ -406,7 +412,7 @@ fn embedded_value(root: &Path, name: &str, decl: &EmbeddedDecl) -> Result<Option
 /// when any single entry matches no file — per entry, never per set, so a dead
 /// glob cannot hide behind the entries that still count. An I/O failure while
 /// walking or reading propagates as an internal error (→ exit `3`).
-pub fn measure(root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
+pub fn measure(store: &dyn Files, root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
     if budget.files.is_empty() && budget.embedded.is_empty() {
         return Err(UsageError::raise(format!(
             "budget.{name}: neither `files` nor `embedded` declares an entry; a budget over \
@@ -436,7 +442,7 @@ pub fn measure(root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
     let mut total = 0;
     // `BTreeSet` iterates in sorted order, which is the fixed reporting order.
     for path in selected {
-        let text = crate::fsio::stream::source_text(root.join(&path))?;
+        let text = store.source_text(&root.join(&path))?;
         let file = FileCount {
             path,
             tokens: tokens(&loaded(&text)),
@@ -446,7 +452,7 @@ pub fn measure(root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
     }
 
     for decl in &budget.embedded {
-        let Some(value) = embedded_value(root, name, decl)? else {
+        let Some(value) = embedded_value(store, root, name, decl)? else {
             // Absent, null, or empty contributes nothing AND adds no row: a zero
             // row would report a surface as measured-and-free when there is
             // nothing there to measure.
@@ -492,13 +498,13 @@ pub fn measure(root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
 /// # Errors
 ///
 /// Propagates [`measure`]'s errors for any declared set.
-pub fn measure_all(root: &Path, budget: Option<&Budget>) -> Result<Vec<Report>> {
+pub fn measure_all(files: &dyn Files, root: &Path, budget: Option<&Budget>) -> Result<Vec<Report>> {
     let Some(budget) = budget else {
         return Ok(Vec::new());
     };
     budget
         .sets()
-        .map(|(name, set)| measure(root, name, set))
+        .map(|(name, set)| measure(files, root, name, set))
         .collect()
 }
 
@@ -706,6 +712,7 @@ mod tests {
         // print `0` — two callers, two honest readings.
         assert!(
             measure_all(
+                &crate::fsio::files::Memory::new(),
                 &crate::fixture_root::fixture_root(
                     "measuring_no_declared_budget_is_empty_for_check_and_never_an_error"
                 ),
@@ -787,7 +794,7 @@ mod tests {
                 embedded("e.yaml", "x.y"),
             ],
         };
-        let report = measure(&dir, "set", &set).unwrap();
+        let report = measure(&crate::fsio::files::Disk, &dir, "set", &set).unwrap();
         let rows: Vec<(&str, usize)> = report
             .files
             .iter()
@@ -816,16 +823,17 @@ mod tests {
     /// misreported as a dead entry.
     #[test]
     fn only_a_missing_embedded_file_is_a_dead_entry() {
-        let dir = crate::scratch::scratch("budget-embedded-errors");
-        fs::create_dir_all(dir.join("dir.json")).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = Path::new("/repo");
+        files.create_dir_all(&dir.join("dir.json")).unwrap();
         let decl = |path: &str| EmbeddedDecl {
             path: path.to_owned(),
             key: "k".to_owned(),
         };
-        let missing = embedded_value(&dir, "set", &decl("absent.json")).unwrap_err();
+        let missing = embedded_value(&files, dir, "set", &decl("absent.json")).unwrap_err();
         assert!(missing.downcast_ref::<UsageError>().is_some());
         assert!(missing.to_string().contains("matches no file"));
-        let directory = embedded_value(&dir, "set", &decl("dir.json")).unwrap_err();
+        let directory = embedded_value(&files, dir, "set", &decl("dir.json")).unwrap_err();
         assert!(directory.downcast_ref::<UsageError>().is_none());
     }
 

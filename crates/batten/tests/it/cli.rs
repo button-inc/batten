@@ -8616,13 +8616,16 @@ fn committed_rules_pin_severity_and_scope_explicitly() {
 // replaced counted lines and tokens the same way; what the engine adds is a
 // refusal for a dead entry, a `<=` boundary, and silence on success.
 
-/// A fixture whose instruction file loads to *exactly* `tokens` estimated
-/// tokens: the estimator is bytes/4, so 4 bytes per token, and a trailing
-/// newline is one of them.
+/// A fixture whose instruction file loads to *exactly* `tokens` `o200k`
+/// tokens, counted by the engine's own counter: a word is added until the
+/// count is reached, so the fixture never restates the tokenizer.
 fn instructions_of(tokens: usize) -> String {
-    let mut body = "x".repeat(tokens * 4);
-    body.pop();
-    body.push('\n');
+    let count = |body: &str| batten::budget::tokens(&batten::budget::loaded(body));
+    let mut body = String::from("\n");
+    while count(&body) < tokens {
+        body.insert_str(body.len() - 1, " x");
+    }
+    assert_eq!(count(&body), tokens, "the fixture overshot {tokens} tokens");
     body
 }
 
@@ -8646,15 +8649,15 @@ fn a_set_over_budget_exits_2_and_reports_the_files_the_total_and_the_budget() {
     // Per-file pointer line, then the total and the budget it was judged
     // against. Counts and a path — never a byte of what was counted.
     assert!(
-        text.contains("AGENTS.md ~150 tokens"),
+        text.contains("AGENTS.md 150 tokens"),
         "the report must carry the per-file line: {text:?}"
     );
     assert!(
-        text.contains("~150 tokens of 100"),
+        text.contains("150 tokens of 100"),
         "the report must carry the total and the budget: {text:?}"
     );
     assert!(
-        !text.contains("xxxx"),
+        !text.contains(" x x"),
         "the report must never carry the measured content: {text:?}"
     );
 }
@@ -8679,7 +8682,7 @@ fn an_over_budget_set_denies_through_check_not_only_policy_budget() {
         "the finding names which budget was exceeded: {text:?}"
     );
     assert!(
-        !text.contains("xxxx"),
+        !text.contains(" x x"),
         "pointer-only: never a byte of what was counted: {text:?}"
     );
 
