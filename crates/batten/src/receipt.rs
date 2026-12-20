@@ -783,8 +783,12 @@ impl SourcedStore {
     /// absent here, and lands on that same arm — which is the whole of
     /// CLOUD-859's fix, since the existing three-valued contract already carries
     /// it and no new verdict was needed.
-    pub(crate) fn record(&self, check: &str) -> Option<crate::facts::Sourced> {
-        crate::facts::Sourced::parse(&crate::fsio::stream::source_text(self.path(check)?).ok()?)
+    pub(crate) fn record(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        check: &str,
+    ) -> Option<crate::facts::Sourced> {
+        crate::facts::Sourced::parse(&files.source_text(&self.path(check)?).ok()?)
     }
 
     /// Whether `check`'s record is older than the declaring row's bound
@@ -921,18 +925,20 @@ fn sourced_subject(here: &Path, key: ReceiptKey, named: Option<&str>) -> Option<
 /// record* and allows — a hook that cannot write a fact must not become the
 /// reason work stops.
 pub fn record_sourced(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     name: &str,
     key: ReceiptKey,
     named: Option<&str>,
     record: &crate::facts::Sourced,
 ) -> Result<()> {
-    record_sourced_in(root, name, key, named, record)
+    record_sourced_in(files, root, name, key, named, record)
 }
 
 /// [`record_sourced`] filed in the checkout at `here`, so a case writes into its
 /// own fixture repository and never into the suite's checkout (CLOUD-2904).
 fn record_sourced_in(
+    files: &dyn crate::fsio::files::Files,
     here: &Path,
     name: &str,
     key: ReceiptKey,
@@ -951,9 +957,9 @@ fn record_sourced_in(
     })?;
     let path = crate::facts::sourced_path(&git_dir, name, &subject);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
-    crate::durable::replace(path, record.render())?;
+    files.replace(&path, record.render().as_bytes())?;
     Ok(())
 }
 
@@ -2661,12 +2667,17 @@ mod tests {
         assert_eq!(store.path("open"), Some(path.clone()));
         assert_eq!(store.path("other"), None);
         assert!(
-            store.record("open").is_none(),
+            store.record(&crate::fsio::files::Disk, "open").is_none(),
             "no record is could-not-look"
         );
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, sourced(3).render()).unwrap();
-        assert_eq!(store.record("open").map(|record| record.rows), Some(3));
+        assert_eq!(
+            store
+                .record(&crate::fsio::files::Disk, "open")
+                .map(|record| record.rows),
+            Some(3)
+        );
         let written = std::fs::metadata(&path).unwrap().modified().unwrap();
         let later = written + std::time::Duration::from_secs(60);
         assert!(store.expired("open", 30, later));
@@ -2742,15 +2753,6 @@ mod tests {
     /// The write files the record exactly where the store reads it.
     #[test]
     fn an_agent_sourced_record_is_written_where_the_store_reads_it() {
-        /// Removes the record this case writes into its fixture's store,
-        /// whether or not an assertion below fails first (CLOUD-2904: the store
-        /// and the writer take the fixture's root, never the checkout's).
-        struct Removed(std::path::PathBuf);
-        impl Drop for Removed {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
         let root = crate::fixture_root::fixture_root(
             "an_agent_sourced_record_is_written_where_the_store_reads_it",
         );
@@ -2764,8 +2766,12 @@ mod tests {
         );
         let store =
             sourced_store_in(&root, &[(&name, &ReceiptKey::Named)], Some("CLOUD-1")).unwrap();
-        let _written = Removed(store.path(&name).unwrap());
+        // THE RECORD IS WRITTEN AND READ THROUGH THE RUN'S FILESYSTEM: an
+        // in-memory store the disk does not hold, so only the seam can carry
+        // the write to the read.
+        let files = crate::fsio::files::Memory::new();
         record_sourced_in(
+            &files,
             &root,
             &name,
             ReceiptKey::Named,
@@ -2773,9 +2779,24 @@ mod tests {
             &sourced(5),
         )
         .unwrap();
-        assert_eq!(store.record(&name).map(|record| record.rows), Some(5));
+        assert_eq!(
+            store.record(&files, &name).map(|record| record.rows),
+            Some(5)
+        );
         assert!(
-            record_sourced_in(&root, &name, ReceiptKey::Named, Some("a/b"), &sourced(5)).is_err()
+            !store.path(&name).unwrap().exists(),
+            "nothing reached the disk"
+        );
+        assert!(
+            record_sourced_in(
+                &files,
+                &root,
+                &name,
+                ReceiptKey::Named,
+                Some("a/b"),
+                &sourced(5)
+            )
+            .is_err()
         );
     }
 

@@ -25446,7 +25446,10 @@ fn receipt_evidence(
         },
         judgeable,
     );
-    (receipts, agent_records(&sourced, sourced_store.as_ref()))
+    (
+        receipts,
+        agent_records(cache.files(), &sourced, sourced_store.as_ref()),
+    )
 }
 
 fn receipt_facts(
@@ -25532,7 +25535,7 @@ fn receipt_facts(
             let Some(declared) = policy.agent_fact(check) else {
                 continue;
             };
-            let record = store.record(check);
+            let record = store.record(cache.files(), check);
             let verdict = match facts::sourced(record.as_ref(), declared.answered_by()) {
                 facts::Look::Is(_) => receipt::Validity::Valid,
                 facts::Look::IsNot | facts::Look::CouldNotLook => receipt::Validity::Missing,
@@ -30528,6 +30531,7 @@ fn dispatch_handlers(
 /// required check is agent-sourced, so a repository declaring none pays nothing
 /// and the answer is `None` rather than an empty map.
 fn agent_records(
+    files: &dyn crate::fsio::files::Files,
     checks: &[(&String, &crate::config_model::ReceiptKey)],
     store: Option<&receipt::SourcedStore>,
 ) -> hook::AgentFacts {
@@ -30541,7 +30545,7 @@ fn agent_records(
     let store = store?;
     let mut records = std::collections::BTreeMap::new();
     for (check, _) in checks {
-        if let Some(record) = store.record(check) {
+        if let Some(record) = store.record(files, check) {
             records.insert((*check).clone(), record);
         }
     }
@@ -31716,7 +31720,7 @@ fn record_agent_fact(
         // where it can be answered rather than inferred one layer later.
         .filter(|declared| declared.selected_by(&envelope.input))
     {
-        record_one_agent_fact(&policy, envelope, declared);
+        record_one_agent_fact(cache.files(), &policy, envelope, declared);
     }
 }
 
@@ -31728,6 +31732,7 @@ fn record_agent_fact(
 /// "stop looking". Inlined, the first `return` would have abandoned the rows after
 /// it — which is the same one-of-many defect the `find` it replaced had.
 fn record_one_agent_fact(
+    files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     declared: &facts::Declared,
@@ -31780,6 +31785,7 @@ fn record_one_agent_fact(
         return;
     };
     let _ = receipt::record_sourced(
+        files,
         std::path::Path::new("."),
         &declared.name,
         key,
