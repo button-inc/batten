@@ -52,11 +52,11 @@ pub struct Session {
 /// never read as a clean session — and a failed write.
 pub fn run(inputs: &Inputs<'_>, session: &Session, err: &mut dyn Write) -> Result<ExitCode> {
     let settings = inputs.settings_label();
-    if !inputs.settings.is_file() {
+    if !inputs.settings_is_file() {
         writeln!(err, "mcp posture: no {settings} — nothing to check")?;
         return Ok(ExitCode::Success);
     }
-    let text = crate::fsio::stream::source_text(inputs.settings)?;
+    let text = inputs.files.source_text(inputs.settings)?;
     let Ok(document) = crate::rules::parse_node(Format::Json, &text) else {
         anyhow::bail!(
             "mcp posture: {settings} is not readable JSON, so nothing about it was judged"

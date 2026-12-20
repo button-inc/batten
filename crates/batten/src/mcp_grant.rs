@@ -92,6 +92,8 @@ pub struct Inputs<'a> {
     pub settings: &'a Path,
     /// A host-injected wiring file read in place of each source's own path.
     pub wiring: Option<&'a Path>,
+    /// The run's filesystem, which the settings file is read through.
+    pub files: &'a dyn crate::fsio::files::Files,
 }
 
 impl Inputs<'_> {
@@ -104,6 +106,14 @@ impl Inputs<'_> {
             .unwrap_or(self.settings)
             .display()
             .to_string()
+    }
+
+    /// Whether the settings path is a file, asked of the run's filesystem.
+    #[must_use]
+    pub fn settings_is_file(&self) -> bool {
+        self.files
+            .meta(self.settings)
+            .is_ok_and(|meta| !meta.is_dir)
     }
 }
 
@@ -140,8 +150,12 @@ fn names_verb(rule: &str, alias: &str, verb: &str) -> bool {
 ///
 /// An absent arm is an empty list rather than `None`: a file that parses and
 /// states no deny has answered.
-fn rules_in(settings: &Path, arm: &str) -> Option<Vec<String>> {
-    let text = crate::fsio::stream::source_text(settings).ok()?;
+fn rules_in(
+    files: &dyn crate::fsio::files::Files,
+    settings: &Path,
+    arm: &str,
+) -> Option<Vec<String>> {
+    let text = files.source_text(settings).ok()?;
     let document = crate::rules::parse_node(Format::Json, &text).ok()?;
     Some(match document.at(&format!("permissions.{arm}")) {
         Look::Is(Node::List(items)) => items
@@ -230,7 +244,7 @@ pub fn resolve(inputs: &Inputs<'_>, tool: &str) -> Resolution {
     let Some((server, verb)) = split_tool(tool) else {
         return Resolution::silence(None);
     };
-    if !inputs.settings.is_file() {
+    if !inputs.settings_is_file() {
         return Resolution::silence(None);
     }
     // A NAME THE COMMITTED FILE SPELLS NEEDS NO TRANSLATION: the host matches it
@@ -247,7 +261,7 @@ pub fn resolve(inputs: &Inputs<'_>, tool: &str) -> Resolution {
         return Resolution::silence(None);
     };
     let states = |arm: &str| {
-        rules_in(inputs.settings, arm)
+        rules_in(inputs.files, inputs.settings, arm)
             .is_some_and(|rules| rules.iter().any(|rule| names_verb(rule, &alias, verb)))
     };
     let verdict = if states("deny") {
@@ -400,6 +414,7 @@ mod tests {
             repo_root: Path::new("/repo"),
             settings: Path::new("/repo/.host/settings.json"),
             wiring: None,
+            files: &crate::fsio::files::Memory::new(),
         };
         assert_eq!(inputs.settings_label(), ".host/settings.json");
     }
@@ -409,19 +424,25 @@ mod tests {
     #[test]
     #[allow(clippy::expect_used)]
     fn an_arm_is_its_string_rules_and_an_unread_file_is_none() {
-        let dir = crate::scratch::scratch("mcp-grant-rules");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = Path::new("/repo/.host");
         let settings = dir.join("settings.json");
-        std::fs::write(
-            &settings,
-            r#"{"permissions": {"deny": ["mcp__a__x", 1, "mcp__b"]}}"#,
-        )
-        .expect("write the settings");
+        files
+            .create_dir_all(dir)
+            .expect("make the settings directory");
+        files
+            .replace(
+                &settings,
+                br#"{"permissions": {"deny": ["mcp__a__x", 1, "mcp__b"]}}"#,
+            )
+            .expect("write the settings");
         assert_eq!(
-            rules_in(&settings, "deny"),
+            rules_in(&files, &settings, "deny"),
             Some(vec!["mcp__a__x".to_owned(), "mcp__b".to_owned()])
         );
-        assert_eq!(rules_in(&settings, "allow"), Some(Vec::new()));
-        assert_eq!(rules_in(&dir.join("absent.json"), "deny"), None);
+        assert_eq!(rules_in(&files, &settings, "allow"), Some(Vec::new()));
+        assert_eq!(rules_in(&files, &dir.join("absent.json"), "deny"), None);
     }
 
     /// Fails by: an entry resolving to a name no selector, or several, chose.

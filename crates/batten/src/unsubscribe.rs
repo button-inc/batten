@@ -156,6 +156,7 @@ pub fn names_pr(answer: &str, pr: u64) -> bool {
 ///
 /// An internal error when the store cannot be written.
 pub fn mint(
+    cache: &crate::config::ParseCache,
     git_dir: &Path,
     host: &Host,
     session: &str,
@@ -166,22 +167,28 @@ pub fn mint(
     let digest: String = crate::digest::sha256_hex(answer).chars().take(12).collect();
     let path = receipt_path(git_dir, host, session, pr);
     if let Some(store) = path.parent() {
-        std::fs::create_dir_all(store)?;
+        cache.files().create_dir_all(store)?;
     }
     let body = format!(
         "pr {pr}\nsession {session}\nvia {via}\nanswer-sha256 {digest}\nanswer-bytes {}\n",
         answer.len()
     );
-    crate::durable::replace(&path, body)?;
+    cache.files().replace(&path, body.as_bytes())?;
     Ok(digest)
 }
 
 /// The reading a module decides over, as the record family's body.
 #[must_use]
-pub fn reading(git_dir: &Path, host: &Host, pr: u64) -> String {
+pub fn reading(cache: &crate::config::ParseCache, git_dir: &Path, host: &Host, pr: u64) -> String {
     let session = session(host);
     let receipt = match &session {
-        Some(session) if receipt_path(git_dir, host, session, pr).is_file() => "present",
+        Some(session)
+            if cache
+                .files()
+                .exists(&receipt_path(git_dir, host, session, pr)) =>
+        {
+            "present"
+        }
         _ => "absent",
     };
     let session = session.as_deref().unwrap_or("-");
@@ -295,6 +302,7 @@ fn owner_repo(slug: &str) -> Option<(String, String)> {
 /// Only an output channel that cannot be written. Every failure to establish an
 /// input or to reach the endpoint is a `give_up` at exit `0`.
 pub fn drop_subscription(
+    cache: &crate::config::ParseCache,
     answering: &crate::fetch::Answering,
     git_dir: &Path,
     host: &Host,
@@ -311,11 +319,12 @@ pub fn drop_subscription(
     else {
         return give_up(out, pr, "no credential file declared");
     };
-    let Ok(token) = crate::fsio::stream::source_text(&token_file) else {
+    let Ok(token) = cache.files().source_text(Path::new(&token_file)) else {
         return give_up(out, pr, "the credential file will not read");
     };
     let token = token.trim_end();
     ask_endpoint(
+        cache,
         git_dir,
         host,
         (&session, token),
@@ -352,6 +361,7 @@ type Slug = fn() -> Option<(String, String)>;
 /// or a refusal is the endpoint's to say, and no hermetic fixture is that
 /// endpoint; a transport handed in answers as either, and no clone is read.
 fn ask_endpoint(
+    cache: &crate::config::ParseCache,
     git_dir: &Path,
     host: &Host,
     (session, token): (&str, &str),
@@ -412,7 +422,7 @@ fn ask_endpoint(
     if !accepted(answer.status, &answer.body) {
         return give_up(out, pr, &format!("http {}", answer.status));
     }
-    let Ok(digest) = mint(git_dir, host, session, pr, &answer.body, "endpoint") else {
+    let Ok(digest) = mint(cache, git_dir, host, session, pr, &answer.body, "endpoint") else {
         return give_up(out, pr, "cannot write the receipt");
     };
     writeln!(
@@ -428,6 +438,7 @@ fn ask_endpoint(
 ///
 /// An internal error when the store cannot be written or a channel refuses.
 pub fn record(
+    cache: &crate::config::ParseCache,
     git_dir: &Path,
     host: &Host,
     pr: u64,
@@ -464,7 +475,15 @@ pub fn record(
         )?;
         return Ok(ExitCode::Usage);
     }
-    let digest = mint(git_dir, host, &session, pr, answer.as_bytes(), "agent")?;
+    let digest = mint(
+        cache,
+        git_dir,
+        host,
+        &session,
+        pr,
+        answer.as_bytes(),
+        "agent",
+    )?;
     writeln!(
         out,
         "pr unsubscribed: recorded the drop of #{pr}'s webhook subscription via agent (answer {digest})"
@@ -476,6 +495,12 @@ pub fn record(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A fresh in-memory filesystem the case owns: no receipt reaches disk.
+    fn held_cache() -> crate::config::ParseCache {
+        crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    }
 
     /// Fails by: any one unsafe spelling admitted as a session id, which would
     /// put a receipt outside the store.
@@ -520,28 +545,34 @@ mod tests {
 
     #[test]
     fn a_receipt_is_this_sessions_for_this_pr() {
-        let dir = std::env::temp_dir().join(format!("batten-unsubscribe-{}", std::process::id()));
+        let cache = held_cache();
+        let dir = std::path::PathBuf::from("/repo/.git");
         let host = Host {
             session_env: "BATTEN_UNSUBSCRIBE_UNIT_NEVER_SET".to_owned(),
             family: "pr-unsubscribed".to_owned(),
             ..Host::default()
         };
-        let digest = mint(&dir, &host, "cse_a", 489, b"secret answer", "agent").unwrap();
+        let digest = mint(&cache, &dir, &host, "cse_a", 489, b"secret answer", "agent").unwrap();
         assert_eq!(digest.len(), 12);
-        let stored =
-            crate::fsio::stream::source_text(dir.join("batten-receipts/pr-unsubscribed.cse_a.489"))
-                .unwrap();
+        let stored = cache
+            .files()
+            .source_text(&dir.join("batten-receipts/pr-unsubscribed.cse_a.489"))
+            .unwrap();
         assert!(stored.starts_with("pr 489\nsession cse_a\nvia agent\n"));
         assert!(!stored.contains("secret"), "never the answer");
-        assert!(receipt_path(&dir, &host, "cse_a", 489).is_file());
-        assert!(!receipt_path(&dir, &host, "cse_b", 489).is_file());
-        assert!(!receipt_path(&dir, &host, "cse_a", 490).is_file());
+        let present = |session, pr| {
+            cache
+                .files()
+                .exists(&receipt_path(&dir, &host, session, pr))
+        };
+        assert!(present("cse_a", 489));
+        assert!(!present("cse_b", 489));
+        assert!(!present("cse_a", 490));
         // The session variable is unset here, so the reading has no session.
         assert_eq!(
-            reading(&dir, &host, 489),
+            reading(&cache, &dir, &host, 489),
             "session\t-\npr\t489\nreceipt\tabsent\n"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn answering(body: &'static str) -> Vec<crate::fetch::Response> {
@@ -556,6 +587,7 @@ mod tests {
     /// given up on — the receipt must follow the answer, not the exchange.
     #[test]
     fn only_an_accepted_answer_is_attested() {
+        let cache = held_cache();
         let host = Host {
             session_env: "BATTEN_UNSUBSCRIBE_UNIT_NEVER_SET".to_owned(),
             endpoint: Some("https://endpoint.invalid/{session}".to_owned()),
@@ -567,9 +599,10 @@ mod tests {
         let drops: Spend<'_> = &|_| Ok(answering(r#"{"result":{"content":[]}}"#));
         let refuses: Spend<'_> = &|_| Ok(answering(r#"{"result":{"isError":true}}"#));
         for (spend, recorded) in [(drops, true), (refuses, false)] {
-            let dir = crate::scratch::scratch(&format!("unsubscribe-ask-{recorded}"));
+            let dir = std::path::PathBuf::from(format!("/repo-{recorded}/.git"));
             let mut out = Vec::new();
             let code = ask_endpoint(
+                &cache,
                 &dir,
                 &host,
                 ("cse_a", "t0ken"),
@@ -580,7 +613,9 @@ mod tests {
             .unwrap();
             assert_eq!(code, ExitCode::Success, "a drop never blocks");
             assert_eq!(
-                receipt_path(&dir, &host, "cse_a", 489).is_file(),
+                cache
+                    .files()
+                    .exists(&receipt_path(&dir, &host, "cse_a", 489)),
                 recorded,
                 "{}",
                 String::from_utf8_lossy(&out)

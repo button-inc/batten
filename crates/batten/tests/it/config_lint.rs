@@ -1116,15 +1116,19 @@ fn this_repositorys_own_config_is_clean() {
     // IN-PROCESS (CLOUD-2904): the verb's own decision, with no base ref, over
     // the committed config and modules where they are committed. The verb's
     // exit for an empty report is `cli::config_lint_emits_its_document_even_when_clean`.
-    let smells = batten::lint::run(
-        &batten::loader::config::ParseCache::off(),
-        &common::at_root("."),
-        None,
-    )
-    .expect("this repository's batten.toml lints");
+    // A smell the operator admitted in the committed ledger is a decision, not
+    // a defect: judged the way the gate judges it, only a refused one fails.
+    let root = common::at_root(".");
+    let smells = batten::lint::run(&batten::loader::config::ParseCache::off(), &root, None)
+        .expect("this repository's batten.toml lints");
+    let ledger = batten::asked::Ledger::Added(batten::asked::ledger_entries(&[root]));
+    let refused: Vec<_> = batten::lint::admissions(&smells, &ledger)
+        .into_iter()
+        .filter(|(_, admission)| admission.is_refused())
+        .collect();
     assert!(
-        smells.is_empty(),
-        "this repository's batten.toml has a smell: {smells:?}"
+        refused.is_empty(),
+        "this repository's batten.toml has a refused smell: {refused:?}"
     );
 }
 

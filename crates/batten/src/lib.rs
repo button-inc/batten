@@ -6616,6 +6616,7 @@ fn run_mcp_grant(
         repo_root: &repo,
         settings: &settings,
         wiring: request.wiring.map(Path::new),
+        files: cache.files(),
     };
     let mut stdin = String::new();
     let ask = if request.guard {
@@ -6657,6 +6658,7 @@ fn run_mcp_posture(
         repo_root: &repo,
         settings: &settings,
         wiring: wiring.map(Path::new),
+        files: cache.files(),
     };
     let session = mcp_posture::Session {
         logs: logs.map(PathBuf::from).or_else(mcp_log_root),
@@ -9270,12 +9272,12 @@ fn run_pr_unsubscribed(
     })?;
     match verb {
         unsubscribe::Verb::Drop => {
-            unsubscribe::drop_subscription(fixture.answering(), &git_dir, &host, pr, out)
+            unsubscribe::drop_subscription(cache, fixture.answering(), &git_dir, &host, pr, out)
         }
         unsubscribe::Verb::Record => {
             let mut answer = String::new();
             input.read_into(&mut answer)?;
-            unsubscribe::record(&git_dir, &host, pr, &answer, out, err)
+            unsubscribe::record(cache, &git_dir, &host, pr, &answer, out, err)
         }
         unsubscribe::Verb::Check => {
             let Some(rule) = request.rule.clone() else {
@@ -9283,7 +9285,7 @@ fn run_pr_unsubscribed(
                     "pr unsubscribed check: needs `--rule <id>`, the rule that decides over the record",
                 ));
             };
-            let reading = unsubscribe::reading(&git_dir, &host, pr);
+            let reading = unsubscribe::reading(cache, &git_dir, &host, pr);
             record::store_named("pr unsubscribed", &host.family, &reading)?;
             let flags = cli::CheckFlags {
                 rule: vec![rule],
@@ -41079,7 +41081,7 @@ fn run_config(
                 {
                     writeln!(err, "lap ceiling: no base to compare")?;
                 }
-                return Ok(ExitCode::verdict(!smells.is_empty()));
+                return unarmed_lint_verdict(root, &smells, *json, out);
             };
             // ONE SOURCE, THE SAME AT EVERY SURFACE (CLOUD-1078). The ledger is in
             // the working tree, so the pre-commit run, `verify` and CI all read the
@@ -41113,6 +41115,31 @@ fn run_config(
 /// per recipe, `<name> pending <files>` or `<name> current`; `run` applies one
 /// and prints `<name> rewrote <files> of <parsed> parsed, <scanned> scanned`.
 /// A recipe that cannot run is named with why, exit `1`.
+/// An unarmed `config lint`'s exit: AN ANSWER ALREADY COMMITTED STILL ADMITS.
+///
+/// With no base there is no "added since", so every entry the working tree's
+/// ledger holds is read. A run whose smells were all admitted passes and says
+/// which; a run with no admitted smell prints what it always did.
+fn unarmed_lint_verdict(
+    root: &Path,
+    smells: &[lint::Smell],
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let ledger = asked::Ledger::Added(asked::ledger_entries(&asked::ledger_roots(root)));
+    let adjudicated = lint::admissions(smells, &ledger);
+    let refused = adjudicated
+        .iter()
+        .filter(|(_, admission)| admission.is_refused())
+        .count();
+    if !json && refused < smells.len() {
+        for line in lint::admission_lines(&adjudicated) {
+            writeln!(out, "{line}")?;
+        }
+    }
+    Ok(ExitCode::verdict(refused != 0))
+}
+
 fn run_codemod(
     cache: &crate::config::ParseCache,
     root: &Path,

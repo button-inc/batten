@@ -1,0 +1,12 @@
+requires = "^1.16"
+summary = "The MCP grant reads a settings arm through the run's filesystem (AU31): `rules_in` takes it, production passes the one its inputs carry, and its case owns a fresh in-memory filesystem"
+edition = "2024"
+roots = ["crates/batten/src/mcp_grant.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "an_arm_is_its_string_rules_and_an_unread_file_is_none",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "add-leading-argument", functions = [
+    "rules_in",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "inputs.files", test_arg = "&files" },
+]
