@@ -1,0 +1,51 @@
+requires = "^1.16"
+summary = "A gate's red record is read and cleared through the run's filesystem (AU31): `red_under` and `clear_red` take it, the stall that clears it hands its cache's filesystem, and their keyed reads and removal go through it, not the disk"
+edition = "2024"
+roots = ["crates/batten/src/step.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "red_under",
+    "clear_red",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "step::clear_red",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::keyed_read",
+    "crate::record::keyed_remove",
+  ], from = [
+    "&crate::fsio::files::Disk",
+  ], to = "files", within = [
+    "red_under",
+    "clear_red",
+  ] },
+]
+fixtures = [
+  { before = """
+pub(crate) fn red_under(git_dir: &Path, pid: u32) -> Option<String> {
+    crate::record::keyed_read(&crate::fsio::files::Disk, git_dir, RED, &pid.to_string())
+}
+pub(crate) fn clear_red(git_dir: &Path, pid: u32) {
+    let _ = crate::record::keyed_remove(&crate::fsio::files::Disk, git_dir, RED, &pid.to_string());
+}
+fn verify_stall(cache: &config::ParseCache, root: &Path) {
+    step::clear_red(&git_dir, pid);
+}
+fn other() {
+    let _ = crate::record::keyed_read(&crate::fsio::files::Disk, git_dir, RED, "1");
+}
+""", after = """
+pub(crate) fn red_under(files: &dyn crate::fsio::files::Files, git_dir: &Path, pid: u32) -> Option<String> {
+    crate::record::keyed_read(files, git_dir, RED, &pid.to_string())
+}
+pub(crate) fn clear_red(files: &dyn crate::fsio::files::Files, git_dir: &Path, pid: u32) {
+    let _ = crate::record::keyed_remove(files, git_dir, RED, &pid.to_string());
+}
+fn verify_stall(cache: &config::ParseCache, root: &Path) {
+    step::clear_red(cache.files(), &git_dir, pid);
+}
+fn other() {
+    let _ = crate::record::keyed_read(&crate::fsio::files::Disk, git_dir, RED, "1");
+}
+""" },
+]

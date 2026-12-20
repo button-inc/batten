@@ -10448,6 +10448,7 @@ fn reference_rule(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use crate::fsio::files::FilesAt as _;
     use crate::path_set::PathSet;
     #[cfg(test)]
     #[cfg(test)]
@@ -10781,6 +10782,9 @@ mod tests {
 
     #[test]
     fn a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         // CLOUD-908's grammar has two readers — this ratchet and `replay.sh` — and
         // for a while only one of them knew the qualified form. Measured retiring
         // CLOUD-312's row 2: thirteen conserved cases read as unmapped because
@@ -10805,7 +10809,7 @@ mod tests {
             "// carried: \"two.bats::the shared title\" ledger.rs\n",
         );
         let files = vec!["ledger.rs".to_owned()];
-        let claimed = claimed_cases(&crate::fsio::files::Disk, &root, &conserves, &files);
+        let claimed = claimed_cases(&memory, &root, &conserves, &files);
         let mapping = Mapping {
             conserves: &conserves,
             claimed: &claimed,
@@ -11685,6 +11689,15 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, contents).unwrap();
+    }
+
+    /// [`write`], into a case's own filesystem: its parent made first.
+    fn write_in(files: &dyn crate::fsio::files::Files, dir: &Path, rel: &str, contents: &str) {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            files.create_dir_all(parent).unwrap();
+        }
+        files.replace(&path, contents.as_bytes()).unwrap();
     }
 
     /// TWO ROWS, ONE GLOB, TWO FORMS — each gets its own fact.
@@ -16339,16 +16352,20 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: a constant counter, or reading every failure as absent.
     #[test]
     fn an_acquisition_is_counted_and_a_directory_is_unreadable() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
         let dir = temp_dir("rules-acquire");
-        fs::create_dir_all(dir.join("dir.json")).expect("a directory");
+        memory
+            .create_dir_all_at(dir.join("dir.json"))
+            .expect("a directory");
         let want = want_for("dir.json", Wanted::Document);
         let before = documents_acquired();
         assert!(matches!(
-            acquire(&crate::fsio::files::Disk, &dir, "dir.json", want),
+            acquire(&memory, &dir, "dir.json", want),
             Acquired::No(NotAcquired::Unreadable)
         ));
         assert!(matches!(
-            acquire(&crate::fsio::files::Disk, &dir, "absent.json", want),
+            acquire(&memory, &dir, "absent.json", want),
             Acquired::No(NotAcquired::Absent)
         ));
         assert!(documents_acquired() >= before + 2);
@@ -16385,6 +16402,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// recording a cost row for an empty acquisition.
     #[test]
     fn only_a_tree_policy_rows_documents_are_acquired_and_costed() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-acquire-declared");
         write(&dir, "a.json", "{}");
         let files = vec![String::from("a.json")];
@@ -16393,14 +16413,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             documents: vec![String::from("a.json")],
             ..blank("p", RuleKind::Policy)
         };
-        let tree = acquire_declared_measured(
-            &crate::fsio::files::Disk,
-            &[row(RuleScope::Tree)],
-            &dir,
-            &files,
-            &files,
-        )
-        .expect("acquires");
+        let tree =
+            acquire_declared_measured(&memory, &[row(RuleScope::Tree)], &dir, &files, &files)
+                .expect("acquires");
         assert_eq!(tree.len(), 1);
         // Exact, for `a_scan_counts_what_it_read_and_what_each_rule_cost`'s reason:
         // one run per process under nextest, which `test:cargo` uses.
@@ -16411,7 +16426,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "the acquisition is its own cost row"
         );
         let mediated = acquire_declared_measured(
-            &crate::fsio::files::Disk,
+            &memory,
             &[row(RuleScope::MediatedCall)],
             &dir,
             &files,
@@ -17082,11 +17097,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// could-not-look arm dropped.
     #[test]
     fn a_projection_answers_only_from_its_own_form() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-project-declared");
         write(&dir, "d.json", "{\"a\": 1}");
         let parsed = || {
             acquire(
-                &crate::fsio::files::Disk,
+                &memory,
                 &dir,
                 "d.json",
                 want_for("d.json", Wanted::Document),
@@ -17189,6 +17207,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: projecting nothing.
     #[test]
     fn an_external_file_is_projected_or_named_missing() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-project-external");
         write(&dir, "x.json", "{\"k\": 2}");
         let rooted = |id: &str| crate::facts::Rooted {
@@ -17200,7 +17221,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             (
                 String::from("p"),
                 acquire(
-                    &crate::fsio::files::Disk,
+                    &memory,
                     &dir,
                     "x.json",
                     want_for("x.json", Wanted::Document),
@@ -17310,6 +17331,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: any placeholder map.
     #[test]
     fn a_declared_capture_reduction_is_the_reducers_answer() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
         let dir = temp_dir("rules-captured-facts");
         let declared = vec![crate::facts::CaptureQuery {
             id: String::from("c"),
@@ -17322,7 +17345,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             captured: declared.clone(),
             ..blank("p", RuleKind::Policy)
         };
-        let disk = crate::fsio::files::Disk;
+        let disk = memory;
         let answer = captured_facts(&disk, &[row], &dir);
         assert!(answer.is_some(), "the store is addressable here");
         assert_eq!(answer, crate::captured::reduce(&disk, &dir, &declared));
@@ -18539,6 +18562,9 @@ violation contains {
     /// Fails by: passing every file, or the comparison inverted.
     #[test]
     fn a_document_row_compares_its_node() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-document-in-file");
         write(&dir, "same.json", "{\"a\": \"1\"}");
         write(&dir, "other.json", "{\"a\": \"2\"}");
@@ -18551,15 +18577,8 @@ violation contains {
         };
         let found = |path: &str| {
             let mut findings = Vec::new();
-            document_in_file(
-                &crate::fsio::files::Disk,
-                &rule,
-                &dir,
-                path,
-                &BTreeMap::new(),
-                &mut findings,
-            )
-            .expect("reads");
+            document_in_file(&memory, &rule, &dir, path, &BTreeMap::new(), &mut findings)
+                .expect("reads");
             findings.len()
         };
         assert_eq!(found("same.json"), 0);
@@ -18692,6 +18711,7 @@ violation contains {
     /// inverted, or either document arm dropped.
     #[test]
     fn every_citer_shape_gathers_its_tokens() {
+        let memory = crate::fsio::files::Memory::new();
         let dir = reference_fixture("rules-gather-citations");
         let files = vec![
             String::from("bad.json"),
@@ -18717,7 +18737,7 @@ violation contains {
         };
         let register_inputs = RegisterInputs {
             files: &files,
-            fs: &crate::fsio::files::Disk,
+            fs: &memory,
             patterns: &tables.patterns,
             reads: None,
         };
@@ -18777,6 +18797,9 @@ violation contains {
     /// Fails by: any placeholder path list, or either acquisition arm dropped.
     #[test]
     fn a_register_is_built_from_the_paths_it_selects() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-build-register");
         write(&dir, "reg.md", KEYS);
         write(&dir, "d.md", "---\nid: omega\n---\nbody\n");
@@ -18788,7 +18811,7 @@ violation contains {
         let patterns = crate::pattern::CompiledPatterns::default();
         let inputs = RegisterInputs {
             files: &files,
-            fs: &crate::fsio::files::Disk,
+            fs: &memory,
             patterns: &patterns,
             reads: None,
         };
@@ -18817,7 +18840,7 @@ violation contains {
             &dir,
             &RegisterInputs {
                 files: &doc_files,
-                fs: &crate::fsio::files::Disk,
+                fs: &memory,
                 patterns: &patterns,
                 reads: None,
             },
@@ -18833,6 +18856,9 @@ violation contains {
     /// first pass that advanced.
     #[test]
     fn derived_values_resolve_through_a_chain() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-resolve-derived");
         write(&dir, "a.json", "{\"v\": \"1\"}");
         write(&dir, "b.json", "{\"v\": \"2\"}");
@@ -18851,7 +18877,7 @@ violation contains {
             producer("a", "a", None, "a.json"),
         ];
         let resolved: Vec<(String, Option<String>)> =
-            resolve_derived(&crate::fsio::files::Disk, &rules, &dir, &files)
+            resolve_derived(&memory, &rules, &dir, &files)
                 .into_iter()
                 .map(|(name, look)| {
                     let value = match look {
@@ -18933,6 +18959,9 @@ violation contains {
     /// register lookup inverted, or either document arm dropped.
     #[test]
     fn a_declared_walk_is_answered_per_seed() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-walk-traversals");
         write(&dir, "reg.md", KEYS);
         write(&dir, "s1.md", "---\nspec: alpha\n---\nbody\n");
@@ -18959,7 +18988,7 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let walked = walk_traversals(
-            &crate::fsio::files::Disk,
+            &memory,
             vocabulary,
             &dir,
             &files,

@@ -19512,7 +19512,7 @@ fn verify_stall(
     let git_dir = crate::git::found_store_git_dir(root)?;
     // A red answer filed under this task by an earlier gate is not this
     // gate's (CLOUD-2253): the stall is built once per gate, just before it.
-    step::clear_red(&git_dir, pid);
+    step::clear_red(cache.files(), &git_dir, pid);
     // THE BEAT IN MILLISECONDS, WHERE ASKED (CLOUD-2904): `$LAND_STALL_BEAT_MS`
     // spells the stall arm's own beat below the lease's whole second, so a
     // case judging the arm at the process boundary drives it as data rather
@@ -19538,7 +19538,9 @@ fn verify_stall(
         red_every,
         beats,
         progress: stall_progress,
-        red: step::red_under,
+        // The red slot a lap's own steps file on the disk (`step::red_under`'s
+        // writer runs in those steps' processes), so the gate reads it there.
+        red: |git_dir, pid| step::red_under(&crate::fsio::files::Disk, git_dir, pid),
         disk: Some(land::DiskFloor {
             floor_mb: lap_disk_floor(cache, root),
             free_mb: volume_free_mb,

@@ -2796,13 +2796,16 @@ mod tests {
     }
 
     /// A settings file in `dir` allowing `allow`.
-    fn settings(dir: &Path, name: &str, allow: &[&str]) -> std::path::PathBuf {
+    /// A permission-settings file allowing `allow`, in a case's own filesystem.
+    fn settings_in(
+        files: &dyn crate::fsio::files::Files,
+        dir: &Path,
+        name: &str,
+        allow: &[&str],
+    ) -> std::path::PathBuf {
         let path = dir.join(name);
-        std::fs::write(
-            &path,
-            batten_facts::json::json!({"permissions": {"allow": allow}}).to_string(),
-        )
-        .unwrap();
+        let body = batten_facts::json::json!({"permissions": {"allow": allow}}).to_string();
+        files.replace(&path, body.as_bytes()).unwrap();
         path
     }
 
@@ -3113,21 +3116,25 @@ mod tests {
     /// the server does not declare reads as a grant.
     #[test]
     fn a_census_checks_a_per_tool_grant_against_the_declared_names() {
-        let dir = scratch("bound-names");
-        std::fs::write(
-            dir.join("w.json"),
-            batten_facts::json::json!({"srv": {
-                "url": "https://x.invalid/mcp",
-                "tools": [{"name": "a", "permission_policy": "always_ask"}],
-            }})
-            .to_string(),
-        )
-        .unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let settings =
+            |dir: &Path, name: &str, allow: &[&str]| settings_in(&files, dir, name, allow);
+        let dir = files.scratch("bound-names");
+        files
+            .replace_at(
+                dir.join("w.json"),
+                batten_facts::json::json!({"srv": {
+                    "url": "https://x.invalid/mcp",
+                    "tools": [{"name": "a", "permission_policy": "always_ask"}],
+                }})
+                .to_string(),
+            )
+            .unwrap();
         let allow = settings(&dir, "s.json", &["mcp__srv__b"]);
         let mut config = McpConfig::default();
         config.sources.push(source_with(None));
         assert_eq!(
-            bound(&crate::fsio::files::Disk, &config, &dir, "srv", &[allow]).unwrap(),
+            bound(&files, &config, &dir, "srv", &[allow]).unwrap(),
             Bound {
                 declared: 1,
                 asks: 1,
@@ -3143,7 +3150,10 @@ mod tests {
     /// counted; or the bare rule counted with nothing asking.
     #[test]
     fn an_allow_rule_is_unenforceable_only_against_a_tool_that_still_prompts() {
-        let dir = scratch("unenforceable");
+        let files = crate::fsio::files::Memory::new();
+        let settings =
+            |dir: &Path, name: &str, allow: &[&str]| settings_in(&files, dir, name, allow);
+        let dir = files.scratch("unenforceable");
         let tools = node(&batten_facts::json::json!([
             {"name": "ask", "permission_policy": "always_ask"},
             {"name": "allowed", "permission_policy": "always_allow"},
@@ -3167,17 +3177,12 @@ mod tests {
             ],
         );
         assert_eq!(
-            unenforceable_in(&crate::fsio::files::Disk, &[per_tool], "srv", &tools),
+            unenforceable_in(&files, &[per_tool], "srv", &tools),
             (2, vec!["always_ask".to_owned(), "ask_once".to_owned()])
         );
         let bare = settings(&dir, "bare.json", &["mcp__srv"]);
         assert_eq!(
-            unenforceable_in(
-                &crate::fsio::files::Disk,
-                std::slice::from_ref(&bare),
-                "srv",
-                &tools
-            ),
+            unenforceable_in(&files, std::slice::from_ref(&bare), "srv", &tools),
             (1, vec!["always_ask".to_owned(), "ask_once".to_owned()])
         );
         let Node::List(granted) = node(&batten_facts::json::json!([
@@ -3186,7 +3191,7 @@ mod tests {
             panic!("a list parses to a list");
         };
         assert_eq!(
-            unenforceable_in(&crate::fsio::files::Disk, &[bare], "srv", &granted),
+            unenforceable_in(&files, &[bare], "srv", &granted),
             (0, Vec::new()),
             "nothing asks, so the bare rule is enforceable"
         );
@@ -3196,13 +3201,16 @@ mod tests {
     /// could-not-look read as an answer.
     #[test]
     fn a_grant_is_the_bare_rule_or_a_declared_tool_by_name() {
-        let dir = scratch("granted");
+        let files = crate::fsio::files::Memory::new();
+        let settings =
+            |dir: &Path, name: &str, allow: &[&str]| settings_in(&files, dir, name, allow);
+        let dir = files.scratch("granted");
         let mut file = 0;
         let mut granted = |allow: &[&str], declared: &[&str]| {
             file += 1;
             let path = settings(&dir, &format!("{file}.json"), allow);
             let declared: Vec<String> = declared.iter().map(|name| (*name).to_owned()).collect();
-            granted_in(&crate::fsio::files::Disk, &[path], "srv", &declared)
+            granted_in(&files, &[path], "srv", &declared)
         };
         assert_eq!(granted(&["mcp__srv"], &["a"]), Some(true), "the bare rule");
         assert_eq!(granted(&["other"], &["a"]), Some(false));
@@ -3224,12 +3232,7 @@ mod tests {
         assert_eq!(granted(&["mcp__srv__"], &[]), Some(false), "an empty tool");
         assert_eq!(granted(&["mcp__srv__*"], &[]), Some(false), "a wildcard");
         assert_eq!(
-            granted_in(
-                &crate::fsio::files::Disk,
-                &[dir.join("absent.json")],
-                "srv",
-                &[]
-            ),
+            granted_in(&files, &[dir.join("absent.json")], "srv", &[]),
             None,
             "could not look"
         );

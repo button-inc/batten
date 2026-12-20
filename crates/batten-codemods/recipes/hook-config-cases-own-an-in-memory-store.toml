@@ -1,0 +1,92 @@
+requires = "^1.16"
+summary = "Each hook case that writes an authority or a module and resolves it owns a fresh in-memory filesystem (AU31): bound at entry, its scratch root made there, its fixture written there, the parse cache it resolves through reading it, and the store handed to every call in place of the disk"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_read_route_no_declared_source_resolves_is_dropped",
+    "a_resolved_policy_keeps_only_the_mediated_rows",
+    "a_registered_module_is_protected_iff_the_gate_is_declared",
+  ], statement = "let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));" },
+  { primitive = "bind-at-entry", within = [
+    "a_read_route_no_declared_source_resolves_is_dropped",
+    "a_resolved_policy_keeps_only_the_mediated_rows",
+    "a_registered_module_is_protected_iff_the_gate_is_declared",
+    "an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "crate::config::ParseCache::off",
+  ], to = "cache_off", within = [
+    "a_read_route_no_declared_source_resolves_is_dropped",
+    "a_resolved_policy_keeps_only_the_mediated_rows",
+    "a_registered_module_is_protected_iff_the_gate_is_declared",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "scratch_root",
+    "crate::scratch::scratch",
+  ], to = "files.scratch", within = [
+    "a_read_route_no_declared_source_resolves_is_dropped",
+    "a_resolved_policy_keeps_only_the_mediated_rows",
+    "an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not",
+  ] },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "a_read_route_no_declared_source_resolves_is_dropped",
+    "a_resolved_policy_keeps_only_the_mediated_rows",
+    "a_registered_module_is_protected_iff_the_gate_is_declared",
+    "an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "files.replace_at", within = [
+    "a_read_route_no_declared_source_resolves_is_dropped",
+    "a_resolved_policy_keeps_only_the_mediated_rows",
+    "a_registered_module_is_protected_iff_the_gate_is_declared",
+    "an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "a_read_route_no_declared_source_resolves_is_dropped",
+    "a_resolved_policy_keeps_only_the_mediated_rows",
+    "a_registered_module_is_protected_iff_the_gate_is_declared",
+    "an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+#[test]
+fn a_read_route_no_declared_source_resolves_is_dropped() {
+    let dir = scratch_root("redirect-unreachable");
+    std::fs::write(dir.join("batten.toml"), "version = 1\\n").expect("write authority");
+    let resolved = crate::resolve::resolve(&crate::config::ParseCache::off(), &dir);
+    let _ = Policy::from_resolved(&crate::fsio::files::Disk, &resolved);
+}
+#[test]
+fn a_case_on_the_disk() {
+    let dir = scratch_root("disk");
+    let _ = crate::resolve::resolve(&crate::config::ParseCache::off(), &dir);
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+#[test]
+fn a_read_route_no_declared_source_resolves_is_dropped() {
+    let files = crate::fsio::files::Memory::new();
+    let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+    let dir = files.scratch("redirect-unreachable");
+    files.replace_at(dir.join("batten.toml"), "version = 1\\n").expect("write authority");
+    let resolved = crate::resolve::resolve(&cache_off(), &dir);
+    let _ = Policy::from_resolved(&files, &resolved);
+}
+#[test]
+fn a_case_on_the_disk() {
+    let dir = scratch_root("disk");
+    let _ = crate::resolve::resolve(&crate::config::ParseCache::off(), &dir);
+}
+""" },
+]

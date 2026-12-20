@@ -5301,15 +5301,19 @@ fn red_to_supervisor(root: &Path, step: &str) {
 }
 
 /// The step a receipt-answered failure filed under task `pid`, if any.
-pub(crate) fn red_under(git_dir: &Path, pid: u32) -> Option<String> {
-    crate::record::keyed_read(&crate::fsio::files::Disk, git_dir, RED, &pid.to_string())
+pub(crate) fn red_under(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    pid: u32,
+) -> Option<String> {
+    crate::record::keyed_read(files, git_dir, RED, &pid.to_string())
         .map(|step| step.trim().to_owned())
         .filter(|step| !step.is_empty())
 }
 
 /// Clear what [`red_under`] reads, before a gate starts under `pid`.
-pub(crate) fn clear_red(git_dir: &Path, pid: u32) {
-    let _ = crate::record::keyed_remove(&crate::fsio::files::Disk, git_dir, RED, &pid.to_string());
+pub(crate) fn clear_red(files: &dyn crate::fsio::files::Files, git_dir: &Path, pid: u32) {
+    let _ = crate::record::keyed_remove(files, git_dir, RED, &pid.to_string());
 }
 
 /// A failure's pointer lines: the code and the stored log's handles, then the
@@ -8290,18 +8294,15 @@ mod tests {
     /// same task reads the last one's failure as its own.
     #[test]
     fn a_cleared_red_is_no_longer_read() {
-        let git_dir = crate::scratch::scratch("step-red-clear");
-        crate::record::keyed_write(
-            &crate::fsio::files::Disk,
-            &git_dir,
-            RED,
-            "42",
-            "lint:clippy\n",
-        )
-        .unwrap();
-        assert_eq!(red_under(&git_dir, 42).as_deref(), Some("lint:clippy"));
-        clear_red(&git_dir, 42);
-        assert_eq!(red_under(&git_dir, 42), None);
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("step-red-clear");
+        crate::record::keyed_write(&files, &git_dir, RED, "42", "lint:clippy\n").unwrap();
+        assert_eq!(
+            red_under(&files, &git_dir, 42).as_deref(),
+            Some("lint:clippy")
+        );
+        clear_red(&files, &git_dir, 42);
+        assert_eq!(red_under(&files, &git_dir, 42), None);
     }
 
     /// Fails by: the code read at a fixed offset from the line's start rather
@@ -8474,14 +8475,15 @@ mod tests {
     /// pid reads the last gate's failed step as its own.
     #[test]
     fn clearing_a_red_step_leaves_nothing_under_its_pid() {
-        let dir = crate::scratch::scratch("step-red-clear");
-        crate::record::keyed_write(&crate::fsio::files::Disk, &dir, RED, "41", "lint\n").unwrap();
-        crate::record::keyed_write(&crate::fsio::files::Disk, &dir, RED, "42", "test\n").unwrap();
-        assert_eq!(red_under(&dir, 41).as_deref(), Some("lint"));
-        clear_red(&dir, 41);
-        assert_eq!(red_under(&dir, 41), None);
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("step-red-clear");
+        crate::record::keyed_write(&files, &dir, RED, "41", "lint\n").unwrap();
+        crate::record::keyed_write(&files, &dir, RED, "42", "test\n").unwrap();
+        assert_eq!(red_under(&files, &dir, 41).as_deref(), Some("lint"));
+        clear_red(&files, &dir, 41);
+        assert_eq!(red_under(&files, &dir, 41), None);
         assert_eq!(
-            red_under(&dir, 42).as_deref(),
+            red_under(&files, &dir, 42).as_deref(),
             Some("test"),
             "only that pid"
         );

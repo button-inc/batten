@@ -843,17 +843,28 @@ mod tests {
 
     /// Write what a task leaves for `session` under `git_dir`: the session
     /// prepared, the task's start, and its finish when `phase` is given.
-    fn left(git_dir: &Path, session: &str, pid: &str, phase: Option<&str>) {
-        std::fs::create_dir_all(dir(git_dir)).unwrap_or_default();
-        std::fs::write(dir(git_dir).join(SESSION), session).unwrap_or_default();
-        std::fs::write(dir(git_dir).join(BEGAN), format!("{session}\t{pid}")).unwrap_or_default();
-        let _ = std::fs::remove_file(dir(git_dir).join(DONE));
-        if let Some(phase) = phase {
-            std::fs::write(
-                dir(git_dir).join(DONE),
-                format!("{session}\t{phase}\t{pid}"),
-            )
+    fn left(
+        files: &dyn crate::fsio::files::Files,
+        git_dir: &Path,
+        session: &str,
+        pid: &str,
+        phase: Option<&str>,
+    ) {
+        files.create_dir_all_at(dir(git_dir)).unwrap_or_default();
+        files
+            .replace_at(dir(git_dir).join(SESSION), session)
             .unwrap_or_default();
+        files
+            .replace_at(dir(git_dir).join(BEGAN), format!("{session}\t{pid}"))
+            .unwrap_or_default();
+        let _ = files.remove_file_at(dir(git_dir).join(DONE));
+        if let Some(phase) = phase {
+            files
+                .replace_at(
+                    dir(git_dir).join(DONE),
+                    format!("{session}\t{phase}\t{pid}"),
+                )
+                .unwrap_or_default();
         }
     }
 
@@ -862,27 +873,25 @@ mod tests {
     /// each makes the gate admit a program the install has not provided.
     #[test]
     fn the_install_outcome_is_this_sessions() {
-        let git_dir = crate::scratch::scratch("session-setup-installed");
-        left(&git_dir, "s1", "1", Some("failed"));
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("session-setup-installed");
+        left(&files, &git_dir, "s1", "1", Some("failed"));
+        assert!(!installed(&files, &git_dir), "no install recorded");
+        files
+            .replace_at(dir(&git_dir).join(INSTALLED), "s1\tok")
+            .unwrap_or_default();
         assert!(
-            !installed(&crate::fsio::files::Disk, &git_dir),
-            "no install recorded"
-        );
-        std::fs::write(dir(&git_dir).join(INSTALLED), "s1\tok").unwrap_or_default();
-        assert!(
-            installed(&crate::fsio::files::Disk, &git_dir),
+            installed(&files, &git_dir),
             "this session's install ended ok"
         );
-        std::fs::write(dir(&git_dir).join(SESSION), "s2").unwrap_or_default();
-        assert!(
-            !installed(&crate::fsio::files::Disk, &git_dir),
-            "another session's install"
-        );
-        std::fs::write(dir(&git_dir).join(INSTALLED), "s2\tfailed").unwrap_or_default();
-        assert!(
-            !installed(&crate::fsio::files::Disk, &git_dir),
-            "a failed install"
-        );
+        files
+            .replace_at(dir(&git_dir).join(SESSION), "s2")
+            .unwrap_or_default();
+        assert!(!installed(&files, &git_dir), "another session's install");
+        files
+            .replace_at(dir(&git_dir).join(INSTALLED), "s2\tfailed")
+            .unwrap_or_default();
+        assert!(!installed(&files, &git_dir), "a failed install");
     }
 
     /// Fails by: a finished task read from the registry alone, so `land`'s reap
@@ -892,34 +901,25 @@ mod tests {
     /// that began and vanished read as anything but a crash.
     #[test]
     fn the_state_is_this_sessions_and_survives_the_reap() {
-        let git_dir = crate::scratch::scratch("session-setup-state");
-        assert_eq!(
-            state(&crate::fsio::files::Disk, &git_dir),
-            State::Undispatched
-        );
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("session-setup-state");
+        assert_eq!(state(&files, &git_dir), State::Undispatched);
         // FINISHED, AND NO REGISTRY RECORD AT ALL: what a reap leaves.
-        left(&git_dir, "s1", "4194305", Some(task::OK));
+        left(&files, &git_dir, "s1", "4194305", Some(task::OK));
+        assert_eq!(state(&files, &git_dir), State::Ok("4194305".to_owned()));
+        left(&files, &git_dir, "s1", "4194305", Some(task::FAILED));
+        assert_eq!(state(&files, &git_dir), State::Failed("4194305".to_owned()));
+        left(&files, &git_dir, "s1", "4194305", None);
         assert_eq!(
-            state(&crate::fsio::files::Disk, &git_dir),
-            State::Ok("4194305".to_owned())
-        );
-        left(&git_dir, "s1", "4194305", Some(task::FAILED));
-        assert_eq!(
-            state(&crate::fsio::files::Disk, &git_dir),
-            State::Failed("4194305".to_owned())
-        );
-        left(&git_dir, "s1", "4194305", None);
-        assert_eq!(
-            state(&crate::fsio::files::Disk, &git_dir),
+            state(&files, &git_dir),
             State::Crashed("4194305".to_owned())
         );
         // A NEW SESSION IN THE SAME CLONE owes its own dispatch.
-        left(&git_dir, "s1", "4194305", Some(task::OK));
-        std::fs::write(dir(&git_dir).join(SESSION), "s2").unwrap_or_default();
-        assert_eq!(
-            state(&crate::fsio::files::Disk, &git_dir),
-            State::Undispatched
-        );
+        left(&files, &git_dir, "s1", "4194305", Some(task::OK));
+        files
+            .replace_at(dir(&git_dir).join(SESSION), "s2")
+            .unwrap_or_default();
+        assert_eq!(state(&files, &git_dir), State::Undispatched);
         assert_eq!(State::Undispatched.pid(), None);
         assert_eq!(State::Ok("7".to_owned()).pid(), Some("7"));
     }
@@ -933,34 +933,26 @@ mod tests {
     /// plain repair and the gate holds the session for good.
     #[test]
     fn the_repair_is_the_task_only_where_one_is_owed() {
-        let git_dir = crate::scratch::scratch("session-setup-owes");
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("session-setup-owes");
+        assert!(!owes_task(&files, &git_dir), "nothing was prepared here");
+        assert!(prepare(&files, &git_dir, "{}", "s1"));
+        assert!(owes_task(&files, &git_dir), "prepared and undispatched");
+        left(&files, &git_dir, "s1", "4194305", None);
         assert!(
-            !owes_task(&crate::fsio::files::Disk, &git_dir),
-            "nothing was prepared here"
-        );
-        assert!(prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s1"));
-        assert!(
-            owes_task(&crate::fsio::files::Disk, &git_dir),
-            "prepared and undispatched"
-        );
-        left(&git_dir, "s1", "4194305", None);
-        assert!(
-            owes_task(&crate::fsio::files::Disk, &git_dir),
+            owes_task(&files, &git_dir),
             "a crashed task owes a re-dispatch"
         );
-        left(&git_dir, "s1", "4194305", Some(task::FAILED));
+        left(&files, &git_dir, "s1", "4194305", Some(task::FAILED));
         assert!(
-            owes_task(&crate::fsio::files::Disk, &git_dir),
+            owes_task(&files, &git_dir),
             "a failed task owes a re-dispatch"
         );
-        left(&git_dir, "s1", "4194305", Some(task::OK));
-        assert!(
-            !owes_task(&crate::fsio::files::Disk, &git_dir),
-            "a finished task owes nothing"
-        );
+        left(&files, &git_dir, "s1", "4194305", Some(task::OK));
+        assert!(!owes_task(&files, &git_dir), "a finished task owes nothing");
         if cfg!(unix) {
-            let live = crate::scratch::scratch("session-setup-owes-live");
-            assert!(prepare(&crate::fsio::files::Disk, &live, "{}", "s1"));
+            let live = files.scratch("session-setup-owes-live");
+            assert!(prepare(&files, &live, "{}", "s1"));
             task::register(
                 &live,
                 TASK,
@@ -969,7 +961,7 @@ mod tests {
                 100,
             );
             assert!(
-                !owes_task(&crate::fsio::files::Disk, &live),
+                !owes_task(&files, &live),
                 "a running task is not owed again"
             );
         }
@@ -1073,15 +1065,14 @@ mod tests {
     /// registry it leaves holds no record.
     #[test]
     fn prepare_owes_a_dispatch_per_session() {
-        let git_dir = crate::scratch::scratch("session-setup-prepare");
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("session-setup-prepare");
         assert!(
-            prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s1"),
+            prepare(&files, &git_dir, "{}", "s1"),
             "never dispatched: owed"
         );
         assert_eq!(
-            crate::fsio::stream::source_text(payload_path(&git_dir))
-                .ok()
-                .as_deref(),
+            files.source_text_at(payload_path(&git_dir)).ok().as_deref(),
             Some("{}"),
             "the payload is spooled for the task"
         );
@@ -1089,18 +1080,18 @@ mod tests {
             task::partition(&git_dir).0.is_empty(),
             "prepare registers nothing"
         );
-        left(&git_dir, "s1", "4194305", Some(task::OK));
+        left(&files, &git_dir, "s1", "4194305", Some(task::OK));
         assert!(
-            !prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s1"),
+            !prepare(&files, &git_dir, "{}", "s1"),
             "a finished session owes nothing"
         );
         assert!(
-            prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s2"),
+            prepare(&files, &git_dir, "{}", "s2"),
             "a new session owes its own"
         );
-        left(&git_dir, "s3", "4194305", None);
+        left(&files, &git_dir, "s3", "4194305", None);
         assert!(
-            prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s3"),
+            prepare(&files, &git_dir, "{}", "s3"),
             "a crash owes a re-dispatch"
         );
     }
@@ -1109,21 +1100,19 @@ mod tests {
     /// that died before writing one is never surfaced.
     #[test]
     fn a_task_gone_without_an_outcome_is_surfaced_once_as_a_crash() -> std::io::Result<()> {
-        let git_dir = crate::scratch::scratch("session-setup-crashed");
-        std::fs::create_dir_all(dir(&git_dir))?;
-        left(&git_dir, "s1", "999999999", None);
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("session-setup-crashed");
+        files.create_dir_all_at(dir(&git_dir))?;
+        left(&files, &git_dir, "s1", "999999999", None);
         assert_eq!(
-            surface(&crate::fsio::files::Disk, &git_dir),
+            surface(&files, &git_dir),
             vec![Finding::Workspace {
                 name: TASK.to_owned(),
                 reason: "crashed".to_owned(),
                 subjects: Vec::new(),
             }]
         );
-        assert!(
-            surface(&crate::fsio::files::Disk, &git_dir).is_empty(),
-            "said once"
-        );
+        assert!(surface(&files, &git_dir).is_empty(), "said once");
         Ok(())
     }
 
@@ -1131,22 +1120,20 @@ mod tests {
     /// reported as a crash (and its marker spent).
     #[test]
     fn a_finished_task_with_no_outcome_says_nothing() {
+        let files = crate::fsio::files::Memory::new();
         for phase in [task::OK, task::FAILED] {
-            let git_dir = crate::scratch::scratch(&format!("session-setup-ended-{phase}"));
-            left(&git_dir, "s1", "4194305", Some(phase));
+            let git_dir = files.scratch(&format!("session-setup-ended-{phase}"));
+            left(&files, &git_dir, "s1", "4194305", Some(phase));
+            assert!(surface(&files, &git_dir).is_empty(), "{phase}");
             assert!(
-                surface(&crate::fsio::files::Disk, &git_dir).is_empty(),
+                !crate::fsio::files::Files::exists(&files, &dir(&git_dir).join(SURFACED)),
                 "{phase}"
             );
-            assert!(!dir(&git_dir).join(SURFACED).exists(), "{phase}");
         }
-        let git_dir = crate::scratch::scratch("session-setup-ended-crashed");
-        left(&git_dir, "s1", "4194305", None);
-        assert_eq!(surface(&crate::fsio::files::Disk, &git_dir).len(), 1);
-        assert!(
-            surface(&crate::fsio::files::Disk, &git_dir).is_empty(),
-            "said once"
-        );
+        let git_dir = files.scratch("session-setup-ended-crashed");
+        left(&files, &git_dir, "s1", "4194305", None);
+        assert_eq!(surface(&files, &git_dir).len(), 1);
+        assert!(surface(&files, &git_dir).is_empty(), "said once");
     }
 
     /// Fails by: an outcome on disk skipped because a crash marker is already
@@ -1154,20 +1141,18 @@ mod tests {
     /// surfaced (the early return read as `outcome.exists() && …`, CLOUD-2789).
     #[test]
     fn an_outcome_beside_a_spent_crash_marker_is_still_surfaced() -> std::io::Result<()> {
-        let git_dir = crate::scratch::scratch("session-setup-outcome-after-crash");
-        left(&git_dir, "s1", "4194305", Some(task::FAILED));
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("session-setup-outcome-after-crash");
+        left(&files, &git_dir, "s1", "4194305", Some(task::FAILED));
         let report = Finding::Report {
             id: "step".to_owned(),
             text: "said".to_owned(),
         };
         let line = batten_facts::json::to_string(&report).unwrap_or_default();
-        std::fs::write(dir(&git_dir).join(OUTCOME), format!("{line}\n"))?;
-        std::fs::write(dir(&git_dir).join(SURFACED), "")?;
-        assert_eq!(surface(&crate::fsio::files::Disk, &git_dir), vec![report]);
-        assert!(
-            surface(&crate::fsio::files::Disk, &git_dir).is_empty(),
-            "said once"
-        );
+        files.replace_at(dir(&git_dir).join(OUTCOME), format!("{line}\n"))?;
+        files.replace_at(dir(&git_dir).join(SURFACED), "")?;
+        assert_eq!(surface(&files, &git_dir), vec![report]);
+        assert!(surface(&files, &git_dir).is_empty(), "said once");
         Ok(())
     }
 

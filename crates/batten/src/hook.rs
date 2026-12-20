@@ -19365,6 +19365,9 @@ deny contains "refused by themodule" if {
     /// declares none has turned the gate off, so no module path is derived.
     #[test]
     fn a_registered_module_is_protected_iff_the_gate_is_declared() {
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         let module = "package batten\n\nimport rego.v1\n\ndeny contains \"x\" if { false }\n";
         let row = "[[rule]]\nid = \"policy-guard\"\nkind = \"policy\"\n\
                    scope = \"mediated_call\"\nmodule = \"guard.rego\"\nseverity = \"deny\"\n";
@@ -19378,25 +19381,19 @@ deny contains "refused by themodule" if {
         ] {
             let dir =
                 std::env::temp_dir().join(format!("batten-protect-{label}-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("scratch");
-            std::fs::write(dir.join("guard.rego"), module).expect("write module");
-            std::fs::write(dir.join("batten.toml"), format!("{head}{row}"))
+            files.create_dir_all_at(&dir).expect("scratch");
+            files
+                .replace_at(dir.join("guard.rego"), module)
+                .expect("write module");
+            files
+                .replace_at(dir.join("batten.toml"), format!("{head}{row}"))
                 .expect("write authority");
-            let resolved = crate::resolve::resolve(
-                &crate::config::ParseCache::off(),
-                &dir,
-                &crate::resolve::Overrides::default(),
-            )
-            .expect("the authority resolves");
-            let policy = Policy::from_resolved(
-                &crate::fsio::files::Disk,
-                &resolved,
-                Harness::ExitCode,
-                &dir,
-                None,
-                &|_| false,
-            )
-            .expect("policy loads");
+            let resolved =
+                crate::resolve::resolve(&cache_off(), &dir, &crate::resolve::Overrides::default())
+                    .expect("the authority resolves");
+            let policy =
+                Policy::from_resolved(&files, &resolved, Harness::ExitCode, &dir, None, &|_| false)
+                    .expect("policy loads");
             assert_eq!(
                 policy.protected.contains("guard.rego"),
                 protected,
@@ -24390,36 +24387,32 @@ deny contains "refused by themodule" if {
     /// Fails by: either scope filter inverted.
     #[test]
     fn a_resolved_policy_keeps_only_the_mediated_rows() {
-        let dir = scratch_root("resolved-scope");
-        std::fs::write(
-            dir.join("gate.rego"),
-            "package batten\n\nimport rego.v1\n\ndeny contains \"x\" if { false }\n",
-        )
-        .expect("write module");
-        std::fs::write(
-            dir.join("batten.toml"),
-            "version = 1\n\n\
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+        let dir = files.scratch("resolved-scope");
+        files
+            .replace_at(
+                dir.join("gate.rego"),
+                "package batten\n\nimport rego.v1\n\ndeny contains \"x\" if { false }\n",
+            )
+            .expect("write module");
+        files
+            .replace_at(
+                dir.join("batten.toml"),
+                "version = 1\n\n\
              [[rule]]\nid = \"mediated-gate\"\nkind = \"policy\"\n\
              scope = \"mediated_call\"\nmodule = \"gate.rego\"\nseverity = \"deny\"\n\n\
              [[rule]]\nid = \"tree-ban\"\nkind = \"forbid\"\nglob = \"*.txt\"\n\
              regex = \"x\"\nseverity = \"deny\"\n",
-        )
-        .expect("write authority");
-        let resolved = crate::resolve::resolve(
-            &crate::config::ParseCache::off(),
-            &dir,
-            &crate::resolve::Overrides::default(),
-        )
-        .expect("the authority resolves");
-        let policy = Policy::from_resolved(
-            &crate::fsio::files::Disk,
-            &resolved,
-            Harness::ExitCode,
-            &dir,
-            None,
-            &|_| false,
-        )
-        .expect("loads");
+            )
+            .expect("write authority");
+        let resolved =
+            crate::resolve::resolve(&cache_off(), &dir, &crate::resolve::Overrides::default())
+                .expect("the authority resolves");
+        let policy =
+            Policy::from_resolved(&files, &resolved, Harness::ExitCode, &dir, None, &|_| false)
+                .expect("loads");
         let ids: Vec<&str> = policy.shapes.iter().map(|rule| rule.id.as_str()).collect();
         assert_eq!(ids, ["mediated-gate"]);
         assert_eq!(policy.bundles.len(), 1);
@@ -24431,14 +24424,16 @@ deny contains "refused by themodule" if {
     /// take.
     #[test]
     fn a_read_route_no_declared_source_resolves_is_dropped() {
-        let dir = scratch_root("redirect-unreachable");
-        std::fs::write(dir.join("batten.toml"), "version = 1\n").expect("write authority");
-        let mut resolved = crate::resolve::resolve(
-            &crate::config::ParseCache::off(),
-            &dir,
-            &crate::resolve::Overrides::default(),
-        )
-        .expect("the authority resolves");
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+        let dir = files.scratch("redirect-unreachable");
+        files
+            .replace_at(dir.join("batten.toml"), "version = 1\n")
+            .expect("write authority");
+        let mut resolved =
+            crate::resolve::resolve(&cache_off(), &dir, &crate::resolve::Overrides::default())
+                .expect("the authority resolves");
         resolved.redirects = vec![crate::config_model::Redirect {
             glob: String::from(".serena/memories/**"),
             mutation: String::from("use Serena's memory tools"),
@@ -24456,15 +24451,9 @@ deny contains "refused by themodule" if {
             credential: None,
         });
         resolved.mcp = Some(mcp);
-        let policy = Policy::from_resolved(
-            &crate::fsio::files::Disk,
-            &resolved,
-            Harness::ExitCode,
-            &dir,
-            None,
-            &|_| false,
-        )
-        .expect("loads");
+        let policy =
+            Policy::from_resolved(&files, &resolved, Harness::ExitCode, &dir, None, &|_| false)
+                .expect("loads");
         assert_eq!(policy.redirects.len(), 1);
         assert_eq!(policy.redirects[0].read, None);
     }
@@ -24670,25 +24659,30 @@ deny contains "refused by themodule" if {
     /// Fails by: a ceiling of zero, or refusing at or below the ceiling.
     #[test]
     fn an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not() {
-        let root = scratch_root("prospective-ceiling");
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("prospective-ceiling");
         let at = usize::try_from(MAX_PROSPECTIVE_BYTES).expect("fits");
         let mut edit = write_envelope("Edit", "big.txt");
         edit.input = batten_facts::json::json!({ "old_string": "a", "new_string": "b" });
-        std::fs::write(root.join("big.txt"), "a".repeat(at)).expect("write");
-        let crate::facts::Look::Is(landed) =
-            prospective_facts(&crate::fsio::files::Disk, &root, &edit)
-        else {
+        files
+            .replace_at(root.join("big.txt"), "a".repeat(at))
+            .expect("write");
+        let crate::facts::Look::Is(landed) = prospective_facts(&files, &root, &edit) else {
             panic!("a file at the ceiling is read");
         };
         assert!(landed.starts_with("ba"), "the first span was applied");
-        std::fs::write(root.join("big.txt"), "a".repeat(at + 1)).expect("write");
+        files
+            .replace_at(root.join("big.txt"), "a".repeat(at + 1))
+            .expect("write");
         assert_eq!(
-            prospective_facts(&crate::fsio::files::Disk, &root, &edit),
+            prospective_facts(&files, &root, &edit),
             crate::facts::Look::CouldNotLook
         );
-        std::fs::write(root.join("big.txt"), "xay").expect("write");
+        files
+            .replace_at(root.join("big.txt"), "xay")
+            .expect("write");
         assert_eq!(
-            prospective_facts(&crate::fsio::files::Disk, &root, &edit),
+            prospective_facts(&files, &root, &edit),
             crate::facts::Look::Is(String::from("xby"))
         );
     }
