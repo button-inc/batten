@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "each released case hands the release reading a fresh parse cache of its own (AU26, AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/released.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::released::reading",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

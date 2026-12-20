@@ -429,6 +429,9 @@ pub struct Context<'a> {
     /// boundary, for [`Context`]'s own reason — [`evaluate`] stays a pure
     /// function of its inputs.
     pub grammar: Option<&'a crate::ready::Grammar>,
+    /// The run's parse cache, whose filesystem an [`Ask::Ready`] column's review
+    /// records are read through.
+    pub cache: &'a crate::config::ParseCache,
     /// Where a relative program path resolves against.
     pub root: &'a Path,
     /// The branch the record is keyed by, where the clone is on one.
@@ -518,7 +521,12 @@ pub fn evaluate(
         Value::Authority { ask, stdin, read } => {
             let payload = evaluate(fixture, stdin, context)?;
             let (status, out) = match ask {
-                Ask::Ready => crate::ready::adjudicate(context.grammar?, &payload, context.root)?,
+                Ask::Ready => crate::ready::adjudicate(
+                    context.cache,
+                    context.grammar?,
+                    &payload,
+                    context.root,
+                )?,
                 // THE PAYLOAD IS UNREAD ON BOTH LEASE ARMS, and that is a
                 // property of the subject rather than an oversight: the lease
                 // lives on a remote ref, so there is nothing about a tool result
@@ -1144,6 +1152,7 @@ mod outcome_tests {
         let answered = batten_facts::json::json!({"stdout": "Closes CLOUD-1"});
         let row = declared(&["stdout"], &[("command", "fetch")]);
 
+        let cache = crate::config::ParseCache::off();
         let context = |input: &'static batten_facts::json::Value,
                        result: &'static batten_facts::json::Value| Context {
             input,
@@ -1153,6 +1162,7 @@ mod outcome_tests {
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &cache,
             // FIXED, because this row grades no lifetime. `now` reached
             // `Context` on trunk while this case was on a branch, and the
             // rebase merged the two without a textual conflict; the value
@@ -1170,6 +1180,7 @@ mod outcome_tests {
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &crate::config::ParseCache::off(),
             now: 0,
         };
         assert_eq!(
@@ -1186,6 +1197,7 @@ mod outcome_tests {
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &crate::config::ParseCache::off(),
             now: 0,
         };
         assert_eq!(
@@ -1203,6 +1215,7 @@ mod outcome_tests {
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &crate::config::ParseCache::off(),
             now: 0,
         };
         assert_eq!(outcome(&row, &applies), Outcome::Applies);
@@ -1225,6 +1238,7 @@ mod outcome_tests {
         let foreground = batten_facts::json::json!({"stdout": "Closes CLOUD-1"});
         let mut row = declared(&["stdout"], &[("command", "fetch")]);
         row.refused_when_result = vec!["backgroundTaskId".to_owned()];
+        let cache = crate::config::ParseCache::off();
         let context = |result| Context {
             input: &input,
             result,
@@ -1233,6 +1247,7 @@ mod outcome_tests {
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &cache,
             now: 0,
         };
         assert_eq!(outcome(&row, &context(&backgrounded)), Outcome::NotSelected);
@@ -1242,6 +1257,7 @@ mod outcome_tests {
     /// A context over `input` and `result` with the given tables, rooted at
     /// `root`. `now` is fixed: nothing here grades a lifetime.
     fn context_over<'a>(
+        cache: &'a crate::config::ParseCache,
         input: &'a batten_facts::json::Value,
         result: &'a batten_facts::json::Value,
         programs: &'a BTreeMap<String, Program>,
@@ -1254,6 +1270,7 @@ mod outcome_tests {
             programs,
             patterns,
             grammar: None,
+            cache,
             root,
             branch: Some("work"),
             now: 0,
@@ -1315,13 +1332,14 @@ mod outcome_tests {
     /// table that answers for a status it does not map.
     #[test]
     fn evaluate_and_read_back_answer_exactly() {
+        let cache = crate::config::ParseCache::off();
         let fixture = crate::fixture_root::fixture_root("evaluate_and_read_back_answer_exactly");
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
         let input = batten_facts::json::json!({"ids": ["A", "B"]});
         let result = batten_facts::json::json!({"id": "R"});
         let root = &fixture;
-        let context = context_over(&input, &result, &programs, &patterns, root);
+        let context = context_over(&cache, &input, &result, &programs, &patterns, root);
         assert_eq!(
             evaluate(
                 &crate::rest::Fixture::live(),
@@ -1381,6 +1399,7 @@ mod outcome_tests {
     /// joined columns.
     #[test]
     fn a_column_renders_its_tokens_after_every_set_operation() {
+        let cache = crate::config::ParseCache::off();
         let fixture = crate::fixture_root::fixture_root(
             "a_column_renders_its_tokens_after_every_set_operation",
         );
@@ -1388,7 +1407,7 @@ mod outcome_tests {
         let patterns = crate::pattern::CompiledPatterns::default();
         let input = batten_facts::json::json!({});
         let result = batten_facts::json::json!({});
-        let context = context_over(&input, &result, &programs, &patterns, &fixture);
+        let context = context_over(&cache, &input, &result, &programs, &patterns, &fixture);
         let mut col = column(Value::Literal("a b c d".to_owned()));
         col.minus = Some(Value::Literal("b".to_owned()));
         col.without = Some(Value::Literal("c".to_owned()));
@@ -1515,6 +1534,7 @@ mod outcome_tests {
     /// columns, or misses the line carrying all of them.
     #[test]
     fn already_recorded_needs_every_named_column_on_one_line() {
+        let cache = crate::config::ParseCache::off();
         let fixture = crate::fixture_root::fixture_root(
             "already_recorded_needs_every_named_column_on_one_line",
         );
@@ -1522,7 +1542,7 @@ mod outcome_tests {
         let patterns = crate::pattern::CompiledPatterns::default();
         let input = batten_facts::json::json!({});
         let result = batten_facts::json::json!({});
-        let context = context_over(&input, &result, &programs, &patterns, &fixture);
+        let context = context_over(&cache, &input, &result, &programs, &patterns, &fixture);
         let recorded = Recorded {
             matches: [
                 (0, Value::Literal("issue".to_owned())),
@@ -1555,12 +1575,13 @@ mod outcome_tests {
     /// that is not the number of lines written.
     #[test]
     fn append_all_writes_each_earned_line_against_the_snapshot_and_counts_them() {
+        let cache = crate::config::ParseCache::off();
         let git_dir = crate::scratch::scratch("recorder-append-all");
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
         let input = batten_facts::json::json!({});
         let result = batten_facts::json::json!({});
-        let context = context_over(&input, &result, &programs, &patterns, &git_dir);
+        let context = context_over(&cache, &input, &result, &programs, &patterns, &git_dir);
         let mut follow = literal_row("follow", "rec", "Bash", "two");
         follow.requires_recorded = Some(Recorded {
             matches: [(0, Value::Literal("one".to_owned()))].into(),

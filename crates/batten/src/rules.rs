@@ -2485,7 +2485,7 @@ fn run(
     // The one acquisition of the `Cost::Effect` fact (CLOUD-760), beside the git
     // family and for the same reason: a projection must not spawn, so the spend
     // happens once here and only when a row declared it.
-    let (symbols, review) = effect_facts(rules, root, surface);
+    let (symbols, review) = effect_facts(cache, rules, root, surface);
     // THE OUT-OF-ROOT FILES (CLOUD-1167), acquired once for the whole run beside
     // the families above and, like every one of them, ONLY FOR WHAT A ROW
     // DECLARED. A ruleset naming no `[[rule.external]]` reads no environment
@@ -5323,6 +5323,7 @@ fn captured_facts(
 /// today, which is exactly why the distinction has to be right here rather than
 /// in whichever arm happens to render the same.
 fn effect_facts(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     root: &Path,
     surface: crate::facts::Surface,
@@ -5337,7 +5338,7 @@ fn effect_facts(
         crate::facts::Look::CouldNotLook
     };
     let review = if admitted(crate::facts::Fact::Review.class()) {
-        review_fact(rules, root)
+        review_fact(cache, rules, root)
     } else {
         crate::facts::Look::CouldNotLook
     };
@@ -5442,6 +5443,7 @@ fn launcher_for(installed: Option<&Path>) -> crate::symbols::Launcher {
 /// `IsNot` when no row declares a review, which is what keeps the cost off every
 /// other consumer — the same gating `symbols_fact` applies one rung down.
 fn review_fact(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     root: &Path,
 ) -> crate::facts::Look<std::collections::BTreeMap<String, crate::review::Record>> {
@@ -5449,7 +5451,7 @@ fn review_fact(
         .iter()
         .flat_map(|rule| rule.review.iter().cloned())
         .collect();
-    crate::review::resolve(root, &declared)
+    crate::review::resolve(cache, root, &declared)
 }
 
 /// The review fact as the tree document carries it.

@@ -258,7 +258,7 @@ pub fn render(
     now: u64,
     resolve_ref: &dyn Fn(&str) -> Option<String>,
     resolve_field: &dyn Fn(&str, usize) -> Option<String>,
-    grammar: Option<&crate::ready::Grammar>,
+    ready: Option<(&crate::config::ParseCache, &crate::ready::Grammar)>,
     root: &std::path::Path,
 ) -> Option<String> {
     if !satisfied(declared, result) {
@@ -331,8 +331,10 @@ pub fn render(
                 out.push_str(resolve_field(&source, index).as_deref().unwrap_or(ABSENT));
             }
             Piece::Authority(authority) => out.push_str(match authority {
-                Authority::Ready => grammar
-                    .and_then(|grammar| crate::ready::verdict_token(grammar, result, root))
+                Authority::Ready => ready
+                    .and_then(|(cache, grammar)| {
+                        crate::ready::verdict_token(cache, grammar, result, root)
+                    })
                     .unwrap_or(ABSENT),
             }),
         }
@@ -899,6 +901,7 @@ mod tests {
         // The committed grammar, so this case asserts as a side effect that
         // `batten.toml` still declares the whole vocabulary the authority reads.
         let grammar = crate::ready::Grammar::committed();
+        let cache = crate::config::ParseCache::off();
         let bodyless = batten_facts::json::json!({ "id": "CLOUD-1" });
         assert_eq!(
             render(
@@ -907,7 +910,7 @@ mod tests {
                 0,
                 &|_| None,
                 &|_, _| None,
-                Some(grammar),
+                Some((&cache, grammar)),
                 root
             )
             .as_deref(),
@@ -926,7 +929,7 @@ mod tests {
                 0,
                 &|_| None,
                 &|_, _| None,
-                Some(grammar),
+                Some((&cache, grammar)),
                 root
             )
             .as_deref(),

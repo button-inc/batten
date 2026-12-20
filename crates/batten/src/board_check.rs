@@ -186,6 +186,9 @@ pub struct Declared<'a> {
     pub patterns: &'a [NamedPattern],
     /// The Ready grammar, already built from those rows.
     pub grammar: &'a Grammar,
+    /// The run's parse cache, whose filesystem the Ready lint reads review
+    /// records through.
+    pub cache: &'a crate::config::ParseCache,
     /// The checkout whose tree is read — the workspace version for the Ready
     /// gate's §6 arrows, the tracked paths for the citations.
     pub root: &'a Path,
@@ -754,11 +757,16 @@ impl Readiness {
 /// declared. A payload the gate could not read at all declares nothing, which
 /// leaves `in-review-no-pr` deciding exactly as it would without the clause —
 /// could-not-look must not manufacture an exemption.
-fn readiness(grammar: &Grammar, value: &Value, root: &Path) -> (Readiness, Option<String>) {
+fn readiness(
+    cache: &crate::config::ParseCache,
+    grammar: &Grammar,
+    value: &Value,
+    root: &Path,
+) -> (Readiness, Option<String>) {
     let Ok(payload) = crate::ready::Payload::parse(value) else {
         return (Readiness::Unjudgeable, None);
     };
-    let Ok(report) = crate::ready::lint(grammar, &payload, root) else {
+    let Ok(report) = crate::ready::lint(cache, grammar, &payload, root) else {
         return (Readiness::Unjudgeable, None);
     };
     let bump = report
@@ -828,6 +836,7 @@ pub struct Reading {
 /// ```
 #[must_use]
 pub fn read_graph(
+    cache: &crate::config::ParseCache,
     set: &[Value],
     grammar: &Grammar,
     vocabulary: &Vocabulary,
@@ -870,7 +879,7 @@ pub fn read_graph(
             lines.push(format!("edge\t{}\t{}\t{}", from, field(to), by_num(to).0));
         }
         if ["ready", "review"].contains(&column) {
-            let (verdict, bump) = readiness(grammar, row.value, root);
+            let (verdict, bump) = readiness(cache, grammar, row.value, root);
             lines.push(format!(
                 "ready\t{from}\t{}\t{}",
                 verdict.token(),
@@ -1029,13 +1038,19 @@ impl Scan {
 /// decide, or a class the graph has no lane for.
 pub fn graph_findings(set: &[Value], declared: &Declared<'_>) -> Result<Vec<String>> {
     let vocabulary = Vocabulary::resolve(declared.board, declared.patterns)?;
-    let reading =
-        read_graph(set, declared.grammar, &vocabulary, declared.root).ok_or_else(|| {
-            UsageError::raise(
-                "board check: stdin is not a set of get_issue payloads (need id and status per issue)"
-                    .to_owned(),
-            )
-        })?;
+    let reading = read_graph(
+        declared.cache,
+        set,
+        declared.grammar,
+        &vocabulary,
+        declared.root,
+    )
+    .ok_or_else(|| {
+        UsageError::raise(
+            "board check: stdin is not a set of get_issue payloads (need id and status per issue)"
+                .to_owned(),
+        )
+    })?;
     let decided = decide(declared.root, GRAPH, &reading.lines)
         .map_err(|why| UsageError::raise(format!("board check: {why}")))?;
     if let Some(class) = decided.unknown(&[GRAPH_REPORT, GRAPH_GAP]) {
@@ -1058,7 +1073,13 @@ fn graph(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let vocabulary = Vocabulary::resolve(declared.board, declared.patterns)?;
-    let Some(reading) = read_graph(set, declared.grammar, &vocabulary, declared.root) else {
+    let Some(reading) = read_graph(
+        declared.cache,
+        set,
+        declared.grammar,
+        &vocabulary,
+        declared.root,
+    ) else {
         writeln!(
             err,
             "::error:: board check: stdin is not a set of get_issue payloads (need id and status per issue)"
@@ -1895,7 +1916,7 @@ mod tests {
             if !relations {
                 value.as_object_mut().map(|o| o.remove("relations"));
             }
-            readiness(grammar, &value, root).0
+            readiness(&crate::config::ParseCache::off(), grammar, &value, root).0
         };
         let deferral = "\nThe rest is deferred to CLOUD-2.\n";
         let verdict = judge(REFINED, false);
@@ -1948,6 +1969,7 @@ mod tests {
             board: Some(&board),
             patterns: &patterns,
             grammar,
+            cache: &crate::config::ParseCache::off(),
             root: Path::new(ROOT),
         };
         let mut unassigned = row("CLOUD-1", "In Progress", REFINED);
@@ -1970,6 +1992,7 @@ mod tests {
             board: Some(&board),
             patterns: &patterns,
             grammar,
+            cache: &crate::config::ParseCache::off(),
             root: Path::new(ROOT),
         };
         let mut done = row("CLOUD-1", "Done", REFINED);

@@ -1,0 +1,37 @@
+requires = "^1.2"
+summary = "every recorder case's `Context` carries a parse cache of its own, so an `Ask::Ready` column reads review records through the run's filesystem (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/src/recorder.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "Context", after = "grammar", field = "cache", value = "&crate::config::ParseCache::off()" },
+]
+fixtures = [
+  { before = """
+// Context { grammar: None }
+fn f() {
+    let s = "Context { grammar: None, }";
+    let o = Other {
+        grammar: None,
+    };
+    let c = Context {
+        result: &r,
+        grammar: None,
+        root,
+    };
+}
+""", after = """
+// Context { grammar: None }
+fn f() {
+    let s = "Context { grammar: None, }";
+    let o = Other {
+        grammar: None,
+    };
+    let c = Context {
+        result: &r,
+        grammar: None,
+        cache: &crate::config::ParseCache::off(),
+        root,
+    };
+}
+""" },
+]

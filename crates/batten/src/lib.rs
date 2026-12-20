@@ -6221,6 +6221,20 @@ fn provisioned_binary(
 /// and a `2` here would tell every harness with a pre-tool hook that policy
 /// refused a call the network dropped. A malformed `params` is exit `1`, because
 /// that is a statement about the invocation.
+/// An `mcp call`'s params, the CALLER's document, parsed before anything is
+/// dispatched: a malformed object is the caller's mistake, and discovering it
+/// after the call would mean a round trip nobody can use. Absent is `{}`.
+fn mcp_call_params(params: Option<&str>) -> Result<batten_facts::json::Value> {
+    match params {
+        Some(raw) => batten_facts::json::from_str(raw).map_err(|err| {
+            UsageError::raise(format!(
+                "mcp call: the params are not a readable JSON document: {err}"
+            ))
+        }),
+        None => Ok(batten_facts::json::json!({})),
+    }
+}
+
 fn run_mcp(
     (cache, root): (&config::ParseCache, &Path),
     answering: &crate::fetch::Answering,
@@ -6306,17 +6320,7 @@ fn run_mcp(
     let resolved = resolve::resolve(cache, root, overrides)?;
     let config = resolved.mcp.clone().unwrap_or_default();
 
-    // The arguments are the CALLER's document and are parsed before anything is
-    // dispatched: a malformed object is the caller's mistake, and discovering it
-    // after the call would mean a round trip nobody can use.
-    let params: batten_facts::json::Value = match params {
-        Some(raw) => batten_facts::json::from_str(raw).map_err(|err| {
-            UsageError::raise(format!(
-                "mcp call: the params are not a readable JSON document: {err}"
-            ))
-        })?,
-        None => batten_facts::json::json!({}),
-    };
+    let params = mcp_call_params(params.as_deref())?;
 
     let wiring = match mcp::wiring(&config, &repo, server) {
         Ok(wiring) => wiring,
@@ -6355,6 +6359,7 @@ fn run_mcp(
 
     let result = mcp::dispatch(answering, &wiring, method, &params)?;
     file_and_report(
+        cache,
         &repo,
         &McpAnswer {
             method,
@@ -6746,6 +6751,7 @@ fn mint_root(start: &Path) -> PathBuf {
 /// whose input is the same document. Before this the verb passed `null`, and
 /// such a row selected nothing on this route.
 fn mint_dispatched(
+    cache: &crate::config::ParseCache,
     mints: &[crate::config_model::MintDeclared],
     patterns: &[crate::pattern::NamedPattern],
     method: &str,
@@ -6754,6 +6760,7 @@ fn mint_dispatched(
     repo: &Path,
 ) {
     mint_receipts(
+        cache,
         mints,
         method,
         params,
@@ -6782,8 +6789,10 @@ pub fn mint_dispatched_for_test(
 ) -> Result<()> {
     // THE CASE'S OWN CACHE (AU26): a fresh one per call, so no case reads a
     // resolve another case filed.
-    let resolved = resolve::resolve(&config::ParseCache::off(), start, &Overrides::default())?;
+    let cache = config::ParseCache::off();
+    let resolved = resolve::resolve(&cache, start, &Overrides::default())?;
     mint_dispatched(
+        &cache,
         &resolved.mints,
         &resolved.patterns,
         method,
@@ -6802,6 +6811,7 @@ pub fn mint_dispatched_for_test(
 /// **reported and never raised**: the exchange has already happened by the time
 /// this runs, and refusing here would turn a completed dispatch into an error.
 fn file_and_report(
+    cache: &crate::config::ParseCache,
     repo: &Path,
     answer: &McpAnswer<'_>,
     out: &mut dyn Write,
@@ -6884,7 +6894,15 @@ fn file_and_report(
     // AFTER THE CAPTURE AND THE CALL LOG, mirroring `record_post_tool`: the
     // record of the exchange is written first and the derived receipt second, so
     // a mint can never be the reason a capture is missing.
-    mint_dispatched(mints, patterns, method, params, &payload.value, checkout);
+    mint_dispatched(
+        cache,
+        mints,
+        patterns,
+        method,
+        params,
+        &payload.value,
+        checkout,
+    );
 
     // THE SERVER'S WHOLE ANSWER ON STDOUT, BYTE FOR BYTE WHAT THE STORE HOLDS
     // (CLOUD-2956). The verb reduces nothing: bounding what reaches a context is
@@ -8234,7 +8252,7 @@ fn run_ready(
         ReadyCommand::Lint { issue, json } => run_ready_lint(
             &ready_payload(input, &board_root(Path::new(".")), issue.as_deref())?,
             &board_root(Path::new(".")),
-            &board_grammar(cache, Path::new("."), overrides)?,
+            (cache, &board_grammar(cache, Path::new("."), overrides)?),
             json,
             mode,
             out,
@@ -10800,6 +10818,7 @@ pub fn board_check_over(
             board: config.board.as_ref(),
             patterns: &config.patterns,
             grammar: &grammar,
+            cache,
             root: &root,
         },
         out,
@@ -10944,13 +10963,13 @@ fn run_claim(
 fn run_ready_lint(
     payload: &ready::Payload,
     repo: &Path,
-    grammar: &ready::Grammar,
+    (cache, grammar): (&crate::config::ParseCache, &ready::Grammar),
     json: bool,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let report = ready::lint(grammar, payload, repo)?;
+    let report = ready::lint(cache, grammar, payload, repo)?;
 
     // THE DERIVED FACTS GO OUT FIRST, BEFORE ANY VERDICT (CLOUD-806), and the
     // position is the whole of their correctness. They are properties of the
@@ -11333,6 +11352,7 @@ fn run_claim_check(
         fixture,
     };
     claim_check_on(
+        cache,
         &site,
         grammar,
         columns,
@@ -11363,6 +11383,7 @@ pub struct ClaimMode<'a> {
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub fn claim_check_on(
+    cache: &crate::config::ParseCache,
     site: &dyn ClaimSite,
     grammar: &ready::Grammar,
     columns: &board::Columns,
@@ -11381,7 +11402,7 @@ pub fn claim_check_on(
     }
     let issues = payloads()?;
     claim_check_judged(
-        site, grammar, columns, &issues, request, how.json, mode, out, err,
+        cache, site, grammar, columns, &issues, request, how.json, mode, out, err,
     )
 }
 
@@ -11467,6 +11488,7 @@ impl ClaimSite for Checkout<'_> {
 /// `claim check` from the payload on: judge, report, and mint on a pull.
 #[allow(clippy::too_many_arguments)]
 fn claim_check_judged(
+    cache: &crate::config::ParseCache,
     site: &dyn ClaimSite,
     grammar: &ready::Grammar,
     columns: &board::Columns,
@@ -11482,6 +11504,7 @@ fn claim_check_judged(
     let issues = issues.to_vec();
     let request = &with_own_pr(site, request, &issues, columns.ready().ok());
     let verdict = claim::judge(
+        cache,
         grammar,
         columns,
         &issues,
@@ -34993,6 +35016,51 @@ fn whole_stdout(mut result: batten_facts::json::Value) -> batten_facts::json::Va
     result
 }
 
+/// The recorder rows whose tool selector names `raw_tool`, or the connector
+/// tool a mediated call presents.
+fn rows_naming<'rows>(
+    recorders: &'rows [crate::config_model::RecorderDeclared],
+    raw_tool: &str,
+    mediated_tool: Option<&str>,
+) -> Vec<&'rows crate::config_model::RecorderDeclared> {
+    recorders
+        .iter()
+        .filter(|row| {
+            crate::facts::selects_tool_name(&row.tool, raw_tool)
+                || mediated_tool
+                    .is_some_and(|tool| crate::facts::selects_tool_name(&row.tool, tool))
+        })
+        .collect()
+}
+
+/// The rows among `by_tool` this call is about: selected over the raw call, or
+/// over the mediated connector call's params and answer.
+fn rows_selected<'rows>(
+    by_tool: Vec<&'rows crate::config_model::RecorderDeclared>,
+    raw_tool: &str,
+    probe: &crate::recorder::Context<'_>,
+    answer: Option<&(&str, &batten_facts::json::Value, batten_facts::json::Value)>,
+) -> Vec<&'rows crate::config_model::RecorderDeclared> {
+    by_tool
+        .into_iter()
+        .filter(|row| {
+            let raw_selects = crate::facts::selects_tool_name(&row.tool, raw_tool)
+                && crate::recorder::outcome(row, probe) != crate::recorder::Outcome::NotSelected;
+            raw_selects
+                || answer.is_some_and(|(tool, params, answer)| {
+                    let mediated_probe = crate::recorder::Context {
+                        result: answer,
+                        input: params,
+                        ..*probe
+                    };
+                    crate::facts::selects_tool_name(&row.tool, tool)
+                        && crate::recorder::outcome(row, &mediated_probe)
+                            != crate::recorder::Outcome::NotSelected
+                })
+        })
+        .collect()
+}
+
 /// [`write_records`] over a tool, input and result, so a deferred call replays
 /// through the same rows a foreground one is recorded by.
 fn write_records_for(
@@ -35034,7 +35102,15 @@ fn write_records_for(
     // records a measurement of nothing. Kept for `resolve_backgrounded` instead,
     // when some row selects the call at all.
     if let Some(id) = background::task_id(&result) {
-        defer_backgrounded(&policy, recorders, raw_tool, input, mediated, &result, id);
+        defer_backgrounded(
+            (&policy, cache),
+            recorders,
+            raw_tool,
+            input,
+            mediated,
+            &result,
+            id,
+        );
         return;
     }
     // THE ANCHOR, NEVER THE CWD (CLOUD-1024's measured defect, restated here
@@ -35063,15 +35139,11 @@ fn write_records_for(
     // connector tool selects on the params and the stdout's payload, never on
     // the shell's input, so phase one asks each row of the surface it names.
     let answer = mediated.map(|(tool, params)| (tool.as_str(), params, mediated_answer(&result)));
-    let by_tool: Vec<&crate::config_model::RecorderDeclared> = recorders
-        .iter()
-        .filter(|row| {
-            crate::facts::selects_tool_name(&row.tool, raw_tool)
-                || answer
-                    .as_ref()
-                    .is_some_and(|(tool, _, _)| crate::facts::selects_tool_name(&row.tool, tool))
-        })
-        .collect();
+    let by_tool = rows_naming(
+        recorders,
+        raw_tool,
+        answer.as_ref().map(|(tool, _, _)| *tool),
+    );
     let selectors: std::collections::BTreeSet<String> = by_tool
         .iter()
         .flat_map(|row| row.requires_input_matching.values().cloned())
@@ -35083,28 +35155,12 @@ fn write_records_for(
         programs: policy.declared_programs(),
         patterns: &selecting,
         grammar: None,
+        cache,
         root,
         branch: Some(&branch),
         now: 0,
     };
-    let selected: Vec<&crate::config_model::RecorderDeclared> = by_tool
-        .into_iter()
-        .filter(|row| {
-            let raw_selects = crate::facts::selects_tool_name(&row.tool, raw_tool)
-                && crate::recorder::outcome(row, &probe) != crate::recorder::Outcome::NotSelected;
-            raw_selects
-                || answer.as_ref().is_some_and(|(tool, params, answer)| {
-                    let mediated_probe = crate::recorder::Context {
-                        result: answer,
-                        input: params,
-                        ..probe
-                    };
-                    crate::facts::selects_tool_name(&row.tool, tool)
-                        && crate::recorder::outcome(row, &mediated_probe)
-                            != crate::recorder::Outcome::NotSelected
-                })
-        })
-        .collect();
+    let selected = rows_selected(by_tool, raw_tool, &probe, answer.as_ref());
     if selected.is_empty() {
         return;
     }
@@ -35127,6 +35183,7 @@ fn write_records_for(
                 programs: policy.declared_programs(),
                 patterns: &patterns,
                 grammar: grammar.as_ref(),
+                cache,
                 root,
                 branch: Some(&branch),
                 now,
@@ -35163,7 +35220,7 @@ fn mediated_answer(result: &batten_facts::json::Value) -> batten_facts::json::Va
 /// Keep a backgrounded call for [`resolve_backgrounded`] when some row selects
 /// it; a call no row is about leaves nothing behind.
 fn defer_backgrounded(
-    policy: &hook::Policy,
+    (policy, cache): (&hook::Policy, &config::ParseCache),
     recorders: &[crate::config_model::RecorderDeclared],
     raw_tool: &str,
     input: &batten_facts::json::Value,
@@ -35182,6 +35239,7 @@ fn defer_backgrounded(
         programs: policy.declared_programs(),
         patterns: &patterns,
         grammar: None,
+        cache,
         root,
         branch: None,
         now: i64::try_from(now_unix()).unwrap_or(i64::MAX),
@@ -35293,6 +35351,7 @@ fn recover_spilled(result: &batten_facts::json::Value) -> Option<batten_facts::j
 /// in the binary reaches it, and the name says who it is for.
 #[doc(hidden)]
 pub fn mint_receipts_for_test(
+    cache: &crate::config::ParseCache,
     declared: &[crate::config_model::MintDeclared],
     tool: &str,
     input: &batten_facts::json::Value,
@@ -35300,7 +35359,7 @@ pub fn mint_receipts_for_test(
     root: &Path,
     grammar: Option<&ready::Grammar>,
 ) {
-    mint_receipts(declared, tool, input, result, root, grammar);
+    mint_receipts(cache, declared, tool, input, result, root, grammar);
 }
 
 /// The receipt suffix one mint row keys to, or `None` when the row cannot key
@@ -35384,6 +35443,7 @@ fn mint_suffix(
 /// for the harness envelope. Every failure is silent, as the mint boundary has
 /// always been: the gate that reads the receipt simply denies again.
 fn mint_receipts(
+    cache: &crate::config::ParseCache,
     declared: &[crate::config_model::MintDeclared],
     tool: &str,
     input: &batten_facts::json::Value,
@@ -35445,9 +35505,15 @@ fn mint_receipts(
                 .nth(index.checked_sub(1)?)
                 .map(str::to_owned)
         };
-        let Some(record) =
-            crate::mint::render(mint, result, now, &resolve, &resolve_field, grammar, root)
-        else {
+        let Some(record) = crate::mint::render(
+            mint,
+            result,
+            now,
+            &resolve,
+            &resolve_field,
+            grammar.map(|grammar| (cache, grammar)),
+            root,
+        ) else {
             continue;
         };
         let filename = format!("{}.{suffix}", mint.name);
@@ -35639,12 +35705,13 @@ fn record_mints(
         defer_mints(&policy, &envelope.raw_tool, &envelope.input, task);
         return;
     }
-    mint_with_policy(&policy, &envelope.raw_tool, &envelope.input, &result);
+    mint_with_policy(cache, &policy, &envelope.raw_tool, &envelope.input, &result);
 }
 
 /// Every mint a call owes, under `policy`: the one path into `mint_receipts`,
 /// for a foreground call and a replayed background one alike (CLOUD-2677).
 fn mint_with_policy(
+    cache: &crate::config::ParseCache,
     policy: &hook::Policy,
     raw_tool: &str,
     input: &batten_facts::json::Value,
@@ -35681,7 +35748,15 @@ fn mint_with_policy(
     let grammar = mint_reads_grammar(declared, raw_tool)
         .then(|| ready::Grammar::from_compiled(&policy.compiled_patterns()).ok())
         .flatten();
-    mint_receipts(declared, raw_tool, input, result, root, grammar.as_ref());
+    mint_receipts(
+        cache,
+        declared,
+        raw_tool,
+        input,
+        result,
+        root,
+        grammar.as_ref(),
+    );
 }
 
 /// Whether some mint `raw_tool` selects renders an `{authority:…}` piece, the
@@ -35763,7 +35838,7 @@ fn replay_mints(
     let Ok(policy) = load_policy_tables(cache, loads, overrides) else {
         return;
     };
-    mint_with_policy(&policy, &pending.tool, &pending.input, &result);
+    mint_with_policy(cache, &policy, &pending.tool, &pending.input, &result);
 }
 
 /// Persist this post-tool response as a local capture (CLOUD-919).

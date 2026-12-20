@@ -317,6 +317,7 @@ mod claim {
             };
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let answered = claim_check_on(
+                &batten::loader::config::ParseCache::off(),
                 self,
                 self.grammar,
                 &columns(),
@@ -1091,6 +1092,7 @@ mod claim {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let answered = {
             claim_check_on(
+                &batten::loader::config::ParseCache::off(),
                 &site,
                 &MINIMAL,
                 &columns(),

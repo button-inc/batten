@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "each authority-replay case hands the Ready adjudicator a fresh parse cache of its own (AU26, AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/authority_replay.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::ready::adjudicate",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

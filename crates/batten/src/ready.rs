@@ -1282,7 +1282,12 @@ fn below_minor_one(version: &str) -> bool {
 ///
 /// [`UsageError`] when a §6 clause is present and the workspace version cannot
 /// be read — the one input this predicate needs that the payload does not carry.
-pub fn lint(grammar: &Grammar, payload: &Payload, root: &Path) -> Result<Report> {
+pub fn lint(
+    cache: &crate::config::ParseCache,
+    grammar: &Grammar,
+    payload: &Payload,
+    root: &Path,
+) -> Result<Report> {
     let mut report = Report::default();
     let lines: Vec<&str> = payload.description.lines().collect();
 
@@ -1451,7 +1456,7 @@ pub fn lint(grammar: &Grammar, payload: &Payload, root: &Path) -> Result<Report>
     if owed_from(grammar.pressure_test_required_from.as_deref(), payload) {
         for row in &grammar.pressure_test_reviews {
             if matches!(
-                crate::review::for_body(root, row, &payload.description),
+                crate::review::for_body(cache, root, row, &payload.description),
                 crate::facts::Look::IsNot
             ) {
                 report.findings.push(Finding {
@@ -2361,12 +2366,13 @@ const CLOSED_STATUS_TYPES: [&str; 3] = ["completed", "canceled", "duplicate"];
 /// caller answers could-not-look rather than passing a payload nothing judged.
 #[must_use]
 pub fn adjudicate(
+    cache: &crate::config::ParseCache,
     grammar: &Grammar,
     payload: &batten_facts::json::Value,
     root: &Path,
 ) -> Option<(i32, String)> {
     let parsed = Payload::parse(payload).ok()?;
-    let report = lint(grammar, &parsed, root).ok()?;
+    let report = lint(cache, grammar, &parsed, root).ok()?;
     let mut out = String::new();
     for emission in &report.emissions {
         out.push_str(emission);
@@ -2515,6 +2521,7 @@ fn body_text(payload: &batten_facts::json::Value) -> Option<String> {
 /// makes a thin payload read LOUDER downstream rather than quieter (CLOUD-691).
 #[must_use]
 pub fn verdict_token(
+    cache: &crate::config::ParseCache,
     grammar: &Grammar,
     payload: &batten_facts::json::Value,
     root: &Path,
@@ -2530,7 +2537,7 @@ pub fn verdict_token(
     {
         return Some(VERDICT_CLOSED);
     }
-    match adjudicate(grammar, payload, root) {
+    match adjudicate(cache, grammar, payload, root) {
         Some((0, _)) => Some(VERDICT_READY),
         Some((1, _)) => Some(VERDICT_UNREADY),
         _ => None,
@@ -2864,7 +2871,13 @@ mod lint_tests {
     }
 
     fn linted(grammar: &Grammar, body: &str, relations: Option<Value>, root: &Path) -> Report {
-        lint(grammar, &payload(body, relations), root).expect("linted")
+        lint(
+            &crate::config::ParseCache::off(),
+            grammar,
+            &payload(body, relations),
+            root,
+        )
+        .expect("linted")
     }
 
     fn rules(report: &Report) -> Vec<String> {
@@ -3428,25 +3441,47 @@ mod lint_tests {
             value
         };
         let ready = value(&format!("{OPENER}\n{SOURCE}\n"), Some(json!({})));
-        let (status, out) = adjudicate(grammar, &ready, root).expect("judged");
+        let (status, out) =
+            adjudicate(&crate::config::ParseCache::off(), grammar, &ready, root).expect("judged");
         assert_eq!(status, 0);
         assert_eq!(out, "cites-body \ndialect prose\ncites-blockers \n");
-        assert_eq!(verdict_token(grammar, &ready, root), Some("ready"));
+        assert_eq!(
+            verdict_token(&crate::config::ParseCache::off(), grammar, &ready, root),
+            Some("ready")
+        );
         let unready = value("no block", None);
-        assert_eq!(adjudicate(grammar, &unready, root).map(|(s, _)| s), Some(1));
-        assert_eq!(verdict_token(grammar, &unready, root), Some("unready"));
+        assert_eq!(
+            adjudicate(&crate::config::ParseCache::off(), grammar, &unready, root).map(|(s, _)| s),
+            Some(1)
+        );
+        assert_eq!(
+            verdict_token(&crate::config::ParseCache::off(), grammar, &unready, root),
+            Some("unready")
+        );
         let partial = value(
             &format!("{OPENER}\n{SOURCE}\nDeferred to {}.\n", key(2)),
             None,
         );
-        assert_eq!(adjudicate(grammar, &partial, root).map(|(s, _)| s), Some(2));
-        assert_eq!(verdict_token(grammar, &partial, root), None);
+        assert_eq!(
+            adjudicate(&crate::config::ParseCache::off(), grammar, &partial, root).map(|(s, _)| s),
+            Some(2)
+        );
+        assert_eq!(
+            verdict_token(&crate::config::ParseCache::off(), grammar, &partial, root),
+            None
+        );
         // CLOUD-3078: the same unrefined body, closed, is settled.
         let mut closed = unready.clone();
         closed["statusType"] = json!("duplicate");
-        assert_eq!(verdict_token(grammar, &closed, root), Some("closed"));
+        assert_eq!(
+            verdict_token(&crate::config::ParseCache::off(), grammar, &closed, root),
+            Some("closed")
+        );
         closed["statusType"] = json!("backlog");
-        assert_eq!(verdict_token(grammar, &closed, root), Some("unready"));
+        assert_eq!(
+            verdict_token(&crate::config::ParseCache::off(), grammar, &closed, root),
+            Some("unready")
+        );
     }
 
     #[test]

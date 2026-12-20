@@ -82,7 +82,8 @@ impl Clone {
     /// Record each boot in order, the way successive containers would.
     fn with_boots(self, boots: &[&str]) -> Self {
         for boot in boots {
-            assert_eq!(self.at(boot, &["record-boot"]).0, Some(0), "record {boot}");
+            let (code, text) = self.at(boot, &["record-boot"]);
+            assert_eq!(code, Some(0), "record {boot}: {text}");
         }
         self
     }
@@ -138,6 +139,17 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
     };
     std::env::set_current_dir(dir).expect("enter the fixture");
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    // `record census` is dispatched by the crate root, as `real_main` does.
+    if let batten::cli::RecordCommand::Census { command } = command {
+        let answered = batten::reclaim::run(
+            &batten::loader::config::ParseCache::off(),
+            command,
+            boot,
+            &mut out,
+            &mut err,
+        );
+        return common::Ran::of(answered, &out, &err);
+    }
     let answered = batten::record::run(
         &batten::loader::config::ParseCache::off(),
         &batten::rest::Fixture::live(),

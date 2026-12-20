@@ -2139,6 +2139,7 @@ pub fn derive_reading(
                 None => verdict_lines(input)?,
             };
             crate::released::reading(
+                cache,
                 inputs,
                 config.board.as_ref(),
                 &config.patterns,

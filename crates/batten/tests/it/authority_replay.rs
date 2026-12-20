@@ -352,8 +352,13 @@ fn the_compiled_authority_answers_what_the_program_was_recorded_answering() {
          retired, so a new shape asserts the compiled answer in a case of its own"
     );
     for ((shape, value), (status, body, blockers, bump)) in corpus.into_iter().zip(RECORDED) {
-        let (compiled_status, out) = batten::ready::adjudicate(&grammar, &value, &root)
-            .unwrap_or_else(|| panic!("the compiled authority reads the corpus payload: {shape}"));
+        let (compiled_status, out) = batten::ready::adjudicate(
+            &batten::loader::config::ParseCache::off(),
+            &grammar,
+            &value,
+            &root,
+        )
+        .unwrap_or_else(|| panic!("the compiled authority reads the corpus payload: {shape}"));
         assert_eq!(
             compiled_status, status,
             "the status a column maps, for {shape}"
@@ -394,8 +399,13 @@ fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
         "id": "CLOUD-1",
         "description": "**Refinement — Ready**\n\n* **Commit / bump (§6).** `test` → **no bump**.",
     });
-    let (_, out) = batten::ready::adjudicate(&grammar, &non_releasing, &root)
-        .expect("the compiled authority reads the payload");
+    let (_, out) = batten::ready::adjudicate(
+        &batten::loader::config::ParseCache::off(),
+        &grammar,
+        &non_releasing,
+        &root,
+    )
+    .expect("the compiled authority reads the payload");
     assert_eq!(
         emitted(&out, "bump "),
         Some("no-release"),
@@ -407,8 +417,13 @@ fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
         "createdAt": "2026-09-03T00:00:00.000Z",
         "description": "**Refinement — Ready**\n\n* **Commit / bump (§6).** `fix` → **patch**.",
     });
-    let (status, _) = batten::ready::adjudicate(&grammar, &after_cutover, &root)
-        .expect("the compiled authority reads the payload");
+    let (status, _) = batten::ready::adjudicate(
+        &batten::loader::config::ParseCache::off(),
+        &grammar,
+        &after_cutover,
+        &root,
+    )
+    .expect("the compiled authority reads the payload");
     assert_eq!(
         status, 1,
         "recorded: exit 0, the program having no ratchet clause"
@@ -420,8 +435,13 @@ fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
         "description": sentence,
         "relations": { "blockedBy": [ { "id": "CLOUD-2" } ] },
     });
-    let (status, out) = batten::ready::adjudicate(&grammar, &unlinked, &root)
-        .expect("the compiled authority reads the payload");
+    let (status, out) = batten::ready::adjudicate(
+        &batten::loader::config::ParseCache::off(),
+        &grammar,
+        &unlinked,
+        &root,
+    )
+    .expect("the compiled authority reads the payload");
     assert_eq!(status, 0, "recorded: exit 1, the sentence's key unlinked");
     assert_eq!(
         emitted(&out, "cites-blockers "),
@@ -429,8 +449,13 @@ fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
         "recorded: `CLOUD-3`, the sentence's key"
     );
     let keyless = batten_facts::json::json!({ "id": "CLOUD-1", "description": sentence });
-    let (status, out) = batten::ready::adjudicate(&grammar, &keyless, &root)
-        .expect("the compiled authority reads the payload");
+    let (status, out) = batten::ready::adjudicate(
+        &batten::loader::config::ParseCache::off(),
+        &grammar,
+        &keyless,
+        &root,
+    )
+    .expect("the compiled authority reads the payload");
     assert_eq!(status, 0, "recorded: exit 2, a citation it could not check");
     assert_eq!(
         emitted(&out, "cites-blockers "),
@@ -447,7 +472,14 @@ fn the_corpus_reaches_every_status_the_columns_map() {
     let grammar = grammar();
     let mut seen: Vec<i32> = corpus()
         .into_iter()
-        .filter_map(|(_, value)| batten::ready::adjudicate(&grammar, &value, &root))
+        .filter_map(|(_, value)| {
+            batten::ready::adjudicate(
+                &batten::loader::config::ParseCache::off(),
+                &grammar,
+                &value,
+                &root,
+            )
+        })
         .map(|(status, _)| status)
         .collect();
     seen.sort_unstable();

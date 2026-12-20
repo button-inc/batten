@@ -227,12 +227,12 @@ pub fn prompt(id: &str) -> Option<(&'static str, String)> {
 /// fact may refuse on. A file present with no findings means it ran and pointed
 /// at nothing.
 #[must_use]
-pub fn read(path: &Path) -> Look<Vec<Finding>> {
-    let Ok(text) = crate::fsio::stream::lines(path) else {
+pub fn read(cache: &crate::config::ParseCache, path: &Path) -> Look<Vec<Finding>> {
+    let Ok(text) = cache.files().source_text(path) else {
         return Look::IsNot;
     };
     let mut findings = Vec::new();
-    for line in text.map_while(Result::ok) {
+    for line in text.lines() {
         if line.trim().is_empty() {
             continue;
         }
@@ -266,6 +266,7 @@ pub fn read(path: &Path) -> Look<Vec<Finding>> {
 /// never happened.
 #[must_use]
 pub fn resolve(
+    cache: &crate::config::ParseCache,
     root: &Path,
     declared: &[crate::facts::ReviewQuery],
 ) -> Look<BTreeMap<String, Record>> {
@@ -301,8 +302,8 @@ pub fn resolve(
         // `validator-verdict-clean` reads a record nothing ever writes
         // (CLOUD-1265). A hit costs a file read, so the agent runs once per
         // unique subject and every later landing lap is free.
-        if matches!(read(&path), Look::IsNot)
-            && dispatch(root, row, &path, &subject) == Dispatch::NoRunner
+        if matches!(read(cache, &path), Look::IsNot)
+            && dispatch(cache, root, row, &path, &subject) == Dispatch::NoRunner
         {
             // COULD NOT LOOK, FOR THE WHOLE FACT rather than for this row.
             // `input.tree.review` is `null` and every gate over it goes quiet,
@@ -312,7 +313,7 @@ pub fn resolve(
             // skipped", which is a different and false claim.
             return Look::CouldNotLook;
         }
-        let Look::Is(findings) = read(&path) else {
+        let Look::Is(findings) = read(cache, &path) else {
             continue;
         };
         found.insert(
@@ -346,6 +347,7 @@ pub fn resolve(
 /// never inferred from a stream that failed to parse**, and here the stakes are
 /// the whole gate rather than one finding.
 fn dispatch(
+    cache: &crate::config::ParseCache,
     root: &Path,
     row: &crate::facts::ReviewQuery,
     path: &Path,
@@ -443,11 +445,11 @@ fn dispatch(
     // failed dispatch.
     let body = pointers_in(&stdout).unwrap_or_default();
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && cache.files().create_dir_all(parent).is_err()
     {
         return Dispatch::Failed;
     }
-    let _ = crate::durable::replace(path, body);
+    let _ = cache.files().replace(path, body.as_bytes());
     Dispatch::Ran
 }
 
@@ -500,7 +502,12 @@ fn pointers_in(stdout: &str) -> Option<String> {
 /// self-assembled payload came back green three times against text in a local
 /// file, once under an id no row carried.
 #[must_use]
-pub fn for_body(root: &Path, row: &crate::facts::ReviewQuery, body: &str) -> Look<Vec<Finding>> {
+pub fn for_body(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    row: &crate::facts::ReviewQuery,
+    body: &str,
+) -> Look<Vec<Finding>> {
     let Some((_, prompt_digest)) = prompt(&row.prompt) else {
         return Look::CouldNotLook;
     };
@@ -512,10 +519,10 @@ pub fn for_body(root: &Path, row: &crate::facts::ReviewQuery, body: &str) -> Loo
     // SPAWN ON MISS, READ ON HIT, and NoRunner stays could-not-look — the same
     // three answers the tree surface gives, because a machine with no reviewer
     // installed cannot be asked whether it reviewed.
-    if matches!(read(&path), Look::IsNot)
-        && dispatch(root, row, &path, &subject) == Dispatch::NoRunner
+    if matches!(read(cache, &path), Look::IsNot)
+        && dispatch(cache, root, row, &path, &subject) == Dispatch::NoRunner
     {
         return Look::CouldNotLook;
     }
-    read(&path)
+    read(cache, &path)
 }

@@ -369,6 +369,7 @@ impl Verdict {
 /// Refused by name rather than by the readiness predicate's own message, which
 /// would send the reader to the wrong question.
 pub fn judge(
+    cache: &crate::config::ParseCache,
     grammar: &crate::ready::Grammar,
     columns: &crate::board::Columns,
     issues: &[Issue],
@@ -463,7 +464,7 @@ pub fn judge(
                 issue.id
             )));
         };
-        if !is_ready(grammar, issue, description, root)? {
+        if !is_ready(cache, grammar, issue, description, root)? {
             verdict.refusals.push(Refusal {
                 id: issue.id.clone(),
                 rule: "not-ready (the Ready block is refused — run `batten ready lint` on it)"
@@ -662,6 +663,7 @@ const READ_RECEIPT_PREFIX: &str = "issue-read.";
 ///
 /// Propagates the readiness predicate's own could-not-read.
 fn is_ready(
+    cache: &crate::config::ParseCache,
     grammar: &crate::ready::Grammar,
     issue: &Issue,
     description: &str,
@@ -691,7 +693,7 @@ fn is_ready(
         // exactly as before.
         created_at: issue.created_at.clone(),
     };
-    let report = crate::ready::lint(grammar, &payload, root)?;
+    let report = crate::ready::lint(cache, grammar, &payload, root)?;
     Ok(report.findings.is_empty())
 }
 
@@ -1173,8 +1175,26 @@ pub(crate) mod tests {
         let refined = "**Refinement — Ready (a summary)**\n\
                        * **Source of truth (§1).** One artifact.\n\
                        * **Commit / bump (§6).** `ci` → **no bump**.\n";
-        assert!(is_ready(grammar, &issue, refined, root).unwrap());
-        assert!(!is_ready(grammar, &issue, "no block", root).unwrap());
+        assert!(
+            is_ready(
+                &crate::config::ParseCache::off(),
+                grammar,
+                &issue,
+                refined,
+                root
+            )
+            .unwrap()
+        );
+        assert!(
+            !is_ready(
+                &crate::config::ParseCache::off(),
+                grammar,
+                &issue,
+                "no block",
+                root
+            )
+            .unwrap()
+        );
     }
 
     /// This repository's own ready-queue column, as `batten.toml` declares it.
@@ -1218,6 +1238,7 @@ pub(crate) mod tests {
         };
         let judged_on = |columns: &crate::board::Columns, row: Issue| {
             judge(
+                &crate::config::ParseCache::off(),
                 grammar,
                 columns,
                 &[row],
@@ -1532,6 +1553,7 @@ pub(crate) mod tests {
         let issues = [issue("CLOUD-1", "In Progress")];
         let grammar = crate::ready::Grammar::committed();
         let Ok(verdict) = judge(
+            &crate::config::ParseCache::off(),
             grammar,
             &test_columns(),
             &issues,
@@ -1562,6 +1584,7 @@ pub(crate) mod tests {
                 ..Request::default()
             };
             judge(
+                &crate::config::ParseCache::off(),
                 grammar,
                 &test_columns(),
                 std::slice::from_ref(&held),
@@ -1614,6 +1637,7 @@ pub(crate) mod tests {
                 ..Request::default()
             };
             judge(
+                &crate::config::ParseCache::off(),
                 grammar,
                 &test_columns(),
                 std::slice::from_ref(row),
@@ -1683,6 +1707,7 @@ pub(crate) mod tests {
         };
         let grammar = crate::ready::Grammar::committed();
         let Ok(verdict) = judge(
+            &crate::config::ParseCache::off(),
             grammar,
             &test_columns(),
             std::slice::from_ref(&parsed),
@@ -1707,6 +1732,7 @@ pub(crate) mod tests {
         let issues = [issue("CLOUD-1", "Todo")];
         let grammar = crate::ready::Grammar::committed();
         let answer = judge(
+            &crate::config::ParseCache::off(),
             grammar,
             &test_columns(),
             &issues,
@@ -1741,6 +1767,7 @@ pub(crate) mod tests {
         let mut todo = issue("CLOUD-1", "Todo");
         todo.description = Some(String::from("A body with no Ready block at all."));
         let verdict = judge(
+            &crate::config::ParseCache::off(),
             crate::ready::Grammar::committed(),
             &test_columns(),
             &[todo],

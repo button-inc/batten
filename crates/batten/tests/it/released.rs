@@ -229,6 +229,7 @@ fn an_annotated_tag_reports_what_it_shipped() {
     ]
     .into();
     let text = batten::released::reading(
+        &batten::loader::config::ParseCache::off(),
         &inputs,
         declared.config.board().as_ref(),
         declared.config.patterns(),
@@ -331,6 +332,7 @@ fn an_absent_tag_or_unreadable_stdin_is_could_not_look() {
             inputs.insert("tag".to_owned(), tag.to_owned());
         }
         batten::released::reading(
+            &batten::loader::config::ParseCache::off(),
             &inputs,
             declared.config.board().as_ref(),
             declared.config.patterns(),
@@ -536,6 +538,7 @@ fn the_tag_and_hold_call_shape_still_records() {
     ]
     .into();
     let text = batten::released::reading(
+        &batten::loader::config::ParseCache::off(),
         &inputs,
         declared.config.board().as_ref(),
         declared.config.patterns(),
@@ -680,11 +683,18 @@ fn decided_with(board: &str, tag: &str, stdin: &str) -> (Option<i32>, String) {
         resolve: &resolve,
     };
     let root = common::at_root(".");
-    let record =
-        match batten::released::judge(&release, &hold, &grammar, board, patterns, &root, stdin) {
-            Ok(record) => record,
-            Err(why) => return (Some(1), format!("{why:#}")),
-        };
+    let record = match batten::released::judge(
+        &release,
+        &hold,
+        (&batten::loader::config::ParseCache::off(), &grammar),
+        board,
+        patterns,
+        &root,
+        stdin,
+    ) {
+        Ok(record) => record,
+        Err(why) => return (Some(1), format!("{why:#}")),
+    };
     let found = batten::released::refusals(&record).expect("the preset decides");
     let mut text = record;
     for violation in &found {
