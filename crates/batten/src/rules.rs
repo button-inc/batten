@@ -16600,26 +16600,27 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let head =
             crate::git::ref_facts(&dir, &[String::from("HEAD")]).expect("HEAD resolves")["HEAD"]
                 .clone();
+        let files = crate::fsio::files::Memory::new();
         let record = crate::forge::record_path(&git_dir, &head);
-        fs::create_dir_all(record.parent().expect("a directory")).expect("mkdir");
-        fs::write(&record, "ci success\n").expect("write record");
+        files
+            .create_dir_all_at(record.parent().expect("a directory"))
+            .expect("mkdir");
+        files
+            .replace_at(&record, "ci success\n")
+            .expect("write record");
         let row = Rule {
             forge: vec![String::from("HEAD")],
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            forge_facts(&crate::fsio::files::Disk, &[row], &dir),
+            forge_facts(&files, &[row], &dir),
             Some(BTreeMap::from([(
                 String::from("HEAD"),
                 checks(&[("ci", "success")])
             )]))
         );
         assert_eq!(
-            forge_facts(
-                &crate::fsio::files::Disk,
-                &[blank("p", RuleKind::Policy)],
-                &dir
-            ),
+            forge_facts(&files, &[blank("p", RuleKind::Policy)], &dir),
             None
         );
     }
@@ -16635,26 +16636,30 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let git_dir = crate::git::git_dir(&dir).expect("a git dir");
         let query = tool_query("probe", "validator", "1.0", "a.txt");
         let key = crate::tools::record_key(&query, &crate::tools::digest(b"a\n"));
+        let files = crate::fsio::files::Memory::new();
         let record = crate::tools::record_path(&git_dir, &key);
-        fs::create_dir_all(record.parent().expect("a directory")).expect("mkdir");
-        fs::write(&record, "lint pass\n").expect("write record");
+        files
+            .create_dir_all_at(record.parent().expect("a directory"))
+            .expect("mkdir");
+        files
+            .replace_at(&record, "lint pass\n")
+            .expect("write record");
+        files
+            .replace_at(dir.join("a.txt"), "a\n")
+            .expect("the subject");
         let row = Rule {
             tools: vec![query],
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            tool_facts(&crate::fsio::files::Disk, &[row], &dir),
+            tool_facts(&files, &[row], &dir),
             Some(BTreeMap::from([(
                 String::from("probe"),
                 checks(&[("lint", "pass")])
             )]))
         );
         assert_eq!(
-            tool_facts(
-                &crate::fsio::files::Disk,
-                &[blank("p", RuleKind::Policy)],
-                &dir
-            ),
+            tool_facts(&files, &[blank("p", RuleKind::Policy)], &dir),
             None
         );
     }
@@ -16668,27 +16673,33 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn a_minted_field_is_read_for_its_declared_row() {
         let dir = seeded("rules-minted-facts");
         let git_dir = crate::git::git_dir(&dir).expect("a git dir");
+        let files = crate::fsio::files::Memory::new();
         let store = crate::minted::store_path(&git_dir);
-        fs::create_dir_all(&store).expect("mkdir");
-        fs::write(store.join("issue-read.CLOUD-1"), "1000 Todo\n").expect("write receipt");
-        let row = Rule {
+        files.create_dir_all_at(&store).expect("mkdir");
+        files
+            .replace_at(store.join("issue-read.CLOUD-1"), "1000 Todo\n")
+            .expect("write receipt");
+        let row = || Rule {
             minted: vec![minted_query("status", "issue-read", 1, 0, 1)],
             ..blank("p", RuleKind::Policy)
         };
+        assert_ne!(
+            minted_facts(&crate::fsio::files::Disk, &[row()], &dir, Some(1000)),
+            Some(BTreeMap::from([(
+                String::from("status"),
+                checks(&[("CLOUD-1", "Todo")])
+            )])),
+            "the receipt lives only in the run's filesystem"
+        );
         assert_eq!(
-            minted_facts(&crate::fsio::files::Disk, &[row], &dir, Some(1000)),
+            minted_facts(&files, &[row()], &dir, Some(1000)),
             Some(BTreeMap::from([(
                 String::from("status"),
                 checks(&[("CLOUD-1", "Todo")])
             )]))
         );
         assert_eq!(
-            minted_facts(
-                &crate::fsio::files::Disk,
-                &[blank("p", RuleKind::Policy)],
-                &dir,
-                Some(1000)
-            ),
+            minted_facts(&files, &[blank("p", RuleKind::Policy)], &dir, Some(1000)),
             None
         );
     }

@@ -1927,11 +1927,20 @@ mod tests {
 
     /// A scratch repository with a ledger holding `lines`, for the record's
     /// composition in process (CLOUD-2904): no `mcp spawn`, no exec.
-    fn ledger_bench(name: &str, lines: &str) -> std::path::PathBuf {
+    fn ledger_bench(
+        files: &crate::fsio::files::Memory,
+        name: &str,
+        lines: &str,
+    ) -> std::path::PathBuf {
         let root = crate::scratch::scratch(name);
         crate::gitwrite::init_on_main(&root).expect("a scratch repository");
+        files
+            .create_dir_all_at(root.join(".git"))
+            .expect("the store's git dir");
         if !lines.is_empty() {
-            std::fs::write(root.join(".git").join(SPAWN_LEDGER), lines).expect("seed the ledger");
+            files
+                .replace_at(root.join(".git").join(SPAWN_LEDGER), lines)
+                .expect("seed the ledger");
         }
         root
     }
@@ -1940,15 +1949,10 @@ mod tests {
     /// being a number. (Was `mcp_spawn::the_record_carries_five_fields`.)
     #[test]
     fn the_record_carries_five_fields() {
-        let root = ledger_bench("mcp-record-fields", "");
-        let (ledger, line) = spawn_record(
-            &crate::fsio::files::Disk,
-            &root,
-            "serena",
-            2_000_000_000,
-            4242,
-        )
-        .expect("a record");
+        let files = crate::fsio::files::Memory::new();
+        let root = ledger_bench(&files, "mcp-record-fields", "");
+        let (ledger, line) =
+            spawn_record(&files, &root, "serena", 2_000_000_000, 4242).expect("a record");
         assert!(ledger.ends_with(SPAWN_LEDGER));
         let fields: Vec<&str> = line.trim_end().split('\t').collect();
         assert_eq!(fields.len(), 5, "{fields:?}");
@@ -1963,19 +1967,22 @@ mod tests {
     /// counts_the_earlier_one_as_a_sibling`.)
     #[test]
     fn a_launch_inside_the_window_counts_the_earlier_one_as_a_sibling() {
+        let files = crate::fsio::files::Memory::new();
         let now = 2_000_000_000;
-        let root = ledger_bench("mcp-sibling-inside", "");
-        let (_, first) =
-            spawn_record(&crate::fsio::files::Disk, &root, "serena", now, 1).expect("a record");
+        let root = ledger_bench(&files, "mcp-sibling-inside", "");
+        let (_, first) = spawn_record(&files, &root, "serena", now, 1).expect("a record");
         assert!(
             first.trim_end().ends_with("\t0"),
             "a launch never counts itself: {first}"
         );
         let ledger = root.join(".git").join(SPAWN_LEDGER);
-        std::fs::write(&ledger, &first).expect("append the first");
-        let (_, second) =
-            spawn_record(&crate::fsio::files::Disk, &root, "other", now + 1, 2).expect("a record");
+        files.replace_at(&ledger, &first).expect("append the first");
+        let (_, second) = spawn_record(&files, &root, "other", now + 1, 2).expect("a record");
         assert!(second.trim_end().ends_with("\t1"), "{second}");
+        assert!(
+            !ledger.exists(),
+            "the ledger lives only in the run's filesystem"
+        );
     }
 
     /// Fails by: an entry older than the window, one stamped in the future, or
@@ -1984,8 +1991,10 @@ mod tests {
     /// reached.)
     #[test]
     fn only_a_launch_inside_the_window_is_a_sibling() {
+        let files = crate::fsio::files::Memory::new();
         let now = 2_000_000_000;
         let root = ledger_bench(
+            &files,
             "mcp-sibling-outside",
             &format!(
                 "1000000000\tancient\t1\t0.0\t0\n{}\tfuture\t2\t0.0\t0\n{}\tfailed\t3\t0.0\t0\t{EXEC_FAILED}\n",
@@ -1994,9 +2003,9 @@ mod tests {
             ),
         );
         let ledger = root.join(".git").join(SPAWN_LEDGER);
-        assert_eq!(siblings_within(&crate::fsio::files::Disk, &ledger, now), 0);
+        assert_eq!(siblings_within(&files, &ledger, now), 0);
         assert_eq!(
-            siblings_within(&crate::fsio::files::Disk, &root.join("absent"), now),
+            siblings_within(&files, &root.join("absent"), now),
             0,
             "an unreadable ledger is zero"
         );

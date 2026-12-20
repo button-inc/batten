@@ -7918,13 +7918,14 @@ mod tests {
     /// the branch's lap record reads back without it.
     #[test]
     fn a_recorded_line_reads_back_from_the_branchs_lap_record() {
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-record-line");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        assert!(super::branch_lap_lines(&crate::fsio::files::Disk, &root, "work").is_empty());
-        super::record_line(&crate::fsio::files::Disk, &root, "work", "engine used x").unwrap();
+        assert!(super::branch_lap_lines(&files, &root, "work").is_empty());
+        super::record_line(&files, &root, "work", "engine used x").unwrap();
         assert_eq!(
-            super::branch_lap_lines(&crate::fsio::files::Disk, &root, "work"),
+            super::branch_lap_lines(&files, &root, "work"),
             [String::from("engine used x")]
         );
     }
@@ -7963,13 +7964,14 @@ mod tests {
     #[test]
     fn a_waits_entry_line_reaches_the_branch_head_names() {
         use crate::pipeline::Step;
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-wait-entry");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        crate::recorder::record_wait_entry(&crate::fsio::files::Disk, &root, "ci abc");
+        crate::recorder::record_wait_entry(&files, &root, "ci abc");
         // EVERY WAIT IS TIMED (`5ba3d6bdc`): an `at <ms>` line goes first, so
         // the wait stays the record's last line.
-        let lines = super::branch_lap_lines(&crate::fsio::files::Disk, &root, "main");
+        let lines = super::branch_lap_lines(&files, &root, "main");
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
             lines[0]
@@ -8040,15 +8042,16 @@ mod tests {
     /// line of the right kind admits.
     #[test]
     fn the_verified_head_is_the_latest_verdict_and_only_a_clean_one() {
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-verified");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let verified = |lines: &[String]| {
-            super::record_disk(&crate::fsio::files::Disk, &root, "work", lines).unwrap();
-            super::last_verified(&crate::fsio::files::Disk, &root, "work")
+            super::record_disk(&files, &root, "work", lines).unwrap();
+            super::last_verified(&files, &root, "work")
         };
         assert_eq!(
-            super::last_verified(&crate::fsio::files::Disk, &root, "work"),
+            super::last_verified(&files, &root, "work"),
             None,
             "no run, no head"
         );
@@ -8071,6 +8074,10 @@ mod tests {
             None,
             "a refusal after a pass leaves nothing to publish"
         );
+        assert!(
+            super::branch_lap_lines(&crate::fsio::files::Disk, &root, "work").is_empty(),
+            "the verdicts live only in the run's filesystem"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -8080,6 +8087,7 @@ mod tests {
     /// is admitted.
     #[test]
     fn a_head_pushed_mid_gate_is_raced_never_rewound_by_the_verified_push() {
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-mid-gate");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
@@ -8087,7 +8095,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "verified").unwrap();
         let verified = tip();
         super::record_disk(
-            &crate::fsio::files::Disk,
+            &files,
             &root,
             "work",
             &[Verified::Clean(verified.clone()).line()],
@@ -8102,27 +8110,21 @@ mod tests {
         .unwrap();
         let newer = tip();
         assert_eq!(
-            super::last_verified(&crate::fsio::files::Disk, &root, "work"),
+            super::last_verified(&files, &root, "work"),
             Some(verified.clone())
         );
         assert!(
-            !super::admitted(&crate::fsio::files::Disk, &root, "work", &newer, &verified),
+            !super::admitted(&files, &root, "work", &newer, &verified),
             "the verified push would rewind a head pushed while the gate ran"
         );
         super::record_disk(
-            &crate::fsio::files::Disk,
+            &files,
             &root,
             "work",
             &[Verified::Clean(newer.clone()).line()],
         )
         .unwrap();
-        assert!(super::admitted(
-            &crate::fsio::files::Disk,
-            &root,
-            "work",
-            &verified,
-            &newer
-        ));
+        assert!(super::admitted(&files, &root, "work", &verified, &newer));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -8131,6 +8133,7 @@ mod tests {
     /// (CLOUD-2971: `force_push f78c9f264 -> 3f59075ae`).
     #[test]
     fn a_head_behind_the_remote_is_never_admitted() {
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-rewind");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
@@ -8148,14 +8151,14 @@ mod tests {
         .enumerate()
         {
             let branch = format!("rewind-{n}");
-            super::record_disk(&crate::fsio::files::Disk, &root, &branch, &lines).unwrap();
+            super::record_disk(&files, &root, &branch, &lines).unwrap();
             assert!(
-                !super::admitted(&crate::fsio::files::Disk, &root, &branch, &remote, &frozen),
+                !super::admitted(&files, &root, &branch, &remote, &frozen),
                 "{lines:?}"
             );
         }
         assert!(super::admitted(
-            &crate::fsio::files::Disk,
+            &files,
             &root,
             "rewind-forward",
             &frozen,
@@ -8166,6 +8169,7 @@ mod tests {
 
     #[test]
     fn a_remote_is_admitted_only_by_this_clone_s_own_record_of_it() {
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-admit");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
@@ -8186,8 +8190,8 @@ mod tests {
         let admitted = |lines: &[String]| {
             made.set(made.get() + 1);
             let branch = format!("work-{}", made.get());
-            super::record_disk(&crate::fsio::files::Disk, &root, &branch, lines).unwrap();
-            super::admitted(&crate::fsio::files::Disk, &root, &branch, &remote, &head)
+            super::record_disk(&files, &root, &branch, lines).unwrap();
+            super::admitted(&files, &root, &branch, &remote, &head)
         };
         assert!(!admitted(&[]), "a sibling's commit is refused");
         assert!(admitted(&[format!("push landed {remote} -")]));
@@ -8210,7 +8214,7 @@ mod tests {
             assert!(!admitted(&refused), "{refused:?}");
         }
         assert!(super::admitted(
-            &crate::fsio::files::Disk,
+            &files,
             &root,
             "work-none",
             crate::lease::ZERO,
@@ -8219,7 +8223,7 @@ mod tests {
         assert_eq!(super::pre_replay_head(&root, "main"), remote);
         assert_eq!(super::pre_replay_head(&root, "no-such-branch"), "-");
         super::record_disk(
-            &crate::fsio::files::Disk,
+            &files,
             &root,
             "logs",
             &[
@@ -8230,10 +8234,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            super::verify_log(&crate::fsio::files::Disk, &root, "logs", "abc"),
+            super::verify_log(&files, &root, "logs", "abc"),
             vec!["h1", "h2"]
         );
-        assert!(super::verify_log(&crate::fsio::files::Disk, &root, "logs", "fed").is_empty());
+        assert!(super::verify_log(&files, &root, "logs", "fed").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
