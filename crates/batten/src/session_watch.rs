@@ -394,6 +394,12 @@ impl Cache {
         self
     }
 
+    /// The filesystem this cache, and the watch's seen ring, are kept on.
+    #[must_use]
+    pub fn files(&self) -> &dyn crate::fsio::files::Files {
+        &*self.files
+    }
+
     fn file(&self, session: &str) -> Option<PathBuf> {
         // Non-empty: an empty id would name the file `.json`, which no session is.
         (!session.is_empty()
@@ -601,7 +607,7 @@ impl Watch {
                 0
             };
             let reached = reached(report, *streak);
-            if reached.is_some() && self.reported(report) {
+            if reached.is_some() && self.reported(cache.files(), report) {
                 continue;
             }
             live = true;
@@ -617,9 +623,9 @@ impl Watch {
 
     /// Whether `report`'s ending is already in the seen ring. A ring that will
     /// not read holds nothing, so the ending is reported again, never lost.
-    fn reported(&self, report: &Report) -> bool {
+    fn reported(&self, files: &dyn crate::fsio::files::Files, report: &Report) -> bool {
         self.ring.as_deref().is_some_and(|ring| {
-            crate::forge_event::unseen(ring, &ending_key(report)).is_ok_and(|unseen| !unseen)
+            crate::forge_event::unseen(files, ring, &ending_key(report)).is_ok_and(|unseen| !unseen)
         })
     }
 
@@ -1190,7 +1196,7 @@ mod tests {
     /// (CLOUD-2951).
     #[test]
     fn an_ending_already_reported_does_not_end_the_watch_again() {
-        let dir = crate::scratch::scratch("session-watch-reported");
+        let dir = PathBuf::from("/watch");
         let cache = held_cache(dir.join("cache"));
         let ring = dir.join("seen");
         let mut fresh = Watch::new(Vec::new());
@@ -1198,7 +1204,7 @@ mod tests {
         let (reports, ending) = fresh.poll(&mut DoneAndBusy, &cache).unwrap();
         assert_eq!(ending, Some(Ending::Done));
         let done = reports.iter().find(|r| r.session == "done").unwrap();
-        crate::forge_event::remember(&ring, &ending_key(done)).unwrap();
+        crate::forge_event::remember(cache.files(), &ring, &ending_key(done)).unwrap();
         let mut again = Watch::new(Vec::new());
         again.ring = Some(ring);
         let (_, ending) = again.poll(&mut DoneAndBusy, &cache).unwrap();

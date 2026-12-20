@@ -1807,7 +1807,7 @@ fn intake_one(
         .forge
         .as_ref()
         .map_or_default(|forge| forge.key.clone());
-    match forge_event::unseen(ring, &key) {
+    match forge_event::unseen(cache.files(), ring, &key) {
         Ok(true) => {}
         Ok(false) => return Ok(Intake::Seen),
         Err(_) => return Ok(Intake::Unreadable),
@@ -1831,7 +1831,7 @@ fn intake_one(
         (out, err),
     )?;
     // Appended only AFTER dispatch returns, so a crash replays the event.
-    if forge_event::remember(ring, &key).is_err() {
+    if forge_event::remember(cache.files(), ring, &key).is_err() {
         writeln!(err, "forge intake: the seen ring could not be written")?;
     }
     if let Some(deny) = dispatched.deny.as_deref() {
@@ -1925,6 +1925,7 @@ fn forge_round(
     let input = forge_event::RoundInput {
         root,
         common_dir: Path::new(&common),
+        files: cache.files(),
         mcp: config.mcp().as_ref(),
         slug: slug.as_ref(),
         answering: fixture.answering(),
@@ -1965,7 +1966,7 @@ fn forge_round(
             }
         }
     }
-    write_cursor(&cursor_path, &cursor)?;
+    write_cursor(cache.files(), &cursor_path, &cursor)?;
     Ok(if refused {
         ExitCode::Violation
     } else {
@@ -6606,7 +6607,7 @@ fn dispatch_session_endings(
     let loads = &memos.0;
     for report in reports.iter().filter(|report| watch.ended(report)) {
         let key = session_watch::ending_key(report);
-        match forge_event::unseen(ring, &key) {
+        match forge_event::unseen(cache.files(), ring, &key) {
             Ok(true) => {}
             Ok(false) => continue,
             Err(_) => {
@@ -6637,7 +6638,7 @@ fn dispatch_session_endings(
             input,
             (&mut handler_out, err),
         )?;
-        if forge_event::remember(ring, &key).is_err() {
+        if forge_event::remember(cache.files(), ring, &key).is_err() {
             writeln!(
                 err,
                 "batten: session watch: the seen ring could not be written"
@@ -45354,13 +45355,19 @@ mod tests {
     /// watch dispatches it again; or a child still working dispatched at all.
     #[test]
     fn an_ended_child_is_dispatched_once_and_remembered() {
-        let authority = crate::scratch::scratch("session-endings-authority");
-        std::fs::write(authority.join("batten.toml"), "version = 1\n").unwrap();
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let authority = std::path::Path::new("/authority");
+        files.create_dir_all(authority).unwrap();
+        files
+            .replace(&authority.join("batten.toml"), b"version = 1\n")
+            .unwrap();
         let overrides = Overrides {
             config_in: Some(authority.display().to_string()),
             ..Overrides::default()
         };
-        let ring = crate::scratch::scratch("session-endings").join("seen");
+        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let ring = std::path::PathBuf::from("/common/forge-events/seen");
         let report = |session: &str, state| session_watch::Report {
             session: session.to_owned(),
             state,
@@ -45373,7 +45380,7 @@ mod tests {
         let watch = session_watch::Watch::new(Vec::new());
         let mut err = Vec::new();
         dispatch_session_endings(
-            &crate::config::ParseCache::off(),
+            &cache,
             &crate::rest::Fixture::live(),
             &watch,
             &reports,
@@ -45385,8 +45392,14 @@ mod tests {
         let said = String::from_utf8(err).unwrap();
         let done = session_watch::ending_key(&reports[0]);
         let busy = session_watch::ending_key(&reports[1]);
-        assert!(!forge_event::unseen(&ring, &done).unwrap(), "{said}");
-        assert!(forge_event::unseen(&ring, &busy).unwrap(), "{said}");
+        assert!(
+            !forge_event::unseen(&*files, &ring, &done).unwrap(),
+            "{said}"
+        );
+        assert!(
+            forge_event::unseen(&*files, &ring, &busy).unwrap(),
+            "{said}"
+        );
     }
 
     /// Fails by: a ready spent on a head no gate run passed. The forge's head

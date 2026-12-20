@@ -177,8 +177,12 @@ pub fn ring_path(common_dir: &std::path::Path) -> std::path::PathBuf {
 /// # Errors
 ///
 /// When the ring exists and cannot be read.
-pub fn unseen(ring_file: &std::path::Path, key: &str) -> std::io::Result<bool> {
-    let ring = read_ring(ring_file)?;
+pub fn unseen(
+    files: &dyn crate::fsio::files::Files,
+    ring_file: &std::path::Path,
+    key: &str,
+) -> std::io::Result<bool> {
+    let ring = read_ring(files, ring_file)?;
     let key = key.to_owned();
     Ok(!ring.contains(&key))
 }
@@ -190,8 +194,12 @@ pub fn unseen(ring_file: &std::path::Path, key: &str) -> std::io::Result<bool> {
 /// # Errors
 ///
 /// When the ring cannot be read or written.
-pub fn remember(ring_file: &std::path::Path, key: &str) -> std::io::Result<()> {
-    let mut ring = read_ring(ring_file)?;
+pub fn remember(
+    files: &dyn crate::fsio::files::Files,
+    ring_file: &std::path::Path,
+    key: &str,
+) -> std::io::Result<()> {
+    let mut ring = read_ring(files, ring_file)?;
     ring.push(key.to_owned());
     let keep = ring.len().saturating_sub(SEEN_RING_KEYS);
     let text: String = ring[keep..].iter().fold(String::new(), |mut text, key| {
@@ -200,13 +208,16 @@ pub fn remember(ring_file: &std::path::Path, key: &str) -> std::io::Result<()> {
         text
     });
     if let Some(parent) = ring_file.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
-    crate::durable::replace(ring_file, text)
+    files.replace(ring_file, text.as_bytes())
 }
 
-fn read_ring(ring_file: &std::path::Path) -> std::io::Result<Vec<String>> {
-    match crate::fsio::stream::source_text(ring_file) {
+fn read_ring(
+    files: &dyn crate::fsio::files::Files,
+    ring_file: &std::path::Path,
+) -> std::io::Result<Vec<String>> {
+    match files.source_text(ring_file) {
         Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
@@ -324,8 +335,11 @@ pub fn cursor_path(common_dir: &std::path::Path, source: &str) -> std::path::Pat
     common_dir.join(RING_DIR).join(format!("{source}.json"))
 }
 
-fn read_cursor(path: &std::path::Path) -> std::io::Result<Option<Cursor>> {
-    match crate::fsio::stream::source_text(path) {
+fn read_cursor(
+    files: &dyn crate::fsio::files::Files,
+    path: &std::path::Path,
+) -> std::io::Result<Option<Cursor>> {
+    match files.source_text(path) {
         Ok(text) => Ok(batten_facts::json::from_str(&text).ok()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -338,13 +352,19 @@ fn read_cursor(path: &std::path::Path) -> std::io::Result<Option<Cursor>> {
 /// # Errors
 ///
 /// When the cursor cannot be written.
-pub fn write_cursor(path: &std::path::Path, cursor: &Cursor) -> std::io::Result<()> {
+pub fn write_cursor(
+    files: &dyn crate::fsio::files::Files,
+    path: &std::path::Path,
+    cursor: &Cursor,
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
-    crate::durable::replace(
+    files.replace(
         path,
-        batten_facts::json::to_string(cursor).unwrap_or_default(),
+        batten_facts::json::to_string(cursor)
+            .unwrap_or_default()
+            .as_bytes(),
     )
 }
 
@@ -358,6 +378,8 @@ pub struct RoundInput<'a> {
     pub root: &'a std::path::Path,
     /// The git common dir the cursors live under.
     pub common_dir: &'a std::path::Path,
+    /// The run's filesystem, which the cursors are read through.
+    pub files: &'a dyn crate::fsio::files::Files,
     /// The committed `[mcp]` table, where one is declared.
     pub mcp: Option<&'a crate::config_model::McpConfig>,
     /// The forge remote, where one resolves.
@@ -388,7 +410,7 @@ pub fn read_round(
             return Ok(Round::CouldNotLook);
         };
         let cursor_path = cursor_path(input.common_dir, &source.id);
-        let cursor = read_cursor(&cursor_path)?;
+        let cursor = read_cursor(input.files, &cursor_path)?;
         let items = document.as_array().cloned().unwrap_or_default();
         let (events, cursor) = match source.decode {
             crate::rest::Decode::Events => decode_events(&items, cursor),
@@ -654,11 +676,45 @@ mod tests {
     /// or no cursor.
     #[test]
     fn only_an_absent_ring_or_cursor_reads_as_empty() {
-        let dir = crate::scratch::scratch("forge-event-read-errors");
-        assert!(read_ring(&dir.join("absent")).unwrap().is_empty());
-        assert!(read_cursor(&dir.join("absent")).unwrap().is_none());
-        assert!(read_ring(&dir).is_err());
-        assert!(read_cursor(&dir).is_err());
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = std::path::Path::new("/common/forge-events");
+        files.create_dir_all(dir).unwrap();
+        assert!(read_ring(&files, &dir.join("absent")).unwrap().is_empty());
+        assert!(read_cursor(&files, &dir.join("absent")).unwrap().is_none());
+        assert!(read_ring(&files, dir).is_err());
+        assert!(read_cursor(&files, dir).is_err());
+    }
+
+    /// Fails by: the ring kept anywhere but the filesystem it is handed, or
+    /// keeping more than its last [`SEEN_RING_KEYS`].
+    #[test]
+    fn a_remembered_key_is_seen_and_the_ring_keeps_only_its_last() {
+        let files = crate::fsio::files::Memory::new();
+        let ring = ring_path(std::path::Path::new("/common"));
+        assert!(unseen(&files, &ring, "first").unwrap());
+        remember(&files, &ring, "first").unwrap();
+        assert!(!unseen(&files, &ring, "first").unwrap());
+        for at in 0..SEEN_RING_KEYS {
+            remember(&files, &ring, &format!("later-{at}")).unwrap();
+        }
+        assert!(unseen(&files, &ring, "first").unwrap());
+        assert!(!unseen(&files, &ring, "later-0").unwrap());
+    }
+
+    /// Fails by: a cursor written anywhere but the filesystem it is handed, or
+    /// read back as anything but what was written.
+    #[test]
+    fn a_written_cursor_reads_back() {
+        let files = crate::fsio::files::Memory::new();
+        let path = cursor_path(std::path::Path::new("/common"), "events");
+        assert!(read_cursor(&files, &path).unwrap().is_none());
+        let cursor = Cursor {
+            last_id: Some("42".to_owned()),
+            ..Cursor::default()
+        };
+        write_cursor(&files, &path, &cursor).unwrap();
+        assert_eq!(read_cursor(&files, &path).unwrap(), Some(cursor));
     }
 
     /// Fails by: the source's tool reaching the server under any name but its
