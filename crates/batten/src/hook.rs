@@ -9916,8 +9916,8 @@ pub fn permission_counted(envelope: &Envelope, granted: bool) -> bool {
 /// or where it derives none, the tool's name. POINTER-ONLY (rule 4): never an
 /// argument and never the host's `reason`, which is the classifier's text.
 #[must_use]
-pub fn permission_subject(envelope: &Envelope) -> String {
-    program_reach(&envelope.command)
+pub fn permission_subject(files: &dyn crate::fsio::files::Files, envelope: &Envelope) -> String {
+    program_reach(files, &envelope.command)
         .first()
         .and_then(|program| program.get("name"))
         .and_then(Value::as_str)
@@ -10001,6 +10001,7 @@ fn call_document_wanting(
     facts: &Facts<'_>,
     wants: &CallWants,
 ) -> Result<String, batten_facts::json::Error> {
+    let files = facts.files;
     let mut projected_facts = batten_facts::json::Map::new();
     // ONLY THE FACTS SOME READER READS (CLOUD-2904): a fact no module names is
     // left off the document, as an unread call key is.
@@ -10693,7 +10694,7 @@ fn call_document_wanting(
             // asks whether the program is one the pin provides; it does not
             // re-parse the command to find out what the program was.
             "programs": if wants.reads("programs") {
-                batten_facts::json::json!(program_reach(&envelope.command).as_slice())
+                batten_facts::json::json!(program_reach(files, &envelope.command).as_slice())
             } else {
                 Value::Null
             },
@@ -10745,7 +10746,7 @@ fn call_document_wanting(
         if wants.reads("task-programs") {
             call.insert(
                 "task-programs".to_owned(),
-                task_programs(&envelope.command, facts.task_bodies),
+                task_programs(files, &envelope.command, facts.task_bodies),
             );
         }
         // THE DIRECTIVES A COMPACTED SESSION HAS NOT READ (17 Dec): the count
@@ -10775,7 +10776,10 @@ fn call_document_wanting(
         }
         // WHAT EVERY RECEIPTED STEP RUNS (step 21): the stage set, derived.
         if wants.reads("step-programs") {
-            call.insert("step-programs".to_owned(), step_programs(facts.task_bodies));
+            call.insert(
+                "step-programs".to_owned(),
+                step_programs(files, facts.task_bodies),
+            );
         }
         // ABSENT, NOT NULL, where no module reads it (CLOUD-2904): a module
         // whose read set missed a key then reads it undefined, which the
@@ -10980,13 +10984,17 @@ fn entry_tasks(
 /// A SEPARATE KEY, NOT MORE `programs`: a task's body is the sanctioned
 /// spelling of what it runs, so a module that refuses a bare `cargo clippy`
 /// must not refuse `mise run lint` for containing one.
-pub(crate) fn task_programs(command: &str, bodies: &crate::taskset::TaskBodies) -> Value {
+pub(crate) fn task_programs(
+    files: &dyn crate::fsio::files::Files,
+    command: &str,
+    bodies: &crate::taskset::TaskBodies,
+) -> Value {
     let crate::facts::Look::Is(bodies) = bodies else {
         return Value::Null;
     };
     let mut seen = std::collections::BTreeSet::new();
     let mut found: Vec<Value> = Vec::new();
-    let mut pending = program_reach(command).to_vec();
+    let mut pending = program_reach(files, command).to_vec();
     while let Some(entry) = pending.pop() {
         // THE CALL'S OWN ARGUMENTS ARE PART OF WHAT THE TASK RUNS: mise appends
         // them to the task's last `run` line. Dropped, `mise run test:filter -E
@@ -11009,7 +11017,9 @@ pub(crate) fn task_programs(command: &str, bodies: &crate::taskset::TaskBodies) 
                 }
             }
             for line in &lines {
-                for mut inner in reach_into(line, true, Some("task"), REACH_DEPTH, Stage::call()) {
+                for mut inner in
+                    reach_into(line, true, Some("task"), REACH_DEPTH, call_stage(files))
+                {
                     if let Some(object) = inner.as_object_mut() {
                         object.insert("task".to_owned(), batten_facts::json::json!(task));
                     }
@@ -11053,7 +11063,10 @@ fn names_step_run(line: &str) -> bool {
 /// The stage set is DERIVED from the manifest, never listed: a step added to a
 /// task is a stage on the commit that adds it. Only a line naming `step run` is
 /// parsed, so the hook pays for the receipted lines alone, not every body.
-pub(crate) fn step_programs(bodies: &crate::taskset::TaskBodies) -> Value {
+pub(crate) fn step_programs(
+    files: &dyn crate::fsio::files::Files,
+    bodies: &crate::taskset::TaskBodies,
+) -> Value {
     let crate::facts::Look::Is(bodies) = bodies else {
         return Value::Null;
     };
@@ -11063,7 +11076,7 @@ pub(crate) fn step_programs(bodies: &crate::taskset::TaskBodies) -> Value {
         .flat_map(|(task, lines)| lines.iter().map(move |line| (task, line)))
         .filter(|(_, line)| names_step_run(line))
         .flat_map(|(task, line)| {
-            reach_into(line, true, Some("task"), REACH_DEPTH, Stage::call())
+            reach_into(line, true, Some("task"), REACH_DEPTH, call_stage(files))
                 .into_iter()
                 // What the step runs, minus the `cargo run` that only launches
                 // the program carrying the stage's identity.
@@ -11225,7 +11238,10 @@ pub(crate) fn background_max(max: Option<&str>, default: Option<&str>) -> u64 {
 /// The day a second mediator exists this becomes a set and the key becomes a
 /// name rather than a boolean; spelling it now would be a vocabulary with one
 /// member and no consumer.
-fn program_reach(command: &str) -> std::sync::Arc<Vec<batten_facts::json::Value>> {
+fn program_reach(
+    files: &dyn crate::fsio::files::Files,
+    command: &str,
+) -> std::sync::Arc<Vec<batten_facts::json::Value>> {
     // ONCE PER CALL, NOT ONCE PER ASKER (CLOUD-2904): the document, the
     // permission subject, the singleton check, the push test and the reset
     // test each asked for the same command's reach — up to five walks of one
@@ -11240,7 +11256,15 @@ fn program_reach(command: &str) -> std::sync::Arc<Vec<batten_facts::json::Value>
     // call started on.
     type Held = Option<(u64, String, std::sync::Arc<Vec<batten_facts::json::Value>>)>;
     static LAST: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
-    let walk = || std::sync::Arc::new(reach_into(command, false, None, REACH_DEPTH, Stage::call()));
+    let walk = || {
+        std::sync::Arc::new(reach_into(
+            command,
+            false,
+            None,
+            REACH_DEPTH,
+            call_stage(files),
+        ))
+    };
     let Some(epoch) = crate::git::scope_epoch() else {
         return walk();
     };
@@ -11263,8 +11287,11 @@ fn program_reach(command: &str) -> std::sync::Arc<Vec<batten_facts::json::Value>
 /// The command words of `command`'s programs, as `input.call.programs[]`
 /// carries them (CLOUD-2840): what a host resolves on `PATH` to run each.
 #[must_use]
-pub(crate) fn command_programs(command: &str) -> Vec<String> {
-    program_reach(command)
+pub(crate) fn command_programs(
+    files: &dyn crate::fsio::files::Files,
+    command: &str,
+) -> Vec<String> {
+    program_reach(files, command)
         .iter()
         .filter_map(|program| program["program"].as_str().map(str::to_owned))
         .collect()
@@ -11281,25 +11308,30 @@ fn stage_path(operand: &str, dir: Option<&Path>) -> Option<PathBuf> {
     dir.map(|dir| dir.join(operand))
 }
 
-/// Where a stage runs and what the stages before it wrote (CLOUD-2775).
-#[derive(Debug, Clone, Copy)]
+/// Where a stage runs, what the stages before it wrote (CLOUD-2775), and the
+/// run's filesystem every script a stage runs is read through.
+#[derive(Clone, Copy)]
 struct Stage<'a> {
     /// The stage's directory, relative to the call's own (`""`), or `None`
     /// after a `cd` the reach could not place.
     dir: Option<&'a Path>,
     /// Every path an earlier stage writes, as [`written_key`] spells it.
     written: &'a [PathBuf],
+    /// The run's filesystem: a script file a stage runs is stated and read
+    /// through it, never from the disk behind the run's back.
+    files: &'a dyn crate::fsio::files::Files,
+}
+
+/// The call's own directory, before any stage wrote anything.
+fn call_stage(files: &dyn crate::fsio::files::Files) -> Stage<'_> {
+    Stage {
+        dir: Some(Path::new("")),
+        written: &[],
+        files,
+    }
 }
 
 impl Stage<'_> {
-    /// The call's own directory, before any stage wrote anything.
-    fn call() -> Stage<'static> {
-        Stage {
-            dir: Some(Path::new("")),
-            written: &[],
-        }
-    }
-
     /// Whether an earlier stage writes `path`.
     fn wrote(&self, path: &Path) -> bool {
         let key = written_key(path);
@@ -11625,6 +11657,7 @@ fn reach_into(
             let stage = Stage {
                 dir: here.as_deref(),
                 written: &written,
+                files: base.files,
             };
             // A CALL TO A FUNCTION THE TEXT DEFINES BEFORE IT runs nothing on
             // `PATH` (CLOUD-2840): its body is reached as segments of its own.
@@ -11858,6 +11891,7 @@ fn reach_argv(
     depth: usize,
     stage: Stage<'_>,
 ) -> Vec<batten_facts::json::Value> {
+    let files = stage.files;
     let program = program_token(argv[index]);
     let name = program_name(program);
     let arguments: Vec<&str> = argv[index + 1..]
@@ -11885,7 +11919,7 @@ fn reach_argv(
         .contains('/')
         .then(|| stage_path(program, stage.dir))
         .flatten()
-        .and_then(|path| shebang_script(&path.to_string_lossy()));
+        .and_then(|path| shebang_script(files, &path.to_string_lossy()));
     for script in inner_scripts(name, &arguments, stage)
         .into_iter()
         .chain(program_file)
@@ -12016,22 +12050,22 @@ const SCRIPT_FILE_MAX: u64 = 1 << 16;
 /// ran. The reach followed `-c`, `eval`, `exec` and `cargo run`, and never a
 /// file. `None` for a file that is absent, unreadable, not UTF-8 or past
 /// [`SCRIPT_FILE_MAX`].
-fn script_file_text(operand: &str) -> Option<String> {
+fn script_file_text(files: &dyn crate::fsio::files::Files, operand: &str) -> Option<String> {
     let path = std::path::Path::new(operand);
-    if std::fs::metadata(path).ok()?.len() > SCRIPT_FILE_MAX {
+    if files.meta(path).ok()?.len > SCRIPT_FILE_MAX {
         return None;
     }
-    crate::fsio::stream::source_text(path).ok()
+    files.source_text(path).ok()
 }
 
 /// The shell text a program file runs when its shebang names a shell: the
 /// file itself, read whole. `None` for a program spelled without a path, a
 /// file with no shebang, or a shebang naming anything but a shell.
-fn shebang_script(program: &str) -> Option<String> {
+fn shebang_script(files: &dyn crate::fsio::files::Files, program: &str) -> Option<String> {
     if !program.contains('/') {
         return None;
     }
-    let text = script_file_text(program)?;
+    let text = script_file_text(files, program)?;
     let line = text.lines().next()?.strip_prefix("#!")?;
     let mut words = line.split_whitespace();
     let mut interpreter = program_name(words.next()?);
@@ -12140,6 +12174,7 @@ fn interpreted_reach(name: &str, arguments: &[&str], stage: Stage<'_>) -> Vec<Sp
 /// one nothing can judge there (CLOUD-2775) -- unplaced, absent, written by an
 /// earlier stage (untrusted), or present but unreadable.
 fn stage_script(operand: &str, stage: Stage<'_>) -> Result<(String, String, bool), Spawned> {
+    let files = stage.files;
     let Some(path) = stage_path(operand, stage.dir) else {
         return Err(Spawned::Opaque {
             source: operand.to_owned(),
@@ -12147,14 +12182,14 @@ fn stage_script(operand: &str, stage: Stage<'_>) -> Result<(String, String, bool
         });
     };
     let source = path.to_string_lossy().into_owned();
-    if !path.is_file() || stage.wrote(&path) {
+    if !files.is_file(&path) || stage.wrote(&path) {
         return Err(Spawned::Opaque {
             source,
             trusted: false,
         });
     }
     let trusted = tracked_clean(&path);
-    match script_file_text(&source) {
+    match script_file_text(files, &source) {
         Some(text) => Ok((source, text, trusted)),
         None => Err(Spawned::Opaque { source, trusted }),
     }
@@ -15123,7 +15158,10 @@ fn shell_quoted(word: &str) -> String {
 /// is superseded by CLOUD-1382, which found `words[0]` is the first WORD and not
 /// the first program, and moved every program anchor here. Same intent, one
 /// construct further along.
-pub(crate) fn singleton_task_started(envelope: &Envelope) -> Option<String> {
+pub(crate) fn singleton_task_started(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &Envelope,
+) -> Option<String> {
     // NO LIST OF GUARDED TASK NAMES, and that is non-negotiable rule 1 rather
     // than economy: `land` is THIS consumer's task, and a constant naming it
     // would put a consumer identifier in the core. The lock directory already
@@ -15137,14 +15175,17 @@ pub(crate) fn singleton_task_started(envelope: &Envelope) -> Option<String> {
     // `mise`'s own options (CLOUD-1555) and still missed `mise r land`, `mise
     // tasks run land` and the second group of `mise run a ::: land`, each of
     // which starts a second `land`.
-    tasks_started(envelope).into_iter().next()
+    tasks_started(files, envelope).into_iter().next()
 }
 
 /// Every task this call starts, in the order written: [`mise_tasks`] over each
 /// `mise` the call reaches. The singleton check asks about each of them, since
 /// `mise run a ::: land` starts a second `land` as surely as `mise run land`.
-pub(crate) fn tasks_started(envelope: &Envelope) -> Vec<String> {
-    program_reach(&envelope.command)
+pub(crate) fn tasks_started(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &Envelope,
+) -> Vec<String> {
+    program_reach(files, &envelope.command)
         .iter()
         .filter(|entry| {
             entry
@@ -15168,8 +15209,8 @@ pub(crate) fn tasks_started(envelope: &Envelope) -> Vec<String> {
 /// only there. Git's own options before the verb are stepped past exactly as
 /// [`destructive_reset_target`] steps past them.
 #[must_use]
-pub(crate) fn pushes_git(envelope: &Envelope) -> bool {
-    program_reach(&envelope.command).iter().any(|entry| {
+pub(crate) fn pushes_git(files: &dyn crate::fsio::files::Files, envelope: &Envelope) -> bool {
+    program_reach(files, &envelope.command).iter().any(|entry| {
         let arguments: Vec<&str> = entry
             .get("arguments")
             .and_then(batten_facts::json::Value::as_array)
@@ -15203,8 +15244,11 @@ pub(crate) fn pushes_git(envelope: &Envelope) -> bool {
 /// leaves the work in the tree; `--hard` discards the working tree *and* the
 /// index with no "you have unstaged changes" refusal, which is what removes the
 /// compensating control people assume git provides.
-pub(crate) fn destructive_reset_target(envelope: &Envelope) -> Option<String> {
-    let reach = program_reach(&envelope.command);
+pub(crate) fn destructive_reset_target(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &Envelope,
+) -> Option<String> {
+    let reach = program_reach(files, &envelope.command);
     for entry in reach.iter() {
         let name = entry
             .get("name")
@@ -18431,19 +18475,25 @@ mod tests {
                 "#".repeat(usize::try_from(SCRIPT_FILE_MAX).unwrap())
             ),
         );
-        assert!(shebang_script(&shell).is_some_and(|text| text.contains("git push")));
-        assert!(shebang_script(&through_env).is_some());
-        assert_eq!(shebang_script(&python), None);
-        assert_eq!(shebang_script(&plain), None);
-        assert_eq!(shebang_script(&big), None);
-        assert_eq!(shebang_script("shell"), None);
-        assert_eq!(script_file_text(&big), None);
-        assert!(script_file_text(&plain).is_some());
+        assert!(
+            shebang_script(&crate::fsio::files::Disk, &shell)
+                .is_some_and(|text| text.contains("git push"))
+        );
+        assert!(shebang_script(&crate::fsio::files::Disk, &through_env).is_some());
+        assert_eq!(shebang_script(&crate::fsio::files::Disk, &python), None);
+        assert_eq!(shebang_script(&crate::fsio::files::Disk, &plain), None);
+        assert_eq!(shebang_script(&crate::fsio::files::Disk, &big), None);
+        assert_eq!(shebang_script(&crate::fsio::files::Disk, "shell"), None);
+        assert_eq!(script_file_text(&crate::fsio::files::Disk, &big), None);
+        assert!(script_file_text(&crate::fsio::files::Disk, &plain).is_some());
         assert_eq!(
-            script_file_text(&dir.join("absent").to_string_lossy()),
+            script_file_text(
+                &crate::fsio::files::Disk,
+                &dir.join("absent").to_string_lossy()
+            ),
             None
         );
-        let reached = program_reach(&format!("sh {plain}"));
+        let reached = program_reach(&crate::fsio::files::Disk, &format!("sh {plain}"));
         assert!(
             reached
                 .iter()
@@ -18515,15 +18565,20 @@ mod tests {
                 Spawned::Shell("git status".into()),
             ]
         );
-        let reached =
-            program_reach("python3 -c \"import subprocess; subprocess.run(['git', 'push'])\"");
+        let reached = program_reach(
+            &crate::fsio::files::Disk,
+            "python3 -c \"import subprocess; subprocess.run(['git', 'push'])\"",
+        );
         assert!(
             reached
                 .iter()
                 .any(|entry| entry["name"] == "git" && entry["via"] == "script"),
             "an inline program's literal spawn is reached: {reached:?}"
         );
-        let opaque = program_reach("python3 -c \"import subprocess; subprocess.run(argv)\"");
+        let opaque = program_reach(
+            &crate::fsio::files::Disk,
+            "python3 -c \"import subprocess; subprocess.run(argv)\"",
+        );
         assert!(
             opaque
                 .iter()
@@ -18548,7 +18603,7 @@ mod tests {
             "perl -pe 's/`mise run land`/`batten land lap`/g' batten.toml",
             "sed -e 's/mise run land/batten land lap/' batten.toml",
         ] {
-            let reached = program_reach(line);
+            let reached = program_reach(&crate::fsio::files::Disk, line);
             assert!(
                 !reached.iter().any(|entry| entry["name"] == "mise"),
                 "{line}: {reached:?}"
@@ -18569,7 +18624,10 @@ mod tests {
                 Spawned::Shell("mise run ci".into()),
             ]
         );
-        let reached = program_reach("perl -pe 's/`a`/`b`/' f && mise run land");
+        let reached = program_reach(
+            &crate::fsio::files::Disk,
+            "perl -pe 's/`a`/`b`/' f && mise run land",
+        );
         assert!(
             reached.iter().any(|entry| entry["name"] == "mise"),
             "{reached:?}"
@@ -18580,13 +18638,16 @@ mod tests {
     /// redirect-only line read as a program (CLOUD-2670).
     #[test]
     fn program_reach_hands_no_redirection_to_the_program() {
-        let reach = program_reach("git config --get core.hooksPath 2>/dev/null");
+        let reach = program_reach(
+            &crate::fsio::files::Disk,
+            "git config --get core.hooksPath 2>/dev/null",
+        );
         assert_eq!(
             reach[0]["arguments"],
             batten_facts::json::json!(["config", "--get", "core.hooksPath"])
         );
         assert_eq!(
-            *program_reach("> /tmp/f"),
+            *program_reach(&crate::fsio::files::Disk, "> /tmp/f"),
             Vec::<batten_facts::json::Value>::new()
         );
     }
@@ -18595,8 +18656,10 @@ mod tests {
     /// its own redirect as an argument (CLOUD-2670).
     #[test]
     fn a_joined_lines_redirects_stay_with_their_own_line() {
-        let reach =
-            program_reach("cd /tmp 2>/dev/null\ngit config --get core.hooksPath 2>/dev/null");
+        let reach = program_reach(
+            &crate::fsio::files::Disk,
+            "cd /tmp 2>/dev/null\ngit config --get core.hooksPath 2>/dev/null",
+        );
         assert_eq!(reach[0]["arguments"], batten_facts::json::json!(["/tmp"]));
         assert_eq!(
             reach[1]["arguments"],
@@ -18653,14 +18716,16 @@ mod tests {
     /// to it extracted as a program; or a real program in the script missed.
     #[test]
     fn a_sourced_scripts_functions_and_assignments_are_no_programs() {
-        let dir = crate::scratch::scratch("hook-sourced-functions");
-        let script = dir.join("s.sh");
-        std::fs::write(
-            &script,
-            "touched() {\n  echo x\n}\nTOUCHED+=(a b)\nTOUCHED=(c)\nCOUNT+=1\ntouched\ncargo build\n",
-        )
-        .unwrap_or_default();
-        let programs = super::command_programs(&format!("source {}", script.display()));
+        let files = crate::fsio::files::Memory::new();
+        let script = files.scratch("hook-sourced-functions").join("s.sh");
+        files
+            .replace_at(
+                &script,
+                "touched() {\n  echo x\n}\nTOUCHED+=(a b)\nTOUCHED=(c)\nCOUNT+=1\ntouched\ncargo build\n",
+            )
+            .expect("an in-memory script");
+        assert!(!script.exists(), "the script lives in the store alone");
+        let programs = super::command_programs(&files, &format!("source {}", script.display()));
         assert!(
             programs.iter().any(|program| program == "cargo"),
             "{programs:?}"
@@ -18693,7 +18758,7 @@ mod tests {
     /// an install behind a same-named function reaches no module.
     #[test]
     fn a_function_name_hides_only_a_later_unwrapped_call() {
-        let programs = |text: &str| super::command_programs(text);
+        let programs = |text: &str| super::command_programs(&crate::fsio::files::Disk, text);
         for (text, program) in [
             ("git push --force origin main; git() { :; }", "git"),
             ("mise() { :; }; env mise install", "mise"),
@@ -18738,7 +18803,7 @@ mod tests {
     /// definition, so `git` is reached in none of these.
     #[test]
     fn a_function_call_reaches_the_program_its_arguments_name() {
-        let programs = |text: &str| super::command_programs(text);
+        let programs = |text: &str| super::command_programs(&crate::fsio::files::Disk, text);
         for text in [
             "sudo() { \"$@\"; }; sudo git push --force origin main",
             "env() { \"$@\"; }; env git push --force origin main",
@@ -18762,7 +18827,10 @@ mod tests {
             );
         }
         // An argument lands where the body reads it: the push is the call's.
-        let reach = program_reach("f() { git \"$1\" --force origin main; }; f push");
+        let reach = program_reach(
+            &crate::fsio::files::Disk,
+            "f() { git \"$1\" --force origin main; }; f push",
+        );
         assert!(
             reach.iter().any(|entry| entry["arguments"]
                 == batten_facts::json::json!(["push", "--force", "origin", "main"])),
@@ -18788,7 +18856,7 @@ mod tests {
     /// removed, still hiding the forced push after it.
     #[test]
     fn an_uncertain_or_removed_definition_hides_no_program() {
-        let programs = |text: &str| super::command_programs(text);
+        let programs = |text: &str| super::command_programs(&crate::fsio::files::Disk, text);
         for text in [
             "false && git() { :; }; git push --force origin main",
             "true || git() { :; }; git push --force origin main",
@@ -18835,7 +18903,7 @@ mod tests {
             "touched() { echo x; }; cat <(touched)",
             "touched() { echo x; }; out=$(touched)",
         ] {
-            let programs = super::command_programs(text);
+            let programs = super::command_programs(&crate::fsio::files::Disk, text);
             assert!(
                 !programs.iter().any(|found| found == "touched"),
                 "`{text}`: {programs:?}"
@@ -18875,7 +18943,7 @@ mod tests {
     /// or a clustered, long or abbreviated split string read as an option.
     #[test]
     fn an_empty_segment_and_every_split_string_spelling_reach_the_program() {
-        let programs = |text: &str| super::command_programs(text);
+        let programs = |text: &str| super::command_programs(&crate::fsio::files::Disk, text);
         for text in [
             "cd /tmp\ngit push --force origin main; ''",
             "cd /tmp\ngit push --force origin main; \"\"",
@@ -25088,7 +25156,7 @@ deny contains "refused by themodule" if {
     /// Fails by: an empty or placeholder projection.
     #[test]
     fn each_program_is_projected_with_its_arguments() {
-        let reach = program_reach("./bin/tool --flag x");
+        let reach = program_reach(&crate::fsio::files::Disk, "./bin/tool --flag x");
         assert_eq!(reach.len(), 1);
         assert_eq!(reach[0]["program"], "./bin/tool");
         assert_eq!(reach[0]["name"], "tool");
@@ -25106,7 +25174,7 @@ deny contains "refused by themodule" if {
     /// table.
     #[test]
     fn each_git_entry_carries_its_subcommand_past_global_options() {
-        let entry = |command: &str| program_reach(command)[0].clone();
+        let entry = |command: &str| program_reach(&crate::fsio::files::Disk, command)[0].clone();
         let pushed = entry("git -C /repo push origin");
         assert_eq!(pushed["subcommand"], "push");
         assert_eq!(
@@ -25132,7 +25200,7 @@ deny contains "refused by themodule" if {
 
     /// The names of every program a command reaches, in order.
     fn reached(command: &str) -> Vec<String> {
-        program_reach(command)
+        program_reach(&crate::fsio::files::Disk, command)
             .iter()
             .map(|entry| entry["name"].as_str().unwrap_or_default().to_owned())
             .collect()
@@ -25172,11 +25240,17 @@ deny contains "refused by themodule" if {
                 reached(command)
             );
         }
-        let script = program_reach("bash -c 'git push \"unterminated'");
+        let script = program_reach(
+            &crate::fsio::files::Disk,
+            "bash -c 'git push \"unterminated'",
+        );
         let git = script.iter().find(|entry| entry["name"] == "git").unwrap();
         assert_eq!(git["unread"], true);
         assert_eq!(git["via"], "script");
-        let mediated = program_reach("mise exec -- bash -c 'cargo build'");
+        let mediated = program_reach(
+            &crate::fsio::files::Disk,
+            "mise exec -- bash -c 'cargo build'",
+        );
         let cargo = mediated
             .iter()
             .find(|entry| entry["name"] == "cargo")
@@ -25193,7 +25267,7 @@ deny contains "refused by themodule" if {
         // An absent script file is not parsed as a -c text: it reaches only
         // `bash` itself and the opaque entry for the file nothing read
         // (CLOUD-2775: any script that cannot be read is opaque).
-        let file = program_reach("bash script.sh");
+        let file = program_reach(&crate::fsio::files::Disk, "bash script.sh");
         assert_eq!(
             reached("bash script.sh"),
             vec!["bash", "bash"],
@@ -25213,7 +25287,7 @@ deny contains "refused by themodule" if {
     #[test]
     fn a_piped_or_backgrounded_cd_does_not_move_a_later_script() {
         let source = |command: &str| {
-            program_reach(command)
+            program_reach(&crate::fsio::files::Disk, command)
                 .iter()
                 .find(|entry| entry["opaque"] == true)
                 .map(|entry| entry["source"].clone())
@@ -25250,7 +25324,7 @@ deny contains "refused by themodule" if {
         std::fs::write(root.join("s.sh"), "git push\n").unwrap();
         for inner in ["(cd sub)", "echo $(cd sub)"] {
             let command = format!("cd {} && {inner}; bash s.sh", root.display());
-            let reach = program_reach(&command);
+            let reach = program_reach(&crate::fsio::files::Disk, &command);
             assert!(
                 reach.iter().any(|entry| entry["name"] == "git"),
                 "{command}: {reach:?}"
@@ -25269,7 +25343,7 @@ deny contains "refused by themodule" if {
         std::fs::write(root.join("s.sh"), "git push\n").unwrap();
         for inner in ["(bash s.sh)", "echo $(bash s.sh)"] {
             let command = format!("cd {} && {inner}", root.display());
-            let reach = program_reach(&command);
+            let reach = program_reach(&crate::fsio::files::Disk, &command);
             assert!(
                 reach.iter().any(|entry| entry["name"] == "git"),
                 "{command}: {reach:?}"
@@ -25303,7 +25377,7 @@ deny contains "refused by themodule" if {
                 "check",
             ),
         ] {
-            let reach = program_reach(command);
+            let reach = program_reach(&crate::fsio::files::Disk, command);
             let inner = reach
                 .iter()
                 .find(|entry| entry["via"] == "cargo run")
@@ -25318,7 +25392,10 @@ deny contains "refused by themodule" if {
             reached("cargo run --manifest-path /no/such/Cargo.toml -- enforce"),
             vec!["cargo"]
         );
-        let step = program_reach("batten step run t -- cargo nextest run --workspace");
+        let step = program_reach(
+            &crate::fsio::files::Disk,
+            "batten step run t -- cargo nextest run --workspace",
+        );
         assert_eq!(step[1]["name"], "cargo");
         assert_eq!(step[1]["via"], "step run");
         assert_eq!(step[1]["subcommand"], "nextest");
@@ -25355,7 +25432,7 @@ deny contains "refused by themodule" if {
             })
             .collect(),
         );
-        let steps = step_programs(&bodies);
+        let steps = step_programs(&crate::fsio::files::Disk, &bodies);
         let found: Vec<(String, String, String)> = steps
             .as_array()
             .unwrap()
@@ -25384,7 +25461,9 @@ deny contains "refused by themodule" if {
                 ),
             ]
         );
-        assert!(step_programs(&crate::facts::Look::CouldNotLook).is_null());
+        assert!(
+            step_programs(&crate::fsio::files::Disk, &crate::facts::Look::CouldNotLook).is_null()
+        );
     }
 
     /// The prefilter admits every spelling the parse reads as `step run`, and
@@ -25431,7 +25510,7 @@ deny contains "refused by themodule" if {
             .into_iter()
             .collect(),
         );
-        let steps = step_programs(&bodies);
+        let steps = step_programs(&crate::fsio::files::Disk, &bodies);
         let steps = steps.as_array().unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0]["task"], "deny");
@@ -25446,7 +25525,7 @@ deny contains "refused by themodule" if {
     /// nested reading dropped, or any `mise_tasks` spelling missed.
     #[test]
     fn batten_verbs_and_mise_tasks_are_projected_once() {
-        let land = program_reach("batten land lap main")[0].clone();
+        let land = program_reach(&crate::fsio::files::Disk, "batten land lap main")[0].clone();
         assert_eq!(land["subcommand"], "land");
         assert_eq!(land["nested"], "lap");
         for (command, tasks) in [
@@ -25467,17 +25546,17 @@ deny contains "refused by themodule" if {
             ("mise watch build -t verify", vec!["build", "verify"]),
         ] {
             assert_eq!(
-                program_reach(command)[0].clone()["tasks"],
+                program_reach(&crate::fsio::files::Disk, command)[0].clone()["tasks"],
                 batten_facts::json::json!(tasks),
                 "{command}"
             );
         }
         assert_eq!(
-            program_reach("mise exec -- ls")[0].clone()["tasks"],
+            program_reach(&crate::fsio::files::Disk, "mise exec -- ls")[0].clone()["tasks"],
             batten_facts::json::Value::Null
         );
         assert_eq!(
-            program_reach("mise ls")[0].clone()["tasks"],
+            program_reach(&crate::fsio::files::Disk, "mise ls")[0].clone()["tasks"],
             batten_facts::json::Value::Null
         );
     }
@@ -25506,7 +25585,7 @@ deny contains "refused by themodule" if {
             .collect(),
         );
         let nextest = |command: &str| -> Vec<Vec<String>> {
-            task_programs(command, &bodies)
+            task_programs(&crate::fsio::files::Disk, command, &bodies)
                 .as_array()
                 .unwrap()
                 .iter()
@@ -25555,7 +25634,7 @@ deny contains "refused by themodule" if {
             .collect(),
         );
         let names = |command: &str| -> Vec<String> {
-            task_programs(command, &bodies)
+            task_programs(&crate::fsio::files::Disk, command, &bodies)
                 .as_array()
                 .unwrap()
                 .iter()
@@ -25571,7 +25650,11 @@ deny contains "refused by themodule" if {
             "a mise command is not a task"
         );
         assert_eq!(
-            task_programs("ls", &crate::facts::Look::CouldNotLook),
+            task_programs(
+                &crate::fsio::files::Disk,
+                "ls",
+                &crate::facts::Look::CouldNotLook
+            ),
             batten_facts::json::Value::Null
         );
     }
@@ -25935,7 +26018,8 @@ deny contains "refused by themodule" if {
     /// task scan starting anywhere but past the verb.
     #[test]
     fn the_singleton_task_is_what_mise_run_names() {
-        let started = |command: &str| singleton_task_started(&envelope(command));
+        let started =
+            |command: &str| singleton_task_started(&crate::fsio::files::Disk, &envelope(command));
         assert_eq!(started("mise run land").as_deref(), Some("land"));
         assert_eq!(started("mise -C /repo run land").as_deref(), Some("land"));
         assert_eq!(started("mise run -E dev land").as_deref(), Some("land"));
@@ -25948,7 +26032,7 @@ deny contains "refused by themodule" if {
     /// Fails by: a constant answer, or the program and verb tests disjoined.
     #[test]
     fn only_git_push_pushes() {
-        let pushes = |command: &str| pushes_git(&envelope(command));
+        let pushes = |command: &str| pushes_git(&crate::fsio::files::Disk, &envelope(command));
         assert!(pushes("git -C . push origin main"));
         assert!(!pushes("git status"));
         assert!(!pushes("ls push"));
@@ -25961,7 +26045,8 @@ deny contains "refused by themodule" if {
     /// the operand scan starting at the verb, or taking a flag for the target.
     #[test]
     fn a_hard_resets_target_is_its_first_operand() {
-        let target = |command: &str| destructive_reset_target(&envelope(command));
+        let target =
+            |command: &str| destructive_reset_target(&crate::fsio::files::Disk, &envelope(command));
         assert_eq!(target("git reset --hard HEAD~1").as_deref(), Some("HEAD~1"));
         assert_eq!(target("git reset --hard").as_deref(), Some("HEAD"));
         assert_eq!(
@@ -26775,7 +26860,13 @@ deny contains "refused by themodule" if {
     #[test]
     fn an_unread_texts_program_skips_emptied_words() {
         for text in ["'' git push", "$ git push"] {
-            let reached = unread_reach(text, false, None, REACH_DEPTH, Stage::call());
+            let reached = unread_reach(
+                text,
+                false,
+                None,
+                REACH_DEPTH,
+                call_stage(&crate::fsio::files::Disk),
+            );
             assert_eq!(
                 reached.first().map(|entry| &entry["name"]),
                 Some(&batten_facts::json::json!("git")),
@@ -26788,11 +26879,15 @@ deny contains "refused by themodule" if {
     #[test]
     fn a_watch_of_only_options_runs_nothing() {
         assert_eq!(
-            inner_scripts("watch", &["-n", "2"], Stage::call()),
+            inner_scripts("watch", &["-n", "2"], call_stage(&crate::fsio::files::Disk)),
             Vec::<String>::new()
         );
         assert_eq!(
-            inner_scripts("watch", &["-n", "2", "git", "push"], Stage::call()),
+            inner_scripts(
+                "watch",
+                &["-n", "2", "git", "push"],
+                call_stage(&crate::fsio::files::Disk)
+            ),
             ["git push"]
         );
     }
@@ -26805,7 +26900,11 @@ deny contains "refused by themodule" if {
     #[test]
     fn a_watch_option_walk_steps_past_each_option() {
         assert_eq!(
-            inner_scripts("watch", &["-d", "-n", "2", "git", "push"], Stage::call()),
+            inner_scripts(
+                "watch",
+                &["-d", "-n", "2", "git", "push"],
+                call_stage(&crate::fsio::files::Disk)
+            ),
             ["git push"]
         );
     }
@@ -26909,8 +27008,8 @@ deny contains "refused by themodule" if {
         let size = usize::try_from(SCRIPT_FILE_MAX).unwrap();
         std::fs::write(&at, "#".repeat(size)).unwrap();
         std::fs::write(&past, "#".repeat(size + 1)).unwrap();
-        assert!(script_file_text(&at.to_string_lossy()).is_some());
-        assert!(script_file_text(&past.to_string_lossy()).is_none());
+        assert!(script_file_text(&crate::fsio::files::Disk, &at.to_string_lossy()).is_some());
+        assert!(script_file_text(&crate::fsio::files::Disk, &past.to_string_lossy()).is_none());
     }
 
     /// Fails by: either name `node` answers to left out.
@@ -27026,12 +27125,15 @@ deny contains "refused by themodule" if {
     /// Fails by: a `batten step` verb other than `run` reached as a step run.
     #[test]
     fn only_step_run_reaches_what_follows_its_separator() {
-        let reached = program_reach("batten step record s -- git push");
+        let reached = program_reach(
+            &crate::fsio::files::Disk,
+            "batten step record s -- git push",
+        );
         assert!(
             !reached.iter().any(|entry| entry["name"] == "git"),
             "{reached:?}"
         );
-        let reached = program_reach("batten step run s -- git push");
+        let reached = program_reach(&crate::fsio::files::Disk, "batten step run s -- git push");
         assert!(
             reached.iter().any(|entry| entry["name"] == "git"),
             "{reached:?}"

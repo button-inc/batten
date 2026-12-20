@@ -25852,7 +25852,7 @@ fn red_head_for(
     // opens no repository for it (the common call does no I/O here at all).
     if envelope.event == crate::config_model::Event::PreTool
         && policy.reads_pinned(envelope)
-        && hook::pushes_git(envelope)
+        && hook::pushes_git(files, envelope)
     {
         land::red_head_fact(files, hook_authority_root())
     } else {
@@ -26075,7 +26075,7 @@ fn install_pending_for(
         Vec::new()
     } else {
         let roots = install_roots();
-        hook::command_programs(&envelope.command)
+        hook::command_programs(files, &envelope.command)
             .into_iter()
             .filter(|program| !SHELL_BUILTINS.contains(&program.as_str()))
             // `$T …` names what the shell expands at run time, not a file this
@@ -26313,7 +26313,8 @@ fn call_facts(
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
 ) -> CallFacts {
-    let (discards, singleton) = destructive_call_facts(envelope);
+    let files = cache.files();
+    let (discards, singleton) = destructive_call_facts(files, envelope);
     let land_live = land_live_for(policy, envelope);
     let lap_held = land_live
         .as_deref()
@@ -26498,6 +26499,7 @@ fn unread_history(
 /// subject. Every other mediated call — which is nearly all of them — opens
 /// nothing here.
 fn destructive_call_facts(
+    files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) -> (facts::Look<Vec<String>>, Option<(String, String)>) {
     // What a `git reset --hard` in this call would leave unreferenced (CLOUD-462).
@@ -26506,11 +26508,13 @@ fn destructive_call_facts(
     // resolve, a clone with no remote, a repository this process cannot open:
     // none of those is evidence that work would be lost, and refusing on them
     // would refuse hardest exactly where the answer is least knowable.
-    let discards =
-        hook::destructive_reset_target(envelope).map_or(facts::Look::CouldNotLook, |target| {
+    let discards = hook::destructive_reset_target(files, envelope).map_or(
+        facts::Look::CouldNotLook,
+        |target| {
             git::unpushed_in_range(hook_authority_root(), &target)
                 .map_or(facts::Look::CouldNotLook, facts::Look::Is)
-        });
+        },
+    );
     // The singleton collision (CLOUD-438), resolved here because a lock is a file
     // and a pid is a process, and `adjudicate` is pure.
     //
@@ -26519,12 +26523,14 @@ fn destructive_call_facts(
     // (non-negotiable rule 1).
     // EVERY task the call starts, not the first (step 14): `mise run a ::: land`
     // collides with a running `land` exactly as `mise run land` does.
-    let singleton = hook::tasks_started(envelope).into_iter().find_map(|task| {
-        crate::git::store_git_dir(hook_authority_root())
-            .ok()
-            .and_then(|git_dir| task::singleton_holder(&git_dir, &task))
-            .map(|holder| (task, holder))
-    });
+    let singleton = hook::tasks_started(files, envelope)
+        .into_iter()
+        .find_map(|task| {
+            crate::git::store_git_dir(hook_authority_root())
+                .ok()
+                .and_then(|git_dir| task::singleton_holder(&git_dir, &task))
+                .map(|holder| (task, holder))
+        });
     (discards, singleton)
 }
 
@@ -27637,13 +27643,14 @@ fn answer_permission_event(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<HookDispatch> {
+    let files = cache.files();
     let granted = hook::permission_grant(policy, envelope).is_some();
     if hook::permission_counted(envelope, granted) {
         doctor::record_permission_event(
             cache,
             hook_session_home(),
             envelope.event.as_str(),
-            &hook::permission_subject(envelope),
+            &hook::permission_subject(files, envelope),
         );
     }
     for line in advice {
@@ -34055,7 +34062,8 @@ fn note_land_dispatch(
         .read(envelope)
         .as_deref()
         == Some("true");
-    if !backgrounded || hook::singleton_task_started(envelope).as_deref() != Some(LAND_TASK) {
+    if !backgrounded || hook::singleton_task_started(files, envelope).as_deref() != Some(LAND_TASK)
+    {
         return;
     }
     let Some(branch) = git::current_branch(root).ok().flatten() else {
