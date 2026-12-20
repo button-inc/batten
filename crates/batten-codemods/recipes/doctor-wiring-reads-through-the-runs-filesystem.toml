@@ -1,0 +1,89 @@
+requires = "^1.16"
+summary = "doctor's harness wiring check reads each committed and merged surface through the run's filesystem: the hooks report hands on its parse cache's filesystem, the per-harness and merged readers the one they were handed, the test-only wrappers the disk (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/doctor.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "diagnose_harness_in",
+    "diagnose_merged",
+    "merged_from_in",
+    "merged_under_in",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "diagnose_merged",
+    "merged_from_in",
+    "merged_under_in",
+  ], from = [
+    "cache.files()",
+  ], to = "files", within = [
+    "diagnose_harness_in",
+    "diagnose_merged",
+    "merged_from_in",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "diagnose_harness_in",
+    "merged_from_in",
+    "merged_under_in",
+  ], from = [
+    "cache.files()",
+  ], to = "&crate::fsio::files::Disk", within = [
+    "diagnose_harness",
+    "merged_from",
+    "merged_under",
+  ] },
+]
+fixtures = [
+  { before = """
+pub fn diagnose_hooks_in(cache: &C, dir: &Path) -> WiringReport {
+    let x = ALL.iter().filter_map(|harness| diagnose_harness_in(dir, *harness, exclusive, home, env));
+}
+fn diagnose_harness(dir: &Path, harness: H, exclusive: bool) -> Option<W> {
+    diagnose_harness_in(dir, harness, exclusive, &process_home, &hook::process_env)
+}
+fn diagnose_harness_in(dir: &Path, harness: H, exclusive: bool, home: &F, env: &E) -> Option<W> {
+    let merged = diagnose_merged(dir, harness, &command, exclusive, home, env);
+    let s = "diagnose_merged(dir)";
+}
+fn diagnose_merged(dir: &Path, harness: H, command: &str, exclusive: bool, home: &F, env: &E) -> T {
+    merged_from_in(home(), dir, harness, command, exclusive, env)
+}
+fn merged_from(home: Option<&Path>, dir: &Path, harness: H, command: &str, exclusive: bool) -> T {
+    merged_from_in(home, dir, harness, command, exclusive, &hook::process_env)
+}
+fn merged_from_in(home: Option<&Path>, dir: &Path, harness: H, command: &str, exclusive: bool, env: &E) -> T {
+    merged_under_in(home, dir, harness, command, exclusive, env)
+}
+fn merged_under(home: &Path, dir: &Path, harness: H, command: &str, exclusive: bool) -> T {
+    merged_under_in(home, dir, harness, command, exclusive, &hook::process_env)
+}
+fn merged_under_in(home: &Path, dir: &Path, harness: H, command: &str, exclusive: bool, env: &E) -> T {
+    T::default()
+}
+""", after = """
+pub fn diagnose_hooks_in(cache: &C, dir: &Path) -> WiringReport {
+    let x = ALL.iter().filter_map(|harness| diagnose_harness_in(cache.files(), dir, *harness, exclusive, home, env));
+}
+fn diagnose_harness(dir: &Path, harness: H, exclusive: bool) -> Option<W> {
+    diagnose_harness_in(&crate::fsio::files::Disk, dir, harness, exclusive, &process_home, &hook::process_env)
+}
+fn diagnose_harness_in(files: &dyn crate::fsio::files::Files, dir: &Path, harness: H, exclusive: bool, home: &F, env: &E) -> Option<W> {
+    let merged = diagnose_merged(files, dir, harness, &command, exclusive, home, env);
+    let s = "diagnose_merged(dir)";
+}
+fn diagnose_merged(files: &dyn crate::fsio::files::Files, dir: &Path, harness: H, command: &str, exclusive: bool, home: &F, env: &E) -> T {
+    merged_from_in(files, home(), dir, harness, command, exclusive, env)
+}
+fn merged_from(home: Option<&Path>, dir: &Path, harness: H, command: &str, exclusive: bool) -> T {
+    merged_from_in(&crate::fsio::files::Disk, home, dir, harness, command, exclusive, &hook::process_env)
+}
+fn merged_from_in(files: &dyn crate::fsio::files::Files, home: Option<&Path>, dir: &Path, harness: H, command: &str, exclusive: bool, env: &E) -> T {
+    merged_under_in(files, home, dir, harness, command, exclusive, env)
+}
+fn merged_under(home: &Path, dir: &Path, harness: H, command: &str, exclusive: bool) -> T {
+    merged_under_in(&crate::fsio::files::Disk, home, dir, harness, command, exclusive, &hook::process_env)
+}
+fn merged_under_in(files: &dyn crate::fsio::files::Files, home: &Path, dir: &Path, harness: H, command: &str, exclusive: bool, env: &E) -> T {
+    T::default()
+}
+""" },
+]

@@ -2445,7 +2445,14 @@ fn diagnose_harness(
     harness: crate::config_model::Harness,
     exclusive: bool,
 ) -> Option<HarnessWiring> {
-    diagnose_harness_in(dir, harness, exclusive, &process_home, &hook::process_env)
+    diagnose_harness_in(
+        &crate::fsio::files::Disk,
+        dir,
+        harness,
+        exclusive,
+        &process_home,
+        &hook::process_env,
+    )
 }
 
 /// The home directory as the process resolves it: `hook::home_dir`, the one
@@ -2461,6 +2468,7 @@ fn process_home() -> Option<std::path::PathBuf> {
     reason = "one harness's diagnosis reads as one sequence: locate the file, judge               batten's entries per derived event, then the rest of the surface. Splitting               it would thread `findings`, `registrations` and `siblings` through helpers               that exist only to satisfy a line count, and each of the three phases is               already commented as its own step."
 )]
 fn diagnose_harness_in(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     harness: crate::config_model::Harness,
     exclusive: bool,
@@ -2500,7 +2508,7 @@ fn diagnose_harness_in(
         }
     };
     let row = |mut findings: Vec<WiringFinding>, registrations, siblings| {
-        let merged = diagnose_merged(dir, harness, &command, exclusive, home, env);
+        let merged = diagnose_merged(files, dir, harness, &command, exclusive, home, env);
         finish(&mut findings, merged.findings);
         HarnessWiring {
             harness: harness.as_str(),
@@ -2522,7 +2530,7 @@ fn diagnose_harness_in(
     // has no file on it is unwired, which is the state this check exists to
     // report — reading "nothing to compare" as "nothing wrong" is the shape the
     // gate keeps re-meeting.
-    let Ok(raw) = crate::fsio::stream::source_text(dir.join(path)) else {
+    let Ok(raw) = files.source_text(&dir.join(path)) else {
         return Some(row(
             vec![WiringFinding {
                 event: String::new(),
@@ -2646,7 +2654,7 @@ fn diagnose_harness_in(
     // Absent is the ordinary case and never a finding: most machines carry no
     // launcher file, and a check that went red for its absence would be red on
     // every developer's box for a state nobody can fix.
-    let merged = diagnose_merged(dir, harness, &command, exclusive, home, env);
+    let merged = diagnose_merged(files, dir, harness, &command, exclusive, home, env);
     finish(&mut findings, merged.findings);
 
     Some(HarnessWiring {
@@ -2792,6 +2800,7 @@ impl MergedTally {
 /// (non-negotiable rule 1) — but it cannot answer it at all from a number that
 /// fuses siblings with batten's own entries.
 fn diagnose_merged(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     harness: crate::config_model::Harness,
     command: &str,
@@ -2804,7 +2813,15 @@ fn diagnose_merged(
         return MergedTally::default();
     }
     let home = home();
-    merged_from_in(home.as_deref(), dir, harness, command, exclusive, env)
+    merged_from_in(
+        files,
+        home.as_deref(),
+        dir,
+        harness,
+        command,
+        exclusive,
+        env,
+    )
 }
 
 /// [`diagnose_merged`] over a home directory already resolved, or `None` where
@@ -2821,11 +2838,20 @@ fn merged_from(
     command: &str,
     exclusive: bool,
 ) -> MergedTally {
-    merged_from_in(home, dir, harness, command, exclusive, &hook::process_env)
+    merged_from_in(
+        &crate::fsio::files::Disk,
+        home,
+        dir,
+        harness,
+        command,
+        exclusive,
+        &hook::process_env,
+    )
 }
 
 /// [`merged_from`] over an injected environment.
 fn merged_from_in(
+    files: &dyn crate::fsio::files::Files,
     home: Option<&Path>,
     dir: &Path,
     harness: crate::config_model::Harness,
@@ -2843,7 +2869,7 @@ fn merged_from_in(
             ..MergedTally::default()
         };
     };
-    merged_under_in(home, dir, harness, command, exclusive, env)
+    merged_under_in(files, home, dir, harness, command, exclusive, env)
 }
 
 /// The counting half of [`diagnose_merged`], with the home directory passed in.
@@ -2860,11 +2886,20 @@ fn merged_under(
     command: &str,
     exclusive: bool,
 ) -> MergedTally {
-    merged_under_in(home, dir, harness, command, exclusive, &hook::process_env)
+    merged_under_in(
+        &crate::fsio::files::Disk,
+        home,
+        dir,
+        harness,
+        command,
+        exclusive,
+        &hook::process_env,
+    )
 }
 
 /// [`merged_under`] over an injected environment.
 fn merged_under_in(
+    files: &dyn crate::fsio::files::Files,
     home: &Path,
     dir: &Path,
     harness: crate::config_model::Harness,
@@ -2891,13 +2926,13 @@ fn merged_under_in(
             tally.deduplicated += 1;
             continue;
         }
-        let Ok(raw) = crate::fsio::stream::source_text(&path) else {
+        let Ok(raw) = files.source_text(&path) else {
             // ABSENT AND UNREADABLE ARE DIFFERENT REMEDIES, so they are
             // different counters, exactly as `FILE_MISSING` and
             // `FILE_UNREADABLE` are different reason ids on the committed side.
             // A read that fails over a path that exists is a permission or an
             // IO fault, not an absence.
-            if path.exists() {
+            if files.exists(&path) {
                 tally.unreadable += 1;
             } else {
                 tally.absent += 1;
@@ -3013,7 +3048,9 @@ pub fn diagnose_hooks_in(
     let declared = resolved.and_then(|resolved| resolved.wiring);
     let harnesses: Vec<HarnessWiring> = crate::config_model::Harness::ALL
         .iter()
-        .filter_map(|harness| diagnose_harness_in(dir, *harness, exclusive, home, env))
+        .filter_map(|harness| {
+            diagnose_harness_in(cache.files(), dir, *harness, exclusive, home, env)
+        })
         .collect();
     WiringReport {
         version: config::VERSION,
@@ -4404,6 +4441,56 @@ mod tests {
     /// counter itself unexecuted, and the increment could move back above the
     /// shape check without turning anything red.
     ///
+    /// A merged surface is read through the run's filesystem: a wiring file
+    /// only an in-memory home holds is read there, and absent from the disk,
+    /// which holds no such home.
+    ///
+    /// Fails by: the surface read or its presence check opening the disk.
+    #[test]
+    fn a_merged_surface_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let harness = crate::config_model::Harness::ClaudeCode;
+        let home = Path::new("/batten-memory-home");
+        let project = Path::new("/batten-memory-project");
+        let surface = home.join(harness.merge_surfaces()[0]);
+        files
+            .create_dir_all(surface.parent().expect("a surface parent"))
+            .expect("an in-memory home");
+        files
+            .replace(&surface, br#"{"hooks": {}}"#)
+            .expect("a wiring surface");
+        let no_env = |_: &str| None;
+        let tally = merged_under_in(
+            &files,
+            home,
+            project,
+            harness,
+            "batten hook",
+            false,
+            &no_env,
+        );
+        assert_eq!(
+            (tally.read, tally.unreadable, tally.absent),
+            (1, 0, harness.merge_surfaces().len() - 1),
+            "{tally:?}"
+        );
+        let on_disk = merged_under_in(
+            &crate::fsio::files::Disk,
+            home,
+            project,
+            harness,
+            "batten hook",
+            false,
+            &no_env,
+        );
+        assert_eq!(
+            (on_disk.unreadable, on_disk.absent),
+            (0, harness.merge_surfaces().len()),
+            "the disk holds no such home: {on_disk:?}"
+        );
+    }
+
     /// Fails by: moving the increment back above the `committed_events` call.
     #[test]
     fn a_document_that_is_not_a_wiring_file_is_could_not_look_rather_than_empty() {
