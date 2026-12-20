@@ -1,0 +1,10 @@
+requires = "^1.16"
+summary = "A session's contract-surface snapshot is read and recorded through the run's filesystem (AU31): `contract::previous` and `contract::record` take it, the drift reporter passes the parse cache's, and the snapshot's case owns an in-memory store"
+edition = "2024"
+roots = ["crates/batten/src/contract.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "previous",
+    "record",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+]

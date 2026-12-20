@@ -30894,8 +30894,8 @@ fn report_contract_drift(
     // Recorded before the emit, for the reason the drift notice below gives: the
     // write is the rate limit, and erring toward one missed notice beats erring
     // toward an unbounded repeat of the same one.
-    let facts::Look::Is(previous) = contract::previous(&git_dir, session) else {
-        drop(contract::record(&git_dir, session, &current));
+    let facts::Look::Is(previous) = contract::previous(cache.files(), &git_dir, session) else {
+        drop(contract::record(cache.files(), &git_dir, session, &current));
         if !matches!(envelope.event, crate::config_model::Event::SessionStart) {
             // WARNING: the engine is not mediating this session at all, which is
             // the one advisory whose subject is the gate rather than the work.
@@ -30917,7 +30917,7 @@ fn report_contract_drift(
     // this bound exists to stop. Erring toward one missed reminder beats erring
     // toward an unbounded stream of the same one.
     // An unwritable snapshot costs a repeated notice, never a refused call.
-    drop(contract::record(&git_dir, session, &current));
+    drop(contract::record(cache.files(), &git_dir, session, &current));
     push_finding(
         advice,
         severity::AdvisoryTier::Caution,

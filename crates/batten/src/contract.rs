@@ -249,8 +249,15 @@ fn snapshot_path(git_dir: &Path, session: Option<&str>) -> PathBuf {
 /// session, which is **seeded silently**: a session that started after a change
 /// has already read the new files and must not be nudged about them.
 #[must_use]
-pub fn previous(git_dir: &Path, session: Option<&str>) -> Look<Manifest> {
-    let Ok(text) = crate::fsio::stream::lines(snapshot_path(git_dir, session)) else {
+pub fn previous(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    session: Option<&str>,
+) -> Look<Manifest> {
+    let Ok(text) = files
+        .open(&snapshot_path(git_dir, session))
+        .map(crate::fsio::stream::lines_of)
+    else {
         return Look::CouldNotLook;
     };
     let mut manifest = Manifest::new();
@@ -272,10 +279,15 @@ pub fn previous(git_dir: &Path, session: Option<&str>) -> Look<Manifest> {
 /// # Errors
 ///
 /// Propagates an I/O failure creating the directory or writing the file.
-pub fn record(git_dir: &Path, session: Option<&str>, manifest: &Manifest) -> Result<()> {
+pub fn record(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    session: Option<&str>,
+    manifest: &Manifest,
+) -> Result<()> {
     let path = snapshot_path(git_dir, session);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
     let mut body = String::new();
     for (tracked, hash) in manifest {
@@ -284,7 +296,7 @@ pub fn record(git_dir: &Path, session: Option<&str>, manifest: &Manifest) -> Res
         body.push_str(tracked);
         body.push('\n');
     }
-    crate::durable::replace(path, body)?;
+    files.replace(&path, body.as_bytes())?;
     Ok(())
 }
 
@@ -606,12 +618,16 @@ mod tests {
     }
 
     /// Fails by: the snapshot not written, so the next comparison reports the
-    /// same move again, every call.
+    /// same move again, every call; a session with none not reading as
+    /// could-not-look; or another session's snapshot read as this one's.
     #[test]
     fn a_recorded_manifest_is_what_the_next_read_returns() {
-        let git_dir = crate::scratch::scratch("contract-record");
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/git");
         let shown = manifest(&[("guide.md", "aa"), ("gate.config", "bb")]);
-        record(&git_dir, Some("s-1"), &shown).unwrap();
-        assert_eq!(previous(&git_dir, Some("s-1")), Look::Is(shown));
+        assert_eq!(previous(&files, git_dir, Some("s-1")), Look::CouldNotLook);
+        record(&files, git_dir, Some("s-1"), &shown).unwrap();
+        assert_eq!(previous(&files, git_dir, Some("s-1")), Look::Is(shown));
+        assert_eq!(previous(&files, git_dir, Some("s-2")), Look::CouldNotLook);
     }
 }
