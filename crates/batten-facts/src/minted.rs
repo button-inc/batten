@@ -121,26 +121,24 @@ fn field_of(text: &str, row: &MintedQuery, now: u64) -> Option<String> {
 /// nothing, which is a different answer.
 #[must_use]
 pub fn fields(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     declared: &[MintedQuery],
     now: u64,
 ) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
+    let store = store_path(git_dir);
     for row in declared {
-        let Ok(entries) = std::fs::read_dir(store_path(git_dir)) else {
+        let Ok(names) = files.list(&store) else {
             // COULD NOT LIST. Not an empty map: see the doc above.
             continue;
         };
         let mut subjects = BTreeMap::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(filename) = name.to_str() else {
-                continue;
-            };
+        for filename in &names {
             let Some(subject) = subject_of(filename, &row.mint) else {
                 continue;
             };
-            let Ok(text) = crate::fsio::stream::source_text(entry.path()) else {
+            let Ok(text) = files.source_text(&store.join(filename)) else {
                 // A receipt that exists and will not read says nothing about its
                 // subject, so the subject stays absent.
                 continue;
@@ -253,19 +251,52 @@ mod tests {
     /// satisfied by a projection that never returns anything at all.
     #[test]
     fn an_unlistable_store_is_absent_and_a_listable_one_is_present() {
-        let dir = std::env::temp_dir().join(format!("batten-minted-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = Path::new("/git");
         assert!(
-            fields(&dir, &[row()], 0).is_empty(),
+            fields(&files, dir, &[row()], 0).is_empty(),
             "no store at all: the id must not appear, or a gate reads it as `looked, found nothing`"
         );
-        std::fs::create_dir_all(store_path(&dir)).unwrap();
-        let found = fields(&dir, &[row()], 0);
+        files.create_dir_all(&store_path(dir)).unwrap();
+        let found = fields(&files, dir, &[row()], 0);
         assert_eq!(
             found.get("issue-status").map(BTreeMap::len),
             Some(0),
             "a store that IS readable and holds no receipt for this mint is present and EMPTY"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A receipt in the store answers for its subject; another mint's receipt
+    /// and an unreadable entry (a directory in a receipt's place) answer for
+    /// nothing.
+    ///
+    /// Fails by: the store read past the run's filesystem, another mint's
+    /// receipt answering, or an unreadable entry inventing a subject.
+    #[test]
+    fn each_receipt_of_the_mint_answers_for_its_subject() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = Path::new("/git");
+        let store = store_path(dir);
+        files
+            .create_dir_all(&store.join("issue-read.CLOUD-3"))
+            .unwrap();
+        let now = 1_000_000_000;
+        let receipt = format!("CLOUD-1 2026-01-01 {now} d in-progress ready\n");
+        files
+            .replace(&store.join("issue-read.CLOUD-1"), receipt.as_bytes())
+            .unwrap();
+        files
+            .replace(&store.join("other-mint.CLOUD-2"), receipt.as_bytes())
+            .unwrap();
+        let found = fields(&files, dir, &[row()], now);
+        assert_eq!(
+            found.get("issue-status"),
+            Some(&BTreeMap::from([(
+                String::from("CLOUD-1"),
+                String::from("in-progress")
+            )]))
+        );
     }
 }

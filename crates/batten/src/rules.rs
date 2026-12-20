@@ -2520,7 +2520,7 @@ fn run(
     // key, extracted for the same reason.
     let tool_verdicts = tool_facts(rules, root);
     let plan = plan_facts(rules, root);
-    let minted = minted_facts(rules, root, now);
+    let minted = minted_facts(cache.files(), rules, root, now);
     // THE CAPTURED REDUCTIONS (CLOUD-1188) — guarded on the declaration for
     // `forge_facts`' reason, and here the guard matters more: resolving this
     // reads and parses every response in the store, so a run whose rows ask for
@@ -5245,6 +5245,7 @@ fn tool_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<S
 /// so a gate reading it as agreement would report clean exactly where it matters
 /// least.
 fn minted_facts(
+    files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
     now: Option<u64>,
@@ -5260,7 +5261,12 @@ fn minted_facts(
     // `0` where nobody supplied an instant: every reading then looks ancient and
     // the bound refuses rather than admits, which is the fail-closed direction
     // for a fact whose job is to stop a stale answer being trusted.
-    Some(crate::minted::fields(&git_dir, &declared, now.unwrap_or(0)))
+    Some(crate::minted::fields(
+        files,
+        &git_dir,
+        &declared,
+        now.unwrap_or(0),
+    ))
 }
 
 /// Reduce the capture store for each DECLARED row (CLOUD-1188).
@@ -16518,14 +16524,19 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            minted_facts(&[row], &dir, Some(1000)),
+            minted_facts(&crate::fsio::files::Disk, &[row], &dir, Some(1000)),
             Some(BTreeMap::from([(
                 String::from("status"),
                 checks(&[("CLOUD-1", "Todo")])
             )]))
         );
         assert_eq!(
-            minted_facts(&[blank("p", RuleKind::Policy)], &dir, Some(1000)),
+            minted_facts(
+                &crate::fsio::files::Disk,
+                &[blank("p", RuleKind::Policy)],
+                &dir,
+                Some(1000)
+            ),
             None
         );
     }
