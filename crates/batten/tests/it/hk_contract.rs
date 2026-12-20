@@ -355,11 +355,8 @@ fn the_push_asks_whether_the_engine_resolves_every_row() {
     // TWO LINKS, BOTH ASSERTED: the hook runs the declared step, and that step
     // runs the unresolved-only lint (never plain `config lint`).
     assert_eq!(check, "batten step run config-loads");
-    let config: toml::Value = toml::from_str(
-        &batten::fsio::stream::source_text(common::at_root("batten.toml"))
-            .expect("the committed config"),
-    )
-    .expect("the committed config is TOML");
+    let config: toml::Value =
+        toml::from_str(&common::committed_config_text()).expect("the committed config is TOML");
     let run = config["step"]
         .as_array()
         .and_then(|steps| {

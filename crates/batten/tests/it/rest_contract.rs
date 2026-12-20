@@ -139,11 +139,7 @@ const RECORDED_READ: &str = "repos/button-inc/batten";
 #[ignore = "records the live forge into the committed recordings"]
 #[test]
 fn record_the_forge() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let config: toml::Table = batten_fsio::stream::whole_text(root.join("../../batten.toml"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let config: toml::Table = common::committed_config_text().parse().unwrap();
     let fixture = Fixture::live().with_forge(Some(config["forge"].clone().try_into().unwrap()));
     let (harness, route) = recording_as();
     let read = || get(&fixture, RECORDED_READ, None);
@@ -162,7 +158,7 @@ fn record_the_forge() {
     };
     let answer = answer.expect("the live client reached the forge");
     let harness = clap::ValueEnum::to_possible_value(&harness).unwrap();
-    let path = root
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(RECORDINGS)
         .join(harness.get_name())
         .join(route.as_str())
