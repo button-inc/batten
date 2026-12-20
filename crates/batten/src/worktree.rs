@@ -337,7 +337,11 @@ pub fn declared_trunk(cache: &crate::config::ParseCache, root: &Path) -> Result<
     // undeclared. The git reads below stay on `root`.
     let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let site = crate::config::authority_site(&authority, None);
-    let declared = if site.path.is_file() {
+    let declared = if cache
+        .files()
+        .meta(&site.path)
+        .is_ok_and(|meta| !meta.is_dir)
+    {
         crate::config::load_site(cache, &site)?
             .0
             .must_land_on()
@@ -358,9 +362,13 @@ pub fn declared_trunk(cache: &crate::config::ParseCache, root: &Path) -> Result<
 ///
 /// A present `batten.toml` that does not parse as TOML, or whose `must_land_on`
 /// is not a string, and [`land_trunk`]'s.
-pub fn claim_trunk(authority: &Path, repo: &Path) -> Result<Option<Trunk>> {
+pub fn claim_trunk(
+    cache: &crate::config::ParseCache,
+    authority: &Path,
+    repo: &Path,
+) -> Result<Option<Trunk>> {
     let file = authority.join(crate::config_model::CONFIG_FILE);
-    let declared = match crate::fsio::stream::source_text(&file) {
+    let declared = match cache.files().source_text(&file) {
         Ok(text) => match text.parse::<toml::Table>()?.get("must_land_on") {
             None => None,
             Some(toml::Value::String(declared)) => Some(declared.clone()),

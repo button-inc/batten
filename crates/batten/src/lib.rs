@@ -9841,7 +9841,7 @@ pub fn claim_base(
     // LAZY WITHOUT AN OVERRIDE (CLOUD-2697): the one ref the receipt records,
     // never the whole config; a run that names another authority reads it whole.
     let trunk = if overrides.config_from.is_none() && overrides.config_in.is_none() {
-        worktree::claim_trunk(&authority, repo)?
+        worktree::claim_trunk(cache, &authority, repo)?
     } else {
         worktree::committed_trunk(cache, &authority, overrides)?
     };
