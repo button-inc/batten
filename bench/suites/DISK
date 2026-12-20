@@ -27,7 +27,6 @@ crates/batten/src/census.rs 6
 crates/batten/src/claim.rs 17
 crates/batten/src/collect.rs 53
 crates/batten/src/config.rs 1
-crates/batten/src/contract.rs 1
 crates/batten/src/decision.rs 3
 crates/batten/src/dist.rs 9
 crates/batten/src/doctor.rs 31

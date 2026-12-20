@@ -274,8 +274,19 @@ pub const LARGE_FILE: usize = (16 << 20) + 1;
 ///
 /// The file cannot be opened or read.
 pub fn whole_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    whole_bytes_of(open(path)?)
+}
+
+/// [`whole_bytes`] over any byte source: what a reader handed by a
+/// filesystem seam is read whole through, for a consumer that needs every
+/// byte at once.
+///
+/// # Errors
+///
+/// The source fails a read.
+pub fn whole_bytes_of(mut source: impl io::Read) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    open(path)?.read_to_end(&mut out)?;
+    source.read_to_end(&mut out)?;
     Ok(out)
 }
 

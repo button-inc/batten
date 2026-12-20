@@ -30905,7 +30905,8 @@ fn report_contract_drift(
     let Some(declared) = resolved.contract else {
         return;
     };
-    let Ok(facts::Look::Is(current)) = contract::surface(&repo, &declared.tracked) else {
+    let Ok(facts::Look::Is(current)) = contract::surface(cache.files(), &repo, &declared.tracked)
+    else {
         return;
     };
     let session = envelope.session.as_deref();

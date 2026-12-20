@@ -162,7 +162,11 @@ pub type Manifest = BTreeMap<String, String>;
 /// # Errors
 ///
 /// Propagates an I/O failure from the tree walk or a file read.
-pub fn surface(root: &Path, tracked: &[String]) -> Result<Look<Manifest>> {
+pub fn surface(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    tracked: &[String],
+) -> Result<Look<Manifest>> {
     if tracked.is_empty() {
         return Ok(Look::CouldNotLook);
     }
@@ -173,7 +177,9 @@ pub fn surface(root: &Path, tracked: &[String]) -> Result<Look<Manifest>> {
             if manifest.contains_key(path) {
                 continue;
             }
-            let contents = crate::fsio::stream::stored_bytes(root.join(path))?;
+            let contents = files
+                .open(&root.join(path))
+                .and_then(crate::fsio::stream::whole_bytes_of)?;
             // The whole-set fingerprint over ONE entry: the path is hashed
             // alongside the bytes, and the same normalization every other
             // identity in the engine uses, so a CRLF checkout does not report
@@ -464,14 +470,39 @@ mod tests {
     #[test]
     fn an_undeclared_surface_is_could_not_look_rather_than_empty() {
         let looked = surface(
-            &crate::fixture_root::fixture_root(
-                "an_undeclared_surface_is_could_not_look_rather_than_empty",
-            ),
+            &crate::fsio::files::Memory::new(),
+            Path::new("/undeclared"),
             &[],
         )
         .unwrap();
         assert!(matches!(looked, Look::CouldNotLook));
         assert_ne!(looked, Look::Is(Manifest::new()));
+    }
+
+    /// A tracked file's bytes are read through the run's filesystem.
+    ///
+    /// Fails by: reading the disk past the seam. The listing is the real tree
+    /// (`tests/fixtures/since_history.sh`, built once by gix-testtools); the
+    /// in-memory filesystem holds other bytes at the same path, so its
+    /// fingerprint differs from the disk's only if the read went through it.
+    #[test]
+    fn a_tracked_file_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let dir = gix_testtools::scripted_fixture_read_only("since_history.sh")
+            .expect("the fixture builds");
+        let tracked = [String::from("a")];
+        let Look::Is(on_disk) = surface(&crate::fsio::files::Disk, &dir, &tracked).unwrap() else {
+            panic!("the disk is looked at");
+        };
+        let memory = crate::fsio::files::Memory::new();
+        memory.create_dir_all(&dir).unwrap();
+        memory.replace(&dir.join("a"), b"not a\n").unwrap();
+        let Look::Is(in_memory) = surface(&memory, &dir, &tracked).unwrap() else {
+            panic!("the run's filesystem is looked at");
+        };
+        assert_eq!(on_disk.keys().collect::<Vec<_>>(), vec!["a"]);
+        assert_eq!(in_memory.keys().collect::<Vec<_>>(), vec!["a"]);
+        assert_ne!(on_disk.get("a"), in_memory.get("a"));
     }
 
     /// The report carries pointers and never a byte of a file.
