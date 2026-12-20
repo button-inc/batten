@@ -233,12 +233,13 @@ pub fn path(git_dir: &Path, kind: Production, rule: &str, discriminator: &str) -
 ///
 /// Any filesystem error other than `NotFound` while reading a DECLARED record.
 pub fn store(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     declared: &BTreeSet<Declared>,
 ) -> std::io::Result<BTreeMap<String, String>> {
     let mut records = BTreeMap::new();
     for entry in declared.iter().filter(|entry| entry.kind.reads_back()) {
-        match crate::fsio::stream::source_text(path(
+        match files.source_text(&path(
             git_dir,
             entry.kind,
             &entry.rule,
@@ -325,7 +326,12 @@ pub fn any_branch_keyed<'a>(mut sinks: impl Iterator<Item = (&'a str, &'a Sink)>
 /// Propagates a failure to create the store or to write a record. A caller on the
 /// mediated path treats that as *could not record*: a boundary that cannot write
 /// a fact must never become the reason work stops.
-pub fn perform(git_dir: &Path, branch: Option<&str>, requested: &[Requested]) -> Result<usize> {
+pub fn perform(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    branch: Option<&str>,
+    requested: &[Requested],
+) -> Result<usize> {
     let mut sorted: Vec<&Requested> = requested.iter().collect();
     sorted.sort();
     sorted.dedup();
@@ -350,11 +356,11 @@ pub fn perform(git_dir: &Path, branch: Option<&str>, requested: &[Requested]) ->
 
     let mut written = 0usize;
     for (at, text) in &replaced {
-        write_record(at, text, false)?;
+        write_record(files, at, text, false)?;
         written += 1;
     }
     for (at, text) in &appended {
-        write_record(at, text, true)?;
+        write_record(files, at, text, true)?;
         written += 1;
     }
     Ok(written)
@@ -365,14 +371,19 @@ pub fn perform(git_dir: &Path, branch: Option<&str>, requested: &[Requested]) ->
 /// Lazily because a run whose rules declare no sink must leave no directory
 /// behind: an empty store is indistinguishable from a store nothing wrote to, and
 /// creating one up front would make every run look like a producer.
-fn write_record(at: &Path, text: &str, append: bool) -> Result<()> {
+fn write_record(
+    files: &dyn crate::fsio::files::Files,
+    at: &Path,
+    text: &str,
+    append: bool,
+) -> Result<()> {
     if let Some(parent) = at.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
     if append {
-        crate::durable::append(at, text)?;
+        files.append(at, text)?;
     } else {
-        crate::durable::replace(at, text)?;
+        files.replace(at, text.as_bytes())?;
     }
     Ok(())
 }
@@ -405,17 +416,6 @@ mod tests {
         assert!(!any_branch_keyed([("a", &rule)].into_iter()));
     }
 
-    /// A fresh scratch directory, keyed by the process id so two concurrent
-    /// runs cannot share it (`git.rs`'s spelling).
-    fn scratch(name: &str) -> std::io::Result<std::path::PathBuf> {
-        let dir = std::env::temp_dir()
-            .join("batten-sink-tests")
-            .join(format!("{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
-        Ok(dir)
-    }
-
     fn request(rule: &str, kind: Production) -> Requested {
         Requested {
             rule: rule.to_owned(),
@@ -430,13 +430,56 @@ mod tests {
     /// as one that wrote less than it did.
     #[test]
     fn every_record_written_is_counted() -> Result<()> {
-        let git_dir = scratch("every-record-counted")?;
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/git");
         let requested = [
             request("a", Production::Journal),
             request("b", Production::Journal),
             request("c", Production::Baseline),
         ];
-        assert_eq!(perform(&git_dir, None, &requested)?, 3);
+        assert_eq!(perform(&files, git_dir, None, &requested)?, 3);
+        Ok(())
+    }
+
+    /// Fails by: a record written anywhere but the address `store` reads, a
+    /// journal's second call replacing its first instead of appending, a
+    /// baseline appending instead of replacing, or a write-only kind read back.
+    #[test]
+    fn what_perform_writes_is_what_store_reads_back() -> Result<()> {
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/git");
+        let declared = |rule: &str, kind: Production| Declared {
+            rule: rule.to_owned(),
+            kind,
+            discriminator: String::from("rule"),
+        };
+        let journal = request("j", Production::Journal);
+        let baseline = request("b", Production::Baseline);
+        perform(&files, git_dir, None, &[journal.clone(), baseline.clone()])?;
+        let replaced = Requested {
+            count: 2,
+            ..baseline
+        };
+        perform(&files, git_dir, None, &[journal.clone(), replaced.clone()])?;
+        let read = store(
+            &files,
+            git_dir,
+            &BTreeSet::from([
+                declared("j", Production::Journal),
+                declared("b", Production::Baseline),
+            ]),
+        )?;
+        let baselines = BTreeMap::from([(String::from("b"), replaced.render())]);
+        assert_eq!(
+            read, baselines,
+            "a journal is write-only; a baseline is replaced"
+        );
+        let journal_path = path(git_dir, Production::Journal, "j", "rule");
+        assert_eq!(
+            crate::fsio::files::Files::source_text(&files, &journal_path)?,
+            format!("{}{}", journal.render(), journal.render()),
+            "a journal appends across calls"
+        );
         Ok(())
     }
 }

@@ -2459,6 +2459,7 @@ fn run(
                     None
                 };
                 crate::sink::store(
+                    cache.files(),
                     &git_dir,
                     &crate::sink::declared_records(declared_sinks(rules), branch.as_deref()),
                 )?

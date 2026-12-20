@@ -39723,7 +39723,12 @@ type RuleRunner = fn(
 /// become the reason work stops, which is the same posture `record_sourced`'s
 /// caller takes one channel over. Nothing here reaches a stream: the records are
 /// digests and counts, and even those stay on disk.
-fn perform_requested_sinks(surface: Surface, root: &Path, scan: &rules::Scan) {
+fn perform_requested_sinks(
+    files: &dyn crate::fsio::files::Files,
+    surface: Surface,
+    root: &Path,
+    scan: &rules::Scan,
+) {
     if surface != Surface::Spawning || scan.requested.is_empty() {
         return;
     }
@@ -39741,7 +39746,7 @@ fn perform_requested_sinks(surface: Surface, root: &Path, scan: &rules::Scan) {
     } else {
         None
     };
-    let _ = sink::perform(&git_dir, branch.as_deref(), &scan.requested);
+    let _ = sink::perform(files, &git_dir, branch.as_deref(), &scan.requested);
 }
 
 /// What a rule-running verb was asked for, as one value.
@@ -40232,7 +40237,7 @@ fn run_rules(
     )?;
     report_rule_costs(mode, err)?;
     if live {
-        perform_requested_sinks(surface, &root, &scan);
+        perform_requested_sinks(cache.files(), surface, &root, &scan);
     }
     let mut findings = scan.findings.clone();
 
