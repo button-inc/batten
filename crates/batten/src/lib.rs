@@ -26583,7 +26583,7 @@ fn run_hook(
     let loads = &memos.0;
     // THE HARNESS, BOUND FOR THE FACTS THAT DIFFER PER HOST (CLOUD-2709).
     hook::bind_harness(harness);
-    let Some(payload) = read_payload(input, mode, err)? else {
+    let Some(payload) = read_payload(cache.shared_files(), input, mode, err)? else {
         return Ok(ExitCode::Success);
     };
     // THE FOLLOW, BEFORE THIS BUILD READS THE PAYLOAD FOR ITSELF. An answer the
@@ -26678,6 +26678,7 @@ pub fn adjudicate_payload_promoted(
             .map_or(0, |since| since.as_nanos())
     ));
     let streamed = stream_input::read(
+        cache.files(),
         payload.as_bytes(),
         &spool,
         capture::DEFAULT_RESULT_MAX_TOKENS,
@@ -26685,7 +26686,10 @@ pub fn adjudicate_payload_promoted(
     )?;
     let read = Payload {
         streamed,
-        spool: Spool(spool),
+        spool: Spool {
+            dir: spool,
+            files: cache.shared_files(),
+        },
     };
     let Some((raw, envelope, spilled, _spool)) = decode_payload(harness, read, mode, err)? else {
         return Ok(ExitCode::Success);
@@ -27703,6 +27707,7 @@ fn answer_permission_event(
 /// allow — the false green this engine exists to catch, in the one place nobody
 /// would think to look.
 fn read_payload(
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
     input: &mut input::Input,
     mode: Mode,
     err: &mut dyn Write,
@@ -27723,9 +27728,9 @@ fn read_payload(
     // THE ENTRY'S STDIN, NEVER THE PROCESS'S (CLOUD-3135): an in-process caller
     // scopes its payload on the entry, and reading `std::io::stdin()` here
     // handed every in-process hook case an empty payload to decode.
-    let read = stream_input::read(input.stream(), &spool, bound, o200k::tokens);
+    let read = stream_input::read(&*files, input.stream(), &spool, bound, o200k::tokens);
     let Ok(streamed) = read else {
-        let _ = std::fs::remove_dir_all(&spool);
+        let _ = files.remove_dir_all(&spool);
         // STDIN THAT WOULD NOT READ IS NOT A PAYLOAD THAT WOULD NOT DECODE: an
         // I/O failure anywhere in the chain is the first, anything else the second.
         let unreadable = read.as_ref().err().is_some_and(|problem| {
@@ -27743,7 +27748,7 @@ fn read_payload(
     };
     Ok(Some(Payload {
         streamed,
-        spool: Spool(spool),
+        spool: Spool { dir: spool, files },
     }))
 }
 
@@ -27798,11 +27803,11 @@ fn decode_payload(
     // A spilled payload is by definition one memory must not hold, so there the
     // handlers read the parsed value, each spilled leaf holding its marker.
     let raw = if streamed.spilled.is_empty() {
-        streamed.raw.text().unwrap_or_default()
+        streamed.raw.text(&*spool.files).unwrap_or_default()
     } else {
         batten_facts::json::to_string(&streamed.value).unwrap_or_default()
     };
-    streamed.raw.discard();
+    streamed.raw.discard(&*spool.files);
     Ok(Some((raw, envelope, streamed.spilled, spool)))
 }
 
@@ -27810,12 +27815,17 @@ fn decode_payload(
 /// the decoded envelope, the result leaves too large to hold, and their spool.
 type HookRead = (String, hook::Envelope, Vec<stream_input::Spilled>, Spool);
 
-/// The hook's spool directory, removed when the call is answered on any path.
-struct Spool(PathBuf);
+/// The hook's spool directory, removed when the call is answered on any path,
+/// with the run's filesystem the spool and its leaves were written through
+/// (CLOUD-2904 AU31): every read of the spool and its removal use the same one.
+struct Spool {
+    dir: PathBuf,
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
+}
 
 impl Drop for Spool {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = self.files.remove_dir_all(&self.dir);
     }
 }
 
@@ -28325,7 +28335,7 @@ fn follow_to_pinned<'a>(
     // will not read hands the child nothing, so it falls through instead —
     // a child answering `0` over an empty document is not an answer about this
     // call, and NOTHING RAN, so the hand-off below is still owed its turn.
-    let Ok(raw) = payload.streamed.raw.text() else {
+    let Ok(raw) = payload.streamed.raw.text(&*payload.spool.files) else {
         return Ok(Follow::NOTHING);
     };
     let followed = hand_off(&target.root, &target.argv, &raw, out)?;
@@ -30092,7 +30102,7 @@ fn post_tool(
         record_post_tool(cache, loads, fixture, overrides, envelope, harness, advice);
     } else {
         let mut recorded = envelope.clone();
-        recorded.result = stream_input::restore(&envelope.result, spilled);
+        recorded.result = stream_input::restore(cache.files(), &envelope.result, spilled);
         record_post_tool(cache, loads, fixture, overrides, &recorded, harness, advice);
     }
     // RECORD BEFORE REWRITE: eviction runs in `record_post_tool`, so the
@@ -30170,23 +30180,27 @@ fn spills_within_bound(
     result: &batten_facts::json::Value,
     spilled: &[stream_input::Spilled],
 ) -> bool {
-    spills_admitted(result, spilled, result_bound(cache, loads))
+    let files = cache.files();
+    spills_admitted(files, result, spilled, result_bound(cache, loads))
 }
 
 /// [`spills_within_bound`] under an explicit `configured` bound: only a bound
 /// raised past the default can hold a spilled result, and then only when the
 /// result fits it.
 fn spills_admitted(
+    files: &dyn crate::fsio::files::Files,
     result: &batten_facts::json::Value,
     spilled: &[stream_input::Spilled],
     configured: u64,
 ) -> bool {
-    configured > capture::DEFAULT_RESULT_MAX_TOKENS && spills_within(result, spilled, configured)
+    configured > capture::DEFAULT_RESULT_MAX_TOKENS
+        && spills_within(files, result, spilled, configured)
 }
 
 /// Whether `result`'s inline text and its `spilled` files hold at most
 /// `configured` tokens, counted in chunks and stopping once past it.
 fn spills_within(
+    files: &dyn crate::fsio::files::Files,
     result: &batten_facts::json::Value,
     spilled: &[stream_input::Spilled],
     configured: u64,
@@ -30211,7 +30225,7 @@ fn spills_within(
         if spill.bytes / 128 > configured {
             return false;
         }
-        let Ok(mut file) = std::fs::File::open(&spill.path) else {
+        let Ok(mut file) = files.open(&spill.path) else {
             return false;
         };
         let mut chunk = vec![0_u8; 64 * 1024];
@@ -46317,10 +46331,10 @@ mod tests {
     /// past; a file whose bytes alone prove it over is never read.
     #[test]
     fn a_spill_is_within_its_bound_exactly_at_it() {
-        let dir = crate::scratch::scratch("spills-within");
+        let files = crate::fsio::files::Memory::new();
         let text = "word ".repeat(400);
-        let path = dir.join("leaf");
-        std::fs::write(&path, &text).unwrap();
+        let path = files.scratch("spills-within").join("leaf");
+        files.replace_at(&path, &text).unwrap();
         let spilled = [stream_input::Spilled {
             pointer: String::from("/a"),
             path,
@@ -46328,14 +46342,14 @@ mod tests {
         }];
         let inline = batten_facts::json::json!({"b": "one two"});
         let total = o200k::chunked_tokens(text.as_bytes()) + o200k::tokens("one two");
-        assert!(spills_within(&inline, &spilled, total));
-        assert!(!spills_within(&inline, &spilled, total - 1));
+        assert!(spills_within(&files, &inline, &spilled, total));
+        assert!(!spills_within(&files, &inline, &spilled, total - 1));
         let huge = [stream_input::Spilled {
             bytes: 128 * (total + 1),
             ..spilled[0].clone()
         }];
         assert!(
-            !spills_within(&inline, &huge, total),
+            !spills_within(&files, &inline, &huge, total),
             "over by its bytes alone"
         );
     }
@@ -46348,9 +46362,9 @@ mod tests {
     /// under any raised bound).
     #[test]
     fn only_a_raised_bound_keeps_a_spill_and_only_when_it_fits() {
-        let dir = crate::scratch::scratch("spills-admitted");
-        let path = dir.join("leaf");
-        std::fs::write(&path, "word").unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let path = files.scratch("spills-admitted").join("leaf");
+        files.replace_at(&path, "word").unwrap();
         let spilled = [stream_input::Spilled {
             pointer: String::from("/a"),
             path,
@@ -46359,11 +46373,11 @@ mod tests {
         let inline = batten_facts::json::json!({});
         let default = capture::DEFAULT_RESULT_MAX_TOKENS;
         assert!(
-            spills_admitted(&inline, &spilled, default + 1),
+            spills_admitted(&files, &inline, &spilled, default + 1),
             "raised and fits"
         );
         assert!(
-            !spills_admitted(&inline, &spilled, default),
+            !spills_admitted(&files, &inline, &spilled, default),
             "the default admits nothing, however small"
         );
         let over = [stream_input::Spilled {
@@ -46371,7 +46385,7 @@ mod tests {
             ..spilled[0].clone()
         }];
         assert!(
-            !spills_admitted(&inline, &over, default + 1),
+            !spills_admitted(&files, &inline, &over, default + 1),
             "raised, but the result does not fit"
         );
     }

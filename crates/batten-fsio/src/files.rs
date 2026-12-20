@@ -85,6 +85,16 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// `NotFound` when the directory is missing; any other write error.
     fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()>;
 
+    /// A streaming writer for `path`, created or truncated: what is written is
+    /// readable once the writer is flushed or dropped. Not atomic — for a spool
+    /// or a spilled leaf the run writes once and reads back; a record a reader
+    /// may race is [`Files::replace`]. Its directory must exist.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>>;
+
     /// Append `text` to `path` as whole lines: a newline is added when `text`
     /// lacks one. The file is created if absent; its directory must exist.
     ///
@@ -364,6 +374,10 @@ impl Files for Disk {
 
     fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
         crate::durable::replace(path, contents)
+    }
+
+    fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        Ok(Box::new(io::BufWriter::new(std::fs::File::create(path)?)))
     }
 
     fn append(&self, path: &Path, text: &str) -> io::Result<()> {
@@ -714,6 +728,20 @@ mod memory {
             file.flush()
         }
 
+        // vfs's own writer: its bytes land on flush and on drop, as a
+        // buffered disk file's do.
+        fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+            let at = self.at(path)?;
+            parent_must_exist(&at)?;
+            if at.is_dir().map_err(io_error)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "is a directory",
+                ));
+            }
+            Ok(Box::new(at.create_file().map_err(io_error)?))
+        }
+
         fn append(&self, path: &Path, text: &str) -> io::Result<()> {
             let at = self.at(path)?;
             parent_must_exist(&at)?;
@@ -961,6 +989,36 @@ mod tests {
         assert!(!files.exists(&dir.join("f")));
     }
 
+    /// A STREAMING WRITE: refused where the directory is missing or the target
+    /// is a directory; its bytes readable once dropped; a second create
+    /// truncates what the first wrote. `root/a` must already exist.
+    fn create_answers(files: &dyn Files, root: &Path) -> String {
+        let created = |path: &Path, bytes: &[u8]| -> String {
+            match files.create(path) {
+                Ok(mut writer) => match std::io::Write::write_all(&mut writer, bytes) {
+                    Ok(()) => String::from("ok"),
+                    Err(error) => format!("{:?}", error.kind()),
+                },
+                Err(error) => format!("{:?}", error.kind()),
+            }
+        };
+        let read = |path: &Path| -> String {
+            files
+                .source_text(path)
+                .unwrap_or_else(|error| format!("error {:?}", error.kind()))
+        };
+        let spool = root.join("a/spool");
+        [
+            created(&root.join("missing/spool"), b"x"),
+            created(&root.join("a"), b"x"),
+            created(&spool, b"a long first spool"),
+            read(&spool),
+            created(&spool, b"short"),
+            read(&spool),
+        ]
+        .join(" | ")
+    }
+
     /// THE LOCK: taken once, refused to a second taker while held (on disk a
     /// second open file, as another process would hold), taken again once
     /// released, and a missing directory an error.
@@ -1085,6 +1143,7 @@ mod tests {
             kind(files.replace(&at("missing/f"), b"x")),
             kind(files.append(&at("missing/log"), "x")),
             kind(files.create_dir_all(&at("a/b"))),
+            create_answers(files, root),
             lock_answers(files, &at("a/lock"), &at("missing/lock")),
             // A directory read as a file: an error, and never "not found" — a
             // loader that took it for absence would answer with defaults.

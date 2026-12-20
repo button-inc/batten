@@ -85,18 +85,18 @@ impl Raw {
     /// # Errors
     ///
     /// A spool that will not read, or bytes that are not UTF-8.
-    pub fn text(&self) -> std::io::Result<String> {
+    pub fn text(&self, files: &dyn crate::fsio::files::Files) -> std::io::Result<String> {
         match self {
             Self::Held(bytes) => String::from_utf8(bytes.clone())
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err)),
-            Self::Spooled(path) => crate::fsio::stream::source_text(path),
+            Self::Spooled(path) => files.source_text(path),
         }
     }
 
     /// Remove the spool file, where there is one.
-    pub fn discard(&self) {
+    pub fn discard(&self, files: &dyn crate::fsio::files::Files) {
         if let Self::Spooled(path) = self {
-            let _ = std::fs::remove_file(path);
+            let _ = files.remove_file(path);
         }
     }
 }
@@ -107,10 +107,11 @@ pub const RAW_HELD_MAX: usize = 1024 * 1024;
 /// Where the teed bytes go: memory up to [`RAW_HELD_MAX`], then a spool file
 /// that starts with what memory held.
 struct RawSink<'a> {
+    files: &'a dyn crate::fsio::files::Files,
     dir: &'a Path,
     path: PathBuf,
     held: Vec<u8>,
-    file: Option<std::io::BufWriter<std::fs::File>>,
+    file: Option<Box<dyn Write + Send>>,
 }
 
 impl RawSink<'_> {
@@ -134,12 +135,10 @@ impl Write for RawSink<'_> {
             return Ok(buf.len());
         }
         if self.file.is_none() {
-            std::fs::create_dir_all(self.dir)?;
-            let mut file = std::io::BufWriter::new(
-                // The host's bytes, teed as they are parsed and read back by
-                // this process alone: committed when the parse returns.
-                std::fs::File::create(&self.path)?, // stream: the hook spool
-            );
+            self.files.create_dir_all(self.dir)?;
+            // The host's bytes, teed as they are parsed and read back by this
+            // process alone: committed when the parse returns.
+            let mut file = self.files.create(&self.path)?;
             file.write_all(&self.held)?;
             self.held = Vec::new();
             self.file = Some(file);
@@ -177,7 +176,7 @@ pub const RESTORE_MAX_BYTES: u64 = 1 << 20;
 /// record as `unready`, and the filed-row guard then refused every edit
 /// (CLOUD-2224's regression). What reaches the MODEL is still the pointer.
 #[must_use]
-pub fn restore(value: &Value, spilled: &[Spilled]) -> Value {
+pub fn restore(files: &dyn crate::fsio::files::Files, value: &Value, spilled: &[Spilled]) -> Value {
     fn put(value: &mut Value, marker: &str, text: &str) {
         match value {
             Value::String(leaf) if leaf == marker => text.clone_into(leaf),
@@ -193,7 +192,7 @@ pub fn restore(value: &Value, spilled: &[Spilled]) -> Value {
         .iter()
         .filter(|spill| spill.bytes <= RESTORE_MAX_BYTES)
     {
-        if let Ok(text) = crate::fsio::stream::source_text(&spill.path) {
+        if let Ok(text) = files.source_text(&spill.path) {
             put(&mut restored, &marker(&spill.pointer), &text);
         }
     }
@@ -220,6 +219,7 @@ impl<R: Read> Read for Tee<'_, '_, R> {
 /// The parse state the walk threads through: where spills go, the bound, the
 /// running token total of the result, and the counter.
 struct Walk<'a, C: FnMut(&str) -> u64> {
+    files: &'a dyn crate::fsio::files::Files,
     spill_dir: &'a Path,
     bound: u64,
     counted: u64,
@@ -246,6 +246,7 @@ struct Walk<'a, C: FnMut(&str) -> u64> {
 /// When the input is not one JSON document or a spool file cannot be written:
 /// the caller's could-not-look, exactly as an undecodable buffered payload was.
 pub fn read(
+    files: &dyn crate::fsio::files::Files,
     input: impl Read,
     spool_dir: &Path,
     bound: u64,
@@ -255,6 +256,7 @@ pub fn read(
     // held size, or a leaf past the bound — so a call needing neither touches
     // no file at all.
     let sink = std::cell::RefCell::new(RawSink {
+        files,
         dir: spool_dir,
         path: spool_dir.join(format!("payload-{}.json", std::process::id())),
         held: Vec::new(),
@@ -275,6 +277,7 @@ pub fn read(
     };
     let mut json = JsonStreamReader::new(tee);
     let mut walk = Walk {
+        files,
         spill_dir: spool_dir,
         bound,
         counted: 0,
@@ -420,7 +423,7 @@ impl<C: FnMut(&str) -> u64> Walk<'_, C> {
     fn leaf<R: Read>(&mut self, json: &mut JsonStreamReader<R>, pointer: &str) -> Result<Value> {
         let mut text = json.next_string_reader()?;
         let mut kept = String::new();
-        let mut file: Option<(std::io::BufWriter<std::fs::File>, PathBuf)> = None;
+        let mut file: Option<(Box<dyn Write + Send>, PathBuf)> = None;
         let mut bytes: u64 = 0;
         let mut chunk = vec![0_u8; CHUNK];
         let mut carry: Vec<u8> = Vec::new();
@@ -449,7 +452,7 @@ impl<C: FnMut(&str) -> u64> Walk<'_, C> {
             }
             kept.push_str(&piece);
             if self.over && kept.len() > LEAF_KEEP_BYTES {
-                std::fs::create_dir_all(self.spill_dir).with_context(|| {
+                self.files.create_dir_all(self.spill_dir).with_context(|| {
                     format!("create the hook spool {}", self.spill_dir.display())
                 })?;
                 let path = self.spill_dir.join(format!(
@@ -457,12 +460,12 @@ impl<C: FnMut(&str) -> u64> Walk<'_, C> {
                     std::process::id(),
                     self.spilled.len()
                 ));
-                let mut out = std::io::BufWriter::new(
-                    // One leaf's bulk, committed by the flush that records it
-                    // in `Spilled`.
-                    std::fs::File::create(&path) // stream: a spilled leaf
-                        .with_context(|| format!("spill {}", path.display()))?,
-                );
+                // One leaf's bulk, committed by the flush that records it in
+                // `Spilled`.
+                let mut out = self
+                    .files
+                    .create(&path)
+                    .with_context(|| format!("spill {}", path.display()))?;
                 out.write_all(kept.as_bytes())?;
                 out.write_all(&carry)?;
                 carry.clear();
@@ -489,11 +492,11 @@ impl<C: FnMut(&str) -> u64> Walk<'_, C> {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
 
+    /// A spool directory's path in a case's own in-memory store.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-stream-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+        PathBuf::from(format!("/batten-stream-{name}"))
     }
 
     fn payload(text: &str) -> String {
@@ -508,16 +511,17 @@ mod tests {
 
     #[test]
     fn a_result_over_the_bound_spills_and_one_under_it_is_kept() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("bound");
         let big = "word ".repeat(40_000);
-        let read = super::read(payload(&big).as_bytes(), &dir, 1000, |text| {
+        let read = super::read(&files, payload(&big).as_bytes(), &dir, 1000, |text| {
             text.split_whitespace().count() as u64
         })
         .expect("reads");
         assert_eq!(read.spilled.len(), 1, "{:?}", read.spilled);
         assert_eq!(read.spilled[0].pointer, "/file/content");
         assert_eq!(
-            crate::fsio::stream::source_text(&read.spilled[0].path).expect("leaf"),
+            files.source_text(&read.spilled[0].path).expect("leaf"),
             big,
             "the leaf file holds the whole text"
         );
@@ -528,7 +532,7 @@ mod tests {
         assert_eq!(read.value["tool_response"]["file"]["numLines"], 2);
 
         let small = "word ".repeat(100);
-        let kept = super::read(payload(&small).as_bytes(), &dir, 1000, |text| {
+        let kept = super::read(&files, payload(&small).as_bytes(), &dir, 1000, |text| {
             text.split_whitespace().count() as u64
         })
         .expect("reads");
@@ -544,6 +548,7 @@ mod tests {
     /// in TOKENS reads as under it and reaches the model whole.
     #[test]
     fn a_result_over_the_bound_in_bytes_counts_every_piece_it_read() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("deferred");
         // 900 counted units first, within the bound in bytes and so deferred;
         // then a leaf whose first 200 units carry the total past 1000.
@@ -556,7 +561,7 @@ mod tests {
             "tool_response": {"a": first, "b": second},
         })
         .to_string();
-        let read = super::read(sent.as_bytes(), &dir, 1000, q_count).expect("reads");
+        let read = super::read(&files, sent.as_bytes(), &dir, 1000, q_count).expect("reads");
         assert_eq!(
             read.spilled
                 .iter()
@@ -570,17 +575,20 @@ mod tests {
 
     #[test]
     fn the_spool_holds_the_exact_bytes_the_host_sent() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("raw");
         let sent = format!("\u{feff}{}", payload("é and \\\"quoted\\\" text"));
-        let read =
-            super::read(sent.as_bytes(), &dir, 1000, |text| text.len() as u64).expect("reads");
+        let read = super::read(&files, sent.as_bytes(), &dir, 1000, |text| {
+            text.len() as u64
+        })
+        .expect("reads");
         assert!(
             matches!(read.raw, super::Raw::Held(_)),
             "a small payload is held"
         );
         assert!(!dir.exists(), "and touches no file");
         assert_eq!(
-            read.raw.text().expect("raw"),
+            read.raw.text(&files).expect("raw"),
             sent.trim_start_matches('\u{feff}'),
             "byte for byte, BOM aside"
         );
@@ -590,15 +598,19 @@ mod tests {
     /// byte from the first — the held part included.
     #[test]
     fn a_payload_past_the_held_size_is_spooled_whole() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("raw-spooled");
         let sent = payload(&"x".repeat(super::RAW_HELD_MAX));
-        let read =
-            super::read(sent.as_bytes(), &dir, u64::MAX, |text| text.len() as u64).expect("reads");
+        let read = super::read(&files, sent.as_bytes(), &dir, u64::MAX, |text| {
+            text.len() as u64
+        })
+        .expect("reads");
         let super::Raw::Spooled(path) = &read.raw else {
             panic!("a payload past the held size is spooled");
         };
-        assert_eq!(crate::fsio::stream::source_text(path).expect("spool"), sent);
-        assert_eq!(read.raw.text().expect("raw"), sent);
+        assert_eq!(files.source_text(path).expect("spool"), sent);
+        assert_eq!(read.raw.text(&files).expect("raw"), sent);
+        assert!(!path.exists(), "the spool reached the disk");
     }
 
     /// A recorder sees the response the tracker sent, not the marker that
@@ -606,13 +618,14 @@ mod tests {
     /// marker (CLOUD-2224's regression, task #31 on #1132).
     #[test]
     fn a_spilled_leaf_is_restored_for_the_recorders_up_to_the_cap() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("restore");
         let big = "word ".repeat(40_000);
-        let read = super::read(payload(&big).as_bytes(), &dir, 1000, |text| {
+        let read = super::read(&files, payload(&big).as_bytes(), &dir, 1000, |text| {
             text.split_whitespace().count() as u64
         })
         .expect("reads");
-        let restored = restore(&read.value, &read.spilled);
+        let restored = restore(&files, &read.value, &read.spilled);
         assert_eq!(
             restored["tool_response"]["file"]["content"],
             big.as_str(),
@@ -626,7 +639,7 @@ mod tests {
         let mut huge = read.spilled.clone();
         huge[0].bytes = RESTORE_MAX_BYTES + 1;
         assert_eq!(
-            restore(&read.value, &huge)["tool_response"]["file"]["content"],
+            restore(&files, &read.value, &huge)["tool_response"]["file"]["content"],
             marker("/file/content"),
             "a leaf past the cap is never read back"
         );
@@ -636,10 +649,11 @@ mod tests {
     /// the marker overwritten with the leaf.
     #[test]
     fn only_the_marker_is_restored_wherever_it_sits() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("restore-array");
-        std::fs::create_dir_all(&dir).expect("dir");
+        files.create_dir_all(&dir).expect("dir");
         let path = dir.join("leaf.txt");
-        std::fs::write(&path, "restored").expect("leaf");
+        files.replace(&path, b"restored").expect("leaf");
         let value = batten_facts::json::json!({"a": [marker("/p"), "kept"]});
         let spilled = [Spilled {
             pointer: "/p".to_owned(),
@@ -647,7 +661,7 @@ mod tests {
             bytes: 8,
         }];
         assert_eq!(
-            restore(&value, &spilled),
+            restore(&files, &value, &spilled),
             batten_facts::json::json!({"a": ["restored", "kept"]})
         );
     }
@@ -656,10 +670,11 @@ mod tests {
     /// under the wrong index or with the wrong length.
     #[test]
     fn a_leaf_inside_a_result_array_spills_under_its_index() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("array");
         let big = "q".repeat(40_000);
         let sent = batten_facts::json::json!({"tool_response": ["small", big]}).to_string();
-        let read = super::read(sent.as_bytes(), &dir, 1000, q_count).expect("reads");
+        let read = super::read(&files, sent.as_bytes(), &dir, 1000, q_count).expect("reads");
         assert_eq!(read.spilled.len(), 1, "{:?}", read.spilled);
         assert_eq!(read.spilled[0].pointer, "/1");
         assert_eq!(read.spilled[0].bytes, 40_000);
@@ -674,12 +689,13 @@ mod tests {
     /// passed — a leaf that short is kept whole whatever the result's total.
     #[test]
     fn a_leaf_no_longer_than_the_kept_length_is_never_spilled() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("keep");
         let at = "q".repeat(LEAF_KEEP_BYTES);
-        let kept = super::read(payload(&at).as_bytes(), &dir, 0, q_count).expect("reads");
+        let kept = super::read(&files, payload(&at).as_bytes(), &dir, 0, q_count).expect("reads");
         assert!(kept.spilled.is_empty(), "{:?}", kept.spilled);
         let past = "q".repeat(LEAF_KEEP_BYTES + 1);
-        let over = super::read(payload(&past).as_bytes(), &dir, 0, q_count).expect("reads");
+        let over = super::read(&files, payload(&past).as_bytes(), &dir, 0, q_count).expect("reads");
         assert_eq!(over.spilled.len(), 1);
     }
 
@@ -687,11 +703,12 @@ mod tests {
     /// it — the bound is the most a kept result may count.
     #[test]
     fn a_result_counting_exactly_the_bound_is_kept() {
+        let files = crate::fsio::files::Memory::new();
         let dir = scratch("at-bound");
         let sent = payload(&"q".repeat(40_000));
-        let kept = super::read(sent.as_bytes(), &dir, 40_000, q_count).expect("reads");
+        let kept = super::read(&files, sent.as_bytes(), &dir, 40_000, q_count).expect("reads");
         assert!(kept.spilled.is_empty(), "{:?}", kept.spilled);
-        let over = super::read(sent.as_bytes(), &dir, 39_999, q_count).expect("reads");
+        let over = super::read(&files, sent.as_bytes(), &dir, 39_999, q_count).expect("reads");
         assert_eq!(over.spilled.len(), 1);
     }
 

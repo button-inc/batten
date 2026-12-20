@@ -7,7 +7,6 @@ crates/batten-base/src/tools.rs 1
 crates/batten-core/src/git.rs 60
 crates/batten-core/src/gitwrite.rs 50
 crates/batten-core/src/lease.rs 8
-crates/batten-core/src/stream_input.rs 7
 crates/batten-facts/src/cache.rs 8
 crates/batten-facts/src/digest.rs 1
 crates/batten-facts/src/scratch.rs 15
@@ -32,7 +31,7 @@ crates/batten/src/land.rs 1
 crates/batten/src/land/receipts.rs 33
 crates/batten/src/lap_corpus.rs 1
 crates/batten/src/lap_tree.rs 7
-crates/batten/src/lib.rs 49
+crates/batten/src/lib.rs 46
 crates/batten/src/mcp.rs 1
 crates/batten/src/mutate.rs 72
 crates/batten/src/mutate/cover.rs 10

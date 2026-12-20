@@ -1,0 +1,53 @@
+requires = "^1.16"
+summary = "The hook spool and its spilled leaves are written and read through the run's filesystem (AU31): every streamed read and restore takes it, and each case owns a fresh in-memory store"
+edition = "2024"
+roots = ["crates/batten-core/src/stream_input.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_result_over_the_bound_spills_and_one_under_it_is_kept",
+    "a_result_over_the_bound_in_bytes_counts_every_piece_it_read",
+    "the_spool_holds_the_exact_bytes_the_host_sent",
+    "a_payload_past_the_held_size_is_spooled_whole",
+    "a_spilled_leaf_is_restored_for_the_recorders_up_to_the_cap",
+    "only_the_marker_is_restored_wherever_it_sits",
+    "a_leaf_inside_a_result_array_spills_under_its_index",
+    "a_leaf_no_longer_than_the_kept_length_is_never_spilled",
+    "a_result_counting_exactly_the_bound_is_kept",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "add-leading-argument", functions = [
+    "read",
+    "super::read",
+    "restore",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+]
+
+[[fixtures]]
+before = """
+pub fn read(input: impl Read, spool_dir: &Path, bound: u64) -> Result<Streamed> {
+    let note = "read(input)"; // a decoy in a string
+    todo()
+}
+pub fn restore(value: &Value, spilled: &[Spilled]) -> Value {
+    value.clone()
+}
+#[test]
+fn a_spilled_leaf_is_restored_for_the_recorders_up_to_the_cap() {
+    let read = super::read(payload.as_bytes(), &dir, 1000).expect("reads");
+    let restored = restore(&read.value, &read.spilled);
+}
+"""
+after = """
+pub fn read(files: &dyn crate::fsio::files::Files, input: impl Read, spool_dir: &Path, bound: u64) -> Result<Streamed> {
+    let note = "read(input)"; // a decoy in a string
+    todo()
+}
+pub fn restore(files: &dyn crate::fsio::files::Files, value: &Value, spilled: &[Spilled]) -> Value {
+    value.clone()
+}
+#[test]
+fn a_spilled_leaf_is_restored_for_the_recorders_up_to_the_cap() {
+    let files = crate::fsio::files::Memory::new();
+    let read = super::read(&files, payload.as_bytes(), &dir, 1000).expect("reads");
+    let restored = restore(&files, &read.value, &read.spilled);
+}
+"""
