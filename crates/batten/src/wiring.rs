@@ -645,7 +645,12 @@ pub struct UserRegistration {
 ///
 /// When an owed surface cannot be written back. A surface that will not parse
 /// is left alone.
-pub fn register_user(home: &Path, repo: Option<&Path>, check: bool) -> Result<UserRegistration> {
+pub fn register_user(
+    files: &dyn crate::fsio::files::Files,
+    home: &Path,
+    repo: Option<&Path>,
+    check: bool,
+) -> Result<UserRegistration> {
     let mut out = UserRegistration {
         authoritative: hook::disposable_here(Some(home)),
         ..UserRegistration::default()
@@ -669,7 +674,7 @@ pub fn register_user(home: &Path, repo: Option<&Path>, check: bool) -> Result<Us
                 continue;
             }
             let is_user = user == Some(*surface);
-            let mut document = match crate::fsio::stream::source_text(&path) {
+            let mut document = match files.source_text(&path) {
                 Ok(raw) => match batten_facts::json::from_str::<batten_facts::json::Value>(&raw) {
                     Ok(document) if document.is_object() => document,
                     _ => continue,
@@ -714,14 +719,13 @@ pub fn register_user(home: &Path, repo: Option<&Path>, check: bool) -> Result<Us
     }
     for (path, document) in planned {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            files.create_dir_all(parent)?;
         }
-        let staged = path.with_extension("json.batten-tmp");
-        crate::durable::replace(
-            &staged,
-            format!("{}\n", batten_facts::json::to_string_pretty(&document)?),
+        // The seam's `replace` is the same-directory write-then-rename.
+        files.replace(
+            &path,
+            format!("{}\n", batten_facts::json::to_string_pretty(&document)?).as_bytes(),
         )?;
-        std::fs::rename(&staged, &path)?;
     }
     out.written = true;
     Ok(out)
@@ -780,6 +784,7 @@ fn own_exactly(
 ///
 /// When a surface parsed and cannot be written back.
 pub fn register_committed(
+    files: &dyn crate::fsio::files::Files,
     repo: &Path,
     check: bool,
 ) -> Result<Vec<(crate::config_model::Harness, Vec<String>)>> {
@@ -792,7 +797,7 @@ pub fn register_committed(
             hook::WiringFile::Key { path, .. } | hook::WiringFile::Whole(path) => path,
         };
         let path = repo.join(surface);
-        let mut document = match crate::fsio::stream::source_text(&path) {
+        let mut document = match files.source_text(&path) {
             // A document that is not an object gains nothing: `add_missing`
             // answers no event for it, and the file is left as it is.
             Ok(raw) => match batten_facts::json::from_str::<batten_facts::json::Value>(&raw) {
@@ -821,14 +826,13 @@ pub fn register_committed(
         }
         if !check {
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+                files.create_dir_all(parent)?;
             }
-            let staged = path.with_extension("json.batten-tmp");
-            crate::durable::replace(
-                &staged,
-                format!("{}\n", batten_facts::json::to_string_pretty(&document)?),
+            // The seam's `replace` is the same-directory write-then-rename.
+            files.replace(
+                &path,
+                format!("{}\n", batten_facts::json::to_string_pretty(&document)?).as_bytes(),
             )?;
-            std::fs::rename(&staged, &path)?;
         }
         owed.push((*harness, events));
     }
@@ -1059,7 +1063,13 @@ fn shim(marker: &str) -> String {
 /// alone, reported [`DisarmState::Foreign`] — the same direction [`reclaim`]
 /// takes on a surface it cannot parse.
 pub fn disarm(home: &Path, declared: &[Disarm], dry_run: bool) -> Result<Disarmed> {
-    disarm_in(home, declared, dry_run, &hook::process_env)
+    disarm_in(
+        &crate::fsio::files::Disk,
+        home,
+        declared,
+        dry_run,
+        &hook::process_env,
+    )
 }
 
 /// [`disarm`] over an injected environment (CLOUD-2904).
@@ -1068,6 +1078,7 @@ pub fn disarm(home: &Path, declared: &[Disarm], dry_run: bool) -> Result<Disarme
 ///
 /// As [`disarm`].
 pub(crate) fn disarm_in(
+    files: &dyn crate::fsio::files::Files,
     home: &Path,
     declared: &[Disarm],
     dry_run: bool,
@@ -1090,12 +1101,12 @@ pub(crate) fn disarm_in(
             || row.path.clone(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let state = match crate::fsio::stream::source_text(&path) {
-            // Absent, or unreadable. Distinguished by `try_exists` rather than
-            // collapsed: a file that is there and unreadable is a repair this
-            // verb owes and could not perform, and reporting it as `absent`
-            // would be the could-not-look-as-clean shape.
-            Err(_) if !path.try_exists().unwrap_or(false) => DisarmState::Absent,
+        let state = match files.source_text(&path) {
+            // Absent, or unreadable. Distinguished by asking whether anything is
+            // there rather than collapsed: a file that is there and unreadable is
+            // a repair this verb owes and could not perform, and reporting it as
+            // `absent` would be the could-not-look-as-clean shape.
+            Err(_) if files.meta(&path).is_err() => DisarmState::Absent,
             Err(_) => DisarmState::Foreign,
             // ALREADY OURS, SO NOT ONE BYTE MOVES. The idempotence case, and the
             // one the declared mutation reddens: a disarm that rewrote
@@ -1104,7 +1115,7 @@ pub(crate) fn disarm_in(
             Ok(body) if body.contains(&row.marker) => DisarmState::Shimmed,
             Ok(_) if dry_run => DisarmState::Foreign,
             Ok(_) => {
-                crate::durable::replace(&path, shim(&row.marker))?;
+                files.replace(&path, shim(&row.marker).as_bytes())?;
                 out.written += 1;
                 DisarmState::Shimmed
             }
@@ -1707,7 +1718,7 @@ mod tests {
         // A checkout AT the home: the user surface is the committed file, which
         // is never this verb's subject.
         let home = scratch("register-user-at-home");
-        let done = register_user(&home, Some(&home), true).unwrap();
+        let done = register_user(&crate::fsio::files::Disk, &home, Some(&home), true).unwrap();
         assert!(done.owed.is_empty(), "{done:?}");
         assert!(done.conflicts.is_empty(), "{done:?}");
     }
@@ -1715,7 +1726,7 @@ mod tests {
     #[test]
     fn a_check_owes_the_user_surface_only_where_disposable_and_writes_nothing() {
         let home = scratch("register-user-check");
-        let done = register_user(&home, None, true).unwrap();
+        let done = register_user(&crate::fsio::files::Disk, &home, None, true).unwrap();
         assert_eq!(done.authoritative, hook::disposable_here(Some(&home)));
         let expected: Vec<(crate::config_model::Harness, &str)> = if done.authoritative {
             vec![(
@@ -1736,6 +1747,7 @@ mod tests {
     /// machine's run writes it back, as exactly batten's events.
     #[test]
     fn a_user_surface_is_owned_only_where_disposable() {
+        use crate::fsio::files::Files as _;
         let home = scratch("register-user-existing");
         let path = hook::user_config_path(
             crate::config_model::Harness::ClaudeCode,
@@ -1744,13 +1756,19 @@ mod tests {
                 .user_surface()
                 .expect("claude-code has a user surface"),
         );
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "{\"permissions\": {}}\n").unwrap();
-        let done = register_user(&home, None, false).unwrap();
+        // THE SURFACE LIVES IN THE FILESYSTEM THE CALL IS HANDED: an in-memory
+        // store, which the disk never sees.
+        let files = crate::fsio::files::Memory::default();
+        files.create_dir_all(path.parent().unwrap()).unwrap();
+        files.replace(&path, b"{\"permissions\": {}}\n").unwrap();
+        let done = register_user(&files, &home, None, false).unwrap();
         assert_eq!(done.written, done.authoritative);
+        assert!(
+            crate::fsio::files::Disk.source_text(&path).is_err(),
+            "the surface reached the disk"
+        );
         let after: batten_facts::json::Value =
-            batten_facts::json::from_str(&crate::fsio::stream::source_text(&path).unwrap())
-                .unwrap();
+            batten_facts::json::from_str(&files.source_text(&path).unwrap()).unwrap();
         assert!(after.get("permissions").is_some(), "{after}");
         let harness = crate::config_model::Harness::ClaudeCode;
         let owned = owned_events(
@@ -1777,7 +1795,7 @@ mod tests {
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/opt/x"}]}]}}"#,
         )
         .unwrap();
-        let done = register_user(&home, None, true).unwrap();
+        let done = register_user(&crate::fsio::files::Disk, &home, None, true).unwrap();
         let harness = crate::config_model::Harness::ClaudeCode;
         if done.authoritative {
             assert!(
@@ -1981,7 +1999,7 @@ mod tests {
         let (home, repo) = (parent.join("home"), parent.join("repo"));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&repo).unwrap();
-        let done = register_user(&home, Some(&repo), true).unwrap();
+        let done = register_user(&crate::fsio::files::Disk, &home, Some(&repo), true).unwrap();
         assert_eq!(done.owed.is_empty(), !done.authoritative, "{done:?}");
     }
 
@@ -2121,7 +2139,7 @@ mod tests {
             hook::WiringFile::Key { path, .. } | hook::WiringFile::Whole(path) => path,
         };
         let owes_claude = |repo: &Path| {
-            register_committed(repo, true)
+            register_committed(&crate::fsio::files::Disk, repo, true)
                 .unwrap()
                 .iter()
                 .any(|(harness, _)| *harness == crate::config_model::Harness::ClaudeCode)

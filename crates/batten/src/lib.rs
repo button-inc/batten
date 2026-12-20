@@ -4748,7 +4748,7 @@ fn run_startup(
     let config = resolve::resolve(cache, root, overrides)?;
     let here = root;
     // THE BUILT-IN STEP FIRST, with or without a `batten.toml` (CLOUD-2953).
-    let (registration, warnings) = startup::registration(here, repair);
+    let (registration, warnings) = startup::registration(cache.files(), here, repair);
     let mut outcomes = vec![registration];
     outcomes.extend(if repair {
         startup::repair(cache, here, &config.startup)
@@ -4960,7 +4960,7 @@ fn run_init(
             // WRITE (owner ruling, 2026-11-09): a `[[hook.handler]]` fires only on
             // an event batten itself is on, so a starter that left the wiring to
             // a later step would be a config `doctor` refuses on arrival.
-            let wired = wiring::register_committed(root, false)?;
+            let wired = wiring::register_committed(cache.files(), root, false)?;
             output::message(
                 mode,
                 Verbosity::Normal,
@@ -12244,7 +12244,7 @@ fn run_wiring_register(
             )?;
         }
         owed |= !loaders.is_empty();
-        for (harness, events) in wiring::register_committed(&repo, check)? {
+        for (harness, events) in wiring::register_committed(cache.files(), &repo, check)? {
             let verb = if check { "owed" } else { "registered" };
             for event in &events {
                 output::message(
@@ -12265,7 +12265,7 @@ fn run_wiring_register(
             "wiring register: no home directory resolves, so there is no user level to register at",
         ));
     };
-    let done = wiring::register_user(&home, Some(&repo), check)?;
+    let done = wiring::register_user(cache.files(), &home, Some(&repo), check)?;
     let verb = if done.written { "registered" } else { "owed" };
     for (harness, surface) in &done.owed {
         output::message(
@@ -12477,7 +12477,7 @@ pub fn wiring_reclaim_on(
     let declared = resolve::resolve(cache, repo, overrides)?
         .wiring
         .unwrap_or_default();
-    let disarmed = wiring::disarm_in(home, &declared.disarm, dry_run, env)?;
+    let disarmed = wiring::disarm_in(cache.files(), home, &declared.disarm, dry_run, env)?;
     if !declared.disarm.is_empty() {
         // The registration pass's own label rule, and it has to be this one: the
         // posture gate can downgrade this pass to a dry run on its own, so a
@@ -30463,7 +30463,7 @@ impl session_setup::Steps for SessionSteps<'_> {
         let _ = crate::pinned::refresh(self.root);
         // The built-in harness registration first, as `startup --repair` runs
         // it (CLOUD-2953): this is the path rows run on since CLOUD-2840.
-        let _ = startup::registration(self.root, true);
+        let _ = startup::registration(cache.files(), self.root, true);
         let _ = startup::repair(cache, self.root, rows);
     }
 

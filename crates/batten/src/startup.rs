@@ -191,7 +191,11 @@ pub const HARNESS_REGISTRATION: &str = "harness-registration";
 /// write fails the step `not-provisioned`. A machine's user-level conflicts are
 /// warnings only — the step stays `ok` and the exit code does not move.
 #[must_use]
-pub fn registration(root: &Path, repair: bool) -> (Outcome, Vec<String>) {
+pub fn registration(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    repair: bool,
+) -> (Outcome, Vec<String>) {
     let Some(home) = crate::hook::home_dir() else {
         return (
             Outcome::failed(HARNESS_REGISTRATION, CHECK_UNRUNNABLE),
@@ -199,10 +203,10 @@ pub fn registration(root: &Path, repair: bool) -> (Outcome, Vec<String>) {
         );
     };
     let repo = crate::git::worktree_root(root).ok();
-    let user = crate::wiring::register_user(&home, repo.as_deref(), !repair);
+    let user = crate::wiring::register_user(files, &home, repo.as_deref(), !repair);
     let committed = repo
         .as_deref()
-        .map(|repo| crate::wiring::register_committed(repo, !repair))
+        .map(|repo| crate::wiring::register_committed(files, repo, !repair))
         .transpose();
     let (Ok(user), Ok(committed)) = (user, committed) else {
         return (
