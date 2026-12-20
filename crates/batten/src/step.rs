@@ -7464,26 +7464,30 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
         }
         hasher.update(b"\n");
     }
+    // THROUGH THE RUN'S FILESYSTEM (AU31): every out-of-tree input this digest
+    // folds is read where the run's other readers read it.
+    let files = cache.files();
     let read = |path: Option<std::path::PathBuf>| {
-        path.and_then(|path| crate::fsio::stream::source_bytes(path).ok())
+        path.and_then(|path| {
+            files
+                .open(&path)
+                .and_then(crate::fsio::stream::whole_bytes_of)
+                .ok()
+        })
     };
     let mut hasher = blake3::Hasher::new();
     frame(
         &mut hasher,
         "baseline",
-        read(crate::baseline::path(cache.files(), root)?).as_deref(),
+        read(crate::baseline::path(files, root)?).as_deref(),
     );
     let mut records: Vec<(String, Vec<u8>)> = crate::admission::store_dir(root)
         .ok()
-        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .and_then(|dir| files.list(&dir).ok().map(|names| (dir, names)))
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            Some((name, crate::fsio::stream::source_bytes(entry.path()).ok()?))
-        })
+        .flat_map(|(dir, names)| names.into_iter().map(move |name| (dir.join(&name), name)))
+        .filter(|(path, _)| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|(path, name)| Some((name, read(Some(path))?)))
         .collect();
     records.sort();
     frame(
@@ -9484,6 +9488,37 @@ mod tests {
             material(&root, &row, &[], None),
             Some(held),
             "a moved local config moves the key"
+        );
+    }
+
+    /// Fails by: the digest reading the override store off the disk, so an
+    /// admission only the run's filesystem holds leaves the key where it was
+    /// (AU31).
+    #[test]
+    fn the_inputs_digest_reads_admissions_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let root = crate::scratch::scratch("step-inputs-digest-files");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let before = tree_inputs_digest_in(&cache, &root).unwrap();
+        let store = crate::admission::store_dir(&root).unwrap();
+        files.create_dir_all(&store).unwrap();
+        files.replace(&store.join("a.json"), b"{}").unwrap();
+        assert_ne!(
+            tree_inputs_digest_in(&cache, &root).unwrap(),
+            before,
+            "an admission only the run's filesystem holds moves the digest"
+        );
+        assert_eq!(
+            tree_inputs_digest_in(
+                &crate::config::ParseCache::off()
+                    .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new())),
+                &root
+            )
+            .unwrap(),
+            before,
+            "the record went to the run's filesystem, not the disk"
         );
     }
 
