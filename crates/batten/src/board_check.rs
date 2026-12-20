@@ -1165,19 +1165,22 @@ fn mint_receipts(declared: &Declared<'_>, ids: &[String], now: u64) {
     else {
         return;
     };
-    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(declared.root) else {
         return;
     };
+    let files = declared.cache.files();
     let store = git_dir.join("batten-receipts");
-    if std::fs::create_dir_all(&store).is_err() {
+    if files.create_dir_all(&store).is_err() {
         return;
     }
     for id in ids {
         if declared.grammar.key_of(id).is_none() {
             continue;
         }
-        let _ =
-            crate::durable::replace(store.join(format!("{check}.{id}")), format!("{now} {id}\n"));
+        let _ = files.replace(
+            &store.join(format!("{check}.{id}")),
+            format!("{now} {id}\n").as_bytes(),
+        );
     }
 }
 
@@ -1254,7 +1257,17 @@ impl Cites {
         }
         let contents: Vec<String> = paths
             .iter()
-            .filter_map(|path| crate::fsio::stream::source_bytes(declared.root.join(path)).ok())
+            .filter_map(|path| {
+                let mut bytes = Vec::new();
+                let source = declared
+                    .cache
+                    .files()
+                    .open(&declared.root.join(path))
+                    .ok()?;
+                crate::fsio::stream::each_chunk_of(source, |chunk| bytes.extend_from_slice(chunk))
+                    .ok()?;
+                Some(bytes)
+            })
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .collect();
         let history = !crate::git::is_shallow(declared.root).unwrap_or(true);
@@ -1279,7 +1292,13 @@ impl Cites {
                 &contents,
                 &mut lines,
             );
-            self.paths_in(&key, &block, declared.root, history, &mut lines);
+            self.paths_in(
+                &key,
+                &block,
+                (declared.cache.files(), declared.root),
+                history,
+                &mut lines,
+            );
         }
         Ok(CiteReading {
             cited: lines.len(),
@@ -1338,7 +1357,7 @@ impl Cites {
         &self,
         key: &str,
         block: &[&str],
-        root: &Path,
+        (files, root): (&dyn crate::fsio::files::Files, &Path),
         history: bool,
         lines: &mut BTreeSet<String>,
     ) {
@@ -1350,7 +1369,7 @@ impl Cites {
             .filter(|path| path.contains('/'))
             .collect();
         for path in paths {
-            let exists = root.join(path).exists();
+            let exists = files.exists(&root.join(path));
             let marked = match self.prospective.as_deref() {
                 Some(marker) => text.contains(&format!("`{path}` {marker}")),
                 None => false,
@@ -1503,7 +1522,11 @@ impl Refs {
     /// Every clause citation in the tracked tree, deduplicated and ordered.
     ///
     /// A file carrying a NUL byte is binary and skipped, `grep -I`'s reading.
-    fn hits(&self, root: &Path) -> std::result::Result<BTreeSet<Hit>, String> {
+    fn hits(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        root: &Path,
+    ) -> std::result::Result<BTreeSet<Hit>, String> {
         let everything = [crate::selector::Selector::new("**")
             .map_err(|_| "the whole-tree glob does not compile".to_owned())?];
         let mut hits = BTreeSet::new();
@@ -1511,7 +1534,10 @@ impl Refs {
             // STREAMED (S1), HELD PER FILE: a NUL anywhere makes the file a
             // binary skipped whole, so its hits wait until it reads to its end,
             // as do a read that fails part way.
-            let Ok(lines) = crate::fsio::stream::byte_lines(root.join(&path)) else {
+            let Ok(lines) = files
+                .open(&root.join(&path))
+                .map(crate::fsio::stream::byte_lines_of)
+            else {
                 continue;
             };
             let mut found = Vec::new();
@@ -1570,7 +1596,7 @@ impl Refs {
             );
         }
         let grammar = declared.grammar;
-        let hits = self.hits(declared.root)?;
+        let hits = self.hits(declared.cache.files(), declared.root)?;
         let mut lines = Vec::with_capacity(hits.len());
         let mut cited: BTreeSet<&str> = BTreeSet::new();
         for (path, line, key, clause) in &hits {
@@ -1752,7 +1778,7 @@ mod tests {
             exclude: Vec::new(),
         };
         assert_eq!(
-            refs.hits(&dir).unwrap(),
+            refs.hits(&crate::fsio::files::Disk, &dir).unwrap(),
             BTreeSet::from([("notes.md".to_owned(), 2, format!("{key}-7"), "3".to_owned())])
         );
     }
@@ -2052,7 +2078,13 @@ mod tests {
             "`src/never.rs`",
         ];
         let mut lines = BTreeSet::new();
-        cites(&patterns, Some("(new)")).paths_in("CLOUD-1", &block, &dir, true, &mut lines);
+        cites(&patterns, Some("(new)")).paths_in(
+            "CLOUD-1",
+            &block,
+            (&crate::fsio::files::Disk, &dir),
+            true,
+            &mut lines,
+        );
         assert_eq!(
             lines.into_iter().collect::<Vec<_>>(),
             [

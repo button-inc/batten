@@ -7,7 +7,8 @@
 //! Counted outside test code (`#[cfg(test)]` items and `#[test]` functions):
 //! - a call through `std::fs`, `compio::fs`, or a bare `fs::` path;
 //! - a call through `fsio` other than its `files` seam (`fsio::stream`,
-//!   `fsio::durable`, the bounded readers): the disk by another name;
+//!   `fsio::durable`, the bounded readers): the disk by another name — but not
+//!   a `stream::…_of` adaptor, which takes a reader the seam opened;
 //! - `File::open`/`create`/`create_new`/`options` and `OpenOptions::new`;
 //! - a path query taking no argument (`is_file`, `is_dir`, `exists`,
 //!   `try_exists`, `metadata`, `symlink_metadata`, `read_dir`,
@@ -75,10 +76,14 @@ fn reaches_disk(path: &syn::Path) -> bool {
             && at + 1 < names.len()
             && (at == 0 || names[at - 1] == "std" || names[at - 1] == "compio")
     });
-    let through_fsio = names
-        .iter()
-        .position(|name| name == "fsio")
-        .is_some_and(|at| names.get(at + 1).is_some_and(|next| next != "files"));
+    // A `stream::…_of` adaptor takes a reader, never a path: over a reader the
+    // seam opened, it reaches no disk of its own.
+    let adaptor = names.last().is_some_and(|call| call.ends_with("_of"));
+    let through_fsio = !adaptor
+        && names
+            .iter()
+            .position(|name| name == "fsio")
+            .is_some_and(|at| names.get(at + 1).is_some_and(|next| next != "files"));
     let opener = names.len() >= 2 && {
         let owner = &names[names.len() - 2];
         let call = &names[names.len() - 1];
@@ -204,6 +209,7 @@ fn each_direct_disk_reach_is_counted_and_the_seam_and_test_code_are_not() {
             let _ = fs::write(path, b"x");
             let _ = compio::fs::File::open(path);
             let _ = crate::fsio::stream::lines(path);
+            let _ = crate::fsio::stream::lines_of(files.open(path).unwrap());
             let _ = crate::fsio::files::Disk.open(path);
             let _ = File::create(path);
             let _ = OpenOptions::new();
@@ -222,7 +228,8 @@ fn each_direct_disk_reach_is_counted_and_the_seam_and_test_code_are_not() {
         7,
         "std::fs, fs::, compio::fs, fsio::stream, File::create, OpenOptions::new and \
          Path::is_file; never the seam's `files`, its argument-taking `exists`, a \
-         lookalike name, a comment, a string or test code"
+         reader adaptor over what the seam opened, a lookalike name, a comment, a string or \
+         test code"
     );
 }
 
