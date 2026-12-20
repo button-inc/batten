@@ -1305,8 +1305,12 @@ pub fn unprovisioned(declared: &[String], installed: &[String]) -> Vec<String> {
 /// a constant here: non-negotiable rule 1, with `document_facts.rs`'s
 /// `no_artifact_name_reaches_the_core` as the gate that enforces it.
 #[must_use]
-pub fn diagnose_toolchain(manifest: &Path, probe: &str) -> Toolchain {
-    let Ok(text) = crate::fsio::stream::source_text(manifest) else {
+pub fn diagnose_toolchain(
+    files: &dyn crate::fsio::files::Files,
+    manifest: &Path,
+    probe: &str,
+) -> Toolchain {
+    let Ok(text) = files.source_text(manifest) else {
         return Toolchain::Unreadable;
     };
     let declared = declared_tools(&text);
@@ -1618,7 +1622,11 @@ pub fn diagnose_config(cache: &crate::config::ParseCache, dir: &Path) -> Check {
             Ok(_) => Check::passed(CONFIG),
             Err(_) => Check::failed(CONFIG, "config-unresolvable"),
         },
-        Err(_) if !dir.join(crate::config_model::CONFIG_FILE).exists() => {
+        Err(_)
+            if !cache
+                .files()
+                .exists(&dir.join(crate::config_model::CONFIG_FILE)) =>
+        {
             Check::failed(CONFIG, "config-missing")
         }
         Err(_) => Check::failed(CONFIG, "config-invalid"),
@@ -5368,6 +5376,40 @@ mod probe_tests {
         assert_eq!(
             diagnose_config(&crate::config::ParseCache::off(), &missing).line(),
             "config failed config-missing"
+        );
+    }
+
+    /// Fails by: the config's presence asked of the disk, so a checkout whose
+    /// run holds no config reads `config-invalid` from a file on disk the run
+    /// never loaded (AU31).
+    #[test]
+    fn a_config_absent_from_the_runs_filesystem_is_missing() {
+        let dir = repository("doctor-config-files", Some("version = 1\n"));
+        let cache = crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()));
+        assert_eq!(
+            diagnose_config(&cache, &dir).line(),
+            "config failed config-missing"
+        );
+    }
+
+    /// Fails by: the toolchain manifest read off the disk, so one only the
+    /// run's filesystem holds reads as unreadable (AU31).
+    #[test]
+    fn the_toolchain_manifest_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let manifest = Path::new("/repo/mise.toml");
+        assert_eq!(
+            diagnose_toolchain(&files, manifest, ""),
+            Toolchain::Unreadable
+        );
+        files.create_dir_all(Path::new("/repo")).unwrap();
+        files.replace(manifest, b"[tools]\n").unwrap();
+        assert_eq!(
+            diagnose_toolchain(&files, manifest, ""),
+            Toolchain::Provisioned,
+            "a manifest declaring nothing, read from the run's filesystem"
         );
     }
 

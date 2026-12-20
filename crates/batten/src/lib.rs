@@ -41821,7 +41821,7 @@ fn run_doctor(
         }
         cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(json, out),
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
-            run_doctor_toolchain(input, manifest, json, out)
+            run_doctor_toolchain(cache.files(), input, manifest, json, out)
         }
         cli::DoctorCommand::Target { ref target } => doctor::run_target(target, out, err),
         cli::DoctorCommand::Config { json } => run_doctor_config(cache, json, out),
@@ -41874,6 +41874,7 @@ fn run_doctor_forge(
 /// defeat §6 byte-stability and put the layout of somebody's disk into a diagnostic
 /// that promises not to carry one (rule 4).
 fn run_doctor_toolchain(
+    files: &dyn crate::fsio::files::Files,
     input: &mut crate::input::Input,
     manifest: &str,
     json: bool,
@@ -41882,7 +41883,7 @@ fn run_doctor_toolchain(
     // The caller performs the fetch and this decides, which is the board gates'
     // shape and what keeps the verb spawn-free — see `doctor::diagnose_toolchain`.
     let probe = input.read_to_string()?;
-    let verdict = doctor::diagnose_toolchain(std::path::Path::new(manifest), &probe);
+    let verdict = doctor::diagnose_toolchain(files, std::path::Path::new(manifest), &probe);
     if json {
         // A data channel emits its document unconditionally, including on the
         // healthy path: JSON that is sometimes absent is unparseable.
