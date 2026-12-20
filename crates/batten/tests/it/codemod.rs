@@ -216,6 +216,61 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
     );
 }
 
+/// A DISK QUESTION ASKED OF THE SEAM (#1276 AU31): an argument-less
+/// `recv.exists()` inside a named function becomes `files.exists(&recv)`, a
+/// borrowed receiver passed as written; a call with arguments, a free function
+/// of the same name, a string, a comment, a macro's tokens and the same call in
+/// another function are kept.
+///
+/// Fails by: `within` ignored, a call with arguments rewritten, a free
+/// function or text matched, or a borrow doubled.
+#[test]
+fn a_path_question_moves_onto_the_seam_inside_named_functions() {
+    const SOURCE: &str = "fn moved(p: &Path) {\n\
+                          \x20   let a = p.join(\"x\").exists();\n\
+                          \x20   let b = (&p).is_dir();\n\
+                          \x20   let c = p.exists_in(q);\n\
+                          \x20   let d = set.contains(p);\n\
+                          \x20   let e = exists();\n\
+                          \x20   let s = \"p.exists()\"; // p.is_file()\n\
+                          \x20   assert!(p.is_file());\n\
+                          \x20   let f = p.is_file::<X>();\n\
+                          }\n\
+                          fn kept(p: &Path) { let a = p.exists(); }\n";
+    let edited = codemod::method_to_call(
+        SOURCE,
+        Edition::E2021,
+        (&["exists", "is_dir", "is_file"], "files."),
+        &["moved"],
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        "fn moved(p: &Path) {\n\
+         \x20   let a = files.exists(&p.join(\"x\"));\n\
+         \x20   let b = files.is_dir(&p);\n\
+         \x20   let c = p.exists_in(q);\n\
+         \x20   let d = set.contains(p);\n\
+         \x20   let e = exists();\n\
+         \x20   let s = \"p.exists()\"; // p.is_file()\n\
+         \x20   assert!(p.is_file());\n\
+         \x20   let f = p.is_file::<X>();\n\
+         }\n\
+         fn kept(p: &Path) { let a = p.exists(); }\n"
+    );
+    assert_eq!(
+        codemod::method_to_call(
+            &edited,
+            Edition::E2021,
+            (&["exists", "is_dir"], "files."),
+            &["moved"]
+        )
+        .unwrap(),
+        edited,
+        "a second run rewrites nothing"
+    );
+}
+
 /// A LEADING ARGUMENT THREADED THROUGH ONE FUNCTION: its definition takes the
 /// parameter first, every call passes the argument first, an empty list takes
 /// it alone, and a method or another function of the same last name is kept.

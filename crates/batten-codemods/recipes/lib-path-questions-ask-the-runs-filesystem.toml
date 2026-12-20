@@ -1,0 +1,73 @@
+requires = "^1.17"
+summary = "lib.rs's existence and kind questions inside functions that hold the run's filesystem or parse cache are asked of it (AU31): the config-presence checks, the stamp and authority directory filters, the mint's prerequisite and claim, the secret-custody ledger and the cargo target probes; the symlink refreshers, the codemod listing and the test replay stay on the disk, which is their subject"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "cache.files().", within = [
+    "run_target",
+    "commit_stamp_for",
+    "hook_table",
+    "stop_facts_at",
+    "report_contract_drift",
+    "drain_advisories",
+    "mint_receipts",
+    "seed_hook_authority",
+    "load_hook_config",
+    "load_exec_settings",
+    "reconcile_secret_custody",
+    "land_ready_owes",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "files.", within = [
+    "prepare_session_setup",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::rename",
+  ], to = "cache.files().rename", within = [
+    "mint_receipts",
+  ] },
+]
+fixtures = [
+  { before = """
+fn hook_table(cache: &crate::config::ParseCache, here: &Path) -> Option<Table> {
+    if !here.join(CONFIG_FILE).exists() {
+        return None;
+    }
+    let note = "here.exists()";
+    None
+}
+fn mint_receipts(cache: &crate::config::ParseCache, store: &Path) {
+    if !store.join("a").is_file() {
+        return;
+    }
+    if std::fs::rename(&store.join("a"), &store.join("b")).is_err() {}
+}
+fn refresh_tasks_link(cache: &crate::config::ParseCache, source: &Path) {
+    if !source.is_dir() {}
+}
+""", after = """
+fn hook_table(cache: &crate::config::ParseCache, here: &Path) -> Option<Table> {
+    if !cache.files().exists(&here.join(CONFIG_FILE)) {
+        return None;
+    }
+    let note = "here.exists()";
+    None
+}
+fn mint_receipts(cache: &crate::config::ParseCache, store: &Path) {
+    if !cache.files().is_file(&store.join("a")) {
+        return;
+    }
+    if cache.files().rename(&store.join("a"), &store.join("b")).is_err() {}
+}
+fn refresh_tasks_link(cache: &crate::config::ParseCache, source: &Path) {
+    if !source.is_dir() {}
+}
+""" },
+]

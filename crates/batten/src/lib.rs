@@ -7129,7 +7129,9 @@ fn run_target(
     // somebody named that is not there, or no tree and no manifest beside the
     // cwd — which is not a workspace root at all. An unbuilt tree beside a
     // manifest is a fresh clone, and collects nothing at exit 0.
-    if !tree.is_dir() && (root.is_some() || !here.join("Cargo.toml").is_file()) {
+    if !cache.files().is_dir(&tree)
+        && (root.is_some() || !cache.files().is_file(&here.join("Cargo.toml")))
+    {
         output::message(
             mode,
             crate::surface_table::Verbosity::Normal,
@@ -7178,7 +7180,7 @@ fn run_target(
     // THE RETIRED LAP JOURNAL GOES ON FIRST RUN (CLOUD-2198), as `replay.rs`
     // retires its old state cache: nothing reads it any more. The cwd's own
     // `.git`, never an ancestor's, for `./batten.toml`'s reason.
-    if here.join(".git").exists()
+    if cache.files().exists(&here.join(".git"))
         && let Ok(git_dir) = crate::git::store_git_dir(here)
     {
         let _ = cache
@@ -25978,7 +25980,7 @@ fn commit_stamp_for(
     let start = envelope
         .cwd
         .clone()
-        .filter(|dir| dir.is_dir())
+        .filter(|dir| cache.files().is_dir(dir))
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let Some(sites) = hook::commit_sites(envelope, &start) else {
@@ -27931,7 +27933,10 @@ fn hook_table(
     overrides: &Overrides,
 ) -> Option<crate::config_model::HookConfig> {
     let here = hook_authority_root();
-    if !here.join(crate::config_model::CONFIG_FILE).exists() {
+    if !cache
+        .files()
+        .exists(&here.join(crate::config_model::CONFIG_FILE))
+    {
         return None;
     }
     // Through the call's one resolve (CLOUD-2315): this was a second full
@@ -30456,7 +30461,7 @@ fn prepare_session_setup(
     advice: &mut Vec<advisory::Advice>,
 ) {
     let here = hook_authority_root();
-    if !here.join(crate::config_model::CONFIG_FILE).exists() {
+    if !files.exists(&here.join(crate::config_model::CONFIG_FILE)) {
         return;
     }
     // EVERY CONSUMER OWES IT, declared rows or none (review of 076a19082): the
@@ -30924,7 +30929,10 @@ fn stop_facts_at(
     // Config is optional here, unlike for the mediated-call policy: the at-risk
     // half is a property of the checkout and answers with or without a
     // `batten.toml`, and the config-supplied target simply goes unset.
-    let target = if here.join(crate::config_model::CONFIG_FILE).exists() {
+    let target = if cache
+        .files()
+        .exists(&here.join(crate::config_model::CONFIG_FILE))
+    {
         resolve::resolve(cache, here, overrides)?
             .must_land_on
             .clone()
@@ -31214,7 +31222,10 @@ fn report_contract_drift(
         return;
     }
     let here = hook_authority_root();
-    if !here.join(crate::config_model::CONFIG_FILE).exists() {
+    if !cache
+        .files()
+        .exists(&here.join(crate::config_model::CONFIG_FILE))
+    {
         return;
     }
     let Ok(repo) = git::repo_root(here) else {
@@ -31789,7 +31800,8 @@ fn drain_advisories(
     // authority of its own the drain returned early while the store it wanted was
     // bound perfectly well one directory up.
     let here = hook_session_home();
-    if !here.join(crate::config_model::CONFIG_FILE).exists() {
+    let config = here.join(crate::config_model::CONFIG_FILE);
+    if !cache.files().exists(&config) {
         return Ok(());
     }
     let Ok(repo) = git::repo_root(here) else {
@@ -36089,7 +36101,7 @@ fn mint_receipts(
                 if written_now.contains(&required) {
                     continue;
                 }
-                if !store.join(&required).is_file() {
+                if !cache.files().is_file(&store.join(&required)) {
                     continue;
                 }
                 None
@@ -36101,7 +36113,7 @@ fn mint_receipts(
                 }
                 let original = store.join(&prerequisite);
                 let claimed = store.join(format!("{prerequisite}.claimed-{}", std::process::id()));
-                if std::fs::rename(&original, &claimed).is_err() {
+                if cache.files().rename(&original, &claimed).is_err() {
                     continue;
                 }
                 Some((claimed, original))
@@ -36124,7 +36136,7 @@ fn mint_receipts(
             let _ = if written.is_ok() {
                 clear_minted(cache.files(), &claimed)
             } else {
-                std::fs::rename(&claimed, &original)
+                cache.files().rename(&claimed, &original)
             };
         }
     }
@@ -36955,7 +36967,7 @@ fn seed_hook_authority(
     let start = envelope
         .cwd
         .clone()
-        .filter(|dir| dir.is_dir())
+        .filter(|dir| cache.files().is_dir(dir))
         .unwrap_or_else(|| PathBuf::from("."));
     let start_root = authority_placed(&start);
     let home = session_home(
@@ -37155,7 +37167,11 @@ fn load_hook_config(
     // NO AUTHORITY STILL HAS THE HOST'S MODE (CLOUD-2201): rules stay fail-open,
     // and the mode modules alone load, so auto mode grants and plan mode refuses
     // writes wherever the session's shell happens to stand.
-    if overrides.config_from.is_none() && !here.join(crate::config_model::CONFIG_FILE).exists() {
+    if overrides.config_from.is_none()
+        && !cache
+            .files()
+            .exists(&here.join(crate::config_model::CONFIG_FILE))
+    {
         return Ok(std::sync::Arc::new((
             hook::Policy::mode_default(harness)?,
             None,
@@ -37640,7 +37656,11 @@ fn load_exec_settings(
     // deleting `batten.toml` drops every `[[exec_pattern]]` row, so a wrapped
     // command that lies with exit `0` stops being promoted to a failure — the
     // one thing CLOUD-117 built this table to catch.
-    if overrides.config_from.is_none() && !here.join(crate::config_model::CONFIG_FILE).exists() {
+    if overrides.config_from.is_none()
+        && !cache
+            .files()
+            .exists(&here.join(crate::config_model::CONFIG_FILE))
+    {
         return Ok((Vec::new(), crate::config_model::ExecConfig::DEFAULT));
     }
     // One resolve for both, because they are one question — what this repository
@@ -38479,7 +38499,7 @@ fn reconcile_secret_custody(
     // reconciliation that minted a key would give every repository a key file for
     // running `enforce` once, and the orphan check's whole premise is that a key
     // file appearing is not the same as a generation existing.
-    if !ledger.exists() {
+    if !cache.files().exists(&ledger) {
         return Ok(false);
     }
 
@@ -43092,7 +43112,10 @@ pub fn land_ready_owes(
     root: &Path,
     now: std::time::SystemTime,
 ) -> Result<Option<refusal::Refusal>> {
-    if !root.join(crate::config_model::CONFIG_FILE).is_file() {
+    if !cache
+        .files()
+        .is_file(&root.join(crate::config_model::CONFIG_FILE))
+    {
         return Ok(None);
     }
     let harness = crate::config_model::Harness::ClaudeCode;

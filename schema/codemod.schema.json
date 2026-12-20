@@ -354,6 +354,41 @@
           ]
         },
         {
+          "description": "Each argument-less method call `recv.m()`, `m` one of `methods`,\nbecomes `{to}m(&recv)` (schema 1.17): `path.exists()` asked of the seam\na function holds as `files.exists(&path)`.",
+          "type": "object",
+          "properties": {
+            "methods": {
+              "description": "The method names (`exists`, `is_file`, `is_dir`).",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "method-to-call"
+            },
+            "to": {
+              "description": "The prefix the call takes, ending in `.` or `::` (`files.`).",
+              "type": "string"
+            },
+            "within": {
+              "description": "Only inside functions of these names; every function when empty.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "methods",
+            "to"
+          ]
+        },
+        {
           "description": "Each statement `f(ARGS);` calling one of `functions` binds its value:\n`let <bind> = f(ARGS);` (schema 1.13).",
           "type": "object",
           "properties": {

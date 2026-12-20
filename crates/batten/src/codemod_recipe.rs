@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 16, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 17, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -273,6 +273,18 @@ pub enum Step {
         /// The paths, as written (`std::env::temp_dir`, `env::temp_dir`).
         from: Vec<String>,
         /// The function the calls become.
+        to: String,
+        /// Only inside functions of these names; every function when empty.
+        #[serde(default)]
+        within: Vec<String>,
+    },
+    /// Each argument-less method call `recv.m()`, `m` one of `methods`,
+    /// becomes `{to}m(&recv)` (schema 1.17): `path.exists()` asked of the seam
+    /// a function holds as `files.exists(&path)`.
+    MethodToCall {
+        /// The method names (`exists`, `is_file`, `is_dir`).
+        methods: Vec<String>,
+        /// The prefix the call takes, ending in `.` or `::` (`files.`).
         to: String,
         /// Only inside functions of these names; every function when empty.
         #[serde(default)]
@@ -706,6 +718,12 @@ fn door_step(
         Step::BindAtEntry { within, statement } => {
             crate::codemod::bind_at_entry(text, edition, &strs(within), statement)
         }
+        Step::DropLintWaivers { lint } => crate::codemod::drop_lint_waivers(text, edition, lint),
+        Step::MethodToCall {
+            methods,
+            to,
+            within,
+        } => crate::codemod::method_to_call(text, edition, (&strs(methods), to), &strs(within)),
         Step::AddStructField {
             ty,
             after,
@@ -845,10 +863,8 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             Step::RespellMacro { from, to } => {
                 crate::codemod::respell_macro(&text, edition, &strs(from), to)?
             }
-            Step::DropLintWaivers { lint } => {
-                crate::codemod::drop_lint_waivers(&text, edition, lint)?
-            }
-            door @ (Step::RedirectChainRoot { .. }
+            door @ (Step::DropLintWaivers { .. }
+            | Step::RedirectChainRoot { .. }
             | Step::FoldStdinPipe { .. }
             | Step::FoldHeldWait { .. }
             | Step::RedirectSpawnedRoot { .. }
@@ -865,7 +881,8 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::BindCalls { .. }
             | Step::DropCallStatements { .. }
             | Step::BindAtEntry { .. }
-            | Step::AddStructField { .. }) => door_step(door, &text, edition)?,
+            | Step::AddStructField { .. }
+            | Step::MethodToCall { .. }) => door_step(door, &text, edition)?,
         };
     }
     Ok(text)
@@ -972,6 +989,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::RewriteIdentTokens { from, .. } | Step::RenameMethodCalls { from, .. } => {
                 vec![from.clone()]
             }
+            Step::MethodToCall { methods, .. } => methods.clone(),
             Step::RedirectSpawns { program, .. } => vec![program.clone()],
             Step::RespellConstructors { .. } => vec![String::from("Command")],
             Step::DropExpects { lint }
@@ -1150,6 +1168,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::DropLeadingArgument { .. }
         | Step::RespellLeadingArgument { .. }
         | Step::RenameMethodCalls { .. }
+        | Step::MethodToCall { .. }
         | Step::RemoveConstItems { .. }
         | Step::BindCalls { .. }
         | Step::DropCallStatements { .. }

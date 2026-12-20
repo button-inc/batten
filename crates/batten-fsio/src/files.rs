@@ -235,6 +235,17 @@ pub trait Files: Send + Sync + std::fmt::Debug {
         self.meta(path).is_ok()
     }
 
+    /// Whether a regular file is at `path`, as [`Path::is_file`] answers the
+    /// disk: a link is followed, and an error is `false`.
+    fn is_file(&self, path: &Path) -> bool {
+        self.meta(path).is_ok_and(|meta| meta.kind == Kind::File)
+    }
+
+    /// Whether a directory is at `path`, as [`Path::is_dir`] answers the disk.
+    fn is_dir(&self, path: &Path) -> bool {
+        self.meta(path).is_ok_and(|meta| meta.kind == Kind::Dir)
+    }
+
     /// A source a parser reads whole, as UTF-8 text: [`Files::open`] read to
     /// its end, as [`crate::stream::source_text`] reads the disk.
     ///
@@ -1000,6 +1011,22 @@ mod tests {
         format!("unsynced {first:?} {second:?} kept {kept:?} missing {missing:?}")
     }
 
+    /// WHAT IS AT A FILE, A DIRECTORY AND NOTHING: the metadata, its kind and
+    /// its absence, and `is_file`/`is_dir` as `Path`'s own answer the disk.
+    fn meta_answers(files: &dyn Files, file: &Path, dir: &Path, nowhere: &Path) -> String {
+        let kinds = [file, dir, nowhere]
+            .iter()
+            .map(|path| format!("{} {}", files.is_file(path), files.is_dir(path)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "{:?} {:?} {:?} {kinds}",
+            files.meta(file).ok(),
+            files.meta(dir).map(|meta| meta.kind).ok(),
+            files.meta(nowhere).map_err(|e| e.kind()),
+        )
+    }
+
     /// THE UNSYNCED WHOLE-LINES APPEND answers as the synced one does: a torn
     /// tail dropped before the line lands, and a missing directory refused,
     /// not created.
@@ -1089,9 +1116,7 @@ mod tests {
             unsynced_exclusive_answers(files, &at("a/u"), &at("nowhere/u")),
             format!("{:?}", files.list(&at("a")).ok()),
             format!("{:?}", files.list(&at("nowhere")).map_err(|e| e.kind())),
-            format!("{:?}", files.meta(&at("a/b/f")).ok()),
-            format!("{:?}", files.meta(&at("a")).map(|meta| meta.kind).ok()),
-            format!("{:?}", files.meta(&at("nowhere")).map_err(|e| e.kind())),
+            meta_answers(files, &at("a/b/f"), &at("a"), &at("nowhere")),
             kind(files.rename(&at("a/b/f"), &at("a/g"))),
             kind(files.replace(&at("a/h"), b"old")),
             kind(files.rename(&at("a/g"), &at("a/h"))),
@@ -1144,6 +1169,38 @@ mod tests {
     ///
     /// The disk side is the subject here, so it is real: a directory of its
     /// own under the system temp directory, removed after.
+    /// THE DISK SEAM'S KIND QUESTIONS ARE `Path`'S OWN: over a file, a
+    /// directory and a missing path, `Disk::is_file`/`is_dir`/`exists` answer
+    /// what `Path::is_file`/`is_dir`/`exists` answer, so moving a call onto the
+    /// seam changes no production answer.
+    ///
+    /// Fails by: a default that reads the wrong kind, or `exists` refusing a
+    /// directory.
+    #[test]
+    fn the_disk_seams_kind_answers_are_paths_own() {
+        let root = std::env::temp_dir().join(format!("batten-files-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        Disk.create_dir_all(&root).expect("a scratch directory");
+        let file = root.join("f");
+        Disk.replace(&file, b"x").expect("a file");
+        // A DEVICE IS NEITHER (`Kind::Other`), where the platform has one.
+        let device = Path::new(if cfg!(unix) { "/dev/null" } else { "NUL" });
+        for path in [
+            file.as_path(),
+            root.as_path(),
+            &root.join("nowhere"),
+            device,
+        ] {
+            assert_eq!(
+                (Disk.is_file(path), Disk.is_dir(path), Disk.exists(path)),
+                (path.is_file(), path.is_dir(), path.exists()),
+                "{}",
+                path.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // CONTRACT: files
     #[test]
     fn the_memory_files_answer_what_the_disk_answers() {

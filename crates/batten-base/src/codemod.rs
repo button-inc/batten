@@ -255,6 +255,109 @@ pub fn redirect_calls_within(
     Ok(edited)
 }
 
+/// Turn every argument-less method call `recv.m()`, `m` one of `methods`,
+/// into `{to}m(&recv)` (#1276 AU31): `path.exists()` becomes
+/// `files.exists(&path)`, a question the disk answered asked of the seam the
+/// function holds.
+///
+/// Only a method call with no arguments and no turbofish is matched; a call
+/// with arguments, a free function or path of the same name, a string, a
+/// comment and a macro's tokens are left alone. With `within` non-empty, only
+/// calls inside a function of one of those names are rewritten. A receiver
+/// that is itself a borrow (`&p`) is passed as written.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn method_to_call(
+    source: &str,
+    edition: Edition,
+    (methods, to): (&[&str], &str),
+    within: &[&str],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let spans: Vec<std::ops::Range<usize>> = root
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            ast::HasName::name(function)
+                .is_some_and(|name| within.contains(&name.text().to_string().as_str()))
+        })
+        .map(|function| {
+            let range = function.syntax().text_range();
+            usize::from(range.start())..usize::from(range.end())
+        })
+        .collect();
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = root
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter_map(|call| {
+            let name = call.name_ref()?;
+            let method = name.text().to_string();
+            if !methods.contains(&method.as_str())
+                || ast::HasGenericArgs::generic_arg_list(&call).is_some()
+                || call.arg_list()?.args().next().is_some()
+            {
+                return None;
+            }
+            let receiver = call.receiver()?;
+            let range = call.syntax().text_range();
+            let range = usize::from(range.start())..usize::from(range.end());
+            let inside = within.is_empty()
+                || spans
+                    .iter()
+                    .any(|span| span.start <= range.start && range.end <= span.end);
+            if !inside {
+                return None;
+            }
+            // `(&p).is_dir()` passes `&p`: the parentheses were only there so
+            // the borrow could take a method.
+            let receiver = match receiver {
+                ast::Expr::ParenExpr(paren) => match paren.expr() {
+                    Some(inner @ ast::Expr::RefExpr(_)) => inner,
+                    _ => ast::Expr::ParenExpr(paren),
+                },
+                other => other,
+            };
+            let receiver = receiver.syntax().text().to_string();
+            let borrowed = if receiver.starts_with('&') {
+                receiver
+            } else {
+                format!("&{receiver}")
+            };
+            Some((range, format!("{to}{method}({borrowed})")))
+        })
+        .collect();
+    if edits.is_empty() {
+        return Ok(source.to_owned());
+    }
+    // AN OUTER CALL HOLDING AN INNER ONE (`a.exists().then(…)` never, but
+    // `p.parent().unwrap().is_dir()` with `parent` listed) is cut from the end,
+    // and a range inside one already cut is dropped, so offsets hold.
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    let mut cut: Option<std::ops::Range<usize>> = None;
+    for (range, text) in edits {
+        if cut
+            .as_ref()
+            .is_some_and(|outer| outer.start <= range.start && range.end <= outer.end)
+        {
+            continue;
+        }
+        edited.replace_range(range.clone(), &text);
+        cut = Some(range);
+    }
+    Ok(edited)
+}
+
 /// Give the free function `function` a new leading parameter `param` and pass
 /// `arg` first at every call of it in `source` (#1276): a value threaded down a
 /// call chain, as a verb's `&mut Input` is, one function per step, bottom-up.
