@@ -83,7 +83,13 @@ const STORE: &str = "batten-sightings";
 /// clause. The opposite default would silently withhold the remedy from a reader
 /// who has never seen it, which is the whole defect.
 #[must_use]
-pub fn first_sighting(root: &Path, context: &str, key: &str, full: &str) -> bool {
+pub fn first_sighting(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    context: &str,
+    key: &str,
+    full: &str,
+) -> bool {
     let Some(dir) = context_dir(root, context) else {
         return true;
     };
@@ -91,14 +97,16 @@ pub fn first_sighting(root: &Path, context: &str, key: &str, full: &str) -> bool
     // the mark are one operation, so of a parallel batch of identical firings
     // exactly one reads "first". A check-then-write let every one of them.
     let path = dir.join(crate::digest::sha256_hex(key.as_bytes()));
-    let _ = std::fs::create_dir_all(&dir);
+    let files = cache.files();
+    let _ = files.create_dir_all(&dir);
     // An error other than "already there" answers TRUE: an unwritable store
     // means the next firing explains itself again, which is the safe direction.
     //
     // UNSYNCED (CLOUD-2315): this runs on every refused call, and a marker lost
     // to a power failure costs one repeated explanation — the same answer as an
     // unwritable store. Measured, its `fsync` was 40 ms of one deny.
-    crate::durable::create_exclusive_as(&path, full, crate::durable::Persist::Atomic)
+    files
+        .create_exclusive_as(&path, full.as_bytes(), crate::durable::Persist::Atomic)
         .unwrap_or(true)
 }
 
@@ -114,14 +122,19 @@ const LEGEND_KEY: &str = "legend";
 
 /// Whether this context's epoch still owes the legend, marking it delivered.
 #[must_use]
-pub fn legend_due(root: &Path, context: &str) -> bool {
-    first_sighting(root, context, LEGEND_KEY, LEGEND)
+pub fn legend_due(cache: &crate::config::ParseCache, root: &Path, context: &str) -> bool {
+    first_sighting(cache, root, context, LEGEND_KEY, LEGEND)
 }
 
 /// `text` with the legend ahead of it if this context has not had it this epoch.
 #[must_use]
-pub fn with_legend(root: &Path, context: &str, text: &str) -> String {
-    if legend_due(root, context) {
+pub fn with_legend(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    context: &str,
+    text: &str,
+) -> String {
+    if legend_due(cache, root, context) {
         return format!("{LEGEND}\n{text}");
     }
     text.to_owned()
@@ -135,10 +148,15 @@ fn context_dir(root: &Path, context: &str) -> Option<std::path::PathBuf> {
 
 /// Which arm this firing of `refusal` gets in `context`, marking it seen.
 #[must_use]
-pub fn sight(root: &Path, context: &str, refusal: &Refusal) -> Arm {
+pub fn sight(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    context: &str,
+    refusal: &Refusal,
+) -> Arm {
     let full = refusal.render_finding(Arm::Full);
     let key = refusal.sighting_key();
-    if !first_sighting(root, context, &key, &full) {
+    if !first_sighting(cache, root, context, &key, &full) {
         return Arm::Pointer;
     }
     Arm::Full
@@ -150,12 +168,20 @@ pub fn sight(root: &Path, context: &str, refusal: &Refusal) -> Arm {
 /// admits: a finding marked and then cut would read as delivered to a reader
 /// who never saw it, and its next firing would be the pointer alone.
 #[must_use]
-pub fn peek(root: &Path, context: &str, refusal: &Refusal) -> Arm {
+pub fn peek(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    context: &str,
+    refusal: &Refusal,
+) -> Arm {
     let Some(dir) = context_dir(root, context) else {
         return Arm::Full;
     };
     let key = refusal.sighting_key();
-    if dir.join(crate::digest::sha256_hex(key.as_bytes())).exists() {
+    if cache
+        .files()
+        .exists(&dir.join(crate::digest::sha256_hex(key.as_bytes())))
+    {
         Arm::Pointer
     } else {
         Arm::Full
@@ -164,9 +190,9 @@ pub fn peek(root: &Path, context: &str, refusal: &Refusal) -> Arm {
 
 /// Forget every item this ONE context has seen (CLOUD-2075). Other contexts in
 /// the clone are never touched.
-pub fn forget_sightings(root: &Path, context: &str) {
+pub fn forget_sightings(cache: &crate::config::ParseCache, root: &Path, context: &str) {
     if let Some(dir) = context_dir(root, context) {
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = cache.files().remove_dir_all(&dir);
     }
 }
 
@@ -174,6 +200,13 @@ pub fn forget_sightings(root: &Path, context: &str) {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod sightings {
     use super::*;
+
+    /// The case's parse cache, over a fresh in-memory filesystem: the marks
+    /// land there, never on disk.
+    fn held_cache() -> crate::config::ParseCache {
+        crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    }
 
     /// A git repository to key the store against.
     fn repo(name: &str) -> std::path::PathBuf {
@@ -197,13 +230,14 @@ mod sightings {
     /// rendering that cost a session. Neither is right and only the pair says so.
     #[test]
     fn a_class_explains_itself_once_and_then_stops() {
+        let cache = held_cache();
         let dir = repo("once");
         assert!(
-            first_sighting(&dir, "s", "branch write unsafe", "full"),
+            first_sighting(&cache, &dir, "s", "branch write unsafe", "full"),
             "a class this context has not raised explains itself"
         );
         assert!(
-            !first_sighting(&dir, "s", "branch write unsafe", "full"),
+            !first_sighting(&cache, &dir, "s", "branch write unsafe", "full"),
             "and does not explain itself a second time"
         );
     }
@@ -211,10 +245,17 @@ mod sightings {
     /// The store is KEYED, so one class going quiet does not silence another.
     #[test]
     fn each_class_is_counted_on_its_own() {
+        let cache = held_cache();
         let dir = repo("keyed");
-        assert!(first_sighting(&dir, "s", "branch write unsafe", "a"));
+        assert!(first_sighting(
+            &cache,
+            &dir,
+            "s",
+            "branch write unsafe",
+            "a"
+        ));
         assert!(
-            first_sighting(&dir, "s", "path write refused", "b"),
+            first_sighting(&cache, &dir, "s", "path write refused", "b"),
             "a different class has still never been seen"
         );
     }
@@ -223,18 +264,37 @@ mod sightings {
     /// context leaves another's sightings alone (CLOUD-2075).
     #[test]
     fn a_new_session_hears_it_again() {
+        let cache = held_cache();
         let dir = repo("cleared");
-        assert!(first_sighting(&dir, "a", "branch write unsafe", "full"));
-        assert!(first_sighting(&dir, "b", "branch write unsafe", "full"));
-        assert!(!first_sighting(&dir, "a", "branch write unsafe", "full"));
+        assert!(first_sighting(
+            &cache,
+            &dir,
+            "a",
+            "branch write unsafe",
+            "full"
+        ));
+        assert!(first_sighting(
+            &cache,
+            &dir,
+            "b",
+            "branch write unsafe",
+            "full"
+        ));
+        assert!(!first_sighting(
+            &cache,
+            &dir,
+            "a",
+            "branch write unsafe",
+            "full"
+        ));
 
-        forget_sightings(&dir, "a");
+        forget_sightings(&cache, &dir, "a");
         assert!(
-            first_sighting(&dir, "a", "branch write unsafe", "full"),
+            first_sighting(&cache, &dir, "a", "branch write unsafe", "full"),
             "session start forgets, so the next reader is told"
         );
         assert!(
-            !first_sighting(&dir, "b", "branch write unsafe", "full"),
+            !first_sighting(&cache, &dir, "b", "branch write unsafe", "full"),
             "and another context keeps what it saw"
         );
     }
@@ -243,16 +303,17 @@ mod sightings {
     /// forgotten context hears it again (CLOUD-2145).
     #[test]
     fn the_legend_comes_once_per_epoch() {
+        let cache = held_cache();
         let dir = repo("legend");
-        let first = with_legend(&dir, "s", "line one");
+        let first = with_legend(&cache, &dir, "s", "line one");
         assert!(first.starts_with(LEGEND) && first.ends_with("line one"));
-        assert_eq!(with_legend(&dir, "s", "line two"), "line two");
+        assert_eq!(with_legend(&cache, &dir, "s", "line two"), "line two");
         assert!(
-            with_legend(&dir, "t", "other").starts_with(LEGEND),
+            with_legend(&cache, &dir, "t", "other").starts_with(LEGEND),
             "another context is its own epoch"
         );
-        forget_sightings(&dir, "s");
-        assert!(with_legend(&dir, "s", "again").starts_with(LEGEND));
+        forget_sightings(&cache, &dir, "s");
+        assert!(with_legend(&cache, &dir, "s", "again").starts_with(LEGEND));
     }
 
     /// A TREE WITH NO GIT DIRECTORY ANSWERS TRUE, which is the safe direction:
@@ -260,12 +321,18 @@ mod sightings {
     /// reader the only actionable part of the refusal.
     #[test]
     fn an_unreachable_store_explains_itself_rather_than_going_quiet() {
+        let cache = held_cache();
+        // A path no repository resolves from: nothing on disk is created.
         let dir = std::env::temp_dir().join(format!("batten-no-git-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the fixture directory");
-        assert!(first_sighting(&dir, "s", "branch write unsafe", "full"));
+        assert!(first_sighting(
+            &cache,
+            &dir,
+            "s",
+            "branch write unsafe",
+            "full"
+        ));
         assert!(
-            first_sighting(&dir, "s", "branch write unsafe", "full"),
+            first_sighting(&cache, &dir, "s", "branch write unsafe", "full"),
             "and keeps doing so, because nothing could record that it had"
         );
     }

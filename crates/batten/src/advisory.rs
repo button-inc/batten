@@ -88,13 +88,14 @@ impl Advice {
     /// due. It takes the repair, never text, so no call site words the line.
     #[must_use]
     pub fn repaired(
+        cache: &crate::config::ParseCache,
         tier: AdvisoryTier,
         repair: &impl Rendered,
         legend: Option<(&std::path::Path, &str)>,
     ) -> Advice {
         let line = repair.rendered();
         let text = match legend {
-            Some((home, context)) => crate::sighting::with_legend(home, context, &line),
+            Some((home, context)) => crate::sighting::with_legend(cache, home, context, &line),
             None => line,
         };
         Advice {

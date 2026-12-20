@@ -2218,6 +2218,7 @@ fn follow_line(pinned: &str) -> String {
 ///
 /// A payload naming no session says the line every time, as a sighting does.
 fn say_follow_once(
+    cache: &crate::config::ParseCache,
     target: &FollowTarget,
     value: &batten_facts::json::Value,
     err: &mut dyn Write,
@@ -2227,7 +2228,13 @@ fn say_follow_once(
     let first = hook::present_str(value, "session_id").is_none_or(|session| {
         let context = hook::sighting_context(&session, agent.as_deref());
         // The store `expire_sightings` forgets, so a compacted window hears it again.
-        sighting::first_sighting(hook_authority_root(), &context, "engine-followed", &line)
+        sighting::first_sighting(
+            cache,
+            hook_authority_root(),
+            &context,
+            "engine-followed",
+            &line,
+        )
     });
     if first {
         writeln!(err, "{line}")?;
@@ -26135,7 +26142,7 @@ fn run_hook(
     // THE FOLLOW, BEFORE THIS BUILD READS THE PAYLOAD FOR ITSELF. An answer the
     // §7 table names is this invocation's; anything else decided nothing and
     // falls through, over a stream this process has already taken.
-    let followed = follow_to_pinned(pinned, &payload, out, err)?;
+    let followed = follow_to_pinned(cache, pinned, &payload, out, err)?;
     if let Some(code) = followed.answer {
         return Ok(code);
     }
@@ -26842,8 +26849,16 @@ fn answer_decision(
     } else {
         (decision, None)
     };
-    let context = preapproval_context(harness, &decision, envelope, &mut advice, ceiling);
-    emit_channel(harness, envelope, out, err, advice, ceiling, &decision)?;
+    let context = preapproval_context(cache, harness, &decision, envelope, &mut advice, ceiling);
+    emit_channel(
+        (cache, harness),
+        envelope,
+        out,
+        err,
+        advice,
+        ceiling,
+        &decision,
+    )?;
     let rendering = Rendering {
         context: context.as_deref(),
         updated_input: carried_rewrite(
@@ -26874,6 +26889,7 @@ fn answer_decision(
 /// its output. ONLY `silent` arrives: a `retry` repair is a `Deny` carrying
 /// `call retry now`, because the call as made did not happen.
 fn push_repair_record(
+    cache: &crate::config::ParseCache,
     decision: &hook::Decision,
     envelope: &hook::Envelope,
     advice: &mut Vec<advisory::Advice>,
@@ -26883,6 +26899,7 @@ fn push_repair_record(
     };
     let context = envelope.context();
     advice.push(advisory::Advice::repaired(
+        cache,
         severity::AdvisoryTier::Advisory,
         repair,
         context
@@ -27090,6 +27107,7 @@ fn grant_rewrite(
 /// carry. An ask is one document on stdout as a grant is, so advice left for
 /// the channel beside it would be a second document the host discards.
 fn preapproval_context(
+    cache: &crate::config::ParseCache,
     harness: crate::config_model::Harness,
     decision: &hook::Decision,
     envelope: &hook::Envelope,
@@ -27104,11 +27122,11 @@ fn preapproval_context(
         return None;
     }
     let taken = std::mem::take(advice);
-    let mut sighter = HookSighter::new(harness, envelope);
+    let mut sighter = HookSighter::new(cache, harness, envelope);
     let emission = advisory::admit(taken, ceiling, &mut sighter);
     let text = closed_emission(emission, ceiling);
     Some(if sighter.sighted {
-        legend_for(envelope, text)
+        legend_for(cache, envelope, text)
     } else {
         text
     })
@@ -27817,6 +27835,7 @@ impl<'a> Handoff<'a> {
 ///
 /// Only a write of the child's accepted answer to `out`.
 fn follow_to_pinned<'a>(
+    cache: &crate::config::ParseCache,
     pinned: Option<&'a FollowTarget>,
     payload: &Payload,
     out: &mut dyn Write,
@@ -27837,7 +27856,7 @@ fn follow_to_pinned<'a>(
     };
     let followed = hand_off(&target.root, &target.argv, &raw, out)?;
     if followed.ran.is_some() {
-        say_follow_once(target, &payload.streamed.value, err)?;
+        say_follow_once(cache, target, &payload.streamed.value, err)?;
     }
     Ok(followed)
 }
@@ -28955,16 +28974,23 @@ fn push_finding(
 /// marks nothing. `sighted` is whether any finding was marked on a reachable
 /// channel, which is what earns the epoch's legend.
 struct HookSighter<'a> {
+    /// The run's parse cache, whose filesystem holds the sighting marks.
+    cache: &'a crate::config::ParseCache,
     envelope: &'a hook::Envelope,
     reached: bool,
     sighted: bool,
 }
 
 impl<'a> HookSighter<'a> {
-    fn new(harness: crate::config_model::Harness, envelope: &'a hook::Envelope) -> HookSighter<'a> {
+    fn new(
+        cache: &'a crate::config::ParseCache,
+        harness: crate::config_model::Harness,
+        envelope: &'a hook::Envelope,
+    ) -> HookSighter<'a> {
         let capabilities = harness.capabilities();
         let reached = capabilities.advisory_reachable(&envelope.raw_event);
         HookSighter {
+            cache,
             envelope,
             reached,
             sighted: false,
@@ -28975,7 +29001,9 @@ impl<'a> HookSighter<'a> {
 impl advisory::Sighter for HookSighter<'_> {
     fn peek(&self, refusal: &Refusal) -> refusal::Arm {
         match (self.reached, self.envelope.context()) {
-            (true, Some(context)) => sighting::peek(hook_session_home(), &context, refusal),
+            (true, Some(context)) => {
+                sighting::peek(self.cache, hook_session_home(), &context, refusal)
+            }
             _ => refusal::Arm::Full,
         }
     }
@@ -28985,7 +29013,12 @@ impl advisory::Sighter for HookSighter<'_> {
             return refusal::Arm::Full;
         }
         self.sighted = true;
-        arm_for(hook::HookSource::Harness, self.envelope, refusal)
+        arm_for(
+            self.cache,
+            hook::HookSource::Harness,
+            self.envelope,
+            refusal,
+        )
     }
 }
 
@@ -29021,9 +29054,13 @@ fn closed_emission(
 /// `text` with the reading legend ahead of it when it is the first finding this
 /// context meets in its epoch (CLOUD-2145); unchanged where there is no context
 /// to mark it in, which is the session-less payload every other store skips too.
-fn legend_for(envelope: &hook::Envelope, text: String) -> String {
+fn legend_for(
+    cache: &crate::config::ParseCache,
+    envelope: &hook::Envelope,
+    text: String,
+) -> String {
     match envelope.context() {
-        Some(context) => sighting::with_legend(hook_session_home(), &context, &text),
+        Some(context) => sighting::with_legend(cache, hook_session_home(), &context, &text),
         None => text,
     }
 }
@@ -29326,7 +29363,7 @@ fn expire_sightings(cache: &crate::config::ParseCache, envelope: &hook::Envelope
     };
     match envelope.start_source.as_deref() {
         Some("resume" | "fork") => {}
-        _ => sighting::forget_sightings(hook_session_home(), &context),
+        _ => sighting::forget_sightings(cache, hook_session_home(), &context),
     }
 }
 
@@ -29400,7 +29437,7 @@ fn rewrite_post_tool(
     // ONE DOCUMENT FOR BOTH REWRITES: the seen-finding collapse and the
     // result bound each change what the model reads, and the host reads the
     // first JSON document on stdout and drops the rest.
-    let collapsed = collapse_seen_output(envelope);
+    let collapsed = collapse_seen_output(cache, envelope);
     let current = collapsed.as_ref().unwrap_or(&envelope.result);
     // A VIEW READ IS NEVER BOUNDED (CLOUD-2228), spilled or not: emitting
     // nothing leaves the host its own result. A SPILLED RESULT IS POINTED AT
@@ -29751,7 +29788,10 @@ fn shows_a_capture(command: &str) -> bool {
 /// same lifecycle as a hook one. The rewrite document is emitted only where the
 /// host is measured to honour it ([`hook::encode_tool_output`]) and only when a
 /// line changed. A session-less payload marks nothing.
-fn collapse_seen_output(envelope: &hook::Envelope) -> Option<batten_facts::json::Value> {
+fn collapse_seen_output(
+    cache: &crate::config::ParseCache,
+    envelope: &hook::Envelope,
+) -> Option<batten_facts::json::Value> {
     let context = envelope.context()?;
     // DATA IS NEVER REWRITTEN (CLOUD-2215): a `gh pr view` or a `cat` quoting a
     // finding is a document, and cutting its lines handed the model an altered
@@ -29767,7 +29807,7 @@ fn collapse_seen_output(envelope: &hook::Envelope) -> Option<batten_facts::json:
             continue;
         };
         let cut = refusal::collapse(text, |key, full| {
-            sighting::first_sighting(root, &context, key, full)
+            sighting::first_sighting(cache, root, &context, key, full)
         });
         if cut != text {
             changed = true;
@@ -30500,7 +30540,7 @@ fn fire_actions(
 /// path is untouched — advice is the only document there, which is the behaviour
 /// CLOUD-1131 measured and shipped.
 fn emit_channel(
-    harness: crate::config_model::Harness,
+    (cache, harness): (&crate::config::ParseCache, crate::config_model::Harness),
     envelope: &hook::Envelope,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -30508,18 +30548,18 @@ fn emit_channel(
     ceiling: Option<&crate::config_model::Channel>,
     decision: &hook::Decision,
 ) -> Result<()> {
-    push_repair_record(decision, envelope, &mut advice);
+    push_repair_record(cache, decision, envelope, &mut advice);
     let speaks_a_verdict = matches!(decision, hook::Decision::Deny(_) | hook::Decision::Ask(_));
     if advice.is_empty() || speaks_a_verdict {
         return Ok(());
     }
     // Marked only here, after the verdict's early return, so advice dropped
     // beside a verdict is never recorded as seen (CLOUD-2075).
-    let mut sighter = HookSighter::new(harness, envelope);
+    let mut sighter = HookSighter::new(cache, harness, envelope);
     let emission = advisory::admit(advice, ceiling, &mut sighter);
     let text = closed_emission(emission, ceiling);
     let text = if sighter.sighted {
-        legend_for(envelope, text)
+        legend_for(cache, envelope, text)
     } else {
         text
     };
@@ -30576,7 +30616,7 @@ fn worktree_answer(
     };
     let pending = std::mem::take(advice);
     if !pending.is_empty() {
-        let mut sighter = HookSighter::new(harness, envelope);
+        let mut sighter = HookSighter::new(cache, harness, envelope);
         let emission = advisory::admit(pending, ceiling, &mut sighter);
         output::verdict(err, &closed_emission(emission, ceiling))?;
     }
@@ -36968,7 +37008,12 @@ struct Rendering<'a> {
 
 /// The one chooser between a finding's two arms (CLOUD-2075): the source's
 /// declared lifecycle, consulted against the context's store.
-fn arm_for(source: hook::HookSource, envelope: &hook::Envelope, refusal: &Refusal) -> refusal::Arm {
+fn arm_for(
+    cache: &crate::config::ParseCache,
+    source: hook::HookSource,
+    envelope: &hook::Envelope,
+    refusal: &Refusal,
+) -> refusal::Arm {
     // THE UNLOADED REFUSAL SAYS ITS CAUSE ON EVERY FIRING, as an `ask` does
     // (CLOUD-2595 §2f). It carries no subjects and no routes, so its pointer arm
     // is the bare head — measured in a consumer, every call after the
@@ -36980,7 +37025,7 @@ fn arm_for(source: hook::HookSource, envelope: &hook::Envelope, refusal: &Refusa
     }
     match (source.finding_lifecycle(), envelope.context()) {
         (hook::Lifecycle::Sighted, Some(context)) => {
-            sighting::sight(hook_session_home(), &context, refusal)
+            sighting::sight(cache, hook_session_home(), &context, refusal)
         }
         (hook::Lifecycle::Sighted, None) | (hook::Lifecycle::PrintedFull, _) => refusal::Arm::Full,
     }
@@ -37033,12 +37078,12 @@ fn render(
             // `render_finding` projects and stays pure; consulting-and-marking
             // the context's store is a write, and a write belongs at the boundary
             // with every other one. `arm_for` is the one chooser (CLOUD-2075).
-            let arm = arm_for(hook::HookSource::Harness, envelope, &refusal);
+            let arm = arm_for(cache, hook::HookSource::Harness, envelope, &refusal);
             // A deny always reaches the model (its body or its stderr), so it
             // earns the epoch's legend unconditionally (CLOUD-2145).
             let legend = envelope
                 .context()
-                .is_some_and(|context| sighting::legend_due(hook_session_home(), &context))
+                .is_some_and(|context| sighting::legend_due(cache, hook_session_home(), &context))
                 .then_some(sighting::LEGEND);
             let rendered = refusal.render_finding(arm);
             let reason = match legend {
@@ -37112,7 +37157,7 @@ fn render(
             // pre-approved call, so its reason is read by the model, for which
             // a repeat of the definition is a copy of what is already above.
             let grant = grant.with_severity(crate::grammar::Severity::Note);
-            let arm = arm_for(hook::HookSource::Harness, envelope, &grant);
+            let arm = arm_for(cache, hook::HookSource::Harness, envelope, &grant);
             let reason = grant.render_finding(arm);
             match hook::encode_preapproval(
                 harness,

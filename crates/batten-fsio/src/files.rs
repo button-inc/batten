@@ -81,7 +81,23 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// # Errors
     ///
     /// `NotFound` when the directory is missing; any other write error.
-    fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool>;
+    fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool> {
+        self.create_exclusive_as(path, contents, crate::durable::Persist::Synced)
+    }
+
+    /// [`Files::create_exclusive`] at a chosen persistence tier: exactly one
+    /// caller still creates it; `Atomic` only skips the wait for the disk, for
+    /// a mark whose loss costs a repeat and nothing more.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn create_exclusive_as(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        persist: crate::durable::Persist,
+    ) -> io::Result<bool>;
 
     /// Make `path` and every missing directory above it.
     ///
@@ -220,8 +236,13 @@ impl Files for Disk {
         crate::durable::append_whole_lines(path, text)
     }
 
-    fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool> {
-        crate::durable::create_exclusive(path, contents)
+    fn create_exclusive_as(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        persist: crate::durable::Persist,
+    ) -> io::Result<bool> {
+        crate::durable::create_exclusive_as(path, contents, persist)
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
@@ -528,7 +549,14 @@ mod memory {
             self.append(path, text)
         }
 
-        fn create_exclusive(&self, path: &Path, contents: &[u8]) -> io::Result<bool> {
+        // Memory holds nothing a power failure could lose, so every tier is
+        // the same operation.
+        fn create_exclusive_as(
+            &self,
+            path: &Path,
+            contents: &[u8],
+            _persist: crate::durable::Persist,
+        ) -> io::Result<bool> {
             let at = self.at(path)?;
             parent_must_exist(&at)?;
             if at.exists().map_err(io_error)? {
@@ -731,6 +759,22 @@ mod tests {
         )
     }
 
+    /// THE UNSYNCED TIER answers as the synced one does: once, then never, the
+    /// first contents kept, and a missing directory refused, not created.
+    fn unsynced_exclusive_answers(files: &dyn Files, at: &Path, missing: &Path) -> String {
+        let atomic = crate::durable::Persist::Atomic;
+        let first = files.create_exclusive_as(at, b"1", atomic).ok();
+        let second = files.create_exclusive_as(at, b"2", atomic).ok();
+        let kept = files
+            .source_text(at)
+            .map_err(|error| error.kind())
+            .map(|text| text == "1");
+        let missing = files
+            .create_exclusive_as(missing, b"1", atomic)
+            .map_err(|error| error.kind());
+        format!("unsynced {first:?} {second:?} kept {kept:?} missing {missing:?}")
+    }
+
     /// One script of operations, every answer written down, so two
     /// filesystems are compared by what they said, not by how.
     fn transcript(files: &dyn Files, root: &Path) -> Vec<String> {
@@ -797,6 +841,7 @@ mod tests {
             format!("{:?}", files.create_exclusive(&at("a/e"), b"1").ok()),
             format!("{:?}", files.create_exclusive(&at("a/e"), b"2").ok()),
             read(&at("a/e")),
+            unsynced_exclusive_answers(files, &at("a/u"), &at("nowhere/u")),
             format!("{:?}", files.list(&at("a")).ok()),
             format!("{:?}", files.list(&at("nowhere")).map_err(|e| e.kind())),
             format!("{:?}", files.meta(&at("a/b/f")).ok()),
