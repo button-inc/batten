@@ -1,0 +1,14 @@
+requires = "^1.16"
+summary = "The startup module's own definitions and calls of its six check functions take the run's parse cache (AU31); its cases own a fresh one"
+edition = "2024"
+roots = ["crates/batten/src/startup.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "evaluate",
+    "ran_unless_unconfigured",
+    "ran_unless_unconfigured_with",
+    "repair",
+    "repair_with",
+    "unconfigured",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

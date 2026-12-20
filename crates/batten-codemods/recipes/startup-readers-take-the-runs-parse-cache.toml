@@ -1,0 +1,14 @@
+requires = "^1.16"
+summary = "Session-setup checks list the repository through the run's filesystem (AU31): the six startup functions take the run's parse cache, their callers pass the one they hold, and each case owns a fresh one"
+edition = "2024"
+roots = ["crates/batten/src/startup.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "startup::evaluate",
+    "startup::ran_unless_unconfigured",
+    "startup::ran_unless_unconfigured_with",
+    "startup::repair",
+    "startup::repair_with",
+    "startup::unconfigured",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

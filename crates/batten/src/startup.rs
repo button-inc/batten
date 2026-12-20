@@ -307,9 +307,9 @@ pub const ENVIRONMENT_UNCONFIGURED: &str = "environment-unconfigured";
 /// is rather than the way `check` is, and §5's reading of that is unchanged
 /// here. What it does not do is mutate, which is the whole of `--repair`.
 #[must_use]
-pub fn evaluate(root: &Path, rows: &[Startup]) -> Vec<Outcome> {
+pub fn evaluate(cache: &crate::config::ParseCache, root: &Path, rows: &[Startup]) -> Vec<Outcome> {
     rows.iter()
-        .map(|row| match ran_unless_unconfigured(root, row) {
+        .map(|row| match ran_unless_unconfigured(cache, root, row) {
             Err(unconfigured) => unconfigured,
             Ok(Some(true)) => Outcome::passed(&row.id),
             // `not-provisioned` WHETHER OR NOT A REPAIR IS DECLARED, because
@@ -327,8 +327,12 @@ pub fn evaluate(root: &Path, rows: &[Startup]) -> Vec<Outcome> {
 
 /// The row's check, or the [`ENVIRONMENT_UNCONFIGURED`] outcome when the row
 /// installs an environment nothing configures — decided before anything runs.
-fn ran_unless_unconfigured(root: &Path, row: &Startup) -> Result<Option<bool>, Outcome> {
-    ran_unless_unconfigured_with(root, row, &mut ran_clean)
+fn ran_unless_unconfigured(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    row: &Startup,
+) -> Result<Option<bool>, Outcome> {
+    ran_unless_unconfigured_with(cache, root, row, &mut ran_clean)
 }
 
 /// How a row's argv is run: [`ran_clean`] in production, a case's in-process
@@ -337,11 +341,12 @@ pub(crate) type Runner<'a> = dyn FnMut(&Path, &[String], Decided) -> Option<bool
 
 /// [`ran_unless_unconfigured`] through `run`.
 fn ran_unless_unconfigured_with(
+    cache: &crate::config::ParseCache,
     root: &Path,
     row: &Startup,
     run: &mut Runner<'_>,
 ) -> Result<Option<bool>, Outcome> {
-    if unconfigured(root, row) {
+    if unconfigured(cache, root, row) {
         return Err(Outcome::failed(&row.id, ENVIRONMENT_UNCONFIGURED));
     }
     Ok(run(root, &row.check, row.decided_by))
@@ -359,15 +364,20 @@ fn ran_unless_unconfigured_with(
 /// evidence anything is wrong, and mutating on a could-not-look is the inverse
 /// of the direction every other fact in this tree fails in.
 #[must_use]
-pub fn repair(root: &Path, rows: &[Startup]) -> Vec<Outcome> {
-    repair_with(root, rows, &mut ran_clean)
+pub fn repair(cache: &crate::config::ParseCache, root: &Path, rows: &[Startup]) -> Vec<Outcome> {
+    repair_with(cache, root, rows, &mut ran_clean)
 }
 
 /// [`repair`], each argv run through `run` (CLOUD-2904).
-pub fn repair_with(root: &Path, rows: &[Startup], run: &mut Runner<'_>) -> Vec<Outcome> {
+pub fn repair_with(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    rows: &[Startup],
+    run: &mut Runner<'_>,
+) -> Vec<Outcome> {
     rows.iter()
         .map(|row| {
-            let first = match ran_unless_unconfigured_with(root, row, run) {
+            let first = match ran_unless_unconfigured_with(cache, root, row, run) {
                 Ok(first) => first,
                 Err(unconfigured) => return unconfigured,
             };
@@ -414,7 +424,7 @@ pub fn repair_with(root: &Path, rows: &[Startup], run: &mut Runner<'_>) -> Vec<O
 /// spelling read off the tree, never written down here (non-negotiable rule
 /// 1). A name configured only under a subdirectory reads as unconfigured: the
 /// loud direction.
-fn unconfigured(root: &Path, row: &Startup) -> bool {
+fn unconfigured(cache: &crate::config::ParseCache, root: &Path, row: &Startup) -> bool {
     let Some(install) = row
         .preset
         .as_deref()
@@ -430,12 +440,7 @@ fn unconfigured(root: &Path, row: &Startup) -> bool {
     else {
         return false;
     };
-    let named: Vec<String> = std::fs::read_dir(root).map_or_default(|entries| {
-        entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect()
-    });
+    let named: Vec<String> = cache.files().list(root).unwrap_or_default();
     listed
         .split(install.separator)
         .any(|environment| !configured(&named, environment))
@@ -482,7 +487,7 @@ mod tests {
             &["true"],
             Some(&["touch", marker.to_str().unwrap()]),
         )];
-        let out = repair(&dir, &rows);
+        let out = repair(&crate::config::ParseCache::off(), &dir, &rows);
         assert_eq!(out[0].line(), "clean ok");
         // The load-bearing half: without it this passes over a build that runs
         // every repair unconditionally and reports the check afterwards.
@@ -500,14 +505,24 @@ mod tests {
         let mut talkative = row("speaks", &["echo", "aqua:some/tool (missing)"], None);
 
         assert_eq!(
-            evaluate(&dir, std::slice::from_ref(&talkative))[0].line(),
+            evaluate(
+                &crate::config::ParseCache::off(),
+                &dir,
+                std::slice::from_ref(&talkative)
+            )[0]
+            .line(),
             "speaks ok",
             "read by exit status alone, a reporter is indistinguishable from a gate"
         );
 
         talkative.decided_by = Decided::SilentExit;
         assert_eq!(
-            evaluate(&dir, std::slice::from_ref(&talkative))[0].line(),
+            evaluate(
+                &crate::config::ParseCache::off(),
+                &dir,
+                std::slice::from_ref(&talkative)
+            )[0]
+            .line(),
             "speaks failed not-provisioned"
         );
     }
@@ -520,7 +535,10 @@ mod tests {
             decided_by: Decided::SilentExit,
             ..row("quiet", &["true"], None)
         }];
-        assert_eq!(evaluate(&scratch("quiet"), &rows)[0].line(), "quiet ok");
+        assert_eq!(
+            evaluate(&crate::config::ParseCache::off(), &scratch("quiet"), &rows)[0].line(),
+            "quiet ok"
+        );
     }
 
     /// Trailing whitespace is not speech. `mise ls --current --missing` writes a
@@ -532,7 +550,10 @@ mod tests {
             decided_by: Decided::SilentExit,
             ..row("blank", &["echo", ""], None)
         }];
-        assert_eq!(evaluate(&scratch("blank"), &rows)[0].line(), "blank ok");
+        assert_eq!(
+            evaluate(&crate::config::ParseCache::off(), &scratch("blank"), &rows)[0].line(),
+            "blank ok"
+        );
     }
 
     /// A NON-ZERO EXIT IS STILL A FAILURE UNDER `SilentExit`, silence or not.
@@ -546,7 +567,12 @@ mod tests {
             ..row("failed-quietly", &["false"], None)
         }];
         assert_eq!(
-            evaluate(&scratch("failed-quietly"), &rows)[0].line(),
+            evaluate(
+                &crate::config::ParseCache::off(),
+                &scratch("failed-quietly"),
+                &rows
+            )[0]
+            .line(),
             "failed-quietly failed not-provisioned"
         );
     }
@@ -578,13 +604,16 @@ mod tests {
                 Some(&["rm", "-v", outstanding.as_str()]),
             )
         }];
-        assert_eq!(repair(&dir, &rows)[0].line(), "installs ok repaired");
+        assert_eq!(
+            repair(&crate::config::ParseCache::off(), &dir, &rows)[0].line(),
+            "installs ok repaired"
+        );
     }
 
     #[test]
     fn a_failing_check_with_no_repair_says_so_rather_than_pretending() {
         let rows = [row("bare", &["false"], None)];
-        let out = evaluate(&scratch("bare"), &rows);
+        let out = evaluate(&crate::config::ParseCache::off(), &scratch("bare"), &rows);
         assert_eq!(out[0].line(), "bare failed not-provisioned");
         assert!(!out[0].ok);
     }
@@ -605,7 +634,7 @@ mod tests {
             &["batten-no-such-program-exists-here"],
             Some(&["touch", marker.to_str().unwrap()]),
         )];
-        let out = repair(&dir, &rows);
+        let out = repair(&crate::config::ParseCache::off(), &dir, &rows);
         assert_eq!(out[0].line(), "gone failed check-unrunnable");
         assert!(
             !marker.exists(),
@@ -618,7 +647,7 @@ mod tests {
     #[test]
     fn a_repair_that_does_not_satisfy_its_own_check_is_reported() {
         let rows = [row("stuck", &["false"], Some(&["true"]))];
-        let out = repair(&scratch("stuck"), &rows);
+        let out = repair(&crate::config::ParseCache::off(), &scratch("stuck"), &rows);
         assert_eq!(out[0].line(), "stuck failed repair-failed");
     }
 
@@ -638,7 +667,7 @@ mod tests {
             &["test", "-f", &path],
             Some(&["touch", &path]),
         )];
-        let out = repair(&dir, &rows);
+        let out = repair(&crate::config::ParseCache::off(), &dir, &rows);
         assert_eq!(
             out[0].line(),
             "makes-it ok repaired",
@@ -657,7 +686,7 @@ mod tests {
             &["test", "-f", &path],
             Some(&["touch", &path]),
         )];
-        let out = evaluate(&dir, &rows);
+        let out = evaluate(&crate::config::ParseCache::off(), &dir, &rows);
         assert_eq!(
             out[0].line(),
             "untouched failed not-provisioned",
@@ -676,7 +705,11 @@ mod tests {
             &["false"],
             Some(&["batten-no-such-program-exists-here"]),
         )];
-        let out = repair(&scratch("no-fixer"), &rows);
+        let out = repair(
+            &crate::config::ParseCache::off(),
+            &scratch("no-fixer"),
+            &rows,
+        );
         assert_eq!(out[0].line(), "no-fixer failed repair-unrunnable");
     }
 
@@ -840,7 +873,7 @@ mod tests {
                 })
                 .collect();
         assert_eq!(
-            repair(&root, &rows)[0].line(),
+            repair(&crate::config::ParseCache::off(), &root, &rows)[0].line(),
             "toolchain failed environment-unconfigured"
         );
         assert!(!marker.exists(), "an unconfigured environment was repaired");
@@ -848,12 +881,39 @@ mod tests {
         // an environment.
         std::fs::write(root.join("prod.toml"), "").unwrap();
         assert_eq!(
-            evaluate(&root, &rows)[0].line(),
+            evaluate(&crate::config::ParseCache::off(), &root, &rows)[0].line(),
             "toolchain failed environment-unconfigured"
         );
         // The anti-vacuity half: configured, the row is decided by its check.
         std::fs::write(root.join("tool.prod.toml"), "").unwrap();
-        assert_eq!(evaluate(&root, &rows)[0].line(), "toolchain ok");
+        assert_eq!(
+            evaluate(&crate::config::ParseCache::off(), &root, &rows)[0].line(),
+            "toolchain ok"
+        );
+    }
+
+    /// Fails by: the tree listed from the process's disk instead of the run's
+    /// filesystem — the in-memory root then lists nothing, and an environment
+    /// it configures reads as unconfigured.
+    #[test]
+    fn the_root_is_listed_through_the_run_s_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let root = Path::new("/repo");
+        files.create_dir_all(root).unwrap();
+        files.replace(&root.join("tool.agent.toml"), b"").unwrap();
+        let config = placed("[\"agent\", \"prod\"]");
+        let row = crate::config_model::derive_startup(config.startup(), config.rules())
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(
+            unconfigured(&cache, root, &row),
+            "prod is configured nowhere"
+        );
+        files.replace(&root.join("tool.prod.toml"), b"").unwrap();
+        assert!(!unconfigured(&cache, root, &row), "both are configured");
     }
 
     /// Fails by: a rule of the row's preset that lists no environments read
@@ -944,14 +1004,17 @@ mod tests {
             ..derived[0].clone()
         }];
         assert_eq!(
-            evaluate(&dir, &rows)[0].line(),
+            evaluate(&crate::config::ParseCache::off(), &dir, &rows)[0].line(),
             "toolchain failed not-provisioned"
         );
         assert!(
             !dir.join("installed.agent").exists(),
             "evaluate must not install"
         );
-        assert_eq!(repair(&dir, &rows)[0].line(), "toolchain ok repaired");
+        assert_eq!(
+            repair(&crate::config::ParseCache::off(), &dir, &rows)[0].line(),
+            "toolchain ok repaired"
+        );
         assert!(dir.join("installed.agent").exists());
         assert!(
             !dir.join("installed.ci").exists(),
@@ -963,6 +1026,9 @@ mod tests {
                 .trim(),
             "1"
         );
-        assert_eq!(evaluate(&dir, &rows)[0].line(), "toolchain ok");
+        assert_eq!(
+            evaluate(&crate::config::ParseCache::off(), &dir, &rows)[0].line(),
+            "toolchain ok"
+        );
     }
 }

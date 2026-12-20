@@ -242,7 +242,12 @@ mod reclaim {
                     ran.code == 0 && ran.out.trim().is_empty()
                 })
             };
-            let _ = batten::startup::repair_with(&self.repo, &rows, &mut runner);
+            let _ = batten::startup::repair_with(
+                &batten::loader::config::ParseCache::off(),
+                &self.repo,
+                &rows,
+                &mut runner,
+            );
         }
 
         fn session_start(&self) {

@@ -4702,9 +4702,9 @@ fn run_startup(
     let (registration, warnings) = startup::registration(here, repair);
     let mut outcomes = vec![registration];
     outcomes.extend(if repair {
-        startup::repair(here, &config.startup)
+        startup::repair(cache, here, &config.startup)
     } else {
-        startup::evaluate(here, &config.startup)
+        startup::evaluate(cache, here, &config.startup)
     });
     for warning in &warnings {
         writeln!(err, "{warning}")?;
@@ -30181,7 +30181,10 @@ impl session_setup::Steps for SessionSteps<'_> {
     }
 
     fn install(&mut self, rows: &[crate::config_model::Startup]) -> bool {
-        startup::repair(self.root, rows).iter().all(|row| row.ok)
+        let cache = self.cache;
+        startup::repair(cache, self.root, rows)
+            .iter()
+            .all(|row| row.ok)
     }
 
     fn handlers(&mut self, payload: &Path) -> (Vec<session_setup::Finding>, bool) {
@@ -30231,11 +30234,12 @@ impl session_setup::Steps for SessionSteps<'_> {
     }
 
     fn repair(&mut self, rows: &[crate::config_model::Startup]) {
+        let cache = self.cache;
         let _ = crate::pinned::refresh(self.root);
         // The built-in harness registration first, as `startup --repair` runs
         // it (CLOUD-2953): this is the path rows run on since CLOUD-2840.
         let _ = startup::registration(self.root, true);
-        let _ = startup::repair(self.root, rows);
+        let _ = startup::repair(cache, self.root, rows);
     }
 
     fn health(
@@ -30243,7 +30247,8 @@ impl session_setup::Steps for SessionSteps<'_> {
         rows: &[crate::config_model::Startup],
         findings: &mut Vec<session_setup::Finding>,
     ) -> bool {
-        let report = doctor::diagnose(self.cache, self.root);
+        let cache = self.cache;
+        let report = doctor::diagnose(cache, self.root);
         for check in report.checks.iter().filter(|check| !check.ok) {
             findings.push(session_setup::Finding::Workspace {
                 name: check.name.to_owned(),
@@ -30252,7 +30257,7 @@ impl session_setup::Steps for SessionSteps<'_> {
             });
         }
         let mut rows_passed = true;
-        for outcome in startup::evaluate(self.root, rows) {
+        for outcome in startup::evaluate(cache, self.root, rows) {
             if !outcome.ok {
                 rows_passed = false;
                 findings.push(session_setup::Finding::Workspace {
