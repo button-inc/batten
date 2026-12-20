@@ -157,9 +157,13 @@ pub fn first_line_of(mut stream: impl io::Read, limit: usize) -> io::Result<Vec<
 /// prefix's own length. An unreadable file begins with nothing.
 #[must_use]
 pub fn begins_with(path: impl AsRef<Path>, prefix: &[u8]) -> bool {
-    let Ok(mut stream) = open(path) else {
-        return false;
-    };
+    open(path).is_ok_and(|stream| begins_with_of(stream, prefix))
+}
+
+/// [`begins_with`] over any reader: a store's `Files::open` included, so a
+/// caller holding the run's filesystem judges a prefix without the disk.
+#[must_use]
+pub fn begins_with_of(mut stream: impl io::Read, prefix: &[u8]) -> bool {
     let mut held = vec![0_u8; prefix.len()];
     let mut filled = 0;
     while filled < held.len() {

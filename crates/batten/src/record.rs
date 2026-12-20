@@ -1991,7 +1991,10 @@ pub fn decide_record(
     // and the abstention stands rather than becoming that key's usage error.
     if overrides.config_from.is_none()
         && overrides.config_in.is_none()
-        && !Path::new(crate::config_model::CONFIG_FILE).is_file()
+        && !cache
+            .files()
+            .meta(Path::new(crate::config_model::CONFIG_FILE))
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
     {
         if let Ok(path) = named_path(cache.files(), root, "record decide", &family) {
             remove_stale(cache.files(), &path)?;
@@ -2683,7 +2686,10 @@ pub(crate) fn clear_kind<'a>(
             verb,
             &safe_component("record family", family)?,
         )?;
-        if crate::fsio::stream::begins_with(&path, line.as_bytes()) {
+        if files
+            .open(&path)
+            .is_ok_and(|stream| crate::fsio::stream::begins_with_of(stream, line.as_bytes()))
+        {
             remove_stale(files, &path)?;
         }
     }
@@ -3380,6 +3386,26 @@ mod tests {
             .create_dir_all(&named_path(&files, Path::new("."), "v", "hollow").unwrap())
             .unwrap();
         assert!(load_named(&files, "v", "hollow").is_err());
+    }
+
+    /// Fails by: a record of the kind judged off the disk, so the one in the
+    /// run's filesystem is never cleared, or a record of another kind cleared.
+    #[test]
+    fn clearing_a_kind_judges_the_records_in_the_filesystem_it_is_handed() {
+        use crate::fsio::files::Files as _;
+        enter_repo("record-clear-kind", &[("README", "x\n")]);
+        let files = crate::fsio::files::Memory::default();
+        let at = |family: &str| named_path(&files, Path::new("."), "v", family).unwrap();
+        for (family, body) in [("a", "stale\tx\n"), ("b", "fresh\ty\n")] {
+            files.create_dir_all(at(family).parent().unwrap()).unwrap();
+            files.replace(&at(family), body.as_bytes()).unwrap();
+        }
+        clear_kind(&files, "v", "stale", ["a", "b"]).unwrap();
+        assert!(
+            files.source_text(&at("a")).is_err(),
+            "the stale kind is cleared"
+        );
+        assert_eq!(files.source_text(&at("b")).unwrap(), "fresh\ty\n");
     }
 
     /// Fails by: the clean-answer check reading the disk instead of the
