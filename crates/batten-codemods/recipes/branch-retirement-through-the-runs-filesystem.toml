@@ -1,0 +1,59 @@
+requires = "^1.16"
+summary = "a landed branch's receipt sweep and red-head clear go through the run's filesystem, handed down from the landing's parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/land.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "retire_branch",
+    "land::retire_branch",
+    "super::retire_branch",
+    "retire_the_branch",
+    "record_a_landing_at_entry",
+    "landed_for_real",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "record_a_landing_at_entry",
+    "landed_for_real",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run_land_lap",
+    "run_land_laps",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "clear_red_head",
+  ], from = [
+    "&crate::fsio::files::Disk",
+  ], to = "files", within = [
+    "retire_branch",
+  ] },
+]
+fixtures = [
+  { before = """
+fn run_land_laps(cache: &ParseCache) -> Result<()> {
+    landed_for_real(here, url)?;
+    Ok(())
+}
+fn landed_for_real(here: (&Fixture, &Path), url: &str) -> Result<()> {
+    let s = "retire_the_branch(fixture, root)";
+    retire_the_branch(fixture, root)
+}
+fn retire_the_branch(fixture: &Fixture, root: &Path) -> Result<()> {
+    land::retire_branch(fixture, root);
+    Ok(())
+}
+""", after = """
+fn run_land_laps(cache: &ParseCache) -> Result<()> {
+    landed_for_real(cache.files(), here, url)?;
+    Ok(())
+}
+fn landed_for_real(files: &dyn crate::fsio::files::Files, here: (&Fixture, &Path), url: &str) -> Result<()> {
+    let s = "retire_the_branch(fixture, root)";
+    retire_the_branch(files, fixture, root)
+}
+fn retire_the_branch(files: &dyn crate::fsio::files::Files, fixture: &Fixture, root: &Path) -> Result<()> {
+    land::retire_branch(files, fixture, root);
+    Ok(())
+}
+""" },
+]

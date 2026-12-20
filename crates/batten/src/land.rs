@@ -5099,6 +5099,7 @@ pub struct Retired {
 /// tracking ref manufactures exactly that state.
 #[must_use]
 pub fn retire_branch(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -5138,35 +5139,29 @@ pub fn retire_branch(
     let slug = branch.replace('/', "-");
     let store = crate::git::store_git_dir(root).map(|dir| dir.join("batten-receipts"));
     let receipts = store.map_or(0, |dir| {
-        let Ok(listing) = std::fs::read_dir(&dir) else {
+        let Ok(listing) = files.list(&dir) else {
             return 0;
         };
         listing
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| {
-                let name = entry.file_name();
-                let Some(name) = name.to_str() else {
-                    return false;
-                };
+            .into_iter()
+            .filter(|name| {
                 BRANCH_KEYED_RECEIPTS.iter().any(|family| {
                     // `{family}.{slug}` exactly, or `{family}.{slug}.{claim}` —
                     // never `{family}.{slug}-2`, which is a DIFFERENT branch.
                     let stem = format!("{family}.{slug}");
-                    name == stem
+                    *name == stem
                         || name
                             .strip_prefix(&stem)
                             .is_some_and(|rest| rest.starts_with('.'))
                 })
             })
-            .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+            .filter(|name| files.remove_file(&dir.join(name)).is_ok())
             .count()
     });
     // THE RED-HEAD RECORD IS KEYED ITS OWN WAY (`red_head_slug`, injective where
     // the shared slug is not), so it is cleared through its own spelling rather
-    // than matched by the prefix sweep above. On the disk until the retirement
-    // carries the run's filesystem, with this function's own record sweep.
-    let receipts = receipts
-        + usize::from(clear_red_head(&crate::fsio::files::Disk, root, branch).unwrap_or(false));
+    // than matched by the prefix sweep above.
+    let receipts = receipts + usize::from(clear_red_head(files, root, branch).unwrap_or(false));
 
     Retired {
         remote: remote_gone,
@@ -8401,33 +8396,39 @@ mod tests {
     /// red head, never a branch whose name only extends it.
     #[test]
     fn retiring_a_branch_sweeps_its_records_and_red_head_only() {
+        use crate::fsio::files::Files as _;
+        // THE RECEIPT STORE IS THE CASE'S OWN, in memory (AU31); the repository
+        // is real only for the tracking ref and the store's git dir.
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-retire");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let store = root.join(".git/batten-receipts");
-        std::fs::create_dir_all(&store).unwrap();
+        let store = crate::git::store_git_dir(&root)
+            .unwrap()
+            .join("batten-receipts");
+        files.create_dir_all(&store).unwrap();
         for name in [
             "board-writes.work-gone",
             "board-writes.work-gone.claim",
             "board-writes.work-gone-2",
         ] {
-            std::fs::write(store.join(name), "x").unwrap();
+            files.replace(&store.join(name), b"x").unwrap();
         }
         let reading = super::RedReading {
             failed: vec![(1, String::from("ci"))],
             running: Vec::new(),
         };
-        super::record_red_head(
-            &crate::fsio::files::Disk,
+        super::record_red_head(&files, &root, "work/gone", "abc", &reading).unwrap();
+        let retired = super::retire_branch(
+            &files,
+            &crate::rest::Fixture::live(),
             &root,
+            "",
             "work/gone",
-            "abc",
-            &reading,
-        )
-        .unwrap();
-        let retired = super::retire_branch(&crate::rest::Fixture::live(), &root, "", "work/gone");
+        );
         assert!(!retired.remote, "an unreachable remote deleted nothing");
         assert_eq!(retired.receipts, 3);
-        assert!(store.join("board-writes.work-gone-2").exists());
+        assert!(files.exists(&store.join("board-writes.work-gone-2")));
+        assert!(!files.exists(&store.join("board-writes.work-gone")));
     }
 
     #[test]

@@ -16320,7 +16320,9 @@ fn run_land_lap(
         // WHAT A LAP THAT NEVER RETURNED LEFT SPENDING, reconciled once after the
         // lock and inside the window, so its forge writes read as in flight
         // (CLOUD-2371): `unwind_lap` is the fast path on a normal return.
-        if let Some(code) = record_a_landing_at_entry(fixture, root, url, reference, branch, out)? {
+        if let Some(code) =
+            record_a_landing_at_entry(cache.files(), fixture, root, url, reference, branch, out)?
+        {
             return Ok(code);
         }
         reconcile_at_entry(fixture, root, branch, out)?;
@@ -16497,6 +16499,7 @@ fn abandon_runs(
 /// would have: hands the lease back and retires the branch. A trunk the forge
 /// would not show is could-not-look, and the laps run as before.
 fn record_a_landing_at_entry(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -16522,7 +16525,7 @@ fn record_a_landing_at_entry(
         short(&head)
     )?;
     hand_back_the_lease(fixture, root, branch, out);
-    retire_the_branch(fixture, root, url, reference, branch, out)?;
+    retire_the_branch(files, fixture, root, url, reference, branch, out)?;
     Ok(Some(ExitCode::Success))
 }
 
@@ -16916,7 +16919,7 @@ fn run_land_laps(
                 // `None` is not merged, or nobody could say. Either way this is
                 // a lap rather than a retirement — see `landed_for_real`.
                 land::Progress::Landed => {
-                    match landed_for_real(here, url, reference, branch, out)? {
+                    match landed_for_real(cache.files(), here, url, reference, branch, out)? {
                         // A RETIREMENT SPENDS EVERY CARRY AND RUNS NONE OF IT
                         // (CLOUD-2996 (c)): the merge happened, so this head is
                         // trunk and `landed_for_real` handed the lease back.
@@ -18348,6 +18351,7 @@ enum Landing {
 ///
 /// Only for a stream that will not accept output.
 fn landed_for_real(
+    files: &dyn crate::fsio::files::Files,
     (fixture, root): (&crate::rest::Fixture, &Path),
     url: &str,
     reference: &str,
@@ -18378,7 +18382,7 @@ fn landed_for_real(
             // survive, while a landed one left behind is how a short-lived branch
             // becomes a long-lived one — and reusing the name afterwards is the
             // stale-tracking-ref deadlock `land::stale_tracking` records.
-            retire_the_branch(fixture, root, url, reference, branch, out)?;
+            retire_the_branch(files, fixture, root, url, reference, branch, out)?;
             Ok(Landing::Retired(ExitCode::Success))
         }
         fast_forward::Merged::No => {
@@ -21027,6 +21031,7 @@ fn hand_back_the_lease(
 /// [`land::retire_branch`]'s posture and its reason: the landing already
 /// succeeded, so reporting cleanup as failure would make it look broken.
 fn retire_the_branch(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -21039,7 +21044,7 @@ fn retire_the_branch(
     // a ref that cannot be written leaves the reading as stale as it was, and the
     // landing already succeeded.
     let _ = land::record_landed_trunk(root, reference, branch);
-    let retired = land::retire_branch(fixture, root, url, branch);
+    let retired = land::retire_branch(files, fixture, root, url, branch);
     // COUNTS AND BOOLEANS. `Retired` has nowhere to put a finding's text, which
     // is non-negotiable rule 4 held in the TYPE rather than in this call site.
     writeln!(
