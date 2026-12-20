@@ -26824,6 +26824,7 @@ fn dispatch_envelope(
         tasks: &tasks,
         task_bodies: &task_bodies,
         extracted: &extracted,
+        files: cache.files(),
         ..call.facts(policy, &stop)
     };
     // THE DOOR (CLOUD-898). Declared handlers run here, under the contract in

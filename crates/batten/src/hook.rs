@@ -6595,6 +6595,9 @@ pub struct Facts<'a> {
     /// Where this call stands and what it reaches (CLOUD-2672), placed at the
     /// boundary because placing a directory asks git.
     pub reach: &'a Reach,
+    /// The run's filesystem, which the facts the projection reads lazily
+    /// (the directive journal's owed count) are read through.
+    pub files: &'a dyn crate::fsio::files::Files,
     /// Each `[budget.*]` set this write would change, measured before and
     /// after (CLOUD-2661), read at the boundary.
     pub budgeted: &'a BudgetFacts,
@@ -6794,6 +6797,8 @@ impl<'a> Facts<'a> {
             // resolved nothing, which is a different claim from having looked
             // and found no content.
             prospective: &crate::facts::Look::CouldNotLook,
+            // The disk, as a caller that holds no run of its own reads it.
+            files: &crate::fsio::files::Disk,
             spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             // Could-not-look, never zero: a caller that resolved nothing has not
             // established that the projection names no artifact.
@@ -10728,7 +10733,12 @@ fn call_document_wanting(
             let home = crate::hook_session_home();
             call.insert(
                 "directives-owed".to_owned(),
-                crate::directive_journal::directives_owed(root, home, envelope.context().as_deref())
+                crate::directive_journal::directives_owed(
+                    facts.files,
+                    root,
+                    home,
+                    envelope.context().as_deref(),
+                )
                     .map_or(Value::Null, |(unread, journal)| {
                         batten_facts::json::json!({
                             "unread": unread,
@@ -16316,6 +16326,7 @@ mod tests {
                 // compiled tier `history_drop.rs` is where that fact is real.
                 discards: &crate::facts::Look::CouldNotLook,
                 prospective: &crate::facts::Look::CouldNotLook,
+                files: &crate::fsio::files::Memory::new(),
                 spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
                 manifest: None,
                 tasks: &crate::facts::Look::CouldNotLook,

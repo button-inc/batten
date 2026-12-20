@@ -40,13 +40,16 @@ pub(crate) fn directives_owed_path(git_dir: &Path, branch: &str) -> PathBuf {
 /// this checkout — owes nothing. A record naming no session cannot say who
 /// was compacted, so it charges no one.
 pub(crate) fn directives_owed(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     home: &Path,
     context: Option<&str>,
 ) -> Option<(u64, PathBuf)> {
     let branch = git::current_branch(root).ok().flatten()?;
     let git_dir = crate::git::store_git_dir(root).ok()?;
-    let text = crate::fsio::stream::source_text(directives_owed_path(&git_dir, &branch)).ok()?;
+    let text = files
+        .source_text(&directives_owed_path(&git_dir, &branch))
+        .ok()?;
     let mut lines = text.lines();
     let total: u64 = lines.next()?.trim().parse().ok()?;
     let compacted = lines
