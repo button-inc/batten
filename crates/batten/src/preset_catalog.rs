@@ -2882,8 +2882,9 @@ workspace packages it may reach, `^$` for none",
         name: "doctrine",
         activation: None,
         // 0.1.1, a patch: a compound-command case for each mediated module
-        // (`module-tested-bare-only`); no verdict changes.
-        version: semver::Version::new(0, 1, 1),
+        // (`module-tested-bare-only`); no verdict changes. 0.1.2, a patch: the
+        // outside-root case runs on bytecode; no verdict changes.
+        version: semver::Version::new(0, 1, 2),
         composition: None,
         suggested: true,
         suggest_for: &[],
