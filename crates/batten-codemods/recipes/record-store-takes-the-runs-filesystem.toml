@@ -31,15 +31,6 @@ steps = [
     "run_probe",
     "decide_record",
   ] },
-  { primitive = "respell-leading-argument", functions = [
-    "store",
-    "claim_of",
-  ], from = [
-    "files",
-  ], to = "&crate::fsio::files::Disk", within = [
-    "family_path",
-    "plan_mechanisms",
-  ] },
   { primitive = "pair-arguments", functions = [
     "run_forge",
   ], pair = [

@@ -1224,8 +1224,13 @@ fn plan_merged(held: &str, incoming: &str) -> PlanMerge {
 /// claim-partitioned path its writer derives, so a reader cannot point at a
 /// different file than the verb wrote.
 #[must_use]
-pub fn family_path(git_dir: &Path, branch: &str, family: &str) -> PathBuf {
-    let claim = claim_of(&crate::fsio::files::Disk, git_dir, branch);
+pub fn family_path(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    branch: &str,
+    family: &str,
+) -> PathBuf {
+    let claim = claim_of(files, git_dir, branch);
     crate::recorder::record_path(git_dir, family, branch, claim.as_deref())
 }
 
@@ -1515,7 +1520,12 @@ pub fn mechanism_bullets(body: &str) -> usize {
 /// # Errors
 ///
 /// An internal error when the store cannot be written.
-pub fn plan_mechanisms(git_dir: &Path, branch: &str, rows: &[(&str, &str)]) -> Result<usize> {
+pub fn plan_mechanisms(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    branch: &str,
+    rows: &[(&str, &str)],
+) -> Result<usize> {
     let incoming: String = rows
         .iter()
         .flat_map(|(id, body)| {
@@ -1525,9 +1535,9 @@ pub fn plan_mechanisms(git_dir: &Path, branch: &str, rows: &[(&str, &str)]) -> R
     if incoming.is_empty() {
         return Ok(0);
     }
-    let claim = claim_of(&crate::fsio::files::Disk, git_dir, branch);
+    let claim = claim_of(files, git_dir, branch);
     let path = crate::recorder::record_path(git_dir, "plan", branch, claim.as_deref());
-    let held = crate::fsio::stream::source_text(&path).unwrap_or_default();
+    let held = files.source_text(&path).unwrap_or_default();
     let held_ids: std::collections::BTreeSet<&str> = held
         .lines()
         .filter_map(|line| line.split_whitespace().next())
@@ -1545,12 +1555,7 @@ pub fn plan_mechanisms(git_dir: &Path, branch: &str, rows: &[(&str, &str)]) -> R
             text
         });
     let merged = plan_merged(&held, &fresh);
-    store(
-        &crate::fsio::files::Disk,
-        Path::new("."),
-        &path,
-        &merged.body,
-    )?;
+    store(files, Path::new("."), &path, &merged.body)?;
     Ok(merged.added)
 }
 
@@ -3365,6 +3370,29 @@ mod tests {
             .create_dir_all(&named_path(&files, Path::new("."), "v", "hollow").unwrap())
             .unwrap();
         assert!(load_named(&files, "v", "hollow").is_err());
+    }
+
+    /// Fails by: a decided mechanism planned onto the disk instead of the
+    /// filesystem it was handed, or a second plan re-adding what is held.
+    #[test]
+    fn decided_mechanisms_are_planned_in_the_filesystem_they_are_handed() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let git_dir = Path::new("/repo/.git");
+        let rows = [("CLOUD-1", "## Mechanism (decided)\n\n- one\n- two\n")];
+        let added = plan_mechanisms(&files, git_dir, "feature", &rows).unwrap();
+        let path = family_path(&files, git_dir, "feature", "plan");
+        let held = files.source_text(&path).unwrap();
+        assert_eq!(added, 2);
+        assert!(held.contains("CLOUD-1-1 pending"), "{held}");
+        assert!(
+            crate::fsio::files::Disk.source_text(&path).is_err(),
+            "the plan is the run's filesystem's alone"
+        );
+        assert_eq!(
+            plan_mechanisms(&files, git_dir, "feature", &rows).unwrap(),
+            0
+        );
     }
 
     /// Fails by: a keyed or grouped record written, listed, read or removed off

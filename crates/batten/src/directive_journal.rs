@@ -20,8 +20,12 @@ pub(crate) const DIRECTIVES: &str = "directives";
 const DIRECTIVES_OWED: &str = "directives-owed";
 
 /// Where [`DIRECTIVES_OWED`] lives for `branch`.
-pub(crate) fn directives_owed_path(git_dir: &Path, branch: &str) -> PathBuf {
-    record::family_path(git_dir, branch, DIRECTIVES_OWED)
+pub(crate) fn directives_owed_path(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    branch: &str,
+) -> PathBuf {
+    record::family_path(files, git_dir, branch, DIRECTIVES_OWED)
 }
 
 /// How many of the journal's lines at the compaction the session `context`
@@ -48,7 +52,7 @@ pub(crate) fn directives_owed(
     let branch = git::current_branch(root).ok().flatten()?;
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let text = files
-        .source_text(&directives_owed_path(&git_dir, &branch))
+        .source_text(&directives_owed_path(files, &git_dir, &branch))
         .ok()?;
     let mut lines = text.lines();
     let total: u64 = lines.next()?.trim().parse().ok()?;

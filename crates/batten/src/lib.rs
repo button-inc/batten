@@ -11463,6 +11463,7 @@ fn with_own_pr(
 /// `<row>-<n>`, held by `plan declare held` until it is built. `say` reports
 /// the count added.
 fn record_decided_mechanisms(
+    files: &dyn crate::fsio::files::Files,
     repo: &Path,
     branch: &str,
     issues: &[claim::Issue],
@@ -11482,7 +11483,7 @@ fn record_decided_mechanisms(
             )
         })
         .collect();
-    let added = record::plan_mechanisms(&git_dir, branch, &rows)?;
+    let added = record::plan_mechanisms(files, &git_dir, branch, &rows)?;
     if say && added > 0 {
         output::message(
             mode,
@@ -11728,7 +11729,7 @@ fn claim_check_judged(
             &crate::clock::rfc3339_utc(now_unix()),
         )?;
         // After the mint, so the entries key on the claim the receipt just recorded.
-        record_decided_mechanisms(repo, &branch, &issues, !json, mode, out)?;
+        record_decided_mechanisms(cache.files(), repo, &branch, &issues, !json, mode, out)?;
     }
     if !json {
         // Not under `-J`, for the reason `ready lint` states: stdout is one
@@ -29539,7 +29540,7 @@ fn collect_batch_advice(
     expire_sightings(cache, envelope);
     expire_history_reads(cache.files(), envelope);
     expire_session_reads(cache.files(), envelope);
-    report_directives(Path::new("."), envelope, advice);
+    report_directives(cache.files(), Path::new("."), envelope, advice);
     Ok(())
 }
 
@@ -33251,7 +33252,12 @@ fn record_directive(root: &Path, capabilities: &hook::Capabilities, envelope: &h
 /// `compact` start: `resume` and `fork` replay the transcript, so every message
 /// is still in the window, and `startup`/`clear` are a new session whose
 /// operator has not spoken yet.
-fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<advisory::Advice>) {
+fn report_directives(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    envelope: &hook::Envelope,
+    advice: &mut Vec<advisory::Advice>,
+) {
     if envelope.event != crate::config_model::Event::SessionStart
         || envelope.start_source.as_deref() != Some("compact")
     {
@@ -33268,12 +33274,12 @@ fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<ad
     // the branch, kept by `record named corrections`. Each present one is a
     // count subject and a path subject; neither's text is emitted.
     let lines = |path: &Path| {
-        crate::fsio::stream::source_text(path).map_or(0, |text| {
+        files.source_text(path).map_or(0, |text| {
             text.lines().filter(|line| !line.trim().is_empty()).count()
         })
     };
     let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
-    let corrections = record::family_path(&git_dir, &branch, CORRECTIONS);
+    let corrections = record::family_path(files, &git_dir, &branch, CORRECTIONS);
     let mut subjects = Vec::new();
     for (path, noun) in [
         (&journal, "operator message(s)"),
@@ -33299,9 +33305,9 @@ fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<ad
     // Another session on the branch never saw the summary, so it owes nothing.
     let owed = lines(&journal);
     if owed > 0 {
-        let _ = crate::fsio::durable::replace(
-            directives_owed_path(&git_dir, &branch),
-            format!("{owed}\n{}\n", envelope.context().unwrap_or_default()),
+        let _ = files.replace(
+            &directives_owed_path(files, &git_dir, &branch),
+            format!("{owed}\n{}\n", envelope.context().unwrap_or_default()).as_bytes(),
         );
     }
     push_finding(
@@ -43420,6 +43426,7 @@ mod tests {
         crate::gitwrite::init_on_main(&repo).unwrap();
         let mut out = Vec::new();
         super::record_decided_mechanisms(
+            &crate::fsio::files::Memory::default(),
             &repo,
             "main",
             &[],
