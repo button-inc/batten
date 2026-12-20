@@ -554,11 +554,16 @@ mod tests {
         };
         let asked =
             "Override `protected-mutation` (verdict `path write refused`) for policy/x.rego?";
+        let files = crate::fsio::files::Memory::new();
         let check = |lines: &[String]| -> Result<bool> {
-            std::fs::create_dir_all(root.join(".batten"))?;
-            std::fs::write(root.join(LEDGER), lines.join("\n") + "\n")?;
+            crate::fsio::files::FilesAt::create_dir_all_at(&files, root.join(".batten"))?;
+            crate::fsio::files::FilesAt::replace_at(
+                &files,
+                root.join(LEDGER),
+                lines.join("\n") + "\n",
+            )?;
             Ok(owner_admits(
-                &crate::fsio::files::Disk,
+                &files,
                 &root,
                 "protected-mutation",
                 "path write refused",
@@ -579,9 +584,21 @@ mod tests {
         assert!(!check(&[line(&other_rule, "Admit the edit", 200)])?);
         let other_verdict = asked.replace("path write refused", "rule read missing");
         assert!(!check(&[line(&other_verdict, "Admit the edit", 200)])?);
-        std::fs::remove_file(root.join(LEDGER))?;
+        assert!(check(&[line(asked, "Admit the edit", 100)])?);
+        assert!(
+            !owner_admits(
+                &crate::fsio::files::Disk,
+                &root,
+                "protected-mutation",
+                "path write refused",
+                "policy/x.rego",
+                100,
+            ),
+            "the ledger lives only in the run's filesystem"
+        );
+        crate::fsio::files::Files::remove_file(&files, &root.join(LEDGER))?;
         assert!(!owner_admits(
-            &crate::fsio::files::Disk,
+            &files,
             &root,
             "protected-mutation",
             "path write refused",

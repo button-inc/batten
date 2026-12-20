@@ -3088,9 +3088,8 @@ mod tests {
     /// receipt already gets.
     #[test]
     fn a_receipt_predating_the_epoch_field_is_missing() {
-        let dir = std::env::temp_dir().join("batten-receipt-pre-epoch");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("legacy.json");
+        let files = crate::fsio::files::Memory::new();
+        let path = files.scratch("receipt-pre-epoch").join("legacy.json");
 
         // The exact shape `run_record` wrote before this field landed.
         let legacy = batten_facts::json::json!({
@@ -3107,9 +3106,14 @@ mod tests {
                 "identity": { "fingerprint": "00", "version": "1" },
             },
         });
-        std::fs::write(&path, batten_facts::json::to_string(&legacy).unwrap()).unwrap();
+        crate::fsio::files::FilesAt::replace_at(
+            &files,
+            &path,
+            batten_facts::json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
 
-        let loaded = load_statement(&crate::fsio::files::Disk, &path);
+        let loaded = load_statement(&files, &path);
         assert!(
             loaded.is_none(),
             "a predicate missing configEpoch is unusable"
@@ -3119,7 +3123,6 @@ mod tests {
             Validity::Missing,
             "and the verdict denies rather than passing over an unrecorded surface"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A mutant stopping at the first kind reddens here. The disjunction
@@ -3585,8 +3588,8 @@ mod tests {
         // over the BYTES it actually produces instead of over the source that
         // produces them, which is strictly stronger: a rename of the key inside
         // `mint` would pass a grep for the old literal and fail here.
-        let dir = tempdir("base-contract");
-        let receipts = dir.join("batten-receipts");
+        let files = crate::fsio::files::Memory::new();
+        let receipts = files.scratch("base-contract").join("batten-receipts");
         let issues = [crate::claim::Issue {
             id: "CLOUD-1".to_owned(),
             status: "Todo".to_owned(),
@@ -3596,7 +3599,7 @@ mod tests {
             created_at: None,
         }];
         let minted = crate::claim::mint(
-            (&crate::fsio::files::Disk, &receipts),
+            (&files, &receipts),
             "feature",
             &issues,
             &crate::claim::Verdict::default(),
@@ -3605,7 +3608,12 @@ mod tests {
             "2026-01-01T00:00:00Z",
         )
         .expect("mint a receipt");
-        let text = crate::fsio::stream::source_text(&minted).expect("read the minted receipt");
+        assert!(
+            !minted.exists(),
+            "the receipt lives only in the run's filesystem"
+        );
+        let text = crate::fsio::files::Files::source_text(&files, &minted)
+            .expect("read the minted receipt");
         assert_eq!(
             recorded_base(&text),
             Some("deadbeef".to_owned()),

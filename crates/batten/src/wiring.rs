@@ -1727,8 +1727,9 @@ mod tests {
 
     #[test]
     fn a_check_owes_the_user_surface_only_where_disposable_and_writes_nothing() {
-        let home = scratch("register-user-check");
-        let done = register_user(&crate::fsio::files::Disk, &home, None, true).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let home = files.scratch("register-user-check");
+        let done = register_user(&files, &home, None, true).unwrap();
         assert_eq!(done.authoritative, hook::disposable_here(Some(&home)));
         let expected: Vec<(crate::config_model::Harness, &str)> = if done.authoritative {
             vec![(
@@ -1742,7 +1743,10 @@ mod tests {
         };
         assert_eq!(done.owed, expected);
         assert!(!done.written);
-        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+        assert_eq!(
+            crate::fsio::files::Files::list(&files, &home).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     /// An existing user surface keeps its other keys, and only a disposable
@@ -2139,22 +2143,32 @@ mod tests {
     /// gains nothing.
     #[test]
     fn an_unreadable_surface_is_skipped_and_an_absent_one_is_owed() {
-        let repo = scratch("register-committed-unreadable");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let repo = files.scratch("register-committed-unreadable");
         let surface = |file: hook::WiringFile| match file {
             hook::WiringFile::Key { path, .. } | hook::WiringFile::Whole(path) => path,
         };
         let owes_claude = |repo: &Path| {
-            register_committed(&crate::fsio::files::Disk, repo, true)
+            register_committed(&files, repo, true)
                 .unwrap()
                 .iter()
                 .any(|(harness, _)| *harness == crate::config_model::Harness::ClaudeCode)
         };
         assert!(owes_claude(&repo), "an absent surface is owed");
-        std::fs::create_dir_all(repo.join(surface(claude()))).unwrap();
+        files
+            .create_dir_all_at(repo.join(surface(claude())))
+            .unwrap();
         assert!(!owes_claude(&repo), "a directory is not read as empty");
-        std::fs::remove_dir_all(repo.join(surface(claude()))).unwrap();
-        std::fs::write(repo.join(surface(claude())), "[]").unwrap();
+        files.remove_dir_all(&repo.join(surface(claude()))).unwrap();
+        files
+            .replace_at(repo.join(surface(claude())), "[]")
+            .unwrap();
         assert!(!owes_claude(&repo), "an array gains nothing");
+        assert!(
+            !repo.exists(),
+            "the surfaces live only in the run's filesystem"
+        );
     }
 
     /// A symlink at `at` naming `target`; a no-op off unix, whose cases return
