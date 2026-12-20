@@ -1035,7 +1035,12 @@ fn the_census_reaches_the_lap_record() {
     })
     .expect("judge the reach store");
     let err = resume::census_said(Ok(&judged.census));
-    resume::record_census(&repo, "suite", &err);
+    resume::record_census(
+        &batten::loader::config::ParseCache::off(),
+        &repo,
+        "suite",
+        &err,
+    );
     let receipts = repo.join(".git").join("batten-receipts");
     let recorded: String = std::fs::read_dir(&receipts)
         .into_iter()

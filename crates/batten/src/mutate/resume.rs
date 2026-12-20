@@ -369,7 +369,7 @@ pub fn journaled(
     probes_to_supervisor(step_id, killed, selected.as_ref().ok());
     let line = census_said(selected.as_ref());
     let _ = std::io::Write::write_all(&mut crate::exec::stderr(), line.as_bytes());
-    record_census(root, step_id, &line);
+    record_census(cache, root, step_id, &line);
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
@@ -1181,8 +1181,9 @@ pub fn census_said(selected: std::result::Result<&Census, &anyhow::Error>) -> St
 /// 10 Dec): on stderr alone it lived in one capture, and lap 53c156e's
 /// `7956 tested digest moved` was resealed over by that lap's own seed
 /// before anyone attributed it. The record survives restarts and reseals.
-pub fn record_census(root: &Path, step_id: &str, line: &str) {
+pub fn record_census(cache: &crate::config::ParseCache, root: &Path, step_id: &str, line: &str) {
     crate::recorder::record_lap_line(
+        cache.files(),
         root,
         &format!(
             "census {step_id} {}",

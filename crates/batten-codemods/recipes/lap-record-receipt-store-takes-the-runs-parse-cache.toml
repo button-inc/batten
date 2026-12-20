@@ -1,0 +1,15 @@
+requires = "^1.16"
+summary = "The receipt store's slot, pull and retention paths take the run's parse cache, so their wait lines go through its filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/land/receipts.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "attempt",
+    "held_slot",
+    "publish_over",
+    "publish_slot",
+    "pull_rows",
+    "replace_slot",
+    "retain_shared",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

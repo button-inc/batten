@@ -197,6 +197,7 @@ fn a_conflicted_lap_is_refused_and_a_clean_one_is_not() {
     let branch = branch_of(&repo);
 
     land::record(
+        &batten::fsio::files::Disk,
         &repo,
         &branch,
         &Replay::Conflicted {
@@ -222,6 +223,7 @@ fn a_conflicted_lap_is_refused_and_a_clean_one_is_not() {
     // of appending would pass this; so would a module reading the whole list, and
     // that one would fail it.
     land::record(
+        &batten::fsio::files::Disk,
         &repo,
         &branch,
         &Replay::Replayed {
@@ -454,7 +456,8 @@ fn a_branch_with_no_lap_record_is_clean() {
 fn an_already_current_lap_is_clean() {
     let repo = repo("land-current");
     let branch = branch_of(&repo);
-    land::record(&repo, &branch, &Replay::Current).expect("record the current lap");
+    land::record(&batten::fsio::files::Disk, &repo, &branch, &Replay::Current)
+        .expect("record the current lap");
 
     let (code, out, err) = check(&repo);
     assert_eq!(
@@ -477,6 +480,7 @@ fn a_lap_that_read_both_answers_is_refused_and_one_answer_is_not() {
     let branch = branch_of(&repo);
 
     land::record_wait(
+        &batten::fsio::files::Disk,
         &repo,
         &branch,
         &[
@@ -511,6 +515,7 @@ fn a_lap_whose_loser_was_voided_is_clean() {
     let branch = branch_of(&repo);
 
     land::record_wait(
+        &batten::fsio::files::Disk,
         &repo,
         &branch,
         &[
@@ -549,6 +554,7 @@ fn a_conflict_with_no_path_still_refuses() {
     let repo = repo("land-conflicted-pathless");
     let branch = branch_of(&repo);
     land::record(
+        &batten::fsio::files::Disk,
         &repo,
         &branch,
         &Replay::Conflicted {
@@ -1044,6 +1050,7 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         batten_ambient::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
         || {
             batten::land::verify_raced(
+                &batten::fsio::files::Disk,
                 (
                     &batten::mutate::schema::RunSuite::default(),
                     &batten::rest::Fixture::live(),
@@ -1056,9 +1063,8 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
                     environment: &[],
                 },
                 None,
-                Some(&stall),
+                (Some(&stall), None),
                 &batten::exec::Boundary::Group,
-                None,
             )
         },
     )
@@ -2173,6 +2179,7 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
         "with no replay on record the old head is unseen work"
     );
     land::record(
+        &batten::fsio::files::Disk,
         &repo,
         &branch,
         &Replay::Replayed {
@@ -2202,6 +2209,7 @@ fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
     let after = commit_on(&repo, "ours, replayed twice");
     for (head, from) in [(&middle, &pushed), (&after, &middle)] {
         land::record(
+            &batten::fsio::files::Disk,
             &repo,
             &branch,
             &Replay::Replayed {
@@ -2238,6 +2246,7 @@ fn a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head() {
     let claim = receipts.join(format!("claim.{}", branch.replace('/', "-")));
     std::fs::write(&claim, "CLOUD-1\n").expect("write the first claim");
     land::record(
+        &batten::fsio::files::Disk,
         &repo,
         &branch,
         &Replay::Replayed {
@@ -2266,6 +2275,7 @@ fn an_unpushed_commit_on_top_still_lands() {
     reset_to(&repo, &base);
     let after = commit_on(&repo, "ours, replayed");
     land::record(
+        &batten::fsio::files::Disk,
         &repo,
         &branch,
         &Replay::Replayed {

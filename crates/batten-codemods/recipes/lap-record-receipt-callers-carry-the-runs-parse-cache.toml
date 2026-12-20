@@ -1,0 +1,31 @@
+requires = "^1.16"
+summary = "The receipt store's publish and pull paths carry the run's parse cache to its wait lines; the armed drain's refresh, a process-wide hook with no run, takes the process cache (AU31, AU30)"
+edition = "2024"
+roots = ["crates/batten/src/land/receipts.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "publish_batch",
+    "pull_rows",
+  ], from = [
+    "cache",
+    "&crate::config::ParseCache::process()",
+  ], to = "crate::config::ParseCache::process()", within = [
+    "drain",
+    "refresh",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "held",
+    "held_by",
+    "held_mutate",
+    "publish",
+    "publish_batch",
+    "publish_entries",
+    "publish_mutate",
+    "publish_reach_in_flight",
+    "publish_rows",
+    "pull",
+    "pull_mutate",
+    "publish_with",
+    "pull_at_start",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

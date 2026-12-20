@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "A mutation census line takes the run's parse cache, so it is recorded through its filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/resume.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_census",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

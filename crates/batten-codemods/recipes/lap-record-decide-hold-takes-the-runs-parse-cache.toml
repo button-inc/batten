@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "The decide lock's hold takes the run's parse cache, so its wait line goes through its filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/record.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "hold_decide",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

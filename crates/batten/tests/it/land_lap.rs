@@ -2210,7 +2210,7 @@ fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
     let clone = common::scratch("land-disk-wait");
     quick_checkout(&clone);
     for round in 1..=2 {
-        batten::recorder::record_wait_entry(&clone, "disk");
+        batten::recorder::record_wait_entry(&batten::fsio::files::Disk, &clone, "disk");
         assert_eq!(
             lap_record_entries(&clone, "wait disk"),
             round,

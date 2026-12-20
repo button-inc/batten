@@ -1,0 +1,16 @@
+requires = "^1.9"
+summary = "Callers of the raced verify pass its stall and ceiling limits as one pair (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/tests"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "batten::land::verify_raced",
+    "land::verify_raced",
+  ], pair = [
+    "stall",
+    "ceiling",
+  ], at = [
+    5,
+    7,
+  ] },
+]

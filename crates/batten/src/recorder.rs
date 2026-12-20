@@ -970,7 +970,7 @@ fn append(files: &dyn crate::fsio::files::Files, path: &Path, line: &str) -> Opt
 /// branch `root`'s `HEAD` names: `wait ci <sha>`, `wait step-lock <step>` and
 /// the rest. A detached `HEAD` writes nothing, and so does a record that
 /// cannot be written: the line marks the wait, it never stops it.
-pub fn record_wait_entry(root: &Path, line: &str) {
+pub fn record_wait_entry(files: &dyn crate::fsio::files::Files, root: &Path, line: &str) {
     if let Ok(Some(branch)) = crate::git::current_branch(root) {
         // EVERY WAIT IS TIMED (plan step 8, 8 Dec): laps of four 0.5 s hits
         // took 109–291 s, and the record named its waits (`decide-lock`, `push
@@ -979,16 +979,21 @@ pub fn record_wait_entry(root: &Path, line: &str) {
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
-        let _ = append_lap(root, &branch, &[format!("at {at}"), format!("wait {line}")]);
+        let _ = append_lap(
+            files,
+            root,
+            &branch,
+            &[format!("at {at}"), format!("wait {line}")],
+        );
     }
 }
 
 /// Append one `line` to the lap record of the branch `root` laps, a lap
 /// worktree's detached `HEAD` included ([`crate::lap_tree::keyed_branch`]).
 /// Best effort: a record that cannot be written loses the line, never the run.
-pub fn record_lap_line(root: &Path, line: &str) {
+pub fn record_lap_line(files: &dyn crate::fsio::files::Files, root: &Path, line: &str) {
     if let Ok(Some(branch)) = crate::lap_tree::keyed_branch(root) {
-        let _ = append_lap(root, &branch, &[line.to_owned()]);
+        let _ = append_lap(files, root, &branch, &[line.to_owned()]);
     }
 }
 
@@ -1011,19 +1016,17 @@ pub fn record_lap_line(root: &Path, line: &str) {
 ///
 /// The one public door is `land::record_disk`: the watcher's lines reach the record
 /// through it as each collection ends, so the record keeps one writer.
-pub(crate) fn append_lap(root: &Path, branch: &str, lines: &[String]) -> anyhow::Result<()> {
+pub(crate) fn append_lap(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    lines: &[String],
+) -> anyhow::Result<()> {
     use anyhow::Context as _;
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Ok(());
     };
-    // THE REAL FILESYSTEM, WITH THE WRITE BELOW: the lap record is appended
-    // unsynced through `durable`, which the seam does not offer yet, so its claim
-    // partition is read from the same disk until the lap-record slice moves both.
-    let claim = crate::claim::claimed_token(
-        &crate::fsio::files::Disk,
-        &git_dir.join("batten-receipts"),
-        branch,
-    );
+    let claim = crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch);
     let path = record_path(
         &git_dir,
         crate::config_model::LAP_RECORD,
@@ -1031,7 +1034,8 @@ pub(crate) fn append_lap(root: &Path, branch: &str, lines: &[String]) -> anyhow:
         claim.as_deref(),
     );
     let directory = path.parent().unwrap_or(root);
-    std::fs::create_dir_all(directory)
+    files
+        .create_dir_all(directory)
         .with_context(|| format!("land: create the record store {}", directory.display()))?;
     let text: String = lines.iter().fold(String::new(), |mut text, line| {
         text.push_str(line);
@@ -1045,7 +1049,8 @@ pub(crate) fn append_lap(root: &Path, branch: &str, lines: &[String]) -> anyhow:
     // this record from the page cache, which a kill leaves whole; only a power
     // loss can lose a line, and a lost line costs one re-run lap. An fsync per
     // line was about 11 of a lap's 70 (strace, 12 Dec).
-    crate::durable::append_whole_lines_as(&path, &text, crate::durable::Persist::Atomic)
+    files
+        .append_whole_lines_as(&path, &text, crate::durable::Persist::Atomic)
         .with_context(|| format!("land: append to the lap record {}", path.display()))
 }
 

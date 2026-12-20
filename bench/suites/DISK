@@ -51,7 +51,6 @@ crates/batten/src/prune.rs 39
 crates/batten/src/receipt.rs 1
 crates/batten/src/reclaim.rs 1
 crates/batten/src/record.rs 26
-crates/batten/src/recorder.rs 1
 crates/batten/src/replay.rs 34
 crates/batten/src/rules.rs 16
 crates/batten/src/sbom.rs 27

@@ -4110,12 +4110,113 @@ pub fn pair_arguments(
             String::new(),
         ));
     }
+    spans.extend(macro_pairs(
+        &root,
+        function,
+        (at, other),
+        Some(listed.len()),
+    ));
     spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut edited = source.to_owned();
     for (range, text) in spans {
         edited.replace_range(range, &text);
     }
     Ok(edited)
+}
+
+/// The folds for bare calls `function(..)` inside a macro's token tree
+/// (`vec![f(a, b)]`), which the parser leaves as tokens, the same as
+/// [`pair_arguments`] makes for a parsed call: the argument at `at` becomes
+/// `(at, other)` and `other` goes. A call's arguments are its tree's
+/// top-level items split at commas; a nested call is one child tree, so its
+/// commas never split. `arity`, where a definition gives it, is the count a
+/// call must pass; without it the call must pass more than `other` and its
+/// argument at `at` must not already be a tuple.
+fn macro_pairs(
+    root: &ra_ap_syntax::SyntaxNode,
+    function: &str,
+    (at, other): (usize, usize),
+    arity: Option<usize>,
+) -> Vec<(std::ops::Range<usize>, String)> {
+    use ra_ap_syntax::{SyntaxElement, SyntaxKind};
+    let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+    let span = |group: &[SyntaxElement]| -> Option<std::ops::Range<usize>> {
+        Some(
+            usize::from(group.first()?.text_range().start())
+                ..usize::from(group.last()?.text_range().end()),
+        )
+    };
+    let mut spans = Vec::new();
+    if other == 0 || at >= other {
+        return spans;
+    }
+    for tree in root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::TOKEN_TREE)
+    {
+        let items: Vec<_> = tree
+            .children_with_tokens()
+            .filter(|item| !trivia(item.kind()))
+            .collect();
+        for found in 0..items.len() {
+            let Some(start) = path_start(&items, found, function) else {
+                continue;
+            };
+            let bare = start
+                .checked_sub(1)
+                .and_then(|before| items.get(before))
+                .is_none_or(|before| {
+                    !matches!(
+                        before.kind(),
+                        SyntaxKind::DOT
+                            | SyntaxKind::COLON2
+                            | SyntaxKind::COLON
+                            | SyntaxKind::FN_KW
+                    )
+                });
+            let Some(args) = items.get(found + 1).and_then(|next| next.as_node()) else {
+                continue;
+            };
+            if !bare
+                || args.first_token().map(|open| open.kind()) != Some(SyntaxKind::L_PAREN)
+                || shadowed(&tree, function)
+            {
+                continue;
+            }
+            let inner: Vec<SyntaxElement> = args
+                .children_with_tokens()
+                .filter(|item| !trivia(item.kind()))
+                .collect();
+            let inner = inner.get(1..inner.len().saturating_sub(1)).unwrap_or(&[]);
+            let groups: Vec<&[SyntaxElement]> = inner
+                .split(|item| item.kind() == SyntaxKind::COMMA)
+                .filter(|group| !group.is_empty())
+                .collect();
+            let tuple = groups.get(at).is_some_and(|group| {
+                matches!(group, [SyntaxElement::Node(one)]
+                    if one.first_token().map(|open| open.kind()) == Some(SyntaxKind::L_PAREN)
+                        && one.children_with_tokens().any(|item| item.kind() == SyntaxKind::COMMA))
+            });
+            let counted = arity.map_or(groups.len() > other && !tuple, |want| groups.len() == want);
+            if !counted {
+                continue;
+            }
+            let (Some(kept), Some(gone), Some(before)) = (
+                span(groups[at]),
+                span(groups[other]),
+                span(groups[other - 1]),
+            ) else {
+                continue;
+            };
+            let text = |range: &std::ops::Range<usize>| -> String {
+                let offset = usize::from(tree.text_range().start());
+                tree.text().to_string()[range.start - offset..range.end - offset].to_owned()
+            };
+            spans.push((kept.clone(), format!("({}, {})", text(&kept), text(&gone))));
+            spans.push((before.end..gone.end, String::new()));
+        }
+    }
+    spans
 }
 
 /// Where the path `function` (`batten::land::verify`, or a bare `verify`) that
@@ -4304,6 +4405,7 @@ fn paired_calls(
             String::new(),
         ));
     }
+    spans.extend(macro_pairs(root, function, (at, other), None));
     spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut edited = source.to_owned();
     for (range, text) in spans {

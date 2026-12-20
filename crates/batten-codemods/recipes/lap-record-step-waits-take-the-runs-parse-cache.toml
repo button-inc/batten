@@ -1,0 +1,10 @@
+requires = "^1.16"
+summary = "A step's lock wait and waiting notice take the run's parse cache, so their wait lines go through its filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "say_waiting",
+    "step_lock_ending",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

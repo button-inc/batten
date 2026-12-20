@@ -791,13 +791,14 @@ fn entries(body: &[u8]) -> Result<Vec<lease::TreeEntry>> {
 /// Read what `remote` holds at `name`, fetching into `repo`'s transport, with
 /// `claim` the one claim receipt the ref may carry.
 fn held(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
     claim: &str,
 ) -> Result<Held> {
-    held_by(fixture, remote, repo, name, |path, bytes| {
+    held_by(cache, fixture, remote, repo, name, |path, bytes| {
         admissible(path, bytes, claim)
     })
 }
@@ -807,6 +808,7 @@ fn held(
 /// `producer/` sibling, so pairing them, as [`held_by`] does, read a held slot
 /// as empty and the next publish's swap dropped every row it held (CLOUD-1544).
 fn held_slot(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -814,7 +816,7 @@ fn held_slot(
     keep: impl Fn(&str, &[u8]) -> bool,
 ) -> Result<Held> {
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(repo, "read receipts");
+    crate::recorder::record_wait_entry(cache.files(), repo, "read receipts");
     let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     if advertised.head_of(name) == ZERO {
         return Ok(Held {
@@ -853,13 +855,14 @@ fn held_slot(
 /// [`held_slot`], with only the entries that carry their `producer/` sibling:
 /// what a receipt set or the mutate ref holds.
 fn held_by(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
     keep: impl Fn(&str, &[u8]) -> bool,
 ) -> Result<Held> {
-    let held = held_slot(fixture, remote, repo, name, keep)?;
+    let held = held_slot(cache, fixture, remote, repo, name, keep)?;
     Ok(Held {
         set: paired(held.set),
         ..held
@@ -952,7 +955,7 @@ pub struct Moved {
 /// A transport failure (could-not-look, exit `3`), or [`CAS_TRIES`] swaps lost
 /// in a row.
 pub fn publish(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -962,11 +965,11 @@ pub fn publish(
 ) -> Result<Moved> {
     let claim = claim_of(branch);
     publish_with(
-        fixture,
+        (cache, fixture),
         remote,
         repo,
         name,
-        || held(fixture, remote, repo, name, &claim),
+        || held(cache, fixture, remote, repo, name, &claim),
         (
             |_: &BTreeMap<String, Vec<u8>>| Ok(local.clone()),
             |_: &mut BTreeMap<String, Vec<u8>>| {},
@@ -984,7 +987,7 @@ pub fn publish(
 ///
 /// As [`publish`].
 pub fn publish_mutate(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -993,11 +996,11 @@ pub fn publish_mutate(
     seconds: i64,
 ) -> Result<Moved> {
     publish_with(
-        fixture,
+        (cache, fixture),
         remote,
         repo,
         name,
-        || held_mutate(fixture, remote, repo, name),
+        || held_mutate(cache, fixture, remote, repo, name),
         (
             |theirs: &BTreeMap<String, Vec<u8>>| {
                 mutate_additions(mutate, theirs, producer, seconds)
@@ -1025,7 +1028,7 @@ pub fn publish_mutate(
 ///
 /// As [`publish`], or an `additions` that fails.
 fn publish_with(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -1050,7 +1053,7 @@ fn publish_with(
         };
         let local = additions(&theirs.set)?;
         match attempt(
-            fixture,
+            (cache, fixture),
             (remote, repo, name),
             theirs,
             local,
@@ -1073,7 +1076,7 @@ fn publish_with(
 /// One union and swap onto `name`: `Ok(Ok(moved))` when it applied or there
 /// was nothing to move, `Ok(Err(reason))` when the swap was refused.
 fn attempt(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
     local: BTreeMap<String, Vec<u8>>,
@@ -1135,7 +1138,7 @@ fn attempt(
             name: name.to_owned(),
         };
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-        crate::recorder::record_wait_entry(repo, "push receipts");
+        crate::recorder::record_wait_entry(cache.files(), repo, "push receipts");
         match lease::swap(fixture, remote, &update, &pack)? {
             Outcome::Applied => {
                 // The pushed set is this clone's newest reading: kept, so the
@@ -1162,6 +1165,7 @@ fn attempt(
 /// content-keyed, so a path the slot already holds takes this checkout's bytes,
 /// as the union did. A lost swap is `Err`, and the caller tries the next slot.
 fn publish_slot(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     run: &State,
     (remote, repo, name, store): (&str, &Path, &str, &str),
@@ -1178,6 +1182,7 @@ fn publish_slot(
     match crate::git::resolve_ref(repo, &cache_ref(name)) {
         Ok(Some(cached)) => {
             if let Ok(Ok(moved)) = publish_over(
+                cache,
                 fixture,
                 (remote, repo, name, store),
                 entries,
@@ -1193,14 +1198,22 @@ fn publish_slot(
         // the caller takes the next slot (conformance P4), as it would after
         // a fresh listing; the absence is spent, so the next push lists.
         Ok(None) if take_listed_absent(run, remote, name) => {
-            return publish_over(fixture, (remote, repo, name, store), entries, seconds, ZERO);
+            return publish_over(
+                cache,
+                fixture,
+                (remote, repo, name, store),
+                entries,
+                seconds,
+                ZERO,
+            );
         }
         _ => {}
     }
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(repo, "read receipts");
+    crate::recorder::record_wait_entry(cache.files(), repo, "read receipts");
     let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     publish_over(
+        cache,
         fixture,
         (remote, repo, name, store),
         entries,
@@ -1222,6 +1235,7 @@ fn take_listed_absent(run: &State, remote: &str, name: &str) -> bool {
 /// [`publish_slot`] over the slot tip `observed` (`ZERO` for none): the
 /// patch, the commit and the swap that expects `observed`.
 fn publish_over(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
@@ -1293,7 +1307,7 @@ fn publish_over(
         name: name.to_owned(),
     };
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(repo, "push receipts");
+    crate::recorder::record_wait_entry(cache.files(), repo, "push receipts");
     // K15, THE PACK BUILT AND THE SWAP NOT SENT (conformance X1–X4).
     batten_ambient::stop::at("K15");
     batten_ambient::stop::fail("K15")?;
@@ -1508,13 +1522,22 @@ fn unexported_entries(
 ///
 /// A remote that cannot be read, or one that refused every slot.
 pub fn publish_rows(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     units: &batten_facts::unit_store::Units,
     seconds: i64,
 ) -> Result<Moved> {
-    publish_batch(fixture, &state(), remote, repo, units, seconds, None)
+    publish_batch(
+        (cache, fixture),
+        &state(),
+        remote,
+        repo,
+        units,
+        seconds,
+        None,
+    )
 }
 
 /// One write's rows: (table, key) for each row it put.
@@ -1570,7 +1593,7 @@ fn mark_pushed(run: &State, units: &batten_facts::unit_store::Units, marks: &[Ma
 }
 
 fn publish_batch(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     run: &State,
     remote: &str,
     repo: &Path,
@@ -1580,6 +1603,7 @@ fn publish_batch(
 ) -> Result<Moved> {
     let (entries, marks) = unexported_entries(units, only)?;
     let refused = match publish_entries(
+        cache,
         fixture,
         run,
         (remote, repo, &units.store_id()),
@@ -1636,6 +1660,7 @@ fn publish_batch(
             continue;
         }
         match publish_entries(
+            cache,
             fixture,
             run,
             (remote, repo, &units.store_id()),
@@ -1704,6 +1729,7 @@ fn pushed_receipt(key: &[u8]) {
 ///
 /// A transport failure on every slot: a store that could not be reached.
 fn publish_entries(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     run: &State,
     (remote, repo, store): (&str, &Path, &str),
@@ -1724,7 +1750,14 @@ fn publish_entries(
         }
         // A SLOT WHOSE TIP MOVED UNDER ITS FETCH IS A LOST SWAP (conformance
         // P4): the next slot is tried, within the same bound.
-        match publish_slot(fixture, run, (remote, repo, &name, store), entries, seconds) {
+        match publish_slot(
+            cache,
+            fixture,
+            run,
+            (remote, repo, &name, store),
+            entries,
+            seconds,
+        ) {
             Ok(Ok(moved)) => return Ok(Ok(moved)),
             // A STORE RULE'S REFUSAL IS ITS VERDICT ON THE CONTENT, NOT A LOST
             // SWAP (conformance X13): every slot reads the same rows and refuses
@@ -2188,7 +2221,7 @@ fn drain(run: &State) {
         let push = |only: Option<&Batch>| {
             let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
             match publish_batch(
-                &drain.fixture,
+                (crate::config::ParseCache::process(), &drain.fixture),
                 run,
                 &drain.remote,
                 &drain.repo,
@@ -2237,7 +2270,14 @@ fn drain(run: &State) {
 #[must_use]
 pub fn refresh() -> usize {
     armed().map_or(0, |drain| {
-        pull_rows(&drain.fixture, &drain.remote, &drain.repo, &drain.units).unwrap_or(0)
+        pull_rows(
+            crate::config::ParseCache::process(),
+            &drain.fixture,
+            &drain.remote,
+            &drain.repo,
+            &drain.units,
+        )
+        .unwrap_or(0)
     })
 }
 
@@ -2278,7 +2318,11 @@ pub fn pushed_line() -> Option<String> {
 /// no network call, where the state repository is unset or unusable; else
 /// the rows imported, the listing counted in `record_listings`.
 #[must_use]
-pub fn pull_at_start(fixture: &crate::rest::Fixture, root: &Path) -> Option<usize> {
+pub fn pull_at_start(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+) -> Option<usize> {
     let value = batten_ambient::host::var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
@@ -2294,7 +2338,7 @@ pub fn pull_at_start(fixture: &crate::rest::Fixture, root: &Path) -> Option<usiz
     // that could not open the store died of it (F5: verify exited 3 after
     // 71 of 79 steps).
     let units = batten_facts::unit_store::open(&crate::record::units_path(root).ok()?).ok()?;
-    pull_rows(fixture, &remote, &repo, &units).ok()
+    pull_rows(cache, fixture, &remote, &repo, &units).ok()
 }
 
 /// On a normal exit: wait for the drainer, then drain once more here, so a
@@ -2388,13 +2432,14 @@ fn moved_slots(
 ///
 /// A remote that cannot be listed or a slot that cannot be fetched.
 pub fn pull_rows(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     units: &batten_facts::unit_store::Units,
 ) -> Result<usize> {
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(repo, "read receipts");
+    crate::recorder::record_wait_entry(cache.files(), repo, "read receipts");
     let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     let mut count = 0;
     let moved = moved_slots(&state(), (remote, repo, &units.store_id()), &advertised);
@@ -2679,6 +2724,7 @@ const RETAIN_PASSES: usize = 64;
 ///
 /// A remote that cannot be read or written.
 pub fn retain_shared(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     (remote, repo): (&str, &Path),
     budget: u64,
@@ -2689,13 +2735,13 @@ pub fn retain_shared(
     let mut removed = 0;
     for _ in 0..RETAIN_PASSES {
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-        crate::recorder::record_wait_entry(repo, "read receipts");
+        crate::recorder::record_wait_entry(cache.files(), repo, "read receipts");
         let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
         let mut slots = Vec::new();
         for n in 0..SLOTS {
             let name = slot_ref(n);
             if advertised.head_of(&name) != ZERO {
-                let held = held_slot(fixture, remote, repo, &name, |_, _| true)?;
+                let held = held_slot(cache, fixture, remote, repo, &name, |_, _| true)?;
                 slots.push((name, held));
             }
         }
@@ -2744,7 +2790,7 @@ pub fn retain_shared(
                 .map(|(path, bytes)| (path.clone(), bytes.clone()))
                 .collect();
             if kept.len() != held.set.len() {
-                let _ = replace_slot(fixture, (remote, repo, &name), held, &kept, seconds)?;
+                let _ = replace_slot(cache, fixture, (remote, repo, &name), held, &kept, seconds)?;
             }
         }
         removed += 1;
@@ -2755,6 +2801,7 @@ pub fn retain_shared(
 /// Swap slot `name` from what `theirs` read to exactly `set`: the one write
 /// that removes rows, where [`attempt`] only ever unions. Whether it applied.
 fn replace_slot(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
@@ -2781,7 +2828,7 @@ fn replace_slot(
         name: name.to_owned(),
     };
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(repo, "push receipts");
+    crate::recorder::record_wait_entry(cache.files(), repo, "push receipts");
     let applied = matches!(
         lease::swap(fixture, remote, &update, &pack)?,
         Outcome::Applied
@@ -2937,7 +2984,7 @@ fn destination(path: &str, stores: &Stores, head: &str) -> Option<std::path::Pat
 /// A transport failure (could-not-look, exit `3`), or a store that cannot be
 /// written.
 pub fn pull(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -2945,7 +2992,7 @@ pub fn pull(
     stores: &Stores,
     head: &str,
 ) -> Result<Moved> {
-    let theirs = held(fixture, remote, repo, name, &claim_of(branch))?;
+    let theirs = held(cache, fixture, remote, repo, name, &claim_of(branch))?;
     let mut count = 0;
     let units = batten_facts::unit_store::open(&stores.steps).ok();
     for (path, bytes) in &theirs.set {
@@ -3438,6 +3485,7 @@ fn in_flight_additions(
 ///
 /// As [`publish`].
 pub fn publish_reach_in_flight(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     (remote, repo, name): (&str, &Path, &str),
     reach: &Path,
@@ -3448,11 +3496,11 @@ pub fn publish_reach_in_flight(
     let tree = crate::fsio::stream::whole_text(reach.join("tree")).unwrap_or_default();
     let tree = tree.trim();
     publish_with(
-        fixture,
+        (cache, fixture),
         remote,
         repo,
         name,
-        || held_mutate(fixture, remote, repo, name),
+        || held_mutate(cache, fixture, remote, repo, name),
         (
             |theirs: &BTreeMap<String, Vec<u8>>| {
                 in_flight_additions(reach, theirs, (tree, k, records), producer, seconds)
@@ -3641,12 +3689,13 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
 
 /// Read `remote`'s mutate ref `name`, through [`admissible_mutate`].
 fn held_mutate(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
 ) -> Result<Held> {
-    held_by(fixture, remote, repo, name, admissible_mutate)
+    held_by(cache, fixture, remote, repo, name, admissible_mutate)
 }
 
 /// Merge the reach records `pulled` holds into the local reach directory
@@ -3835,13 +3884,14 @@ fn newer_verdicts(local: &str, theirs: &str) -> String {
 /// A transport failure (could-not-look, exit `3`), or a store that cannot be
 /// written.
 pub fn pull_mutate(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
     name: &str,
     mutate: &Path,
 ) -> Result<Moved> {
-    let theirs = held_mutate(fixture, remote, repo, name)?;
+    let theirs = held_mutate(cache, fixture, remote, repo, name)?;
     let local = journal_rows(mutate);
     let text: String = theirs
         .set

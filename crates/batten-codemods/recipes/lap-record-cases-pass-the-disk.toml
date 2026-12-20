@@ -1,0 +1,30 @@
+requires = "^1.16"
+summary = "Cases calling the lap-record writers and land's push and race chain hand them the real filesystem their repository lives on (AU31)"
+edition = "2024"
+roots = ["crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::land::publish_at_entry",
+    "batten::land::push",
+    "batten::land::push_verified",
+    "batten::land::record",
+    "batten::land::record_disk",
+    "batten::land::record_line",
+    "batten::land::record_lines",
+    "batten::land::record_wait",
+    "batten::land::replay_proposing",
+    "batten::land::verify_raced",
+    "batten::recorder::record_lap_line",
+    "batten::recorder::record_wait_entry",
+    "land::publish_at_entry",
+    "land::push",
+    "land::push_verified",
+    "land::record",
+    "land::record_disk",
+    "land::record_line",
+    "land::record_lines",
+    "land::record_wait",
+    "land::replay_proposing",
+    "land::verify_raced",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+]

@@ -434,7 +434,7 @@ pub fn replay_onto(
     // on conflict cannot tell "this lap replayed cleanly" from "no lap has run",
     // and the module reads the LAST line precisely so a resolved conflict stops
     // refusing — which only works if the resolution writes a line of its own.
-    record(root, branch, &replayed)?;
+    record(cache.files(), root, branch, &replayed)?;
     Ok(replayed)
 }
 
@@ -539,6 +539,7 @@ pub fn regenerate(
 /// As [`replay`], plus a git dir that will not resolve or a candidate that will
 /// not write.
 pub fn replay_proposing(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -548,7 +549,7 @@ pub fn replay_proposing(
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
     let tracking = crate::lease::tracking_ref(reference);
     advance(fixture, root, remote, reference, &tracking)?;
-    replay_onto_proposing(root, &tracking, branch, resolutions)
+    replay_onto_proposing(files, root, &tracking, branch, resolutions)
 }
 
 /// The half of [`replay_proposing`] after the fetch, for [`replay_onto`]'s reason:
@@ -559,6 +560,7 @@ pub fn replay_proposing(
 /// As [`replay_onto`], plus a git dir that will not resolve or a candidate that
 /// will not write.
 pub fn replay_onto_proposing(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     tracking: &str,
     branch: &str,
@@ -585,7 +587,7 @@ pub fn replay_onto_proposing(
             from,
         },
     };
-    record(root, branch, &replayed)?;
+    record(files, root, branch, &replayed)?;
     Ok((replayed, candidates))
 }
 
@@ -645,8 +647,13 @@ pub fn proposal_lines(reference: &str, candidates: &[gitwrite::Candidate]) -> Ve
 /// # Errors
 ///
 /// A store directory or file that will not open or append.
-pub fn record(root: &Path, branch: &str, outcome: &Replay) -> Result<()> {
-    append(root, branch, std::slice::from_ref(&outcome.line()))
+pub fn record(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    outcome: &Replay,
+) -> Result<()> {
+    append(files, root, branch, std::slice::from_ref(&outcome.line()))
 }
 
 /// Append the disk watcher's lines (`disk-collected …`, `disk-unlink-ms …`) to
@@ -657,8 +664,13 @@ pub fn record(root: &Path, branch: &str, outcome: &Replay) -> Result<()> {
 /// # Errors
 ///
 /// A record that cannot be written.
-pub fn record_disk(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
-    append(root, branch, lines)
+pub fn record_disk(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    lines: &[String],
+) -> Result<()> {
+    append(files, root, branch, lines)
 }
 
 /// Whether `step`'s answer ends a held lap, and with which code (CLOUD-2783).
@@ -763,8 +775,13 @@ pub const fn phase_name(step: crate::pipeline::Step) -> Option<&'static str> {
 /// # Errors
 ///
 /// A record that cannot be written.
-pub fn record_line(root: &Path, branch: &str, line: &str) -> Result<()> {
-    append(root, branch, &[line.to_owned()])
+pub fn record_line(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    line: &str,
+) -> Result<()> {
+    append(files, root, branch, &[line.to_owned()])
 }
 
 /// Append `lines` (a lap's ledger rows) to this branch's lap record in one write.
@@ -772,16 +789,26 @@ pub fn record_line(root: &Path, branch: &str, line: &str) -> Result<()> {
 /// # Errors
 ///
 /// A record that cannot be written.
-pub fn record_lines(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
+pub fn record_lines(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    lines: &[String],
+) -> Result<()> {
     if lines.is_empty() {
         return Ok(());
     }
-    append(root, branch, lines)
+    append(files, root, branch, lines)
 }
 
 /// Append `lines` to this branch's lap record, through [`crate::recorder::append_lap`].
-fn append(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
-    crate::recorder::append_lap(root, branch, lines)
+fn append(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    lines: &[String],
+) -> Result<()> {
+    crate::recorder::append_lap(files, root, branch, lines)
 }
 
 /// The branch's sha before a replay rewrites it, or `-` — the record's
@@ -1667,8 +1694,14 @@ pub fn answers(sha: &str, green: Option<&str>, stale: Option<&str>) -> Vec<Answe
 /// # Errors
 ///
 /// A store directory or file that will not open or append.
-pub fn record_wait(root: &Path, branch: &str, answers: &[Answered]) -> Result<()> {
+pub fn record_wait(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    answers: &[Answered],
+) -> Result<()> {
     append(
+        files,
         root,
         branch,
         &answers.iter().map(Answered::line).collect::<Vec<_>>(),
@@ -1999,13 +2032,14 @@ impl Pushed {
 /// A transport failure, an unreadable report, or a HEAD this clone cannot
 /// resolve. A rejected update is [`Pushed::Raced`] rather than an error.
 pub fn push(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
     branch: &str,
 ) -> Result<Pushed> {
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
-    push_commit(fixture, root, remote, branch, head)
+    push_commit(files, fixture, root, remote, branch, head)
 }
 
 /// How many pushes a landing's entry publish attempts before it stops
@@ -2068,6 +2102,7 @@ pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
 /// None today: every failure is an [`EntryPublish`] arm, because the entry
 /// publish is durability and never stops a landing on a transport error.
 pub fn publish_at_entry(
+    files: &dyn crate::fsio::files::Files,
     cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -2080,7 +2115,7 @@ pub fn publish_at_entry(
     let mut last_tip: Option<String> = None;
     loop {
         attempts += 1;
-        match push(fixture, root, remote, branch) {
+        match push(files, fixture, root, remote, branch) {
             Ok(Pushed::Landed(head)) => return Ok(EntryPublish::Pushed(head)),
             Ok(Pushed::Raced) => {}
             Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
@@ -2148,7 +2183,7 @@ pub fn catch_up(
             from: tip,
         },
     };
-    record(root, branch, &grafted)?;
+    record(cache.files(), root, branch, &grafted)?;
     Ok(grafted)
 }
 
@@ -2218,6 +2253,7 @@ pub fn last_verified(root: &Path, branch: &str) -> Option<String> {
 ///
 /// No passing verdict on record for this branch, or [`push`]'s.
 pub fn push_verified(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -2226,11 +2262,12 @@ pub fn push_verified(
     let verified = last_verified(root, branch).with_context(|| {
         format!("land: {branch}'s latest gate run did not pass, so there is no head to push")
     })?;
-    push_commit(fixture, root, remote, branch, verified)
+    push_commit(files, fixture, root, remote, branch, verified)
 }
 
 /// Push `head` to `branch`'s own ref under receive-pack's compare-and-swap.
 fn push_commit(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -2249,7 +2286,7 @@ fn push_commit(
         // for prose to travel down, which rule 4 refuses.
         crate::lease::Outcome::Rejected { .. } => Pushed::Raced,
     };
-    append(root, branch, std::slice::from_ref(&pushed.line()))?;
+    append(files, root, branch, std::slice::from_ref(&pushed.line()))?;
     Ok(pushed)
 }
 
@@ -2792,7 +2829,12 @@ pub fn verified_by_receipt(
     }
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
     let verified = Verified::Clean(head);
-    append(root, branch, std::slice::from_ref(&verified.line()))?;
+    append(
+        cache.files(),
+        root,
+        branch,
+        std::slice::from_ref(&verified.line()),
+    )?;
     Ok(Some(verified))
 }
 
@@ -2975,7 +3017,7 @@ pub fn verify(
     if !log.is_empty() {
         lines.push(format!("{VERIFY_LOG} {} {}", verified.sha(), log.join(" ")));
     }
-    append(root, branch, &lines)?;
+    append(cache.files(), root, branch, &lines)?;
     Ok(verified)
 }
 
@@ -3214,8 +3256,15 @@ pub struct Gate<'g> {
 
 /// The lap record's `watch` line: the root, the tip the watcher armed on,
 /// and where the tracking ref stands now.
-fn record_watch(owner: &Path, branch: &str, started_tip: Option<&str>, tracking: &str) {
+fn record_watch(
+    files: &dyn crate::fsio::files::Files,
+    owner: &Path,
+    branch: &str,
+    started_tip: Option<&str>,
+    tracking: &str,
+) {
     drop(record_line(
+        files,
         owner,
         branch,
         &format!(
@@ -3236,6 +3285,7 @@ fn record_watch(owner: &Path, branch: &str, started_tip: Option<&str>, tracking:
 /// The pushed tip of `branch`, where it has moved past `started_tip` since the
 /// lap began; recorded before the caller cancels (8 Dec).
 fn branch_moved_since(
+    files: &dyn crate::fsio::files::Files,
     owner: &Path,
     branch: &str,
     tracking: &str,
@@ -3260,6 +3310,7 @@ fn branch_moved_since(
     // failed to stop the gate.
     if let Some(tip) = &moved {
         drop(record_line(
+            files,
             owner,
             branch,
             &format!("{LAP_RECORD} moved {tip}"),
@@ -3340,13 +3391,13 @@ fn trunk_watched<'a>(
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
 pub fn verify_raced(
+    files: &dyn crate::fsio::files::Files,
     (run_suite, fixture, root): (&RunSuite, &crate::rest::Fixture, &Path),
     branch: &str,
     gate: Gate<'_>,
     trunk: Option<(&crate::main_watch::Config, &str)>,
-    stall: Option<&Stall>,
+    (stall, ceiling): (Option<&Stall>, Option<&Ceiling>),
     boundary: &crate::exec::Boundary,
-    ceiling: Option<&Ceiling>,
 ) -> Result<Verified> {
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
     let watched = trunk_watched(root, trunk);
@@ -3421,8 +3472,8 @@ pub fn verify_raced(
         // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
         // restarted on a push, and nothing said whether the arm had a tip to
         // compare or returned at once.
-        record_watch(owner, branch, started_tip.as_deref(), &tracking);
-        let branch_moved = || branch_moved_since(owner, branch, &tracking, started_tip.as_ref());
+        record_watch(files, owner, branch, started_tip.as_deref(), &tracking);
+        let moved = || branch_moved_since(files, owner, branch, &tracking, started_tip.as_ref());
         let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| -> Pending<'_, _> {
             Box::pin(read_until_rung(
                 (trunk.clone(), etag.map(str::to_owned)),
@@ -3438,7 +3489,7 @@ pub fn verify_raced(
             read: &read,
             elapsed: &elapsed,
             pause: &pause,
-            branch_moved: &branch_moved,
+            branch_moved: &moved,
             watch_branch: started_tip.is_some(),
         };
         {
@@ -3482,7 +3533,7 @@ pub fn verify_raced(
     batten_ambient::stop::reraise();
 
     settle_race(
-        fixture,
+        (files, fixture),
         &Settle {
             root,
             branch,
@@ -3582,7 +3633,7 @@ struct Settle<'a> {
 /// running gate reads — a held tree is skipped and the working set is kept — so
 /// a red gate is the tree's, whatever the watcher did meanwhile.
 fn settle_race(
-    fixture: &crate::rest::Fixture,
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     settle: &Settle<'_>,
     raced: Option<Raced>,
 ) -> Result<Verified> {
@@ -3607,6 +3658,7 @@ fn settle_race(
             // mechanism is live rather than merely present.
             let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
             append(
+                files,
                 settle.root,
                 settle.branch,
                 &[
@@ -3626,6 +3678,7 @@ fn settle_race(
             };
             let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
             append(
+                files,
                 settle.root,
                 settle.branch,
                 &[
@@ -3644,6 +3697,7 @@ fn settle_race(
             };
             let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
             append(
+                files,
                 settle.root,
                 settle.branch,
                 &[
@@ -3662,6 +3716,7 @@ fn settle_race(
             };
             let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
             append(
+                files,
                 settle.root,
                 settle.branch,
                 &[
@@ -7825,11 +7880,36 @@ mod tests {
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         assert!(super::branch_lap_lines(&root, "work").is_empty());
-        super::record_line(&root, "work", "engine used x").unwrap();
+        super::record_line(&crate::fsio::files::Disk, &root, "work", "engine used x").unwrap();
         assert_eq!(
             super::branch_lap_lines(&root, "work"),
             [String::from("engine used x")]
         );
+    }
+
+    /// Fails by: the lap record written past the run's filesystem, so the line
+    /// lands on the disk and the run's own store reads back without it.
+    #[test]
+    fn a_recorded_line_lands_only_in_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let root = crate::scratch::scratch("land-record-line-held");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        let files = crate::fsio::files::Memory::default();
+        super::record_line(&files, &root, "work", "engine used x").unwrap();
+        let git_dir = crate::git::store_git_dir(&root).unwrap();
+        let record =
+            crate::recorder::record_path(&git_dir, crate::config_model::LAP_RECORD, "work", None);
+        assert_eq!(
+            files.source_text(&record).ok().as_deref(),
+            Some("engine used x\n"),
+            "the line is in the run's filesystem"
+        );
+        assert!(
+            super::branch_lap_lines(&root, "work").is_empty(),
+            "and nothing reached the disk"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// CLOUD-2970 parts 1 and 9: a wait's entry line reaches the lap record
@@ -7844,7 +7924,7 @@ mod tests {
         let root = crate::scratch::scratch("land-wait-entry");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        crate::recorder::record_wait_entry(&root, "ci abc");
+        crate::recorder::record_wait_entry(&crate::fsio::files::Disk, &root, "ci abc");
         // EVERY WAIT IS TIMED (`5ba3d6bdc`): an `at <ms>` line goes first, so
         // the wait stays the record's last line.
         let lines = super::branch_lap_lines(&root, "main");
@@ -7890,7 +7970,7 @@ mod tests {
         let root = crate::scratch::scratch("land-record-torn");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        super::record_line(&root, "work", "engine used x").unwrap();
+        super::record_line(&crate::fsio::files::Disk, &root, "work", "engine used x").unwrap();
         let git_dir = crate::git::git_dir(&root).unwrap();
         let claim = crate::claim::claimed_token(
             &crate::fsio::files::Disk,
@@ -7906,7 +7986,7 @@ mod tests {
         let mut torn = crate::fsio::stream::source_text(&path).unwrap();
         torn.push_str("engine us");
         std::fs::write(&path, torn).unwrap();
-        super::record_line(&root, "work", "engine used y").unwrap();
+        super::record_line(&crate::fsio::files::Disk, &root, "work", "engine used y").unwrap();
         assert_eq!(
             super::branch_lap_lines(&root, "work"),
             [String::from("engine used x"), String::from("engine used y")]
@@ -7922,7 +8002,7 @@ mod tests {
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let verified = |lines: &[String]| {
-            super::record_disk(&root, "work", lines).unwrap();
+            super::record_disk(&crate::fsio::files::Disk, &root, "work", lines).unwrap();
             super::last_verified(&root, "work")
         };
         assert_eq!(super::last_verified(&root, "work"), None, "no run, no head");
@@ -7960,7 +8040,13 @@ mod tests {
         std::fs::write(root.join("a.txt"), "verified\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "verified").unwrap();
         let verified = tip();
-        super::record_disk(&root, "work", &[Verified::Clean(verified.clone()).line()]).unwrap();
+        super::record_disk(
+            &crate::fsio::files::Disk,
+            &root,
+            "work",
+            &[Verified::Clean(verified.clone()).line()],
+        )
+        .unwrap();
         std::fs::write(root.join("b.txt"), "pushed mid-gate\n").unwrap();
         crate::gitwrite::commit_paths(
             &root,
@@ -7974,7 +8060,13 @@ mod tests {
             !super::admitted(&root, "work", &newer, &verified),
             "the verified push would rewind a head pushed while the gate ran"
         );
-        super::record_disk(&root, "work", &[Verified::Clean(newer.clone()).line()]).unwrap();
+        super::record_disk(
+            &crate::fsio::files::Disk,
+            &root,
+            "work",
+            &[Verified::Clean(newer.clone()).line()],
+        )
+        .unwrap();
         assert!(super::admitted(&root, "work", &verified, &newer));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -8001,7 +8093,7 @@ mod tests {
         .enumerate()
         {
             let branch = format!("rewind-{n}");
-            super::record_disk(&root, &branch, &lines).unwrap();
+            super::record_disk(&crate::fsio::files::Disk, &root, &branch, &lines).unwrap();
             assert!(
                 !super::admitted(&root, &branch, &remote, &frozen),
                 "{lines:?}"
@@ -8033,7 +8125,7 @@ mod tests {
         let admitted = |lines: &[String]| {
             made.set(made.get() + 1);
             let branch = format!("work-{}", made.get());
-            super::record_disk(&root, &branch, lines).unwrap();
+            super::record_disk(&crate::fsio::files::Disk, &root, &branch, lines).unwrap();
             super::admitted(&root, &branch, &remote, &head)
         };
         assert!(!admitted(&[]), "a sibling's commit is refused");
@@ -8065,6 +8157,7 @@ mod tests {
         assert_eq!(super::pre_replay_head(&root, "main"), remote);
         assert_eq!(super::pre_replay_head(&root, "no-such-branch"), "-");
         super::record_disk(
+            &crate::fsio::files::Disk,
             &root,
             "logs",
             &[

@@ -8776,10 +8776,16 @@ fn carry(
         land::receipts::pushing_alone(|| {
             Ok(vec![
                 land::receipts::publish(
-                    fixture, &remote, &git_dir, &name, &branch, &local, seconds,
+                    (cache, fixture),
+                    &remote,
+                    &git_dir,
+                    &name,
+                    &branch,
+                    &local,
+                    seconds,
                 )?,
                 land::receipts::publish_mutate(
-                    fixture,
+                    (cache, fixture),
                     &remote,
                     &git_dir,
                     mutate_name,
@@ -8792,13 +8798,28 @@ fn carry(
     } else {
         let head = git::head_commit(here)?;
         let mut moved = vec![
-            land::receipts::pull(fixture, &remote, &git_dir, &name, &branch, &stores, &head)?,
-            land::receipts::pull_mutate(fixture, &remote, &git_dir, mutate_name, &stores.mutate)?,
+            land::receipts::pull(
+                (cache, fixture),
+                &remote,
+                &git_dir,
+                &name,
+                &branch,
+                &stores,
+                &head,
+            )?,
+            land::receipts::pull_mutate(
+                cache,
+                fixture,
+                &remote,
+                &git_dir,
+                mutate_name,
+                &stores.mutate,
+            )?,
         ];
         // THE SHARED STORE'S UNION (CLOUD-1544): every slot's rows, whichever
         // branch or container wrote them.
         if let Some(units) = record::open_units(&repo_root) {
-            let count = land::receipts::pull_rows(fixture, &remote, &git_dir, &units)?;
+            let count = land::receipts::pull_rows(cache, fixture, &remote, &git_dir, &units)?;
             moved.push(land::receipts::Moved {
                 reference: "refs/heads/batten/store/*".to_owned(),
                 commit: crate::lease::ZERO.to_owned(),
@@ -8861,6 +8882,7 @@ fn publish_in_flight(
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let records = mutate::schema::in_flight_records(reach);
         land::receipts::publish_reach_in_flight(
+            cache,
             fixture,
             (&remote, &git_dir, name),
             reach,
@@ -8927,11 +8949,11 @@ fn retain_at_entry(
     };
     // THE PASS IS A RECORDED WAIT (CLOUD-1544 T9): a retention pass that never
     // returns leaves `wait retention` as the lap record's last line.
-    crate::recorder::record_wait_entry(root, "retention");
+    crate::recorder::record_wait_entry(cache.files(), root, "retention");
     batten_ambient::stop::at("R1");
     let pruned = retain_local(root, budget, branch, err);
     let _ = writeln!(err, "step counters pruned={pruned}");
-    retain_shared_at_entry(fixture, root, budget, branch, err);
+    retain_shared_at_entry(cache, fixture, root, budget, branch, err);
 }
 
 /// The local side of [`retain_at_entry`]: the groups it removed, 0 where no
@@ -8958,6 +8980,7 @@ fn retain_local(root: &Path, budget: u64, branch: &str, err: &mut dyn Write) -> 
 
 /// The shared side of [`retain_at_entry`].
 fn retain_shared_at_entry(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     budget: u64,
@@ -8980,7 +9003,14 @@ fn retain_shared_at_entry(
         return;
     };
     let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    match land::receipts::retain_shared(fixture, (&remote, &git_dir), budget, branch, seconds) {
+    match land::receipts::retain_shared(
+        cache,
+        fixture,
+        (&remote, &git_dir),
+        budget,
+        branch,
+        seconds,
+    ) {
         Ok(0) => {}
         Ok(removed) => {
             let _ = writeln!(
@@ -9330,7 +9360,7 @@ fn run_record_decide(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let _held = record::hold_decide(std::path::Path::new("."), family, err)?;
+    let _held = record::hold_decide(cache, std::path::Path::new("."), family, err)?;
     match record::decide_record(
         cache,
         std::path::Path::new("."),
@@ -14918,7 +14948,7 @@ fn run_land_verify_verb(
     clear_leftovers(&resolved, err)?;
     // ONE LISTING OF THE SHARED STORE, BEFORE ANY STEP (CLOUD-3044, A2):
     // a fresh container answers from what other containers published.
-    if land::receipts::pull_at_start(fixture, &resolved).is_some() {
+    if land::receipts::pull_at_start(cache, fixture, &resolved).is_some() {
         writeln!(err, "step counters record_listings=1")?;
     }
     let verdict = run_land_verify(
@@ -15077,7 +15107,11 @@ fn run_node_in_process<'run>(
 /// unit store's drainer. Idempotent, so a test process calls it per case.
 pub fn install_process_hooks() {
     step::install_node_runner(run_node_in_process);
-    exec::install_output_wait(recorder::record_wait_entry);
+    // A PROCESS-WIDE HOOK carries no run, so its wait lines go to the real
+    // disk until the output wait is handed the run's sink (AU30).
+    exec::install_output_wait(|root, line| {
+        recorder::record_wait_entry(&fsio::files::Disk, root, line);
+    });
     step::install_shared_store(step::SharedStore {
         refresh: land::receipts::refresh,
         join: land::receipts::join,
@@ -15148,7 +15182,9 @@ fn run_land_on(
         cli::LandCommand::Verify => {
             run_land_verify_verb(cache, fixture, run_suite, root, &branch, out, err)
         }
-        cli::LandCommand::FastForward => run_land_fast_forward(fixture, root, &branch, out, err),
+        cli::LandCommand::FastForward => {
+            run_land_fast_forward(cache, fixture, root, &branch, out, err)
+        }
         cli::LandCommand::HeadIs => run_land_head_is(
             &host::var("COMMENT_BODY").unwrap_or_default(),
             &host::var("HEAD_SHA").unwrap_or_default(),
@@ -15190,7 +15226,7 @@ fn run_land_on(
             let Some(reference) = land_reference(cache, root, reference.as_deref(), err)? else {
                 return Ok(ExitCode::Internal);
             };
-            run_land_wait(fixture, root, &reference, &branch, false, out, err)
+            run_land_wait(cache, fixture, root, &reference, &branch, false, (out, err))
                 .map(|(code, _, _)| code)
         }
         cli::LandCommand::Push => {
@@ -15200,7 +15236,7 @@ fn run_land_on(
             let Some(url) = land_remote(root, err)? else {
                 return Ok(ExitCode::Internal);
             };
-            run_land_push(fixture, root, &url, &branch, out)
+            run_land_push(cache, fixture, root, &url, &branch, out)
         }
         cli::LandCommand::Lap { reference, hold } => {
             let Some(url) = land_remote(root, err)? else {
@@ -15693,6 +15729,7 @@ fn reap_abandoned(git_dir: &Path) -> Reaped {
 ///
 /// Only for a stream that will not accept output.
 fn run_land_singleton(
+    cache: &crate::config::ParseCache,
     root: &Path,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -15727,7 +15764,7 @@ fn run_land_singleton(
     // THE LOCK. `recheck` is the pause a reclaim needs between two sightings;
     // production takes the default, as `singleton_acquire`'s own doc states.
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    crate::recorder::record_wait_entry(root, "singleton");
+    crate::recorder::record_wait_entry(cache.files(), root, "singleton");
     match task::singleton_acquire(&git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
         task::Claim::Taken => {
             forget_dispatch(root, &git_dir);
@@ -16159,7 +16196,7 @@ fn run_land_lap(
     // unlocked and unregistered: `alive` answered without it and a second
     // `land` started on the same store, to be refused only once both had
     // pulled. Taking a lock spends nothing, and a refusal below drops it.
-    let Some(guard) = run_land_singleton(root, out, err)? else {
+    let Some(guard) = run_land_singleton(cache, root, out, err)? else {
         return Ok(ExitCode::Violation);
     };
     // THE LAP TREE NAMES THIS LAND'S HEAD FROM ITS FIRST SECOND (CLOUD-3105,
@@ -16252,7 +16289,7 @@ fn run_land_lap(
         let watch = disk_watcher(root, prune_rules.as_ref()).map(|mut watch| {
             let (root, branch) = (root.to_path_buf(), branch.to_owned());
             watch.record = Some(Box::new(move |lines: &[String]| {
-                let _ = land::record_disk(&root, &branch, lines);
+                let _ = land::record_disk(cache.files(), &root, &branch, lines);
             }));
             watch
         });
@@ -16499,6 +16536,7 @@ fn publish_at_landing_entry(
         // provision here only removed and relinked it — a whole checkout, and
         // the sequence CLOUD-3126's lost tree came from. Anywhere else, provision.
         EntryPush::Push => match land::publish_at_entry(
+            cache.files(),
             cache,
             fixture,
             &match early {
@@ -16632,6 +16670,7 @@ fn after_the_step(
 /// End a held lap (CLOUD-2783): say where it stopped and what each phase cost,
 /// record that line, and return the verify's own code.
 fn stop_held(
+    cache: &crate::config::ParseCache,
     root: &Path,
     branch: &str,
     hold: &land::Hold,
@@ -16641,7 +16680,7 @@ fn stop_held(
     let head = git::head_commit(root).unwrap_or_else(|_| String::from("-"));
     let line = hold.line(&head);
     writeln!(err, "land: held after verify ({head}): {line}")?;
-    land::record_line(root, branch, &line)?;
+    land::record_line(cache.files(), root, branch, &line)?;
     Ok(code)
 }
 
@@ -16738,7 +16777,7 @@ fn run_land_laps(
     'laps: loop {
         lap = lap.saturating_add(1);
         if let Some(from) = stood_down.take() {
-            return honour_the_notice(here, &from, branch, &pipeline, &mut last, out, err);
+            return honour_the_notice(cache, here, &from, branch, &pipeline, &mut last, (out, err));
         }
         writeln!(out, "land: lap {lap}")?;
         hold.lap();
@@ -16751,8 +16790,9 @@ fn run_land_laps(
                 Err(code) => return Ok(code),
             };
         pipeline = lapped;
-        // THE LAP'S STOPS RUN IN THE LAP'S TREE: `here` is re-bound with the
-        // shadowed `root`, never the outer one, which is the owner checkout.
+        // THE LAP'S STOPS RUN IN THE LAP'S TREE: `here`, and `this_lap` the
+        // stops read their place from, take the shadowed `root`, never the
+        // outer one, which is the owner checkout.
         let here @ (_, root) = (fixture, abandon.tree().dir.as_path());
         // WHAT THE WAIT SAW, or `None` where no lap took a reading. The tap
         // refuses to draft on `None` deliberately — see `land::closes_the_tap`.
@@ -16772,7 +16812,7 @@ fn run_land_laps(
             // somebody else's commits.
             let asked = asks_before_the_step(row, this_lap, &mut trunk_poll, &mut bet, out, err)?;
             if asked != Answered::Go {
-                run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
+                run_on_stop(this_lap.at(), &pipeline, &mut last, seen, (out, err))?;
                 if let Answered::Stop(code) = asked {
                     return Ok(code);
                 }
@@ -16818,8 +16858,8 @@ fn run_land_laps(
             // lease, the push and the ready. Replay and verify compensate
             // nothing, so the unwind owes nothing; it runs as every exit's does.
             if let Some(held) = hold.after(step, code) {
-                run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
-                return stop_held(root, branch, &hold, held, err);
+                run_on_stop(this_lap.at(), &pipeline, &mut last, seen, (out, err))?;
+                return stop_held(cache, root, branch, &hold, held, err);
             }
             match land::lap_progress(step, code, stalled, seen, basis) {
                 land::Progress::Proceed => {}
@@ -16831,13 +16871,13 @@ fn run_land_laps(
                         // (CLOUD-2996 (c)): the merge happened, so this head is
                         // trunk and `landed_for_real` handed the lease back.
                         Landing::Retired(code) => {
-                            retire_the_lap(root, branch, &abandon, out)?;
+                            retire_the_lap(cache, root, branch, &abandon, out)?;
                             return Ok(code);
                         }
                         // The forge says it did NOT merge, so this head is not trunk
                         // and the lap's own effects are still this lap's to undo.
                         Landing::NotMerged => {
-                            run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
+                            run_on_stop(this_lap.at(), &pipeline, &mut last, seen, (out, err))?;
                             continue 'laps;
                         }
                         // **NOBODY COULD SAY, SO NOTHING IS CANCELLED** (review of
@@ -16855,7 +16895,7 @@ fn run_land_laps(
                         // `unwind_lap` drains it, so nothing is forgotten — only
                         // deferred.
                         Landing::Unconfirmed => {
-                            carry_the_stop(root, branch, &pipeline, &mut last, seen, out)?;
+                            carry_the_stop(cache, root, branch, &pipeline, &mut last, seen, out)?;
                             continue 'laps;
                         }
                     }
@@ -16866,7 +16906,7 @@ fn run_land_laps(
                     // `Progress::Compensate` variant would have done: a lap that
                     // readied, spent and then laps has a ready pull request and a
                     // live matrix for a SHA about to be replaced.
-                    run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
+                    run_on_stop(this_lap.at(), &pipeline, &mut last, seen, (out, err))?;
                     continue 'laps;
                 }
                 // CARRYING THE STEP'S OWN CODE rather than a code of the loop's.
@@ -16875,7 +16915,7 @@ fn run_land_laps(
                 // answer it would have got running that step by hand, which is
                 // what keeps the loop from becoming a second exit vocabulary.
                 land::Progress::Stop => {
-                    run_on_stop(here, branch, &pipeline, &mut last, seen, out, err)?;
+                    run_on_stop(this_lap.at(), &pipeline, &mut last, seen, (out, err))?;
                     return Ok(code);
                 }
             }
@@ -17053,7 +17093,7 @@ fn provision_the_lap(
     room_for_a_lap(cache, owner, out)?;
     // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
     // that never returns leaves `wait worktree` as the record's last line.
-    crate::recorder::record_wait_entry(owner, "worktree");
+    crate::recorder::record_wait_entry(cache.files(), owner, "worktree");
     batten_ambient::stop::at("WT1");
     let (tree, _) = lap_tree::provision(owner, &from)?;
     writeln!(
@@ -17093,12 +17133,13 @@ fn follow_the_push(
 /// only here, after the retirement returned `Ok` (CLOUD-2971): every other exit
 /// leaves it running.
 fn retire_the_lap(
+    cache: &crate::config::ParseCache,
     root: &Path,
     branch: &str,
     abandon: &lap_tree::Abandon,
     out: &mut dyn Write,
 ) -> Result<()> {
-    spend_the_carries(root, branch, &land::carries(root, branch))?;
+    spend_the_carries(cache, root, branch, &land::carries(root, branch))?;
     abandon.green(&git::head_commit(root)?)?;
     writeln!(
         out,
@@ -17110,6 +17151,7 @@ fn retire_the_lap(
 /// The carried stops this stop runs: none when the pull request merged (they
 /// are spent) or when its merge state would not read (they stay carried).
 fn carries_to_run(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -17126,7 +17168,7 @@ fn carries_to_run(
                     out,
                     "land: the pull request merged, so the carried stop is spent and none of it runs"
                 )?;
-                spend_the_carries(root, branch, &open)?;
+                spend_the_carries(cache, root, branch, &open)?;
                 Vec::new()
             }
             land::CarryFate::Keep => {
@@ -17140,6 +17182,14 @@ fn carries_to_run(
         }
     })
 }
+
+/// Where a lap stands: the run's parse cache, its forge fixture and root, and
+/// the branch it lands. Bound once per landing; every stop takes it whole.
+type LapAt<'a> = (
+    &'a crate::config::ParseCache,
+    (&'a crate::rest::Fixture, &'a Path),
+    &'a str,
+);
 
 /// Run the stop this lap owes: the last entered row's `on_stop`, merged with
 /// any stop an unconfirmed landing carried (CLOUD-2996).
@@ -17165,20 +17215,18 @@ fn carries_to_run(
 /// the later acts still run — one unreadable pull request must not strand a
 /// live matrix.
 fn run_on_stop(
-    (fixture, root): (&crate::rest::Fixture, &Path),
-    branch: &str,
+    (cache, (fixture, root), branch): LapAt<'_>,
     pipeline: &pipeline::Pipeline,
     last: &mut Option<pipeline::Step>,
     seen: Option<land::TapVerdict>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<()> {
     // TAKEN HERE RATHER THAN AT EACH CALL SITE: clearing where the stop runs is
     // what keeps "this was run" and "this is still owed" from drifting apart.
     let own = pipeline.on_stop(last.take());
     let open = land::carries(root, branch);
     let repo = repo_or_placeholder(root);
-    let carried = carries_to_run(fixture, root, branch, &repo, open, out)?;
+    let carried = carries_to_run(cache, fixture, root, branch, &repo, open, out)?;
     if own.is_empty() && carried.is_empty() {
         return Ok(());
     }
@@ -17267,7 +17315,7 @@ fn run_on_stop(
             | land::StopAct::CancelSkippedUnread(_) => {}
         }
     }
-    spend_the_carries(root, branch, &carried)
+    spend_the_carries(cache, root, branch, &carried)
 }
 
 /// Carry the stop this lap owes into the lap record, because nobody could say
@@ -17277,6 +17325,7 @@ fn run_on_stop(
 /// ready pull request and the live runs when `entered` was a binding. The line
 /// records the head `CancelRuns` needs and the verdict that guards it.
 fn carry_the_stop(
+    cache: &crate::config::ParseCache,
     root: &Path,
     branch: &str,
     pipeline: &pipeline::Pipeline,
@@ -17293,7 +17342,7 @@ fn carry_the_stop(
         verdict: seen,
         steps,
     };
-    land::record_line(root, branch, &carry.line())?;
+    land::record_line(cache.files(), root, branch, &carry.line())?;
     writeln!(
         out,
         "land: the stop this lap owes is carried in the lap record for the next stop"
@@ -17302,9 +17351,14 @@ fn carry_the_stop(
 }
 
 /// Mark each carry spent in the lap record.
-fn spend_the_carries(root: &Path, branch: &str, carries: &[land::Carry]) -> Result<()> {
+fn spend_the_carries(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    branch: &str,
+    carries: &[land::Carry],
+) -> Result<()> {
     for carry in carries {
-        land::record_line(root, branch, &carry.spent_line())?;
+        land::record_line(cache.files(), root, branch, &carry.spent_line())?;
     }
     Ok(())
 }
@@ -17361,7 +17415,7 @@ fn merge_state(fixture: &crate::rest::Fixture, repo: &str, branch: &str) -> fast
 /// lander, or by a `land` this loop replaced, is adopted from its ref and
 /// unwound here rather than pushed, whether or not anything ever places one.
 fn settle_the_bet(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     root: &Path,
     url: &str,
     bet: &mut speculation::Bet,
@@ -17425,9 +17479,15 @@ fn settle_the_bet(
         // because it takes the same action if the guard ever moves: no bet is
         // nothing to unwind.
         speculation::Settle::Pending | speculation::Settle::Nothing => Ok(None),
-        speculation::Settle::Lost => {
-            unwind_the_bet(fixture, root, url, branch, bet, reference, (out, err))
-        }
+        speculation::Settle::Lost => unwind_the_bet(
+            (cache, fixture),
+            root,
+            url,
+            branch,
+            bet,
+            reference,
+            (out, err),
+        ),
     }
 }
 
@@ -17531,7 +17591,12 @@ fn run_the_step(
     // record that cannot be written costs the marker, never the lap.
     if let Some(phase) = land::phase_name(step) {
         let head = git::head_commit(root).unwrap_or_default();
-        let _ = land::record_line(root, branch, &format!("phase {phase} {head}"));
+        let _ = land::record_line(
+            cache.files(),
+            root,
+            branch,
+            &format!("phase {phase} {head}"),
+        );
     }
     let code = match step {
         // NO RESOLUTIONS ON THE LAP, ever. A lap runs unattended, so a resolution
@@ -17572,13 +17637,23 @@ fn run_the_step(
         pipeline::Step::Ready => {
             run_land_ready((cache, fixture), root, branch, bet, ledger, out, err)?
         }
-        pipeline::Step::Push => run_land_push_verified(fixture, root, url, branch, out)?,
+        pipeline::Step::Push => run_land_push_verified(cache, fixture, root, url, branch, out)?,
         pipeline::Step::Wait => {
             let fresh_ready = ledger.take_fresh_ready();
-            return run_land_wait(fixture, root, reference, branch, fresh_ready, out, err)
-                .map(|(code, seen, asked)| (code, seen, asked, false));
+            return run_land_wait(
+                cache,
+                fixture,
+                root,
+                reference,
+                branch,
+                fresh_ready,
+                (out, err),
+            )
+            .map(|(code, seen, asked)| (code, seen, asked, false));
         }
-        pipeline::Step::FastForward => run_land_fast_forward(fixture, root, branch, out, err)?,
+        pipeline::Step::FastForward => {
+            run_land_fast_forward(cache, fixture, root, branch, out, err)?
+        }
         // STOP-ONLY, never walked: `Pipeline::validate` refuses one in `steps`.
         // A composition that reached here anyway is the caller's usage error.
         pipeline::Step::CancelRuns | pipeline::Step::Redraft | pipeline::Step::HandBackLease => {
@@ -17612,19 +17687,19 @@ fn run_the_step(
 /// the body every few seconds and a later writer can overwrite the field: once
 /// asked, this holder has been asked.
 fn honour_the_notice(
+    cache: &crate::config::ParseCache,
     here: (&crate::rest::Fixture, &Path),
     from: &str,
     branch: &str,
     pipeline: &pipeline::Pipeline,
     last: &mut Option<pipeline::Step>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
     writeln!(
         out,
         "land: {from} asked this holder to stand down; releasing at the lap boundary rather than mid-matrix"
     )?;
-    run_on_stop(here, branch, pipeline, last, None, out, err)?;
+    run_on_stop((cache, here, branch), pipeline, last, None, (out, err))?;
     Ok(ExitCode::Internal)
 }
 
@@ -17829,7 +17904,7 @@ fn trunk_advanced(tracking: &str) -> bool {
 }
 
 fn unwind_the_bet(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     root: &Path,
     url: &str,
     branch: &str,
@@ -17893,7 +17968,7 @@ fn unwind_the_bet(
         // replace it. It is reported, and the next lap's own push re-attempts it
         // from a tree that no longer carries the range.
         if bet.pushed {
-            match land::push(fixture, root, url, branch) {
+            match land::push(cache.files(), fixture, root, url, branch) {
                 Ok(land::Pushed::Landed(head)) => writeln!(
                     out,
                     "land: the speculative range was pushed, so {branch} on the remote now reads {head} rather than another branch's commits"
@@ -18416,6 +18491,7 @@ pub fn run_land_head_is(body: &str, head: &str, pr: &str, out: &mut dyn Write) -
 /// without it this step fell back to a placeholder that cannot resolve (review
 /// of #848).
 fn run_land_fast_forward(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -18471,7 +18547,7 @@ fn run_land_fast_forward(
     };
     // THE POLL'S ENTRY IS RECORDED (CLOUD-2970 part 9), before the ask, so a
     // lap killed anywhere in the poll resumes from this line.
-    crate::recorder::record_wait_entry(root, &format!("fast-forward {sha}"));
+    crate::recorder::record_wait_entry(cache.files(), root, &format!("fast-forward {sha}"));
     let ask = fast_forward::Ask {
         repo,
         pr,
@@ -18630,18 +18706,24 @@ fn refuse_unread_red_head(
 
 /// `batten land push`: the branch to its own ref, under receive-pack's CAS.
 fn run_land_push(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
     branch: &str,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    report_push(land::push(fixture, root, url, branch)?, branch, out)
+    report_push(
+        land::push(cache.files(), fixture, root, url, branch)?,
+        branch,
+        out,
+    )
 }
 
 /// The lap's push: the head its gate passed, never a `HEAD` committed while the
 /// gate ran (#1276), which is the next lap's to verify.
 fn run_land_push_verified(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -18649,7 +18731,7 @@ fn run_land_push_verified(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let head = git::head_commit(root).ok();
-    let pushed = land::push_verified(fixture, root, url, branch)?;
+    let pushed = land::push_verified(cache.files(), fixture, root, url, branch)?;
     if let Some(verified) = moved_past(head.as_deref(), &pushed) {
         writeln!(
             out,
@@ -18722,7 +18804,15 @@ fn run_land_replay(
         return Ok(ExitCode::Violation);
     }
     let (replayed, candidates) = if propose {
-        land::replay_proposing(fixture, root, url, reference, branch, resolve)?
+        land::replay_proposing(
+            cache.files(),
+            fixture,
+            root,
+            url,
+            reference,
+            branch,
+            resolve,
+        )?
     } else {
         // THE TIP THIS LAP'S BET PRECHECK FETCHED A MOMENT AGO IS THE TIP
         // (CLOUD-2253 A8): fetched again here it bought a round trip and no fact.
@@ -19511,7 +19601,7 @@ fn run_land_verify_seen(
         for row in &rows {
             let _ = writeln!(out, "{row}");
         }
-        let _ = land::record_lines(root, branch, &rows);
+        let _ = land::record_lines(cache.files(), root, branch, &rows);
     }
     result
 }
@@ -19700,7 +19790,12 @@ fn run_land_verify_gate(
     // owner: a pin is frozen, nothing auto-builds).
     if let Some((engine, used)) = lap_engine(root) {
         let digest = engine::digest(root).unwrap_or_else(|_| String::from("-"));
-        land::record_line(root, branch, &format!("engine {digest} {}", used.as_str()))?;
+        land::record_line(
+            cache.files(),
+            root,
+            branch,
+            &format!("engine {digest} {}", used.as_str()),
+        )?;
         if let Some(engine) = engine {
             published.push(("BATTEN_BIN".to_owned(), engine));
         }
@@ -19753,13 +19848,13 @@ fn run_land_verify_gate(
         environment: &environment,
     };
     let verified = land::verify_raced(
+        cache.files(),
         (run_suite, fixture, root),
         branch,
         gate,
         trunk,
-        stall.as_ref(),
+        (stall.as_ref(), ceiling.as_ref()),
         boundary,
-        ceiling.as_ref(),
     )?;
     // THE GATE'S LOG AS A POINTER (CLOUD-2223): its bytes are stored, never
     // streamed, and this is the one line that names where.
@@ -21042,19 +21137,19 @@ fn wait_primer(kept: Option<rest::Answer>, fresh_ready: bool) -> Option<rest::An
 /// read BOTH sides also produces, and `wait read both` would then have
 /// nothing to tell them apart.
 fn run_land_wait(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     reference: &str,
     branch: &str,
     fresh_ready: bool,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<(ExitCode, Option<land::TapVerdict>, Option<String>)> {
     let Ok(sha) = git::head_commit(root) else {
         writeln!(err, "::error:: land: cannot read this clone's HEAD")?;
         return Ok((ExitCode::Internal, None, None));
     };
-    crate::recorder::record_wait_entry(root, &format!("ci {sha}"));
+    crate::recorder::record_wait_entry(cache.files(), root, &format!("ci {sha}"));
     let roster = land_roster();
     // BEFORE THE LOOP, exactly as `pr_watch::watch` does it: a roster that can
     // decide nothing is a statement about the invocation, and one polled forever
@@ -21163,7 +21258,7 @@ fn run_land_wait(
             ExitCode::Internal,
         ),
     };
-    land::record_wait(root, branch, &answers)?;
+    land::record_wait(cache.files(), root, branch, &answers)?;
     // THE RED HEAD'S DEBT, recorded for `red-head` to read at the next push
     // (CLOUD-2270): which failed checks a push over this head owes a read, and
     // which the stop abandoned still running. A green head owes nothing, so its
@@ -21500,6 +21595,11 @@ impl<'lap> Asked<'lap> {
             lap,
         }
     }
+
+    /// Where this lap's stops run: its parse cache, forge, tree and branch.
+    const fn at(self) -> LapAt<'lap> {
+        (self.cache, (self.fixture, self.root), self.branch)
+    }
 }
 
 /// The two prechecks a row can carry that end a lap before it spends.
@@ -21542,9 +21642,15 @@ fn asks_before_the_step(
         // would otherwise build on somebody else's commits.
         Some(pipeline::Precheck::BetSettled) => {
             forget_trunk_advance();
-            if let Some(code) =
-                settle_the_bet(fixture, root, url, bet, reference, branch, (out, err))?
-            {
+            if let Some(code) = settle_the_bet(
+                (cache, fixture),
+                root,
+                url,
+                bet,
+                reference,
+                branch,
+                (out, err),
+            )? {
                 return Ok(Answered::Stop(code));
             }
             // AND ONLY THEN IS A NEW ONE PLACED. Placing before settling would
@@ -21583,9 +21689,15 @@ fn asks_before_the_step(
                 out,
                 "land: a speculation is still outstanding, so this head is not publishable — unwinding and lapping onto real trunk"
             )?;
-            if let Some(code) =
-                unwind_the_bet(fixture, root, url, branch, bet, reference, (out, err))?
-            {
+            if let Some(code) = unwind_the_bet(
+                (cache, fixture),
+                root,
+                url,
+                branch,
+                bet,
+                reference,
+                (out, err),
+            )? {
                 // The unwind itself refused — a tree it could not rewind is the
                 // one thing that stops rather than laps, because carrying on
                 // would push another branch's commits under this one.
@@ -23909,7 +24021,7 @@ fn disk_admits(
     while after < min {
         // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), against the root
         // this step was handed, never the working directory (CLOUD-2904).
-        crate::recorder::record_wait_entry(root, "disk");
+        crate::recorder::record_wait_entry(cache.files(), root, "disk");
         let waited = if collect::await_collectors(&held) {
             "a collector".to_owned()
         } else if let Some(task) = foreign_singleton(root)

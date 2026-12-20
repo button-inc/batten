@@ -2634,6 +2634,7 @@ const DECIDE_LOCK: &str = "batten-record-decide.lock";
 /// An internal error when the lock file cannot be opened, the lock call
 /// fails, or this thread already holds it.
 pub(crate) fn hold_decide(
+    cache: &crate::config::ParseCache,
     root: &Path,
     family: &str,
     err: &mut dyn Write,
@@ -2663,7 +2664,7 @@ pub(crate) fn hold_decide(
         }
     };
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    crate::recorder::record_wait_entry(root, "decide-lock");
+    crate::recorder::record_wait_entry(cache.files(), root, "decide-lock");
     let taken = batten_ambient::lock_wait::acquire_announced(
         open()?,
         &path,

@@ -3275,7 +3275,7 @@ async fn run_step_once(
     // check, run and record, so a second runner waits, then reads the first's
     // receipt as a hit. A lock that cannot be taken runs unlocked: it is an
     // economy, and the step's verdict is its command's alone.
-    let held = step_lock(root, step);
+    let held = step_lock(cache, root, step);
     // TEED, NOT ONLY CAPTURED (CLOUD-2091). `exec::run`'s default stores the
     // child's bytes and prints none of them, which is right for `batten exec` and
     // wrong here: a step is a gate whose reader is a log, and on a CI runner the
@@ -3757,6 +3757,7 @@ fn answer_hit(
         // where every lap line is, beside the stage's ledger row.
         if crate::land::in_this_lap() {
             crate::recorder::record_lap_line(
+                cache.files(),
                 root,
                 &format!("hit {step} {} minted {stamp}", &key[..key.len().min(12)]),
             );
@@ -3909,7 +3910,7 @@ pub fn run_selected(
     command: &[String],
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let held = step_lock(Path::new("."), step);
+    let held = step_lock(cache, Path::new("."), step);
     let Some((mut argv, root)) = journal_for(
         cache,
         Path::new("."),
@@ -5642,16 +5643,20 @@ fn listing_of(trace: &Path, ext: &str) -> std::path::PathBuf {
 /// gone and the lock is still held, its recorded group is sent SIGKILL and the
 /// wait goes on until every holder has let go. A wait on a live holder is also
 /// woken by that holder's death, for the same check.
-fn step_lock(root: &Path, step: &str) -> Option<batten_ambient::lock_wait::Held> {
+fn step_lock(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    step: &str,
+) -> Option<batten_ambient::lock_wait::Held> {
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let root = crate::git::repo_root(root).ok();
-    step_lock_ending(&git_dir, root.as_deref(), step)
+    step_lock_ending(cache, &git_dir, root.as_deref(), step)
 }
 
 /// [`step_lock`] under an explicit git dir, for a case to hold.
 #[cfg(test)]
 fn step_lock_at(git_dir: &Path, step: &str) -> Option<batten_ambient::lock_wait::Held> {
-    step_lock_ending(git_dir, None, step)
+    step_lock_ending(&crate::config::ParseCache::off(), git_dir, None, step)
 }
 
 /// How many times a start re-reads the lock after a holder died under its
@@ -5661,6 +5666,7 @@ const LOCK_ROUNDS: usize = 16;
 /// [`step_lock`]'s body: `root` is where the last run's group record is read,
 /// `None` to read none.
 fn step_lock_ending(
+    cache: &crate::config::ParseCache,
     git_dir: &Path,
     root: Option<&Path>,
     step: &str,
@@ -5700,6 +5706,7 @@ fn step_lock_ending(
         }
         if live.is_some() {
             crate::recorder::record_wait_entry(
+                cache.files(),
                 root.unwrap_or(Path::new(".")),
                 &format!("step-lock {step}"),
             );
@@ -6797,13 +6804,13 @@ fn answered_in_process(
 /// codes every earlier group left in `done`.
 /// The graph's `wait step <id>` line, flushed before the node starts, and the
 /// same wait in the recorder's ledger.
-fn say_waiting(root: &Path, id: &str) {
+fn say_waiting(cache: &crate::config::ParseCache, root: &Path, id: &str) {
     {
         let mut out = crate::exec::stderr().lock();
         let _ = writeln!(out, "step graph: wait step {id}");
         let _ = out.flush();
     }
-    crate::recorder::record_wait_entry(root, &format!("step {id}"));
+    crate::recorder::record_wait_entry(cache.files(), root, &format!("step {id}"));
 }
 
 fn graph_phase<'a>(
@@ -6905,7 +6912,7 @@ fn graph_phase<'a>(
             // EVERY WAIT IS NAMED BEFORE IT STARTS (conformance T1): a node whose
             // command never returns leaves this as the record's last line, so a
             // reader knows which unit holds the lap without a timer ending it.
-            say_waiting(root, &row.id);
+            say_waiting(cache, root, &row.id);
             // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
             // which may sit outside the §7 table; anything else is a spawn that
             // never decided, which is internal.

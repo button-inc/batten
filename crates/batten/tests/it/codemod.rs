@@ -536,6 +536,52 @@ fn a_pair_folds_by_position_where_no_definition_is() {
     );
 }
 
+/// A call inside a macro's token tree (`vec![…]`, `assert_eq!(…)`) is left as
+/// tokens by the parser; it folds the same as a parsed call, by the
+/// definition's places or by the positions given, once.
+///
+/// Fails by: a call in a macro left unfolded (clippy's argument limit then
+/// refuses it), a nested call's own commas taken for the outer call's, a
+/// method or a string of the same name folded, or a second run folding again.
+#[test]
+fn a_call_in_a_macro_folds_into_its_pair() {
+    const CALLER: &str = "fn w() { let all = vec![land::verify(s, here, 1, out)]; assert!(land::verify(s, here, 1, out)); }\n";
+    const SOURCE: &str = "fn v(root: &Path, x: u8, overrides: &Overrides) -> u8 { 1 }\n\
+                          fn w() { let all = vec![v(here, g(1, 2), &o), s.v(here, 1, &o)]; assert_eq!(v(here, 1, &o), 1, \"v(a, b, c)\"); }\n";
+    let pair = |source: &str| {
+        codemod::pair_arguments(source, Edition::E2024, "v", ("root", "overrides"), None)
+            .expect("parses")
+    };
+    let once = pair(SOURCE);
+    assert_eq!(
+        once,
+        "fn v((root, overrides): (&Path, &Overrides), x: u8) -> u8 { 1 }\n\
+         fn w() { let all = vec![v((here, &o), g(1, 2)), s.v(here, 1, &o)]; assert_eq!(v((here, &o), 1), 1, \"v(a, b, c)\"); }\n"
+    );
+    assert_eq!(pair(&once), once, "a second run rewrites nothing");
+    let at = |source: &str| {
+        codemod::pair_arguments(
+            source,
+            Edition::E2024,
+            "land::verify",
+            ("s", "root"),
+            Some((0, 1)),
+        )
+        .expect("parses")
+    };
+    let paired = at(CALLER);
+    assert_eq!(
+        paired,
+        "fn w() { let all = vec![land::verify((s, here), 1, out)]; assert!(land::verify((s, here), 1, out)); }\n",
+        "positions fold a qualified call in a macro too"
+    );
+    assert_eq!(
+        at(&paired),
+        paired,
+        "a call already holding the pair is left"
+    );
+}
+
 /// A production call deliberately pointed at the recipe's test argument (the
 /// real filesystem, where the run's is not yet carried) already has its
 /// argument: a second run leaves it, and a call missing it still gains it.

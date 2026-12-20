@@ -100,7 +100,23 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// # Errors
     ///
     /// `NotFound` when the directory is missing; any other write error.
-    fn append_whole_lines(&self, path: &Path, text: &str) -> io::Result<()>;
+    fn append_whole_lines(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.append_whole_lines_as(path, text, crate::durable::Persist::Synced)
+    }
+
+    /// [`Files::append_whole_lines`] at a chosen persistence tier: `Atomic`
+    /// only skips the wait for the disk, for a record a crash-only reader
+    /// takes from the page cache and whose loss costs one repeat.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn append_whole_lines_as(
+        &self,
+        path: &Path,
+        text: &str,
+        persist: crate::durable::Persist,
+    ) -> io::Result<()>;
 
     /// Create `path` holding `contents` unless something is already there:
     /// `true` when this call created it, `false` when it existed.
@@ -259,8 +275,13 @@ impl Files for Disk {
         crate::durable::append(path, text)
     }
 
-    fn append_whole_lines(&self, path: &Path, text: &str) -> io::Result<()> {
-        crate::durable::append_whole_lines(path, text)
+    fn append_whole_lines_as(
+        &self,
+        path: &Path,
+        text: &str,
+        persist: crate::durable::Persist,
+    ) -> io::Result<()> {
+        crate::durable::append_whole_lines_as(path, text, persist)
     }
 
     fn create_exclusive_as(
@@ -551,7 +572,14 @@ mod memory {
             file.flush()
         }
 
-        fn append_whole_lines(&self, path: &Path, text: &str) -> io::Result<()> {
+        // Memory holds nothing a power failure could lose, so every tier is
+        // the same operation.
+        fn append_whole_lines_as(
+            &self,
+            path: &Path,
+            text: &str,
+            _persist: crate::durable::Persist,
+        ) -> io::Result<()> {
             let at = self.at(path)?;
             parent_must_exist(&at)?;
             if at.exists().map_err(io_error)? {
@@ -799,6 +827,24 @@ mod tests {
         format!("unsynced {first:?} {second:?} kept {kept:?} missing {missing:?}")
     }
 
+    /// THE UNSYNCED WHOLE-LINES APPEND answers as the synced one does: a torn
+    /// tail dropped before the line lands, and a missing directory refused,
+    /// not created.
+    fn unsynced_append_answers(files: &dyn Files, at: &Path, missing: &Path) -> String {
+        let atomic = crate::durable::Persist::Atomic;
+        let torn = files
+            .replace(at, b"at 1\nwai")
+            .map_err(|error| error.kind());
+        let appended = files
+            .append_whole_lines_as(at, "wait 2", atomic)
+            .map_err(|error| error.kind());
+        let text = files.source_text(at).map_err(|error| error.kind());
+        let missing = files
+            .append_whole_lines_as(missing, "x", atomic)
+            .map_err(|error| error.kind());
+        format!("unsynced append {torn:?} {appended:?} {text:?} missing {missing:?}")
+    }
+
     /// One script of operations, every answer written down, so two
     /// filesystems are compared by what they said, not by how.
     fn transcript(files: &dyn Files, root: &Path) -> Vec<String> {
@@ -862,6 +908,7 @@ mod tests {
             kind(files.append_whole_lines(&at("a/torn"), "four\n")),
             kind(files.append_whole_lines(&at("a/new"), "first")),
             format!("{} {}", read(&at("a/torn")), read(&at("a/new"))),
+            unsynced_append_answers(files, &at("a/lap"), &at("nowhere/lap")),
             format!("{:?}", files.create_exclusive(&at("a/e"), b"1").ok()),
             format!("{:?}", files.create_exclusive(&at("a/e"), b"2").ok()),
             read(&at("a/e")),

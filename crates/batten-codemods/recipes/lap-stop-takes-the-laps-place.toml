@@ -1,0 +1,32 @@
+requires = "^1.11"
+summary = "A lap's stop takes the lap's place (the run's parse cache, its forge fixture and root, and the branch) read from the lap's own `Asked`, so each stop stays one line under the length and argument limits (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "run_on_stop",
+  ], only = [
+    "cache",
+  ] },
+  { primitive = "drop-leading-argument", functions = [
+    "run_on_stop",
+  ], only = [
+    "(fixture, root)",
+    "here",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "run_on_stop",
+  ], from = [
+    "branch",
+  ], to = "at", within = [
+    "honour_the_notice",
+    "run_land_laps",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "run_on_stop",
+  ], from = [
+    "at",
+  ], to = "this_lap.at()", within = [
+    "run_land_laps",
+  ] },
+]
