@@ -52,7 +52,7 @@ crates/batten/src/record.rs 8
 crates/batten/src/replay.rs 34
 crates/batten/src/rules.rs 9
 crates/batten/src/sbom.rs 10
-crates/batten/src/secrets.rs 12
+crates/batten/src/secrets.rs 3
 crates/batten/src/semver.rs 9
 crates/batten/src/session_setup.rs 2
 crates/batten/src/step.rs 27

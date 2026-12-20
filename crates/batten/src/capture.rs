@@ -517,7 +517,7 @@ pub(crate) fn captures_dir(repo_root: &Path) -> Result<PathBuf> {
 
 /// The capture store's mode: owner only (CLOUD-918).
 ///
-/// Following [`crate::secrets`]'s `KEY_DIR_MODE`, and a **change from previous
+/// Following [`crate::secrets`]'s owner-only key directory, and a **change from previous
 /// behaviour**: the store used to be created with a bare `create_dir_all` and
 /// inherited the umask. That was defensible while a capture held only the output
 /// of a command the operator themself ran; it is not once the same store can hold

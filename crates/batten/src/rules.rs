@@ -3305,7 +3305,7 @@ fn run_rule_counted(
             }
         }
         RuleKind::Secrets => {
-            crate::secrets::scan(rule, inputs.provisions, root, &matched, findings)?;
+            crate::secrets::scan(inputs.fs, rule, inputs.provisions, root, &matched, findings)?;
         }
         // Unreachable: the shape, receipt, pipeline and policy kinds are
         // `mediated_call`-scoped and a ratchet

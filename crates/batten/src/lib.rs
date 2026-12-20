@@ -38614,6 +38614,7 @@ fn reconcile_secret_custody(
     store_dir: &Path,
     err: &mut dyn Write,
 ) -> Result<bool> {
+    let files = cache.files();
     let today = waiver::today()?;
     let key_file = secrets::key_path(repo)?;
     let ledger = secrets::ledger_path(repo)?;
@@ -38626,7 +38627,7 @@ fn reconcile_secret_custody(
         return Ok(false);
     }
 
-    let joined = secrets::joins(&ledger)?;
+    let joined = secrets::joins(files, &ledger)?;
     let mut moved = 0;
     for (old, new) in &joined {
         if apply_join(cache, store_dir, *old, *new)? {
@@ -38640,7 +38641,7 @@ fn reconcile_secret_custody(
         )?;
     }
 
-    let lost = secrets::orphaned_key_ids(repo, today)?;
+    let lost = secrets::orphaned_key_ids(files, repo, today)?;
     let orphaned = !lost.is_empty();
     if orphaned {
         // Every secret-class record EXCEPT the ones a join has already moved onto a
@@ -38664,7 +38665,7 @@ fn reconcile_secret_custody(
             }
         }
         for key_id in &lost {
-            secrets::record_orphan(&key_file, key_id, reopened)?;
+            secrets::record_orphan(files, &key_file, key_id, reopened)?;
         }
         // On the error channel unconditionally, never ladder-gated: this is the
         // loud event §7(d) asks for, and a custody loss an operator has to opt in
@@ -38690,7 +38691,7 @@ fn reconcile_secret_custody(
     // open. A cleared-but-still-present record holds it open too, and that is the
     // safe direction: it costs a rotation that cannot start until ref-death GC
     // collects the record, where the other way costs a key.
-    if secrets::custody(repo, today)?.retired().is_some() {
+    if secrets::custody(files, repo, today)?.retired().is_some() {
         let joined_new: std::collections::BTreeSet<String> =
             joined.iter().map(|(_, new)| new.to_hex()).collect();
         let outstanding = findings::load_all(cache, store_dir)?
@@ -38699,7 +38700,7 @@ fn reconcile_secret_custody(
                 record.identity.is_secret()
                     && !joined_new.contains(&record.identity.fingerprint.to_hex())
             });
-        if !outstanding && let Some(key_id) = secrets::retire(&key_file)? {
+        if !outstanding && let Some(key_id) = secrets::retire(files, &key_file)? {
             writeln!(
                 err,
                 "batten: secret-identity rotation complete: key {key_id} retired"

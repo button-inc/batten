@@ -1,0 +1,31 @@
+requires = "^1.16"
+summary = "The key-store cases' `lost_ids` helper reads the store each case owns (AU31), handed in from the case"
+edition = "2024"
+roots = ["crates/batten/src/secrets.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "lost_ids",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "&files", test_arg = "&files" },
+]
+
+[[fixtures]]
+before = """
+fn a_same_day_re_mint_is_still_a_lost_generation() {
+    let files = crate::fsio::files::Memory::new();
+    let note = "lost_ids(&path, date())"; // a decoy in a string
+    assert!(lost_ids(&path, date()).is_empty());
+}
+fn lost_ids(path: &Path, today: Date) -> Vec<String> {
+    custody_at(files, path, today)
+}
+"""
+after = """
+fn a_same_day_re_mint_is_still_a_lost_generation() {
+    let files = crate::fsio::files::Memory::new();
+    let note = "lost_ids(&path, date())"; // a decoy in a string
+    assert!(lost_ids(&files, &path, date()).is_empty());
+}
+fn lost_ids(files: &dyn crate::fsio::files::Files, path: &Path, today: Date) -> Vec<String> {
+    custody_at(files, path, today)
+}
+"""

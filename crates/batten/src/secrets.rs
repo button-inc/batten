@@ -65,7 +65,6 @@
 
 use crate::capture::Streamed as _;
 use crate::rules::RuleExt as _;
-use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -126,14 +125,6 @@ const KEY_DIR: &str = "identity";
 /// The key file's name.
 const KEY_FILE: &str = "secret-key";
 
-/// The key file's mode: owner read/write, nothing for anyone else.
-const KEY_MODE: u32 = 0o600;
-
-/// The key directory's mode: owner only, so the file cannot be reached by
-/// listing a world-executable parent.
-#[cfg(unix)]
-const KEY_DIR_MODE: u32 = 0o700;
-
 /// The number of key bytes. HMAC-SHA256's block-size-matched key length, and the
 /// length [`IdentityKey`] takes.
 const KEY_BYTES: usize = 32;
@@ -173,8 +164,12 @@ pub fn key_path(repo_root: &Path) -> Result<PathBuf> {
 /// malformed. A malformed key file is **never** repaired by re-minting: that is
 /// the silent re-mint the custody contract forbids, so it is reported and the run
 /// stops.
-pub fn load_or_mint(repo_root: &Path, today: Date) -> Result<IdentityKey> {
-    load_or_mint_at(&key_path(repo_root)?, today)
+pub fn load_or_mint(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    today: Date,
+) -> Result<IdentityKey> {
+    load_or_mint_at(files, &key_path(repo_root)?, today)
 }
 
 /// [`load_or_mint`] against an explicit key path.
@@ -191,8 +186,12 @@ pub fn load_or_mint(repo_root: &Path, today: Date) -> Result<IdentityKey> {
 /// # Errors
 ///
 /// As [`load_or_mint`], minus the state-directory resolution.
-pub fn load_or_mint_at(path: &Path, today: Date) -> Result<IdentityKey> {
-    Ok(custody_at(path, today)?.into_current())
+pub fn load_or_mint_at(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    today: Date,
+) -> Result<IdentityKey> {
+    Ok(custody_at(files, path, today)?.into_current())
 }
 
 /// The keys this repository holds: the one identities are minted under, and the
@@ -276,17 +275,22 @@ impl Custody {
 /// # Errors
 ///
 /// As [`load_or_mint_at`].
-pub fn custody_at(path: &Path, today: Date) -> Result<Custody> {
-    if let Some(existing) = read(path)? {
+pub fn custody_at(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    today: Date,
+) -> Result<Custody> {
+    if let Some(existing) = read(files, path)? {
         return Ok(existing);
     }
-    let current = mint(path, today)?;
+    let current = mint(files, path, today)?;
     // The ledger's first entry, and the reason the ledger exists: the key id is
     // inside the HMAC preimage, so it is not readable back off a stored
     // fingerprint. Without a record of which generations ever minted, a key file
     // that loses a generation is indistinguishable from one that never had it,
     // and "indistinguishable" resolves to a silent re-mint.
     append_event(
+        files,
         path,
         &Event::Minted {
             key_id: current.id().to_owned(),
@@ -304,18 +308,23 @@ pub fn custody_at(path: &Path, today: Date) -> Result<Custody> {
 /// # Errors
 ///
 /// As [`load_or_mint`].
-pub fn custody(repo_root: &Path, today: Date) -> Result<Custody> {
-    custody_at(&key_path(repo_root)?, today)
+pub fn custody(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    today: Date,
+) -> Result<Custody> {
+    custody_at(files, &key_path(repo_root)?, today)
 }
 
 /// Read an existing key file, or `None` when there is none.
 ///
 /// Errors are pointer-only: a malformed file is named by path and by which line
 /// failed, never by its contents, because its contents are key material.
-fn read(path: &Path) -> Result<Option<Custody>> {
-    // BOUNDED (S1): the key file is four short lines (two generations of id
-    // and hex); a larger one is refused as unreadable, never read whole.
-    let text = match crate::fsio::stream::whole_text(path) {
+fn read(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<Option<Custody>> {
+    // The key file is four short lines (two generations of id and hex), read
+    // through the run's filesystem; a directory there is an error, never an
+    // absent key (the seam's contract).
+    let text = match files.source_text(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
@@ -415,7 +424,7 @@ fn hex_digit(byte: u8) -> Option<u8> {
 }
 
 /// Mint a key, write it `0600`, and return it.
-fn mint(path: &Path, today: Date) -> Result<IdentityKey> {
+fn mint(files: &dyn crate::fsio::files::Files, path: &Path, today: Date) -> Result<IdentityKey> {
     let mut bytes = [0u8; KEY_BYTES];
     getrandom::fill(&mut bytes).map_err(|err| {
         anyhow::anyhow!(
@@ -427,8 +436,8 @@ fn mint(path: &Path, today: Date) -> Result<IdentityKey> {
 
     let id = key_id(today);
     let parent = path.parent().unwrap_or(path);
-    create_dir_private(parent)?;
-    if write_private(path, &format!("{id}\n{}\n", encode_key(&bytes)))? {
+    create_dir_private(files, parent)?;
+    if write_private(files, path, &format!("{id}\n{}\n", encode_key(&bytes)))? {
         return Ok(IdentityKey::new(id, bytes));
     }
 
@@ -438,12 +447,14 @@ fn mint(path: &Path, today: Date) -> Result<IdentityKey> {
     // retrying is the whole reason `create_new` is used — a truncating write
     // here would re-identify every finding already emitted under the winner's
     // key, which is exactly the silent re-mint custody forbids.
-    read(path)?.map(Custody::into_current).ok_or_else(|| {
-        anyhow::anyhow!(
-            "{}: the secret-identity key was created and removed while minting",
-            path.display()
-        )
-    })
+    read(files, path)?
+        .map(Custody::into_current)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{}: the secret-identity key was created and removed while minting",
+                path.display()
+            )
+        })
 }
 
 /// The key id for a key minted on `today`: date-styled, matching the identity
@@ -471,53 +482,47 @@ fn encode_key(bytes: &[u8; KEY_BYTES]) -> String {
 /// because `create_dir_all` has no mode argument and the intermediate state is
 /// an empty directory holding nothing yet. The file below is the one that must
 /// never exist world-readable even briefly, and it is created with its mode.
-fn create_dir_private(dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir)
+fn create_dir_private(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<()> {
+    files
+        .create_dir_all(dir)
         .with_context(|| format!("create the secret-identity key directory {}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(KEY_DIR_MODE)).with_context(|| {
-            format!(
-                "restrict the secret-identity key directory {} to its owner",
-                dir.display()
-            )
-        })?;
-    }
-    Ok(())
+    files.restrict(dir).with_context(|| {
+        format!(
+            "restrict the secret-identity key directory {} to its owner",
+            dir.display()
+        )
+    })
 }
 
-/// Write `contents` to a file created `0600`. `Ok(false)` means the file already
-/// existed and nothing was written.
+/// Write `contents` to a file kept to its owner. `Ok(false)` means the file
+/// already existed and nothing was written.
 ///
-/// **The mode is set at creation, not after**, on unix: a file created `0644` and
-/// chmod'ed afterwards is world-readable for the window in between, and the
-/// contents written into that window are the key. `create_new` is what turns a
-/// concurrent mint into a read rather than an overwrite — the caller handles the
-/// `false`.
+/// **The mode is set before a byte is written**: the name is claimed empty by
+/// an exclusive create, restricted to its owner, and only then given the key,
+/// so the window a world-readable file could exist in holds nothing — the
+/// directory's idiom above, and the seam's (`restrict` keeps the owner's bits
+/// and clears the rest; a streamed write into the file keeps them). The
+/// exclusive create is what turns a concurrent mint into a read rather than an
+/// overwrite — the caller handles the `false`.
 ///
-/// On a platform without unix permissions the file is created with the same
-/// exclusivity and the platform's own default ACL. Stated rather than silently
-/// assumed: the `0600` claim is a unix claim.
-fn write_private(path: &Path, contents: &str) -> Result<bool> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(KEY_MODE);
+/// Where the platform has no such mode the file is created with the same
+/// exclusivity and its own default ACL: the owner-only claim is a unix claim.
+fn write_private(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    contents: &str,
+) -> Result<bool> {
+    let write = || format!("write the secret-identity key {}", path.display());
+    if !files.create_exclusive(path, b"").with_context(write)? {
+        return Ok(false);
     }
-    let mut file = match options.open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(err) => {
-            return Err(err)
-                .with_context(|| format!("write the secret-identity key {}", path.display()));
-        }
-    };
-    file.write_all(contents.as_bytes())
-        .with_context(|| format!("write the secret-identity key {}", path.display()))?;
-    file.sync_all()
+    files.restrict(path).with_context(write)?;
+    let mut file = files.create(path).with_context(write)?;
+    file.write_all(contents.as_bytes()).with_context(write)?;
+    file.flush().with_context(write)?;
+    drop(file);
+    files
+        .persist(path, crate::durable::Persist::Synced)
         .with_context(|| format!("flush the secret-identity key {}", path.display()))?;
     Ok(true)
 }
@@ -530,7 +535,11 @@ fn write_private(path: &Path, contents: &str) -> Result<bool> {
 /// leave a file with one generation and no record of which — so the new contents
 /// are staged beside it and renamed over, which is either the old file or the new
 /// one and never a mixture.
-fn replace_private(path: &Path, contents: &str) -> Result<()> {
+fn replace_private(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    contents: &str,
+) -> Result<()> {
     let temp = path.with_file_name(format!(
         "{}.{}.tmp",
         path.file_name().map_or_else(
@@ -541,15 +550,16 @@ fn replace_private(path: &Path, contents: &str) -> Result<()> {
     ));
     // Removed first rather than truncated: `write_private` refuses to open an
     // existing file, which is exactly the guarantee that makes the staged copy
-    // `0600` from its first byte.
-    let _ = fs::remove_file(&temp);
-    if !write_private(&temp, contents)? {
+    // owner-only from its first byte.
+    let _ = files.remove_file(&temp);
+    if !write_private(files, &temp, contents)? {
         anyhow::bail!(
             "{}: could not stage the secret-identity key rewrite",
             temp.display()
         );
     }
-    fs::rename(&temp, path)
+    files
+        .rename(&temp, path)
         .with_context(|| format!("publish the secret-identity key {}", path.display()))?;
     Ok(())
 }
@@ -674,13 +684,19 @@ fn witness(key: &IdentityKey) -> Result<String> {
 }
 
 /// Append one event to the ledger beside `key`.
-fn append_event(key: &Path, event: &Event) -> Result<()> {
+fn append_event(files: &dyn crate::fsio::files::Files, key: &Path, event: &Event) -> Result<()> {
     let path = ledger_beside(key);
     let parent = path.parent().unwrap_or(&path);
-    create_dir_private(parent)?;
+    create_dir_private(files, parent)?;
     let line = batten_facts::json::to_string(event)?;
-    crate::durable::append_with_mode(&path, &line, KEY_MODE)
-        .with_context(|| format!("append to the custody ledger {}", path.display()))
+    let append = || format!("append to the custody ledger {}", path.display());
+    // Claimed empty and kept to its owner before the first event lands, as
+    // the key file is; a torn tail a crash left is dropped before the line,
+    // the reading `events_at` already gives it.
+    if files.create_exclusive(&path, b"").with_context(append)? {
+        files.restrict(&path).with_context(append)?;
+    }
+    files.append_whole_lines(&path, &line).with_context(append)
 }
 
 /// Every event the ledger holds, in the order they were recorded.
@@ -694,8 +710,8 @@ fn append_event(key: &Path, event: &Event) -> Result<()> {
 /// # Errors
 ///
 /// Returns an error when the ledger exists and cannot be read.
-pub fn events(repo_root: &Path) -> Result<Vec<Event>> {
-    events_at(&ledger_path(repo_root)?)
+pub fn events(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Vec<Event>> {
+    events_at(files, &ledger_path(repo_root)?)
 }
 
 /// [`events`] against an explicit ledger path.
@@ -703,10 +719,10 @@ pub fn events(repo_root: &Path) -> Result<Vec<Event>> {
 /// # Errors
 ///
 /// As [`events`].
-pub fn events_at(path: &Path) -> Result<Vec<Event>> {
+pub fn events_at(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<Vec<Event>> {
     let read = || format!("read the custody ledger {}", path.display());
-    let lines = match crate::fsio::stream::lines(path) {
-        Ok(lines) => lines,
+    let lines = match files.open(path) {
+        Ok(reader) => crate::fsio::stream::lines_of(reader),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err).with_context(read),
     };
@@ -730,8 +746,11 @@ pub fn events_at(path: &Path) -> Result<Vec<Event>> {
 /// # Errors
 ///
 /// Returns an error when the ledger exists and cannot be read.
-pub fn joins(ledger: &Path) -> Result<Vec<(Fingerprint, Fingerprint)>> {
-    Ok(events_at(ledger)?
+pub fn joins(
+    files: &dyn crate::fsio::files::Files,
+    ledger: &Path,
+) -> Result<Vec<(Fingerprint, Fingerprint)>> {
+    Ok(events_at(files, ledger)?
         .into_iter()
         .filter_map(|event| match event {
             Event::Joined { old, new, .. } => Some((
@@ -775,8 +794,12 @@ pub struct Rotation {
 /// - The new id would equal the current one, which happens when a rotation is asked
 ///   for twice on one date. The id is inside every preimage, so two generations
 ///   sharing an id are conflated and a join cannot name which is which.
-pub fn rotate(repo_root: &Path, today: Date) -> Result<Rotation> {
-    rotate_at(&key_path(repo_root)?, today)
+pub fn rotate(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    today: Date,
+) -> Result<Rotation> {
+    rotate_at(files, &key_path(repo_root)?, today)
 }
 
 /// [`rotate`] against an explicit key path.
@@ -784,8 +807,12 @@ pub fn rotate(repo_root: &Path, today: Date) -> Result<Rotation> {
 /// # Errors
 ///
 /// As [`rotate`].
-pub fn rotate_at(path: &Path, today: Date) -> Result<Rotation> {
-    let Some(held) = read(path)? else {
+pub fn rotate_at(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    today: Date,
+) -> Result<Rotation> {
+    let Some(held) = read(files, path)? else {
         return Err(UsageError::raise(format!(
             "{}: there is no secret-identity key to rotate. A rotation that mints the first key \
              has rotated nothing, and reporting it as a rotation would claim a join that never \
@@ -823,11 +850,12 @@ pub fn rotate_at(path: &Path, today: Date) -> Result<Rotation> {
         )
     })?;
     let from = held.current().id().to_owned();
-    let (retiring_id, retiring_hex) = generation_lines(path)?;
+    let (retiring_id, retiring_hex) = generation_lines(files, path)?;
     // Current generation first, retired second, so the file's first two lines mean
     // what they have always meant and a binary that predates rotation reads the
     // current key correctly rather than the retired one.
     replace_private(
+        files,
         path,
         &format!(
             "{to}\n{}\n{retiring_id}\n{retiring_hex}\n",
@@ -835,12 +863,13 @@ pub fn rotate_at(path: &Path, today: Date) -> Result<Rotation> {
         ),
     )?;
     append_event(
+        files,
         path,
         &Event::Rotated {
             from: from.clone(),
             to: to.clone(),
             witness: witness(
-                read(path)?
+                read(files, path)?
                     .ok_or_else(|| anyhow::anyhow!("{}: the rotated key vanished", path.display()))?
                     .current(),
             )?,
@@ -857,6 +886,7 @@ pub fn rotate_at(path: &Path, today: Date) -> Result<Rotation> {
 ///
 /// Returns an error when the ledger cannot be appended to.
 pub fn record_join(
+    files: &dyn crate::fsio::files::Files,
     key: &Path,
     from_key: &str,
     to_key: &str,
@@ -864,6 +894,7 @@ pub fn record_join(
     new: Fingerprint,
 ) -> Result<()> {
     append_event(
+        files,
         key,
         &Event::Joined {
             from_key: from_key.to_owned(),
@@ -884,17 +915,18 @@ pub fn record_join(
 /// # Errors
 ///
 /// Returns an error when the key file cannot be read or rewritten.
-pub fn retire(path: &Path) -> Result<Option<String>> {
-    let Some(held) = read(path)? else {
+pub fn retire(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<Option<String>> {
+    let Some(held) = read(files, path)? else {
         return Ok(None);
     };
     let Some(retired) = held.retired() else {
         return Ok(None);
     };
     let key_id = retired.id().to_owned();
-    let (current_id, current_hex) = generation_lines(path)?;
-    replace_private(path, &format!("{current_id}\n{current_hex}\n"))?;
+    let (current_id, current_hex) = generation_lines(files, path)?;
+    replace_private(files, path, &format!("{current_id}\n{current_hex}\n"))?;
     append_event(
+        files,
         path,
         &Event::Retired {
             key_id: key_id.clone(),
@@ -909,8 +941,14 @@ pub fn retire(path: &Path) -> Result<Option<String>> {
 /// # Errors
 ///
 /// Returns an error when the ledger cannot be appended to.
-pub fn record_orphan(key: &Path, key_id: &str, reopened: usize) -> Result<()> {
+pub fn record_orphan(
+    files: &dyn crate::fsio::files::Files,
+    key: &Path,
+    key_id: &str,
+    reopened: usize,
+) -> Result<()> {
     append_event(
+        files,
         key,
         &Event::Orphaned {
             key_id: key_id.to_owned(),
@@ -940,10 +978,14 @@ pub fn record_orphan(key: &Path, key_id: &str, reopened: usize) -> Result<()> {
 /// # Errors
 ///
 /// Returns an error when the ledger or the key file cannot be read.
-pub fn orphaned_key_ids(repo_root: &Path, today: Date) -> Result<Vec<String>> {
+pub fn orphaned_key_ids(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    today: Date,
+) -> Result<Vec<String>> {
     let path = key_path(repo_root)?;
-    let held = custody_at(&path, today)?.witnesses()?;
-    Ok(lost_from(&events_at(&ledger_beside(&path))?, &held))
+    let held = custody_at(files, &path, today)?.witnesses()?;
+    Ok(lost_from(&events_at(files, &ledger_beside(&path))?, &held))
 }
 
 /// [`orphaned_key_ids`]'s decision, over values.
@@ -990,9 +1032,12 @@ fn lost_from(events: &[Event], held_witnesses: &[String]) -> Vec<String> {
 /// of a file rewrite. Copying the lines the file already holds needs no accessor
 /// and no new capability: the bytes move from disk to disk through one `String`
 /// that is never rendered.
-fn generation_lines(path: &Path) -> Result<(String, String)> {
+fn generation_lines(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+) -> Result<(String, String)> {
     let read = || format!("read the secret-identity key {}", path.display());
-    let mut lines = crate::fsio::stream::lines(path).with_context(read)?;
+    let mut lines = crate::fsio::stream::lines_of(files.open(path).with_context(read)?);
     let mut next = || -> Result<String> {
         Ok(lines
             .next()
@@ -1034,6 +1079,7 @@ struct Match {
 ///   found exit that produced none, and any other exit code or signal. Clean is
 ///   never inferred from a stream that failed to parse.
 pub fn scan(
+    files: &dyn crate::fsio::files::Files,
     rule: &Rule,
     provisions: &[Provision],
     root: &Path,
@@ -1048,7 +1094,7 @@ pub fn scan(
         .canonicalize()
         .with_context(|| format!("resolve the repository root at {}", root.display()))?;
     let key_file = key_path(&canonical)?;
-    let held = custody_at(&key_file, crate::waiver::today()?)?;
+    let held = custody_at(files, &key_file, crate::waiver::today()?)?;
     let key = held.current();
 
     let mut parsed: Vec<Match> = Vec::new();
@@ -1070,6 +1116,7 @@ pub fn scan(
             let old =
                 crate::identity::secret_code_fingerprint(retired, &rule.id, &hit.path, &hit.span)?;
             record_join(
+                files,
                 &key_file,
                 retired.id(),
                 key.id(),
@@ -1319,6 +1366,7 @@ fn parse_line(line: &str, batch: &[&str]) -> Option<Match> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::{Files as _, FilesAt as _};
     #[cfg(test)]
     fn date() -> Date {
         Date {
@@ -1328,43 +1376,37 @@ mod tests {
         }
     }
 
-    /// A fresh key path under the system temp dir. Unit tests cannot use
-    /// `CARGO_TARGET_TMPDIR` (integration-only) and cannot move the OS data
-    /// directory (that takes `set_var`, which is unsafe and forbidden here), so
-    /// the path is injected through [`load_or_mint_at`] instead.
+    /// A key path in the case's own in-memory store: every case owns a fresh
+    /// store, so a path needs no disk directory behind it, and the OS data
+    /// directory is never moved (that takes `set_var`, which is forbidden
+    /// here) — the path is injected through [`load_or_mint_at`] instead.
     fn scratch(name: &str) -> PathBuf {
-        crate::scratch::scratch(&format!("secrets-{name}"))
+        PathBuf::from(format!("/secrets-{name}"))
             .join(KEY_DIR)
             .join(KEY_FILE)
     }
 
     #[test]
     fn a_mint_is_owner_only_and_a_second_load_reuses_it() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("mint");
-        let first = load_or_mint_at(&path, date()).unwrap();
-        assert!(path.is_file(), "the mint wrote a key file");
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // Asserting the bits we set, not an enforcement the root sandbox
-            // cannot produce — `rules/rust.md`'s premise rule. The claim
-            // under test is "this file is created 0600", and that is exactly what
-            // the mode word answers.
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, KEY_MODE, "the key file is owner-only");
-            let dir_mode = fs::metadata(path.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(dir_mode, KEY_DIR_MODE, "its directory is owner-only");
-        }
+        let first = load_or_mint_at(&files, &path, date()).unwrap();
+        assert!(files.is_file(&path), "the mint wrote a key file");
+        // The store's own answer to "kept to its owner": the seam's `restrict`
+        // is proven against the disk's mode bits by its contract case.
+        assert!(
+            files.is_private(&path).unwrap(),
+            "the key file is owner-only"
+        );
+        assert!(
+            files.is_private(path.parent().unwrap()).unwrap(),
+            "its directory is owner-only"
+        );
 
         // A second call reads rather than re-mints. Compared through the id and
         // through a fingerprint, because the id alone is date-derived and would
         // agree across two different keys minted on the same day.
-        let second = load_or_mint_at(&path, date()).unwrap();
+        let second = load_or_mint_at(&files, &path, date()).unwrap();
         assert_eq!(first.id(), second.id());
         let span = crate::identity::SecretSpan::mint("token = \"x\"");
         assert_eq!(
@@ -1389,12 +1431,15 @@ mod tests {
 
     #[test]
     fn a_malformed_key_is_refused_rather_than_re_minted() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("malformed");
-        load_or_mint_at(&path, date()).unwrap();
-        let before = crate::fsio::stream::source_text(&path).unwrap();
+        load_or_mint_at(&files, &path, date()).unwrap();
+        let before = files.source_text_at(&path).unwrap();
 
-        fs::write(&path, "2026-08-13\nnot-hex\n").unwrap();
-        let err = load_or_mint_at(&path, date()).unwrap_err().to_string();
+        files.replace_at(&path, "2026-08-13\nnot-hex\n").unwrap();
+        let err = load_or_mint_at(&files, &path, date())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("malformed"), "{err}");
         assert!(
             err.contains("Refusing"),
@@ -1406,25 +1451,26 @@ mod tests {
         );
 
         // And the refusal left the file alone rather than replacing it.
-        fs::write(&path, before).unwrap();
-        assert!(load_or_mint_at(&path, date()).is_ok());
+        files.replace_at(&path, before).unwrap();
+        assert!(load_or_mint_at(&files, &path, date()).is_ok());
     }
 
     #[test]
     fn losing_the_create_race_reads_the_winners_key() {
+        let files = crate::fsio::files::Memory::new();
         // `mint` directly, not `load_or_mint_at`, because the race is exactly the
         // window between that function's `read` and its `create_new`: a test
         // going through the front door would take the read path and never reach
         // the branch under test. Pre-creating the file *is* the other process.
         let path = scratch("race");
-        let winner = load_or_mint_at(&path, date()).unwrap();
-        let winner_bytes = crate::fsio::stream::source_text(&path).unwrap();
+        let winner = load_or_mint_at(&files, &path, date()).unwrap();
+        let winner_bytes = files.source_text_at(&path).unwrap();
 
-        let loser = mint(&path, date()).unwrap();
+        let loser = mint(&files, &path, date()).unwrap();
 
         assert_eq!(loser.id(), winner.id());
         assert_eq!(
-            crate::fsio::stream::source_text(&path).unwrap(),
+            files.source_text_at(&path).unwrap(),
             winner_bytes,
             "the loser wrote nothing; a truncating write here would re-identify \
              every finding already emitted under the winner's key"
@@ -1441,35 +1487,44 @@ mod tests {
     /// because the caller mints over an absent one.
     #[test]
     fn an_unreadable_key_file_is_refused_rather_than_read_as_absent() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("unreadable");
-        fs::create_dir_all(&path).unwrap();
-        assert!(read(&path).is_err(), "a directory is not an absent key");
+        files.create_dir_all_at(&path).unwrap();
+        assert!(
+            read(&files, &path).is_err(),
+            "a directory is not an absent key"
+        );
     }
 
     /// A retired generation with no id is half a pair, refused as one.
     #[test]
     fn a_retired_key_with_an_empty_id_is_refused() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("retired-empty-id");
-        load_or_mint_at(&path, date()).unwrap();
-        let text = crate::fsio::stream::source_text(&path).unwrap();
+        load_or_mint_at(&files, &path, date()).unwrap();
+        let text = files.source_text_at(&path).unwrap();
         let hex = text.lines().nth(1).unwrap().to_owned();
-        fs::write(&path, format!("{text}\n{hex}\n")).unwrap();
+        files.replace_at(&path, format!("{text}\n{hex}\n")).unwrap();
         assert_eq!(
-            crate::fsio::stream::source_text(&path)
-                .unwrap()
-                .lines()
-                .nth(2),
+            files.source_text_at(&path).unwrap().lines().nth(2),
             Some("")
         );
-        assert!(custody_at(&path, date()).is_err());
+        assert!(custody_at(&files, &path, date()).is_err());
     }
 
     /// An absent ledger is an empty history, never an unreadable one.
     #[test]
     fn an_absent_ledger_is_an_empty_history() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("absent-ledger");
-        assert!(!ledger_beside(&path).exists(), "the premise: no ledger");
-        assert_eq!(events_at(&ledger_beside(&path)).unwrap(), Vec::new());
+        assert!(
+            !files.exists(&ledger_beside(&path)),
+            "the premise: no ledger"
+        );
+        assert_eq!(
+            events_at(&files, &ledger_beside(&path)).unwrap(),
+            Vec::new()
+        );
     }
 
     /// The repository's key and ledger sit side by side in its state directory,
@@ -1477,6 +1532,7 @@ mod tests {
     /// and re-minted orphans the generation the ledger still names.
     #[test]
     fn a_repositorys_ledger_records_its_mint_and_names_a_lost_generation() {
+        let files = crate::fsio::files::Memory::new();
         crate::testing::contain_state(&crate::scratch::scratch("secrets-data"));
         let root = crate::scratch::scratch("secrets-repository-root");
         let key = key_path(&root).unwrap();
@@ -1486,38 +1542,38 @@ mod tests {
             key.display()
         );
         assert_eq!(ledger_path(&root).unwrap(), key.with_file_name(LEDGER_FILE));
-        let _ = fs::remove_dir_all(key.parent().unwrap());
 
-        let held = custody(&root, date()).unwrap();
+        let held = custody(&files, &root, date()).unwrap();
         assert_eq!(
-            events(&root).unwrap(),
+            events(&files, &root).unwrap(),
             vec![Event::Minted {
                 key_id: key_id(date()),
                 witness: held.witnesses().unwrap()[0].clone(),
             }]
         );
         assert_eq!(
-            orphaned_key_ids(&root, date()).unwrap(),
+            orphaned_key_ids(&files, &root, date()).unwrap(),
             Vec::<String>::new()
         );
 
-        fs::remove_file(&key).unwrap();
+        files.remove_file_at(&key).unwrap();
         let later = Date {
             year: 2026,
             month: 9,
             day: 1,
         };
         assert_eq!(
-            orphaned_key_ids(&root, later).unwrap(),
+            orphaned_key_ids(&files, &root, later).unwrap(),
             vec![key_id(date())]
         );
     }
 
     #[test]
     fn the_key_bytes_reach_no_rendering() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("redaction");
-        let key = load_or_mint_at(&path, date()).unwrap();
-        let hex = crate::fsio::stream::lines(&path).unwrap();
+        let key = load_or_mint_at(&files, &path, date()).unwrap();
+        let hex = crate::fsio::stream::lines_of(files.open(&path).unwrap());
         let hex = hex.map(Result::unwrap).nth(1).unwrap();
 
         let rendered = format!("{key:?}");
@@ -1708,7 +1764,17 @@ sha256 = "00"
             "{text}"
         );
         let mut findings = Vec::new();
-        assert!(scan(&rule(), &[], Path::new("/nowhere"), &[], &mut findings).is_err());
+        assert!(
+            scan(
+                &crate::fsio::files::Memory::new(),
+                &rule(),
+                &[],
+                Path::new("/nowhere"),
+                &[],
+                &mut findings
+            )
+            .is_err()
+        );
         assert!(findings.is_empty());
     }
 
@@ -1754,37 +1820,42 @@ sha256 = "00"
     // the key new identities are minted under rather than the retired one.
     #[test]
     fn a_rotation_holds_both_generations_with_the_current_one_first() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("rotate-holds-both");
-        let before = load_or_mint_at(&path, date()).unwrap();
-        let rotation = rotate_at(&path, tomorrow()).unwrap();
+        let before = load_or_mint_at(&files, &path, date()).unwrap();
+        let rotation = rotate_at(&files, &path, tomorrow()).unwrap();
         assert_eq!(rotation.from, before.id());
         assert_eq!(rotation.to, "2026-08-14");
 
-        let held = read(&path).unwrap().unwrap();
+        let held = read(&files, &path).unwrap().unwrap();
         assert_eq!(held.current().id(), "2026-08-14");
         assert_eq!(held.retired().map(IdentityKey::id), Some(before.id()));
         assert_eq!(held.held_ids(), vec!["2026-08-14", before.id()]);
         // The pre-rotation reader's view: lines 1 and 2 are the current key.
-        assert_eq!(load_or_mint_at(&path, date()).unwrap().id(), "2026-08-14");
+        assert_eq!(
+            load_or_mint_at(&files, &path, date()).unwrap().id(),
+            "2026-08-14"
+        );
     }
 
     // The retired key is the SAME key, not a re-mint of it — otherwise the join it
     // exists for could not reproduce a single old fingerprint.
     #[test]
     fn the_retired_generation_is_the_key_that_was_current() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("rotate-preserves");
-        load_or_mint_at(&path, date()).unwrap();
+        load_or_mint_at(&files, &path, date()).unwrap();
         let span = crate::identity::SecretSpan::mint("shhh");
         let before = crate::identity::secret_code_fingerprint(
-            read(&path).unwrap().unwrap().current(),
+            read(&files, &path).unwrap().unwrap().current(),
             "r",
             "src/a.rs",
             &span,
         )
         .unwrap();
 
-        rotate_at(&path, tomorrow()).unwrap();
-        let held = read(&path).unwrap().unwrap();
+        rotate_at(&files, &path, tomorrow()).unwrap();
+        let held = read(&files, &path).unwrap().unwrap();
         let after = crate::identity::secret_code_fingerprint(
             held.retired().unwrap(),
             "r",
@@ -1808,23 +1879,25 @@ sha256 = "00"
     // silently. They are `UsageError` (exit 1), never a verdict about the tree.
     #[test]
     fn rotation_refuses_every_case_that_would_lose_a_generation() {
+        let files = crate::fsio::files::Memory::new();
         let missing = scratch("rotate-nothing");
-        let err = rotate_at(&missing, date()).expect_err("nothing to rotate");
+        let err = rotate_at(&files, &missing, date()).expect_err("nothing to rotate");
         assert!(err.to_string().contains("no secret-identity key"), "{err}");
         assert!(
-            !missing.exists(),
+            !files.exists(&missing),
             "a refused rotation minted nothing, or it would have rotated into existence"
         );
 
         let same_day = scratch("rotate-same-day");
-        load_or_mint_at(&same_day, date()).unwrap();
-        let err = rotate_at(&same_day, date()).expect_err("one id, two generations");
+        load_or_mint_at(&files, &same_day, date()).unwrap();
+        let err = rotate_at(&files, &same_day, date()).expect_err("one id, two generations");
         assert!(err.to_string().contains("2026-08-13"), "{err}");
 
         let twice = scratch("rotate-twice");
-        load_or_mint_at(&twice, date()).unwrap();
-        rotate_at(&twice, tomorrow()).unwrap();
+        load_or_mint_at(&files, &twice, date()).unwrap();
+        rotate_at(&files, &twice, tomorrow()).unwrap();
         let err = rotate_at(
+            &files,
             &twice,
             Date {
                 year: 2026,
@@ -1835,7 +1908,7 @@ sha256 = "00"
         .expect_err("a window is already open");
         assert!(err.to_string().contains("already in flight"), "{err}");
         // And the open window survived the refusal intact.
-        let held = read(&twice).unwrap().unwrap();
+        let held = read(&files, &twice).unwrap().unwrap();
         assert_eq!(held.retired().map(IdentityKey::id), Some("2026-08-13"));
     }
 
@@ -1843,29 +1916,31 @@ sha256 = "00"
     // reports `None` rather than rewriting the file.
     #[test]
     fn retiring_closes_the_window_and_is_a_no_op_without_one() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("retire");
-        load_or_mint_at(&path, date()).unwrap();
-        assert_eq!(retire(&path).unwrap(), None, "no window is open");
-        rotate_at(&path, tomorrow()).unwrap();
-        assert_eq!(retire(&path).unwrap(), Some("2026-08-13".to_owned()));
-        let held = read(&path).unwrap().unwrap();
+        load_or_mint_at(&files, &path, date()).unwrap();
+        assert_eq!(retire(&files, &path).unwrap(), None, "no window is open");
+        rotate_at(&files, &path, tomorrow()).unwrap();
+        assert_eq!(
+            retire(&files, &path).unwrap(),
+            Some("2026-08-13".to_owned())
+        );
+        let held = read(&files, &path).unwrap().unwrap();
         assert_eq!(held.current().id(), "2026-08-14");
         assert_eq!(held.retired().map(IdentityKey::id), None);
-        assert_eq!(retire(&path).unwrap(), None, "and not twice");
+        assert_eq!(retire(&files, &path).unwrap(), None, "and not twice");
     }
 
-    // A rewrite must not widen the key file's permissions. The mode is set at
-    // creation on the staged copy, so the published file was never world-readable
-    // even for the instant a chmod-afterwards would leave open.
-    #[cfg(unix)]
+    // A rewrite must not widen the key file's permissions. The staged copy is
+    // kept to its owner before a byte lands, and the rename carries that, so
+    // the published file was never readable by anyone else.
     #[test]
     fn a_rewritten_key_file_is_still_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("rotate-mode");
-        load_or_mint_at(&path, date()).unwrap();
-        rotate_at(&path, tomorrow()).unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, KEY_MODE, "0o{mode:o}");
+        load_or_mint_at(&files, &path, date()).unwrap();
+        rotate_at(&files, &path, tomorrow()).unwrap();
+        assert!(files.is_private(&path).unwrap(), "the rewritten key file");
     }
 
     // A half-present retired generation is refused rather than read as absent: an
@@ -1873,17 +1948,23 @@ sha256 = "00"
     // and dropping it into the absent case is the silent path.
     #[test]
     fn a_half_present_retired_generation_is_refused() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("retired-half");
-        let key = load_or_mint_at(&path, date()).unwrap();
-        let (id, hex) = generation_lines(&path).unwrap();
+        let key = load_or_mint_at(&files, &path, date()).unwrap();
+        let (id, hex) = generation_lines(&files, &path).unwrap();
         assert_eq!(id, key.id());
 
-        replace_private(&path, &format!("{id}\n{hex}\n2026-08-01\n")).unwrap();
-        let err = read(&path).expect_err("an id with no key");
+        replace_private(&files, &path, &format!("{id}\n{hex}\n2026-08-01\n")).unwrap();
+        let err = read(&files, &path).expect_err("an id with no key");
         assert!(err.to_string().contains(":3"), "{err}");
 
-        replace_private(&path, &format!("{id}\n{hex}\n2026-08-01\nnot-hex\n")).unwrap();
-        let err = read(&path).expect_err("a key that is not one");
+        replace_private(
+            &files,
+            &path,
+            &format!("{id}\n{hex}\n2026-08-01\nnot-hex\n"),
+        )
+        .unwrap();
+        let err = read(&files, &path).expect_err("a key that is not one");
         assert!(err.to_string().contains(":4"), "{err}");
         assert!(
             !err.to_string().contains("not-hex"),
@@ -1896,11 +1977,12 @@ sha256 = "00"
     // hand-edited into that shape must not be used.
     #[test]
     fn two_generations_under_one_id_are_refused_on_read() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("retired-same-id");
-        load_or_mint_at(&path, date()).unwrap();
-        let (id, hex) = generation_lines(&path).unwrap();
-        replace_private(&path, &format!("{id}\n{hex}\n{id}\n{hex}\n")).unwrap();
-        let err = read(&path).expect_err("one id, two generations");
+        load_or_mint_at(&files, &path, date()).unwrap();
+        let (id, hex) = generation_lines(&files, &path).unwrap();
+        replace_private(&files, &path, &format!("{id}\n{hex}\n{id}\n{hex}\n")).unwrap();
+        let err = read(&files, &path).expect_err("one id, two generations");
         assert!(
             err.to_string().contains("shares the current key's id"),
             "{err}"
@@ -1912,11 +1994,12 @@ sha256 = "00"
     // minted it. A first mint records itself, and a rotation records the pair.
     #[test]
     fn the_ledger_records_every_generation_that_ever_minted() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("ledger");
-        load_or_mint_at(&path, date()).unwrap();
-        rotate_at(&path, tomorrow()).unwrap();
-        retire(&path).unwrap();
-        let events = events_at(&ledger_beside(&path)).unwrap();
+        load_or_mint_at(&files, &path, date()).unwrap();
+        rotate_at(&files, &path, tomorrow()).unwrap();
+        retire(&files, &path).unwrap();
+        let events = events_at(&files, &ledger_beside(&path)).unwrap();
         assert!(
             matches!(
                 events.as_slice(),
@@ -1949,11 +2032,13 @@ sha256 = "00"
     // it protects, in a file that is not the key file.
     #[test]
     fn no_ledger_event_can_carry_a_key_byte() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("ledger-pointer-only");
-        let key = load_or_mint_at(&path, date()).unwrap();
-        let hex = generation_lines(&path).unwrap().1;
-        rotate_at(&path, tomorrow()).unwrap();
+        let key = load_or_mint_at(&files, &path, date()).unwrap();
+        let hex = generation_lines(&files, &path).unwrap().1;
+        rotate_at(&files, &path, tomorrow()).unwrap();
         record_join(
+            &files,
             &path,
             "2026-08-13",
             "2026-08-14",
@@ -1961,14 +2046,14 @@ sha256 = "00"
             crate::identity::store_fingerprint(&["new"]),
         )
         .unwrap();
-        record_orphan(&path, "2026-08-13", 2).unwrap();
+        record_orphan(&files, &path, "2026-08-13", 2).unwrap();
 
-        let text = crate::fsio::stream::source_text(ledger_beside(&path)).unwrap();
+        let text = files.source_text_at(ledger_beside(&path)).unwrap();
         assert!(!text.contains(&hex), "the ledger carries no key material");
         assert!(text.contains(key.id()), "it does carry the coordinate");
         // And the redacting `Debug` holds for the custody wrapper too, which is a
         // new value in a formatting path.
-        let rendered = format!("{:?}", read(&path).unwrap().unwrap());
+        let rendered = format!("{:?}", read(&files, &path).unwrap().unwrap());
         assert!(!rendered.contains(&hex), "{rendered}");
         assert!(rendered.contains("redacted"), "{rendered}");
     }
@@ -1979,21 +2064,25 @@ sha256 = "00"
     // generation which once existed is no longer held.
     #[test]
     fn a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("orphan-detect");
         // A first mint names one generation, and nothing is lost.
-        load_or_mint_at(&path, date()).unwrap();
-        assert!(lost_ids(&path, date()).is_empty());
+        load_or_mint_at(&files, &path, date()).unwrap();
+        assert!(lost_ids(&files, &path, date()).is_empty());
 
         // The key is deleted and re-minted under a new id: the ledger still names
         // the generation the file no longer holds.
-        fs::remove_file(&path).unwrap();
-        load_or_mint_at(&path, tomorrow()).unwrap();
-        assert_eq!(lost_ids(&path, tomorrow()), vec!["2026-08-13".to_owned()]);
+        files.remove_file_at(&path).unwrap();
+        load_or_mint_at(&files, &path, tomorrow()).unwrap();
+        assert_eq!(
+            lost_ids(&files, &path, tomorrow()),
+            vec!["2026-08-13".to_owned()]
+        );
 
         // Reported once: an already-recorded orphan drops out, so the loud event
         // stays an event rather than a line on every run.
-        record_orphan(&path, "2026-08-13", 1).unwrap();
-        assert!(lost_ids(&path, tomorrow()).is_empty());
+        record_orphan(&files, &path, "2026-08-13", 1).unwrap();
+        assert!(lost_ids(&files, &path, tomorrow()).is_empty());
     }
 
     // The case the id alone cannot see, and the reason a witness exists. A key
@@ -2004,17 +2093,18 @@ sha256 = "00"
     // the check meant to catch it.
     #[test]
     fn a_same_day_re_mint_is_still_a_lost_generation() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("orphan-same-day");
-        load_or_mint_at(&path, date()).unwrap();
-        fs::remove_file(&path).unwrap();
-        let after = load_or_mint_at(&path, date()).unwrap();
+        load_or_mint_at(&files, &path, date()).unwrap();
+        files.remove_file_at(&path).unwrap();
+        let after = load_or_mint_at(&files, &path, date()).unwrap();
         assert_eq!(
             after.id(),
             "2026-08-13",
             "the id is the date, so it came back identical"
         );
         assert_eq!(
-            lost_ids(&path, date()),
+            lost_ids(&files, &path, date()),
             vec!["2026-08-13".to_owned()],
             "and the witness says it is not the same key"
         );
@@ -2024,16 +2114,17 @@ sha256 = "00"
     // comparison is against the file, so an open rotation window is not a loss.
     #[test]
     fn an_open_rotation_window_is_not_a_loss() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("orphan-window");
-        load_or_mint_at(&path, date()).unwrap();
-        rotate_at(&path, tomorrow()).unwrap();
+        load_or_mint_at(&files, &path, date()).unwrap();
+        rotate_at(&files, &path, tomorrow()).unwrap();
         assert!(
-            lost_ids(&path, tomorrow()).is_empty(),
+            lost_ids(&files, &path, tomorrow()).is_empty(),
             "both generations are in the file"
         );
-        retire(&path).unwrap();
+        retire(&files, &path).unwrap();
         assert_eq!(
-            lost_ids(&path, tomorrow()),
+            lost_ids(&files, &path, tomorrow()),
             vec!["2026-08-13".to_owned()],
             "a retired generation IS unheld; whether that matters is a question \
              about records, which is the store side's to answer"
@@ -2045,9 +2136,9 @@ sha256 = "00"
     /// The public entry point resolves the path from the repository, which a unit
     /// test cannot move (`set_var` is unsafe and forbidden), so the predicate is
     /// exercised through the same split [`load_or_mint_at`] uses.
-    fn lost_ids(path: &Path, today: Date) -> Vec<String> {
-        let held = custody_at(path, today).unwrap().witnesses().unwrap();
-        lost_from(&events_at(&ledger_beside(path)).unwrap(), &held)
+    fn lost_ids(files: &dyn crate::fsio::files::Files, path: &Path, today: Date) -> Vec<String> {
+        let held = custody_at(files, path, today).unwrap().witnesses().unwrap();
+        lost_from(&events_at(files, &ledger_beside(path)).unwrap(), &held)
     }
 
     // The scan reads the current key and, while a window is open, mints the pair.
@@ -2056,10 +2147,11 @@ sha256 = "00"
     // the store actually holds, override and all.
     #[test]
     fn a_join_names_the_same_identity_the_store_holds() {
+        let files = crate::fsio::files::Memory::new();
         let path = scratch("join-identity");
-        load_or_mint_at(&path, date()).unwrap();
-        rotate_at(&path, tomorrow()).unwrap();
-        let held = read(&path).unwrap().unwrap();
+        load_or_mint_at(&files, &path, date()).unwrap();
+        rotate_at(&files, &path, tomorrow()).unwrap();
+        let held = read(&files, &path).unwrap().unwrap();
         let span = crate::identity::SecretSpan::mint("shhh");
 
         let new = crate::identity::secret_code_fingerprint(held.current(), "r", "src/a.rs", &span)
@@ -2077,6 +2169,7 @@ sha256 = "00"
         // untouched under a third.
         let split = |fingerprint| crate::identity::override_fingerprint(fingerprint, "split");
         record_join(
+            &files,
             &path,
             held.retired().unwrap().id(),
             held.current().id(),
@@ -2085,7 +2178,7 @@ sha256 = "00"
         )
         .unwrap();
 
-        let pairs = joins(&ledger_beside(&path)).unwrap();
+        let pairs = joins(&files, &ledger_beside(&path)).unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!(
             pairs[0].1,
