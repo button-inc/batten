@@ -11745,7 +11745,14 @@ fn run_claim_carry(
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |since| since.as_secs()),
             );
-            carry::mint(&receipts, &branch, carried, Some(base.as_str()), &at)?;
+            carry::mint(
+                cache.files(),
+                &receipts,
+                &branch,
+                carried,
+                Some(base.as_str()),
+                &at,
+            )?;
             if json {
                 writeln!(out, "{}", carry_document(&branch, carried, None)?)?;
             } else {
