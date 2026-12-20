@@ -1,0 +1,142 @@
+requires = "^1.16"
+summary = "The rule-run cases whose only disk use is their fixture own a fresh in-memory filesystem (AU31): the fixture is written into the store and every run reads through a parse cache over it, so the walk, the reads and the findings come from the store alone"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_rule_that_matched_nothing_reports_skipped_rather_than_clean",
+    "forbid_reports_pointer_only_findings",
+    "clean_tree_yields_no_findings",
+    "results_are_byte_stable_across_runs",
+    "git_directory_is_never_inspected",
+    "the_tree_engine_skips_a_mediated_call_rule_without_running_it",
+    "dedup_leaves_span_findings_at_two_lines_alone",
+    "empty_glob_is_a_usage_error",
+    "an_allow_rule_is_configured_off",
+    "an_allow_rule_is_still_validated",
+    "an_approximating_row_cannot_block_through_any_flag",
+    "claims_and_cases_are_read_with_their_lines_and_names",
+    "a_sink_is_requested_over_the_findings_its_row_owns",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "temp_dir",
+  ], to = "files.scratch", within = [
+    "a_rule_that_matched_nothing_reports_skipped_rather_than_clean",
+    "forbid_reports_pointer_only_findings",
+    "clean_tree_yields_no_findings",
+    "results_are_byte_stable_across_runs",
+    "git_directory_is_never_inspected",
+    "the_tree_engine_skips_a_mediated_call_rule_without_running_it",
+    "dedup_leaves_span_findings_at_two_lines_alone",
+    "empty_glob_is_a_usage_error",
+    "an_allow_rule_is_configured_off",
+    "an_allow_rule_is_still_validated",
+    "an_approximating_row_cannot_block_through_any_flag",
+    "claims_and_cases_are_read_with_their_lines_and_names",
+    "a_sink_is_requested_over_the_findings_its_row_owns",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "write",
+  ], to = "files.put", within = [
+    "a_rule_that_matched_nothing_reports_skipped_rather_than_clean",
+    "forbid_reports_pointer_only_findings",
+    "clean_tree_yields_no_findings",
+    "results_are_byte_stable_across_runs",
+    "git_directory_is_never_inspected",
+    "the_tree_engine_skips_a_mediated_call_rule_without_running_it",
+    "dedup_leaves_span_findings_at_two_lines_alone",
+    "empty_glob_is_a_usage_error",
+    "an_allow_rule_is_configured_off",
+    "an_allow_rule_is_still_validated",
+    "an_approximating_row_cannot_block_through_any_flag",
+    "claims_and_cases_are_read_with_their_lines_and_names",
+    "a_sink_is_requested_over_the_findings_its_row_owns",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "run_static",
+  ], to = "files.run_static", within = [
+    "forbid_reports_pointer_only_findings",
+    "clean_tree_yields_no_findings",
+    "results_are_byte_stable_across_runs",
+    "git_directory_is_never_inspected",
+    "the_tree_engine_skips_a_mediated_call_rule_without_running_it",
+    "dedup_leaves_span_findings_at_two_lines_alone",
+    "empty_glob_is_a_usage_error",
+    "an_allow_rule_is_configured_off",
+    "an_allow_rule_is_still_validated",
+    "an_approximating_row_cannot_block_through_any_flag",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "run_all",
+  ], to = "files.run_all", within = [
+    "an_allow_rule_is_configured_off",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::config::ParseCache::off",
+  ], to = "files.cache", within = [
+    "a_rule_that_matched_nothing_reports_skipped_rather_than_clean",
+    "a_sink_is_requested_over_the_findings_its_row_owns",
+  ] },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "claims_and_cases_are_read_with_their_lines_and_names",
+  ] },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn clean_tree_yields_no_findings() {
+    let dir = temp_dir("rules-clean");
+    let note = "temp_dir(\\"decoy\\")"; // a decoy in a string
+    write(&dir, "a.rs", "clean\\n");
+    assert!(run_static(&[forbid("no-todo", "**", "TODO")], &dir).unwrap().is_empty());
+    let _ = super::run_static(&crate::config::ParseCache::off(), &[], &[], V, &dir);
+}
+#[test]
+fn a_rule_that_matched_nothing_reports_skipped_rather_than_clean() {
+    let dir = temp_dir("scan-skipped");
+    write(&dir, "src/a.rs", "fine\\n");
+    let clean = super::run_static(&crate::config::ParseCache::off(), &[], &[], V, &dir);
+}
+#[test]
+fn claims_and_cases_are_read_with_their_lines_and_names() {
+    let dir = temp_dir("rules-claimed-cases");
+    let claimed = claimed_cases(&crate::fsio::files::Disk, &dir);
+}
+#[test]
+fn a_case_left_on_the_disk() {
+    let dir = temp_dir("rules-disk");
+    write(&dir, "a.rs", "x\\n");
+    run_static(&[], &dir).unwrap();
+}
+"""
+after = """
+#[test]
+fn clean_tree_yields_no_findings() {
+    let files = crate::fsio::files::Memory::new();
+    let dir = files.scratch("rules-clean");
+    let note = "temp_dir(\\"decoy\\")"; // a decoy in a string
+    files.put(&dir, "a.rs", "clean\\n");
+    assert!(files.run_static(&[forbid("no-todo", "**", "TODO")], &dir).unwrap().is_empty());
+    let _ = super::run_static(&crate::config::ParseCache::off(), &[], &[], V, &dir);
+}
+#[test]
+fn a_rule_that_matched_nothing_reports_skipped_rather_than_clean() {
+    let files = crate::fsio::files::Memory::new();
+    let dir = files.scratch("scan-skipped");
+    files.put(&dir, "src/a.rs", "fine\\n");
+    let clean = super::run_static(&files.cache(), &[], &[], V, &dir);
+}
+#[test]
+fn claims_and_cases_are_read_with_their_lines_and_names() {
+    let files = crate::fsio::files::Memory::new();
+    let dir = files.scratch("rules-claimed-cases");
+    let claimed = claimed_cases(&files, &dir);
+}
+#[test]
+fn a_case_left_on_the_disk() {
+    let dir = temp_dir("rules-disk");
+    write(&dir, "a.rs", "x\\n");
+    run_static(&[], &dir).unwrap();
+}
+"""

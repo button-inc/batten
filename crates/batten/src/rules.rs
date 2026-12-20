@@ -1243,12 +1243,14 @@ pub trait RuleExt: Sized {
     /// accessor here has.
     ///
     /// This is the one place the precondition touches the filesystem, and it is
-    /// a `try_exists` per declared entry: no glob expansion, no read, and
-    /// nothing spawned. A path that exists but cannot be *stated* (a permission
-    /// error on an ancestor) counts as missing, which is the fail-closed
-    /// reading — could-not-look is not evidence the input is there.
+    /// one stat per declared entry through the run's filesystem: no glob
+    /// expansion, no read, and nothing spawned. A path that exists but cannot be
+    /// *stated* (a permission error on an ancestor) counts as missing, which is
+    /// the fail-closed reading — could-not-look is not evidence the input is
+    /// there.
     #[must_use]
-    fn unmet_requirement(&self, root: &Path) -> Option<&str>;
+    fn unmet_requirement(&self, files: &dyn crate::fsio::files::Files, root: &Path)
+    -> Option<&str>;
 }
 
 impl RuleExt for Rule {
@@ -1419,10 +1421,14 @@ impl RuleExt for Rule {
         Some((program, words.collect()))
     }
 
-    fn unmet_requirement(&self, root: &Path) -> Option<&str> {
+    fn unmet_requirement(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        root: &Path,
+    ) -> Option<&str> {
         self.requires_path
             .iter()
-            .find(|declared| !root.join(declared).try_exists().unwrap_or(false))
+            .find(|declared| !files.exists(&root.join(declared)))
             .map(String::as_str)
     }
 }
@@ -2696,7 +2702,7 @@ fn evaluate_rules(
         // to be skipped instead of refused. `run_rule`'s own `validate` call
         // stays where it is; re-running it here would recompile every row's
         // regexes a second time per run to re-refuse what cannot arrive.
-        if let Some(missing) = rule.unmet_requirement(root) {
+        if let Some(missing) = rule.unmet_requirement(inputs.fs, root) {
             scan.not_evaluated
                 .insert(rule.id.clone(), NotObserved::RuleSkipped);
             scan.unmet.insert(rule.id.clone(), missing.to_owned());
@@ -11701,6 +11707,48 @@ mod tests {
         files.replace(&path, contents.as_bytes()).unwrap();
     }
 
+    /// A case's in-memory tree as the rule run sees it: its fixture written
+    /// into the store, and every run reading through a parse cache over that
+    /// same store, so nothing the case asserts can come from the disk.
+    trait Fixture {
+        fn put(&self, dir: &Path, rel: &str, contents: &str);
+        fn cache(&self) -> crate::config::ParseCache;
+        fn run_static(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>>;
+        fn run_all(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>>;
+    }
+
+    impl Fixture for crate::fsio::files::Memory {
+        fn put(&self, dir: &Path, rel: &str, contents: &str) {
+            write_in(self, dir, rel, contents);
+        }
+
+        fn cache(&self) -> crate::config::ParseCache {
+            crate::config::ParseCache::off().with_files(std::sync::Arc::new(self.clone()))
+        }
+
+        fn run_static(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
+            super::run_static(
+                &self.cache(),
+                rules,
+                &[],
+                crate::policy::Vocabulary::EMPTY,
+                root,
+            )
+            .map(|scan| scan.findings)
+        }
+
+        fn run_all(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
+            super::run_all(
+                &self.cache(),
+                rules,
+                &[],
+                crate::policy::Vocabulary::EMPTY,
+                root,
+            )
+            .map(|scan| scan.findings)
+        }
+    }
+
     /// TWO ROWS, ONE GLOB, TWO FORMS — each gets its own fact.
     ///
     /// The regression for the defect the `(path, form)` key exists to fix, and
@@ -12543,15 +12591,16 @@ mod tests {
 
     #[test]
     fn a_rule_that_matched_nothing_reports_skipped_rather_than_clean() {
+        let files = crate::fsio::files::Memory::new();
         // The producer side of CLOUD-81's fail-closed law. A rule whose glob
         // matched no file emits exactly what a clean rule emits — nothing — so
         // the findings list alone cannot tell the two apart. `Scan` carries the
         // difference, and the store holds on it rather than resolving.
-        let dir = temp_dir("scan-skipped");
-        write(&dir, "src/a.rs", "fine\n");
+        let dir = files.scratch("scan-skipped");
+        files.put(&dir, "src/a.rs", "fine\n");
 
         let clean = super::run_static(
-            &crate::config::ParseCache::off(),
+            &files.cache(),
             &[forbid("looked", "**/*.rs", "TODO")],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -12565,7 +12614,7 @@ mod tests {
         );
 
         let skipped = super::run_static(
-            &crate::config::ParseCache::off(),
+            &files.cache(),
             &[forbid("never-looked", "**/*.md", "TODO")],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -12582,7 +12631,7 @@ mod tests {
         // An `allow` row is configured off, which is also not an evaluation: it
         // must not clear the findings it covered while it was on.
         let off = super::run_static(
-            &crate::config::ParseCache::off(),
+            &files.cache(),
             &[Rule {
                 severity: Some(RuleSeverity::Allow),
                 ..forbid("switched-off", "**/*.rs", "TODO")
@@ -12680,11 +12729,14 @@ mod tests {
 
     #[test]
     fn forbid_reports_pointer_only_findings() {
-        let dir = temp_dir("rules-forbid-hit");
-        write(&dir, "src/a.rs", "ok line\nTODO here\nanother TODO\n");
-        write(&dir, "README.md", "TODO in docs is ignored by the glob\n");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-forbid-hit");
+        files.put(&dir, "src/a.rs", "ok line\nTODO here\nanother TODO\n");
+        files.put(&dir, "README.md", "TODO in docs is ignored by the glob\n");
 
-        let findings = run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir).unwrap();
+        let findings = files
+            .run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir)
+            .unwrap();
 
         // Projected rather than compared whole: a finding now carries a
         // fingerprint, and rebuilding the expected one here would be the
@@ -12714,21 +12766,25 @@ mod tests {
 
     #[test]
     fn clean_tree_yields_no_findings() {
-        let dir = temp_dir("rules-forbid-clean");
-        write(&dir, "src/a.rs", "all clear\n");
-        let findings = run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-forbid-clean");
+        files.put(&dir, "src/a.rs", "all clear\n");
+        let findings = files
+            .run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir)
+            .unwrap();
         assert!(findings.is_empty());
     }
 
     #[test]
     fn results_are_byte_stable_across_runs() {
-        let dir = temp_dir("rules-stable");
-        write(&dir, "b.rs", "TODO\n");
-        write(&dir, "a.rs", "TODO\n");
-        write(&dir, "src/c.rs", "TODO\n");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-stable");
+        files.put(&dir, "b.rs", "TODO\n");
+        files.put(&dir, "a.rs", "TODO\n");
+        files.put(&dir, "src/c.rs", "TODO\n");
         let rule = forbid("no-todo", "**/*.rs", "TODO");
-        let first = run_static(std::slice::from_ref(&rule), &dir).unwrap();
-        let second = run_static(std::slice::from_ref(&rule), &dir).unwrap();
+        let first = files.run_static(std::slice::from_ref(&rule), &dir).unwrap();
+        let second = files.run_static(std::slice::from_ref(&rule), &dir).unwrap();
         assert_eq!(first, second);
         // Sorted by path: a.rs, b.rs, src/c.rs.
         let paths: Vec<&str> = first.iter().map(|f| f.path.as_str()).collect();
@@ -12737,19 +12793,33 @@ mod tests {
 
     #[test]
     fn git_directory_is_never_inspected() {
-        let dir = temp_dir("rules-skip-git");
-        write(&dir, ".git/config", "TODO must not be read\n");
-        write(&dir, "a.rs", "clean\n");
-        let findings = run_static(&[forbid("no-todo", "**", "TODO")], &dir).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-skip-git");
+        files.put(&dir, ".git/config", "TODO must not be read\n");
+        files.put(&dir, "a.rs", "clean\n");
+        let findings = files
+            .run_static(&[forbid("no-todo", "**", "TODO")], &dir)
+            .unwrap();
         assert!(findings.is_empty(), "the .git dir must be skipped");
     }
 
     #[test]
     fn non_utf8_file_never_matches() {
-        let dir = temp_dir("rules-binary");
-        fs::write(dir.join("blob.rs"), [0xff, 0xfe, 0x00]).unwrap();
-        let findings = run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir).unwrap();
-        assert!(findings.is_empty());
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-binary");
+        files
+            .replace_at(dir.join("blob.rs"), [0xff_u8, 0xfe, 0x00])
+            .unwrap();
+        files.put(&dir, "text.rs", "TODO\n");
+        let findings = files
+            .run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir)
+            .unwrap();
+        let paths: Vec<&str> = findings.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["text.rs"],
+            "the binary file never matches; its text neighbour does"
+        );
     }
 
     #[test]
@@ -12871,10 +12941,9 @@ mod tests {
     fn a_declared_precondition_skips_before_the_body_and_names_what_it_wanted() {
         // CLOUD-125 at the loop. The rule's glob matches a file that WOULD fire,
         // so the absence of a finding is the precondition and nothing else.
-        let root = std::env::temp_dir().join("batten-precondition-loop");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create root");
-        fs::write(root.join("lib.rs"), "TODO fix\n").expect("write source");
+        let store = crate::fsio::files::Memory::new();
+        let root = store.scratch("batten-precondition-loop");
+        store.put(&root, "lib.rs", "TODO fix\n");
 
         let mut rule = blank("needs-an-input", RuleKind::Forbid);
         rule.glob = Some("**/*.rs".to_owned());
@@ -12883,7 +12952,10 @@ mod tests {
 
         let files = vec!["lib.rs".to_owned()];
         let facts = BareFacts::new();
-        let inputs = facts.inputs(&files);
+        let inputs = RunInputs {
+            fs: &store,
+            ..facts.inputs(&files)
+        };
         let mut scan = Scan::default();
         evaluate_rules(std::slice::from_ref(&rule), &root, &inputs, &mut scan).expect("no unwind");
 
@@ -12905,13 +12977,12 @@ mod tests {
 
         // And the same rule with its input present fires normally — the
         // compatibility half, and what proves the fixture would otherwise match.
-        fs::create_dir_all(root.join("absent")).expect("create the declared dir");
-        fs::write(root.join("absent/input.json"), "{}\n").expect("write the declared input");
+        store.put(&root, "absent/input.json", "{}\n");
         let mut met = Scan::default();
         evaluate_rules(std::slice::from_ref(&rule), &root, &inputs, &mut met).expect("no unwind");
         assert_eq!(met.findings.len(), 1, "a met precondition is not a filter");
         assert!(met.unmet.is_empty());
-        let _ = fs::remove_dir_all(&root);
+        assert!(!root.exists(), "the precondition is met in the store alone");
     }
 
     #[test]
@@ -12919,9 +12990,8 @@ mod tests {
         // Byte-stability (§6): which requirement a skip names must be a function
         // of the config, never of the filesystem's ordering or of how many
         // entries happen to be missing.
-        let root = std::env::temp_dir().join("batten-precondition-order");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create root");
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("batten-precondition-order");
 
         let mut rule = blank("wants-three", RuleKind::Forbid);
         rule.glob = Some("**/*.rs".to_owned());
@@ -12931,29 +13001,32 @@ mod tests {
             "second.json".to_owned(),
             "third.json".to_owned(),
         ];
-        assert_eq!(rule.unmet_requirement(&root), Some("first.json"));
+        assert_eq!(rule.unmet_requirement(&files, &root), Some("first.json"));
 
-        fs::write(root.join("first.json"), "{}").expect("write the first");
+        files.put(&root, "first.json", "{}");
         assert_eq!(
-            rule.unmet_requirement(&root),
+            rule.unmet_requirement(&files, &root),
             Some("second.json"),
             "satisfying one entry advances to the next in DECLARATION order"
         );
         for name in ["second.json", "third.json"] {
-            fs::write(root.join(name), "{}").expect("write");
+            files.put(&root, name, "{}");
         }
         assert_eq!(
-            rule.unmet_requirement(&root),
+            rule.unmet_requirement(&files, &root),
             None,
             "a rule whose declared inputs are all present is unconditional"
         );
         // Totality: a row declaring nothing answers `None` rather than needing
         // the caller to test the column first.
         assert_eq!(
-            blank("declares-none", RuleKind::Forbid).unmet_requirement(&root),
+            blank("declares-none", RuleKind::Forbid).unmet_requirement(&files, &root),
             None
         );
-        let _ = fs::remove_dir_all(&root);
+        assert!(
+            !root.exists(),
+            "every requirement was met in the store alone"
+        );
     }
 
     #[test]
@@ -13614,14 +13687,15 @@ mod tests {
 
     #[test]
     fn the_tree_engine_skips_a_mediated_call_rule_without_running_it() {
+        let files = crate::fsio::files::Memory::new();
         // Routing, from the tree side: a shape row contributes no finding and no
         // error to `check`. It must not be refused either — `check` refusing a
         // rule another surface owns would make every hook-using repo unable to
         // run `check` at all.
-        let dir = temp_dir("rules-skip-mediated");
-        write(&dir, "a.rs", "gh pr merge\n");
+        let dir = files.scratch("rules-skip-mediated");
+        files.put(&dir, "a.rs", "gh pr merge\n");
         let rule = shape("no-hand-merge", "gh pr merge", "use the landing path");
-        let findings = run_static(std::slice::from_ref(&rule), &dir).unwrap();
+        let findings = files.run_static(std::slice::from_ref(&rule), &dir).unwrap();
         assert!(findings.is_empty(), "a shape rule is not a file rule");
     }
 
@@ -14093,13 +14167,16 @@ mod tests {
 
     #[test]
     fn dedup_leaves_span_findings_at_two_lines_alone() {
+        let files = crate::fsio::files::Memory::new();
         // The exclusion the dedup rests on. A `forbid` rule reports a pointer
         // per line, and its identity is not the scope kind — so two matches of
         // the same text are two findings, and collapsing them would delete a
         // location nothing else reports.
-        let dir = temp_dir("dedup-spans-survive");
-        write(&dir, "a.rs", "TODO\nfine\nTODO\n");
-        let findings = run_static(&[forbid("todo", "**/*.rs", "TODO")], &dir).unwrap();
+        let dir = files.scratch("dedup-spans-survive");
+        files.put(&dir, "a.rs", "TODO\nfine\nTODO\n");
+        let findings = files
+            .run_static(&[forbid("todo", "**/*.rs", "TODO")], &dir)
+            .unwrap();
         assert_eq!(findings.len(), 2, "each matched line keeps its own pointer");
         let lines: Vec<Option<usize>> = findings.iter().map(|f| f.line).collect();
         assert_eq!(lines, [Some(1), Some(3)]);
@@ -14196,9 +14273,12 @@ mod tests {
 
     #[test]
     fn empty_glob_is_a_usage_error() {
-        let dir = temp_dir("rules-empty-glob");
-        write(&dir, "a.rs", "TODO\n");
-        let err = run_static(&[forbid("bad", "", "TODO")], &dir).unwrap_err();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-empty-glob");
+        files.put(&dir, "a.rs", "TODO\n");
+        let err = files
+            .run_static(&[forbid("bad", "", "TODO")], &dir)
+            .unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
     }
 
@@ -14251,18 +14331,21 @@ mod tests {
 
     #[test]
     fn an_allow_rule_is_configured_off() {
+        let files = crate::fsio::files::Memory::new();
         // `allow` means off: a match is not a finding at all, on both surfaces.
-        let dir = temp_dir("rules-allow-off");
-        write(&dir, "a.rs", "TODO\n");
+        let dir = files.scratch("rules-allow-off");
+        files.put(&dir, "a.rs", "TODO\n");
         let mut rule = forbid("no-todo", "**/*.rs", "TODO");
         rule.severity = Some(RuleSeverity::Allow);
         assert!(
-            run_static(std::slice::from_ref(&rule), &dir)
+            files
+                .run_static(std::slice::from_ref(&rule), &dir)
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            run_all(std::slice::from_ref(&rule), &dir)
+            files
+                .run_all(std::slice::from_ref(&rule), &dir)
                 .unwrap()
                 .is_empty()
         );
@@ -14359,15 +14442,18 @@ mod tests {
 
     #[test]
     fn an_allow_rule_is_still_validated() {
+        let files = crate::fsio::files::Memory::new();
         // "Off" must never double as "unreadable": a malformed rule is a config
         // error even at severity `allow`, so flipping a broken rule on can
         // never be the moment its config first fails to parse.
-        let dir = temp_dir("rules-allow-validated");
-        write(&dir, "a.rs", "x\n");
+        let dir = files.scratch("rules-allow-validated");
+        files.put(&dir, "a.rs", "x\n");
         let mut rule = forbid("broken", "**/*.rs", "x");
         rule.severity = Some(RuleSeverity::Allow);
         rule.pattern = None;
-        let err = run_static(std::slice::from_ref(&rule), &dir).unwrap_err();
+        let err = files
+            .run_static(std::slice::from_ref(&rule), &dir)
+            .unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
     }
 
@@ -14408,6 +14494,7 @@ mod tests {
 
     #[test]
     fn an_approximating_row_cannot_block_through_any_flag() {
+        let files = crate::fsio::files::Memory::new();
         // CLOUD-331's bound, composed where it can actually be reached.
         //
         // NOT an end-to-end case, and that is a property of the one
@@ -14421,10 +14508,12 @@ mod tests {
         // only in the row's `kind`. That is what isolates the bound: severity,
         // content, identity and the promotion flag are all held fixed, so a
         // difference in verdict can only come from the classification.
-        let dir = temp_dir("rules-approximating-cannot-block");
-        write(&dir, "a.rs", "TODO\n");
+        let dir = files.scratch("rules-approximating-cannot-block");
+        files.put(&dir, "a.rs", "TODO\n");
         let deciding = forbid("no-todo", "**/*.rs", "TODO");
-        let findings = run_static(std::slice::from_ref(&deciding), &dir).unwrap();
+        let findings = files
+            .run_static(std::slice::from_ref(&deciding), &dir)
+            .unwrap();
         assert_eq!(findings.len(), 1, "the fixture must produce a finding");
 
         let mut approximating = blank("no-todo", RuleKind::Judge);
@@ -16952,9 +17041,10 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// inverted.
     #[test]
     fn a_sink_is_requested_over_the_findings_its_row_owns() {
-        let dir = temp_dir("rules-requested-sinks");
-        write(&dir, "a.rs", "TODO\nTODO\n");
-        write(&dir, "c.rs", "TODO\n");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-requested-sinks");
+        files.put(&dir, "a.rs", "TODO\nTODO\n");
+        files.put(&dir, "c.rs", "TODO\n");
         let producing = |id: &str, glob: &str, kind| Rule {
             produces: Some(Sink {
                 kind,
@@ -16972,7 +17062,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             forbid("d", "c.rs", "TODO"),
         ];
         let scan = super::run_static(
-            &crate::config::ParseCache::off(),
+            &files.cache(),
             &rules,
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -18248,15 +18338,11 @@ violation contains {
     /// Fails by: a zero-based line, or any placeholder name set.
     #[test]
     fn claims_and_cases_are_read_with_their_lines_and_names() {
-        let dir = temp_dir("rules-claimed-cases");
-        write(&dir, "ledger.rs", "\n// carried: \"one\" kept.rs\n");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-claimed-cases");
+        files.put(&dir, "ledger.rs", "\n// carried: \"one\" kept.rs\n");
         let conserves = ledger_vocabulary();
-        let claimed = claimed_cases(
-            &crate::fsio::files::Disk,
-            &dir,
-            &conserves,
-            &[String::from("ledger.rs")],
-        );
+        let claimed = claimed_cases(&files, &dir, &conserves, &[String::from("ledger.rs")]);
         let lines: Vec<usize> = claimed.claims["one"]
             .iter()
             .map(|claim| claim.line)
