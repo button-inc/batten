@@ -1226,6 +1226,7 @@ pub fn admissions(smells: &[Smell], ledger: &crate::asked::Ledger) -> Vec<(Smell
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
     fn ids(text: &str) -> Vec<&'static str> {
         smells(&crate::config::ParseCache::off(), text, "test", None, &[])
@@ -2210,14 +2211,18 @@ mod tests {
     /// policy module is answered for as if it were whole.
     #[test]
     fn a_policy_module_absent_from_the_tree_returns_no_bundle() {
-        let dir = crate::scratch::scratch("lint-loaded-from-tree-gap");
-        std::fs::create_dir_all(dir.join("policy")).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("lint-loaded-from-tree-gap");
+        files.create_dir_all_at(dir.join("policy")).unwrap();
         for name in ["a", "b"] {
-            std::fs::write(
-                dir.join(format!("policy/{name}.rego")),
-                format!("package batten.{name}\nimport rego.v1\n\nrules contains \"{name}-id\"\n"),
-            )
-            .unwrap();
+            files
+                .replace_at(
+                    dir.join(format!("policy/{name}.rego")),
+                    format!(
+                        "package batten.{name}\nimport rego.v1\n\nrules contains \"{name}-id\"\n"
+                    ),
+                )
+                .unwrap();
         }
         let row = |name: &str| {
             format!(
@@ -2233,7 +2238,7 @@ mod tests {
                     text + &row(name)
                 });
             loaded_from_tree(
-                &crate::fsio::files::Disk,
+                &files,
                 &dir,
                 &config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap(),
             )

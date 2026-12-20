@@ -9129,6 +9129,7 @@ pub(crate) fn policy_rule_verdict(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
     /// Fails by: an added test, or a helper only tests reach, read as a rule
     /// change; or a changed judged rule, a new judged helper, or an
@@ -10888,20 +10889,14 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
 
     #[test]
     fn the_hot_path_reads_a_module_without_its_tests_and_every_other_load_whole() {
-        let root = crate::scratch::scratch("policy-read-sources");
-        std::fs::create_dir_all(root.join("policy")).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("policy-read-sources");
+        files.create_dir_all_at(root.join("policy")).unwrap();
         let text = "package p\n\ntest_one if {\n\ttrue\n}\n\nkept := 1\n";
-        std::fs::write(root.join("policy/t.rego"), text).unwrap();
+        files.replace_at(root.join("policy/t.rego"), text).unwrap();
         let read = |path: &str, checks| {
-            read_sources(
-                &crate::fsio::files::Disk,
-                &root,
-                &[path.to_owned()],
-                None,
-                "row",
-                checks,
-            )
-            .map(|mut s| s.remove(0).1)
+            read_sources(&files, &root, &[path.to_owned()], None, "row", checks)
+                .map(|mut s| s.remove(0).1)
         };
         assert_eq!(read("policy/t.rego", ModuleChecks::Run).unwrap(), text);
         assert_eq!(

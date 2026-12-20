@@ -962,14 +962,6 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("batten-ci-signal-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     fn recorded(produced: Produced) -> String {
         match produced {
             Produced::Recorded(body) => body,
@@ -1144,7 +1136,8 @@ mod tests {
 
     #[test]
     fn the_window_line_closes_the_divergence_record() {
-        let dir = scratch("divergence");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("divergence");
         let fetch = forge(vec![
             (
                 "workflows/ci.yml/runs",
@@ -1163,13 +1156,7 @@ mod tests {
             since_at: epoch("2026-08-12T00:00:00Z").unwrap(),
             max_pages: 10,
         };
-        let body = recorded(divergence(
-            &crate::fsio::files::Disk,
-            &spec,
-            "acme/widgets",
-            &dir,
-            &fetch,
-        ));
+        let body = recorded(divergence(&files, &spec, "acme/widgets", &dir, &fetch));
         assert_eq!(
             body,
             "window\tsince=2026-08-12T00:00:00Z\tlandings=0\tgraded=0\tgreen=0\tred=0\t\
@@ -1182,6 +1169,7 @@ mod tests {
     /// once per conclusion, never read as zero refusals.
     #[test]
     fn an_unanswered_landing_bot_count_is_unreadable() {
+        let files = crate::fsio::files::Memory::new();
         let fetch = forge(vec![
             (
                 "workflows/ci.yml/runs",
@@ -1197,10 +1185,10 @@ mod tests {
             max_pages: 10,
         };
         let body = recorded(divergence(
-            &crate::fsio::files::Disk,
+            &files,
             &spec,
             "acme/widgets",
-            &scratch("divergence-unread"),
+            &files.scratch("divergence-unread"),
             &fetch,
         ));
         assert!(

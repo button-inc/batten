@@ -813,7 +813,8 @@ mod tests {
     // the span it declared, and the closing line counts the members.
     #[test]
     fn a_fan_out_walks_each_recorded_member_and_tags_its_rows() {
-        let git = scratch("each");
+        let files = crate::fsio::files::Memory::new();
+        let git = files.scratch("each");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 1, "jobs": [{"name": "build", "started_at": "2026-08-29T10:00:00Z", "completed_at": "2026-08-29T10:02:00Z"}]}"#,
@@ -822,7 +823,7 @@ mod tests {
         let members = [batten_facts::json::json!(7), batten_facts::json::json!(9)];
         let body = recorded(
             produce_each(
-                (&crate::fsio::files::Disk, &jobs()),
+                (&files, &jobs()),
                 &BTreeMap::new(),
                 &members,
                 Some("o/r"),
@@ -849,7 +850,7 @@ mod tests {
         let supplied = BTreeMap::from([(String::from("run"), String::from("1"))]);
         assert!(
             produce_each(
-                (&crate::fsio::files::Disk, &jobs()),
+                (&files, &jobs()),
                 &supplied,
                 &members,
                 Some("o/r"),
@@ -957,13 +958,6 @@ mod tests {
             body: body.to_owned(),
             headers: BTreeMap::new(),
         }
-    }
-
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-forge-query-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
     /// Serve `pages` in order, recording each request path.
@@ -1146,7 +1140,8 @@ mod tests {
 
     #[test]
     fn a_whole_walk_records_every_row_reduced_and_closes_the_window() {
-        let git = scratch("whole");
+        let files = crate::fsio::files::Memory::new();
+        let git = files.scratch("whole");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 3, "workflow_runs": [{"id": 1, "conclusion": "success", "title": "secret"}, {"id": 2, "conclusion": null}]}"#,
@@ -1154,7 +1149,7 @@ mod tests {
         ];
         let body = recorded(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &query("repos/{owner}/{repo}/actions/runs"),
                 &BTreeMap::new(),
                 Some("o/r"),
@@ -1183,15 +1178,16 @@ mod tests {
 
     #[test]
     fn a_truncated_walk_records_its_prefix_and_says_it_is_one() {
+        let files = crate::fsio::files::Memory::new();
         // THE DISCRIMINATING CASE: the prefix is kept AND labelled. A producer
         // that dropped it would leave a module nothing to decide over; one that
         // recorded it as `whole` would report a window as a population.
-        let git = scratch("truncated");
+        let git = files.scratch("truncated");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [r#"{"total_count": 9, "workflow_runs": [{"id": 1}, {"id": 2}]}"#];
         let body = recorded(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &Query {
                     max_pages: 1,
                     ..query("repos/x/runs")
@@ -1216,11 +1212,12 @@ mod tests {
 
     #[test]
     fn the_since_window_keeps_the_recent_rows_and_the_stop_spares_the_next_page() {
+        let files = crate::fsio::files::Memory::new();
         // `total_count` says 40 and the budget is ten pages, so without the stop
         // the walk would read on. The first page already holds a row older than
         // the cut-off, and the collection is declared newest-first, so the
         // window is whole after ONE request.
-        let git = scratch("since");
+        let git = files.scratch("since");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 40, "workflow_runs": [{"id": 1, "created_at": "2026-08-29T10:39:30Z"}, {"id": 2, "created_at": "2026-08-29T10:30:00Z"}]}"#,
@@ -1237,7 +1234,7 @@ mod tests {
         };
         let body = recorded(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1268,12 +1265,12 @@ mod tests {
         };
         let body = recorded(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &unordered,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("since-unordered"),
+                &files.scratch("since-unordered"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1284,6 +1281,7 @@ mod tests {
 
     #[test]
     fn a_row_exactly_at_the_cut_off_is_kept_and_one_second_older_is_not() {
+        let files = crate::fsio::files::Memory::new();
         // THE BOUNDARY, PINNED: the window is `[cut-off, now]`, closed at the
         // cut-off. A consumer reading `kept == 0` as "older than the window"
         // (`release grade early`) is therefore due only once the newest row is
@@ -1304,12 +1302,12 @@ mod tests {
         };
         let body = recorded(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("since-boundary"),
+                &files.scratch("since-boundary"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1323,6 +1321,7 @@ mod tests {
 
     #[test]
     fn a_null_instant_is_skipped_and_an_absent_one_is_still_could_not_look() {
+        let files = crate::fsio::files::Memory::new();
         // CLOUD-2565: the release debounce read `/releases`, whose newest row was
         // the cut's own DRAFT with `published_at: null`, and deadlocked on it.
         let row = Query {
@@ -1340,12 +1339,12 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let body = recorded(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("since-null-skipped"),
+                &files.scratch("since-null-skipped"),
                 &served(&draft_first, &asked),
             )
             .unwrap(),
@@ -1359,12 +1358,12 @@ mod tests {
         let missing = [r#"{"workflow_runs": [{"id": 1, "created": "2026-08-29T10:39:30Z"}]}"#];
         let asked = std::cell::RefCell::new(Vec::new());
         let absent = produce(
-            &crate::fsio::files::Disk,
+            &files,
             &row,
             &BTreeMap::new(),
             None,
             1_788_000_000,
-            &scratch("since-null-absent"),
+            &files.scratch("since-null-absent"),
             &served(&missing, &asked),
         )
         .unwrap();
@@ -1373,6 +1372,7 @@ mod tests {
 
     #[test]
     fn an_undated_row_is_could_not_look_rather_than_outside_the_window() {
+        let files = crate::fsio::files::Memory::new();
         // A misspelled `since.field` would otherwise drop every row and record an
         // empty window over a full collection.
         let asked = std::cell::RefCell::new(Vec::new());
@@ -1386,12 +1386,12 @@ mod tests {
             ..query("repos/x/runs")
         };
         let produced = produce(
-            &crate::fsio::files::Disk,
+            &files,
             &row,
             &BTreeMap::new(),
             None,
             1_788_000_000,
-            &scratch("undated"),
+            &files.scratch("undated"),
             &served(&pages, &asked),
         )
         .unwrap();
@@ -1404,12 +1404,12 @@ mod tests {
         let dated = [r#"{"workflow_runs": [{"id": 1, "created_at": "2026-08-29T10:39:30Z"}]}"#];
         assert!(matches!(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 0,
-                &scratch("undated-clock"),
+                &files.scratch("undated-clock"),
                 &served(&dated, &std::cell::RefCell::new(Vec::new())),
             )
             .unwrap(),
@@ -1421,6 +1421,7 @@ mod tests {
     /// cut-off: one exactly at it, or newer, walks on.
     #[test]
     fn the_stop_waits_for_a_row_strictly_older_than_the_cut_off() {
+        let files = crate::fsio::files::Memory::new();
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 3, "workflow_runs": [{"id": 1, "created_at": "2026-08-29T10:39:30Z"}, {"id": 2, "created_at": "2026-08-29T10:39:00Z"}]}"#,
@@ -1437,12 +1438,12 @@ mod tests {
         };
         recorded(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("stop-boundary"),
+                &files.scratch("stop-boundary"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1452,6 +1453,7 @@ mod tests {
 
     #[test]
     fn a_fan_out_counts_the_members_whose_walk_ran_out_of_budget() {
+        let files = crate::fsio::files::Memory::new();
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 9, "jobs": [{"name": "a", "started_at": "2026-08-29T10:00:00Z"}, {"name": "b", "started_at": "2026-08-29T10:00:00Z"}]}"#,
@@ -1462,12 +1464,12 @@ mod tests {
         };
         let body = recorded(
             produce_each(
-                (&crate::fsio::files::Disk, &row),
+                (&files, &row),
                 &BTreeMap::new(),
                 &[batten_facts::json::json!(7)],
                 Some("o/r"),
                 1_788_000_000,
-                &scratch("each-truncated"),
+                &files.scratch("each-truncated"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1501,6 +1503,7 @@ mod tests {
     /// A span measured to now needs the clock, and only that span does.
     #[test]
     fn an_age_needs_a_clock_and_a_clock_is_all_it_needs() {
+        let files = crate::fsio::files::Memory::new();
         let pages = [r#"{"workflow_runs": [{"id": 1, "created_at": "2026-08-27T23:59:00Z"}]}"#];
         let row = Query {
             span: vec![crate::rest::Span {
@@ -1514,12 +1517,12 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let body = recorded(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("age"),
+                &files.scratch("age"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1528,12 +1531,12 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         assert!(matches!(
             produce(
-                &crate::fsio::files::Disk,
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 0,
-                &scratch("age-clock"),
+                &files.scratch("age-clock"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1547,6 +1550,7 @@ mod tests {
 
     #[test]
     fn a_refusing_forge_is_could_not_look_and_names_no_body() {
+        let files = crate::fsio::files::Memory::new();
         let refusing = |_: &str, _: Option<&str>| {
             Some(Answer {
                 status: 403,
@@ -1554,12 +1558,12 @@ mod tests {
             })
         };
         let produced = produce(
-            &crate::fsio::files::Disk,
+            &files,
             &query("repos/x/runs"),
             &BTreeMap::new(),
             None,
             1_788_000_000,
-            &scratch("refused"),
+            &files.scratch("refused"),
             &refusing,
         )
         .unwrap();

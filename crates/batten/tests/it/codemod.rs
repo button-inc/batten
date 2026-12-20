@@ -1033,6 +1033,22 @@ fn a_named_functions_entry_binds_a_value_named_for_it() {
     assert_eq!(bound(&once), once);
 }
 
+/// A body opening with items (`use …;`) gains the binding below them, never
+/// above: an item after a statement is clippy's `items_after_statements`.
+///
+/// Fails by: the binding inserted at the brace, above the `use`.
+#[test]
+fn a_binding_goes_below_a_bodys_leading_items() {
+    const SOURCE: &str =
+        "fn a_case() {\n    use crate::x::Y as _;\n    let s = 1;\n    run(&files);\n}\n";
+    let once = codemod::bind_at_entry(SOURCE, Edition::E2024, &["a_case"], "let files = M::new();")
+        .expect("parses");
+    assert_eq!(
+        once,
+        "fn a_case() {\n    use crate::x::Y as _;\n    let files = M::new();\n    let s = 1;\n    run(&files);\n}\n"
+    );
+}
+
 /// The binding a respelled argument names exists where it was bound: with
 /// `within`, only the calls inside those functions are respelled, a nested
 /// call and a call inside an assertion's tokens included, and every other
@@ -1694,6 +1710,31 @@ fn a_token_path_is_respelled_in_macro_arguments_and_nowhere_else() {
     assert!(out.contains("b::a::host::var(\"Z\")"), "{out}");
     assert!(out.contains("a::hostname()"), "{out}");
     assert!(out.contains("\"a::host::var\"; // a::host::var"), "{out}");
+}
+
+/// A token path rewrite named `within` functions respells only inside them: a
+/// case that keeps the disk keeps its spelling, macro arguments included.
+#[test]
+fn a_token_path_within_named_functions_is_respelled_there_only() {
+    let source = concat!(
+        "fn moved() {\n",
+        "    assert!(a::host::var(\"X\").is_none());\n",
+        "}\n",
+        "fn kept() {\n",
+        "    assert!(a::host::var(\"Y\").is_none());\n",
+        "}\n",
+        "fn moved_too() { let _ = \"a::host\"; }\n",
+    );
+    let out = batten::codemod::rewrite_token_paths_within(
+        source,
+        batten::codemod::Edition::E2024,
+        ("a::host", "z::host"),
+        &["moved", "moved_too"],
+    )
+    .expect("parses");
+    assert!(out.contains("assert!(z::host::var(\"X\")"), "{out}");
+    assert!(out.contains("assert!(a::host::var(\"Y\")"), "{out}");
+    assert!(out.contains("\"a::host\""), "{out}");
 }
 
 /// C1 (#1276): a `[[codemod]]` row's recipe is dry-run by `doctor`, which names

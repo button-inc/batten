@@ -1650,23 +1650,19 @@ mod rule_surface_tests {
 #[allow(clippy::unwrap_used)]
 mod module_digest_tests {
     use super::module_digest;
+    use crate::fsio::files::FilesAt as _;
 
     /// Fails by: two modules, or a module and none, digesting alike.
     #[test]
     fn a_modules_digest_is_its_bytes() {
-        let dir = crate::scratch::scratch("epoch-module-digest");
-        std::fs::write(dir.join("a.rego"), "package a").unwrap();
-        std::fs::write(dir.join("b.rego"), "package b").unwrap();
-        let a = module_digest(&crate::fsio::files::Disk, &dir, Some("a.rego"));
-        assert_eq!(
-            a,
-            module_digest(&crate::fsio::files::Disk, &dir, Some("a.rego"))
-        );
-        assert_ne!(
-            a,
-            module_digest(&crate::fsio::files::Disk, &dir, Some("b.rego"))
-        );
-        assert_ne!(a, module_digest(&crate::fsio::files::Disk, &dir, None));
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("epoch-module-digest");
+        files.replace_at(dir.join("a.rego"), "package a").unwrap();
+        files.replace_at(dir.join("b.rego"), "package b").unwrap();
+        let a = module_digest(&files, &dir, Some("a.rego"));
+        assert_eq!(a, module_digest(&files, &dir, Some("a.rego")));
+        assert_ne!(a, module_digest(&files, &dir, Some("b.rego")));
+        assert_ne!(a, module_digest(&files, &dir, None));
         assert_eq!(a.len(), 64, "a hex digest");
     }
 

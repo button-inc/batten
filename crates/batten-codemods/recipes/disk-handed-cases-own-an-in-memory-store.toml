@@ -1,0 +1,277 @@
+requires = "^1.16"
+summary = "Each case that handed the run's filesystem as the disk, and needs no git repository, child process or real path, owns a fresh in-memory filesystem instead (AU31): bound at entry, its scratch directory made there, its fixture files written there, and handed to every call in place of the disk"
+edition = "2024"
+roots = [
+  "crates/batten/src/ci_signal.rs",
+  "crates/batten/src/claim.rs",
+  "crates/batten/src/codemod_recipe.rs",
+  "crates/batten/src/epoch.rs",
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/lint.rs",
+  "crates/batten/src/mcp.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/policy.rs",
+  "crates/batten/src/receipt.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/session_setup.rs",
+  "crates/batten/src/wiring.rs",
+]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "the_window_line_closes_the_divergence_record",
+    "an_unanswered_landing_bot_count_is_unreadable",
+    "a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line",
+    "a_recipe_that_rewrites_its_own_result_is_refused",
+    "a_modules_digest_is_its_bytes",
+    "the_shell_fact_is_resolved_for_a_pre_tool_write_only",
+    "only_a_write_has_prospective_content",
+    "a_notebook_write_could_not_look_for_a_shebang",
+    "either_notebook_key_alone_could_not_look",
+    "the_protected_walk_visits_exactly_its_bound",
+    "a_protected_entry_whose_stat_is_unmoved_lends_its_prior_digest",
+    "no_declared_mcp_source_answers_no_server",
+    "a_policy_module_absent_from_the_tree_returns_no_bundle",
+    "a_source_declaring_no_credential_resolves_to_none",
+    "an_unset_variable_is_an_error_rather_than_an_unauthenticated_call",
+    "an_undeclared_source_set_and_an_unmatched_server_answer_differently",
+    "a_set_credential_variable_resolves_on_either_route",
+    "a_helper_s_printed_header_is_the_credential_sent",
+    "a_helper_value_takes_the_row_s_scheme",
+    "a_helper_that_cannot_answer_is_refused_naming_only_the_key",
+    "a_wiring_carries_its_scalar_headers",
+    "a_rendered_tree_reads_as_the_original_module_graph",
+    "the_hot_path_reads_a_module_without_its_tests_and_every_other_load_whole",
+    "the_branch_receipt_filename_matches_the_minter",
+    "an_absent_receipt_is_missing_not_void",
+    "a_re_minted_receipt_clears_the_refusal_that_prescribed_re_minting",
+    "a_branch_keyed_receipt_answers_for_its_own_branch_and_check_only",
+    "a_keyed_value_round_trips_and_an_absent_one_is_none",
+    "a_groups_records_are_listed_by_the_name_that_removes_them",
+    "an_unset_root_is_a_different_cause_from_an_absent_file",
+    "an_undeclared_external_row_acquires_nothing",
+    "only_a_tree_policy_rows_external_rows_are_acquired",
+    "a_vanished_path_is_skipped_by_forbid",
+    "an_edge_naming_an_undeclared_register_is_refused",
+    "a_live_task_is_running",
+    "a_task_is_started_only_once_its_directory_exists",
+    "a_user_surface_that_is_the_committed_one_is_skipped",
+    "a_foreign_merged_hook_is_removed_or_reported",
+    "a_repository_beside_the_home_does_not_hide_the_user_surface",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+    "scratch",
+  ], to = "files.scratch", within = [
+    "the_window_line_closes_the_divergence_record",
+    "an_unanswered_landing_bot_count_is_unreadable",
+    "a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line",
+    "a_recipe_that_rewrites_its_own_result_is_refused",
+    "a_modules_digest_is_its_bytes",
+    "the_shell_fact_is_resolved_for_a_pre_tool_write_only",
+    "only_a_write_has_prospective_content",
+    "a_notebook_write_could_not_look_for_a_shebang",
+    "either_notebook_key_alone_could_not_look",
+    "the_protected_walk_visits_exactly_its_bound",
+    "a_protected_entry_whose_stat_is_unmoved_lends_its_prior_digest",
+    "no_declared_mcp_source_answers_no_server",
+    "a_policy_module_absent_from_the_tree_returns_no_bundle",
+    "a_source_declaring_no_credential_resolves_to_none",
+    "an_unset_variable_is_an_error_rather_than_an_unauthenticated_call",
+    "an_undeclared_source_set_and_an_unmatched_server_answer_differently",
+    "a_set_credential_variable_resolves_on_either_route",
+    "a_helper_s_printed_header_is_the_credential_sent",
+    "a_helper_value_takes_the_row_s_scheme",
+    "a_helper_that_cannot_answer_is_refused_naming_only_the_key",
+    "a_wiring_carries_its_scalar_headers",
+    "a_rendered_tree_reads_as_the_original_module_graph",
+    "the_hot_path_reads_a_module_without_its_tests_and_every_other_load_whole",
+    "the_branch_receipt_filename_matches_the_minter",
+    "an_absent_receipt_is_missing_not_void",
+    "a_re_minted_receipt_clears_the_refusal_that_prescribed_re_minting",
+    "a_branch_keyed_receipt_answers_for_its_own_branch_and_check_only",
+    "a_keyed_value_round_trips_and_an_absent_one_is_none",
+    "a_groups_records_are_listed_by_the_name_that_removes_them",
+    "an_unset_root_is_a_different_cause_from_an_absent_file",
+    "an_undeclared_external_row_acquires_nothing",
+    "only_a_tree_policy_rows_external_rows_are_acquired",
+    "a_vanished_path_is_skipped_by_forbid",
+    "an_edge_naming_an_undeclared_register_is_refused",
+    "a_live_task_is_running",
+    "a_task_is_started_only_once_its_directory_exists",
+    "a_user_surface_that_is_the_committed_one_is_skipped",
+    "a_foreign_merged_hook_is_removed_or_reported",
+    "a_repository_beside_the_home_does_not_hide_the_user_surface",
+  ] },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "the_window_line_closes_the_divergence_record",
+    "an_unanswered_landing_bot_count_is_unreadable",
+    "a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line",
+    "a_recipe_that_rewrites_its_own_result_is_refused",
+    "a_modules_digest_is_its_bytes",
+    "the_shell_fact_is_resolved_for_a_pre_tool_write_only",
+    "only_a_write_has_prospective_content",
+    "a_notebook_write_could_not_look_for_a_shebang",
+    "either_notebook_key_alone_could_not_look",
+    "the_protected_walk_visits_exactly_its_bound",
+    "a_protected_entry_whose_stat_is_unmoved_lends_its_prior_digest",
+    "no_declared_mcp_source_answers_no_server",
+    "a_policy_module_absent_from_the_tree_returns_no_bundle",
+    "a_source_declaring_no_credential_resolves_to_none",
+    "an_unset_variable_is_an_error_rather_than_an_unauthenticated_call",
+    "an_undeclared_source_set_and_an_unmatched_server_answer_differently",
+    "a_set_credential_variable_resolves_on_either_route",
+    "a_helper_s_printed_header_is_the_credential_sent",
+    "a_helper_value_takes_the_row_s_scheme",
+    "a_helper_that_cannot_answer_is_refused_naming_only_the_key",
+    "a_wiring_carries_its_scalar_headers",
+    "a_rendered_tree_reads_as_the_original_module_graph",
+    "the_hot_path_reads_a_module_without_its_tests_and_every_other_load_whole",
+    "the_branch_receipt_filename_matches_the_minter",
+    "an_absent_receipt_is_missing_not_void",
+    "a_re_minted_receipt_clears_the_refusal_that_prescribed_re_minting",
+    "a_branch_keyed_receipt_answers_for_its_own_branch_and_check_only",
+    "a_keyed_value_round_trips_and_an_absent_one_is_none",
+    "a_groups_records_are_listed_by_the_name_that_removes_them",
+    "an_unset_root_is_a_different_cause_from_an_absent_file",
+    "an_undeclared_external_row_acquires_nothing",
+    "only_a_tree_policy_rows_external_rows_are_acquired",
+    "a_vanished_path_is_skipped_by_forbid",
+    "an_edge_naming_an_undeclared_register_is_refused",
+    "a_live_task_is_running",
+    "a_task_is_started_only_once_its_directory_exists",
+    "a_user_surface_that_is_the_committed_one_is_skipped",
+    "a_foreign_merged_hook_is_removed_or_reported",
+    "a_repository_beside_the_home_does_not_hide_the_user_surface",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "files.replace_at", within = [
+    "the_window_line_closes_the_divergence_record",
+    "an_unanswered_landing_bot_count_is_unreadable",
+    "a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line",
+    "a_recipe_that_rewrites_its_own_result_is_refused",
+    "a_modules_digest_is_its_bytes",
+    "the_shell_fact_is_resolved_for_a_pre_tool_write_only",
+    "only_a_write_has_prospective_content",
+    "a_notebook_write_could_not_look_for_a_shebang",
+    "either_notebook_key_alone_could_not_look",
+    "the_protected_walk_visits_exactly_its_bound",
+    "a_protected_entry_whose_stat_is_unmoved_lends_its_prior_digest",
+    "no_declared_mcp_source_answers_no_server",
+    "a_policy_module_absent_from_the_tree_returns_no_bundle",
+    "a_source_declaring_no_credential_resolves_to_none",
+    "an_unset_variable_is_an_error_rather_than_an_unauthenticated_call",
+    "an_undeclared_source_set_and_an_unmatched_server_answer_differently",
+    "a_set_credential_variable_resolves_on_either_route",
+    "a_helper_s_printed_header_is_the_credential_sent",
+    "a_helper_value_takes_the_row_s_scheme",
+    "a_helper_that_cannot_answer_is_refused_naming_only_the_key",
+    "a_wiring_carries_its_scalar_headers",
+    "a_rendered_tree_reads_as_the_original_module_graph",
+    "the_hot_path_reads_a_module_without_its_tests_and_every_other_load_whole",
+    "the_branch_receipt_filename_matches_the_minter",
+    "an_absent_receipt_is_missing_not_void",
+    "a_re_minted_receipt_clears_the_refusal_that_prescribed_re_minting",
+    "a_branch_keyed_receipt_answers_for_its_own_branch_and_check_only",
+    "a_keyed_value_round_trips_and_an_absent_one_is_none",
+    "a_groups_records_are_listed_by_the_name_that_removes_them",
+    "an_unset_root_is_a_different_cause_from_an_absent_file",
+    "an_undeclared_external_row_acquires_nothing",
+    "only_a_tree_policy_rows_external_rows_are_acquired",
+    "a_vanished_path_is_skipped_by_forbid",
+    "an_edge_naming_an_undeclared_register_is_refused",
+    "a_live_task_is_running",
+    "a_task_is_started_only_once_its_directory_exists",
+    "a_user_surface_that_is_the_committed_one_is_skipped",
+    "a_foreign_merged_hook_is_removed_or_reported",
+    "a_repository_beside_the_home_does_not_hide_the_user_surface",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "the_window_line_closes_the_divergence_record",
+    "an_unanswered_landing_bot_count_is_unreadable",
+    "a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line",
+    "a_recipe_that_rewrites_its_own_result_is_refused",
+    "a_modules_digest_is_its_bytes",
+    "the_shell_fact_is_resolved_for_a_pre_tool_write_only",
+    "only_a_write_has_prospective_content",
+    "a_notebook_write_could_not_look_for_a_shebang",
+    "either_notebook_key_alone_could_not_look",
+    "the_protected_walk_visits_exactly_its_bound",
+    "a_protected_entry_whose_stat_is_unmoved_lends_its_prior_digest",
+    "no_declared_mcp_source_answers_no_server",
+    "a_policy_module_absent_from_the_tree_returns_no_bundle",
+    "a_source_declaring_no_credential_resolves_to_none",
+    "an_unset_variable_is_an_error_rather_than_an_unauthenticated_call",
+    "an_undeclared_source_set_and_an_unmatched_server_answer_differently",
+    "a_set_credential_variable_resolves_on_either_route",
+    "a_helper_s_printed_header_is_the_credential_sent",
+    "a_helper_value_takes_the_row_s_scheme",
+    "a_helper_that_cannot_answer_is_refused_naming_only_the_key",
+    "a_wiring_carries_its_scalar_headers",
+    "a_rendered_tree_reads_as_the_original_module_graph",
+    "the_hot_path_reads_a_module_without_its_tests_and_every_other_load_whole",
+    "the_branch_receipt_filename_matches_the_minter",
+    "an_absent_receipt_is_missing_not_void",
+    "a_re_minted_receipt_clears_the_refusal_that_prescribed_re_minting",
+    "a_branch_keyed_receipt_answers_for_its_own_branch_and_check_only",
+    "a_keyed_value_round_trips_and_an_absent_one_is_none",
+    "a_groups_records_are_listed_by_the_name_that_removes_them",
+    "an_unset_root_is_a_different_cause_from_an_absent_file",
+    "an_undeclared_external_row_acquires_nothing",
+    "only_a_tree_policy_rows_external_rows_are_acquired",
+    "a_vanished_path_is_skipped_by_forbid",
+    "an_edge_naming_an_undeclared_register_is_refused",
+    "a_live_task_is_running",
+    "a_task_is_started_only_once_its_directory_exists",
+    "a_user_surface_that_is_the_committed_one_is_skipped",
+    "a_foreign_merged_hook_is_removed_or_reported",
+    "a_repository_beside_the_home_does_not_hide_the_user_surface",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+#[test]
+fn a_live_task_is_running() {
+    use crate::x::Y as _;
+    let dir = crate::scratch::scratch("live");
+    let s = "crate::fsio::files::Disk";
+    std::fs::create_dir_all(dir.join("t")).unwrap();
+    std::fs::write(dir.join("t/pid"), "1").unwrap();
+    assert!(running(&crate::fsio::files::Disk, &dir));
+}
+#[test]
+fn a_task_is_reaped_by_its_pid() {
+    let dir = crate::scratch::scratch("reap");
+    std::fs::write(dir.join("pid"), "1").unwrap();
+    assert!(running(&crate::fsio::files::Disk, &dir));
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+#[test]
+fn a_live_task_is_running() {
+    use crate::x::Y as _;
+    let files = crate::fsio::files::Memory::new();
+    let dir = files.scratch("live");
+    let s = "crate::fsio::files::Disk";
+    files.create_dir_all_at(dir.join("t")).unwrap();
+    files.replace_at(dir.join("t/pid"), "1").unwrap();
+    assert!(running(&files, &dir));
+}
+#[test]
+fn a_task_is_reaped_by_its_pid() {
+    let dir = crate::scratch::scratch("reap");
+    std::fs::write(dir.join("pid"), "1").unwrap();
+    assert!(running(&crate::fsio::files::Disk, &dir));
+}
+""" },
+]

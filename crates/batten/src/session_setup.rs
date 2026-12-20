@@ -704,6 +704,7 @@ pub fn surface(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Vec<Fin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
     /// Fails by: any git dir anchored on its parent (`dir_of`'s `.git` guard
     /// answering `true`, a mutant missed at 34c6e4d1f, CLOUD-2789), so two
@@ -978,16 +979,14 @@ mod tests {
     /// session dispatched it, so a second dispatch is asked for over it.
     #[test]
     fn a_live_task_is_running() {
-        let git_dir = crate::scratch::scratch("session-setup-live");
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("session-setup-live");
         let own = std::process::id().to_string();
         task::register(&git_dir, TASK, &own, "handlers", 100);
         if cfg!(unix) {
-            assert_eq!(
-                state(&crate::fsio::files::Disk, &git_dir),
-                State::Running(own)
-            );
+            assert_eq!(state(&files, &git_dir), State::Running(own));
         }
-        let other = crate::scratch::scratch("session-setup-live-other");
+        let other = files.scratch("session-setup-live-other");
         task::register(
             &other,
             "another-task",
@@ -996,7 +995,7 @@ mod tests {
             100,
         );
         assert_eq!(
-            state(&crate::fsio::files::Disk, &other),
+            state(&files, &other),
             State::Undispatched,
             "another task is not setup"
         );
@@ -1059,10 +1058,11 @@ mod tests {
     /// Fails by: `started` answering true where setup was never prepared.
     #[test]
     fn a_task_is_started_only_once_its_directory_exists() -> std::io::Result<()> {
-        let git_dir = crate::scratch::scratch("session-setup-started");
-        assert!(!started(&crate::fsio::files::Disk, &git_dir));
-        std::fs::create_dir_all(dir(&git_dir))?;
-        assert!(started(&crate::fsio::files::Disk, &git_dir));
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("session-setup-started");
+        assert!(!started(&files, &git_dir));
+        files.create_dir_all_at(dir(&git_dir))?;
+        assert!(started(&files, &git_dir));
         Ok(())
     }
 

@@ -46161,8 +46161,11 @@ mod tests {
     /// Fails by: a server answered as declared where no MCP source is.
     #[test]
     fn no_declared_mcp_source_answers_no_server() {
-        let dir = crate::scratch::scratch("lib-mcp-answers");
-        std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("lib-mcp-answers");
+        files
+            .replace_at(dir.join("batten.toml"), "version = 1\n")
+            .unwrap();
         let resolved = crate::resolve::resolve(
             &crate::config::ParseCache::off(),
             &dir,
@@ -46170,12 +46173,7 @@ mod tests {
         )
         .expect("the authority resolves");
         assert!(resolved.mcp.is_none(), "the premise: no MCP source");
-        assert!(!super::mcp_answers(
-            &crate::fsio::files::Disk,
-            &resolved,
-            &dir,
-            "linear"
-        ));
+        assert!(!super::mcp_answers(&files, &resolved, &dir, "linear"));
     }
 
     /// Fails by: the writer's host judging links whatever this engine is, so a

@@ -12094,6 +12094,7 @@ mod tests {
 
     #[test]
     fn an_unset_root_is_a_different_cause_from_an_absent_file() {
+        let files = crate::fsio::files::Memory::new();
         // THE CAUSE DISTINCTION (CLOUD-1167), asserted here because it is not
         // observable through the binary: `tree_document`'s causes are the
         // caller's, and `check` reports a skipped rule without them. The
@@ -12133,11 +12134,7 @@ mod tests {
             },
         ];
 
-        let acquired = super::external_facts(
-            &crate::fsio::files::Disk,
-            std::slice::from_ref(&rule),
-            READ_BUDGET,
-        );
+        let acquired = super::external_facts(&files, std::slice::from_ref(&rule), READ_BUDGET);
 
         assert!(
             matches!(
@@ -12159,6 +12156,7 @@ mod tests {
 
     #[test]
     fn an_undeclared_external_row_acquires_nothing() {
+        let files = crate::fsio::files::Memory::new();
         // THE ANTI-SCANNER HALF, one level below the compiled-binary tier: a run
         // whose rows declare no `[[rule.external]]` reads no environment variable
         // and opens no file. That guard is what keeps `crate::facts::EXTERNAL`'s
@@ -12167,12 +12165,7 @@ mod tests {
         let mut rule = blank("no-external", RuleKind::Policy);
         rule.scope = RuleScope::Tree;
         assert!(
-            super::external_facts(
-                &crate::fsio::files::Disk,
-                std::slice::from_ref(&rule),
-                READ_BUDGET
-            )
-            .is_empty(),
+            super::external_facts(&files, std::slice::from_ref(&rule), READ_BUDGET).is_empty(),
             "a row declaring no out-of-root file must acquire nothing"
         );
     }
@@ -17161,6 +17154,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: the kind-and-scope conjunction disjoined.
     #[test]
     fn only_a_tree_policy_rows_external_rows_are_acquired() {
+        let files = crate::fsio::files::Memory::new();
         let external = vec![crate::facts::Rooted {
             id: String::from("e"),
             root: String::from("BATTEN_RULES_TEST_ROOT_NEVER_SET"),
@@ -17172,7 +17166,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("r", kind)
         };
         let acquired = |rule: Rule| {
-            external_facts(&crate::fsio::files::Disk, &[rule], usize::MAX)
+            external_facts(&files, &[rule], usize::MAX)
                 .into_iter()
                 .map(|(id, outcome)| (id, matches!(outcome, Acquired::No(NotAcquired::RootUnset))))
                 .collect::<Vec<_>>()
@@ -18487,11 +18481,12 @@ violation contains {
     /// Fails by: the not-found guard forced false.
     #[test]
     fn a_vanished_path_is_skipped_by_forbid() {
+        let files = crate::fsio::files::Memory::new();
         let dir = temp_dir("rules-forbid-vanished");
         let absent = String::from("absent.rs");
         let mut findings = Vec::new();
         forbid_in_files(
-            &crate::fsio::files::Disk,
+            &files,
             &forbid("f", "*.rs", "x"),
             &dir,
             &[&absent],
@@ -18995,6 +18990,7 @@ violation contains {
     /// Fails by: dropping the edge targets from the registers the walk builds.
     #[test]
     fn an_edge_naming_an_undeclared_register_is_refused() {
+        let files = crate::fsio::files::Memory::new();
         let dir = temp_dir("rules-walk-undeclared-register");
         let traversals: Vec<crate::traversal::DeclaredTraversal> = vec![
             batten_facts::json::from_value(batten_facts::json::json!({
@@ -19012,7 +19008,7 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let refused = walk_traversals(
-            &crate::fsio::files::Disk,
+            &files,
             vocabulary,
             &dir,
             &[],

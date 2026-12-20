@@ -223,6 +223,9 @@ pub enum Step {
         from: String,
         /// Its replacement.
         to: String,
+        /// Only inside these functions, when any are named.
+        #[serde(default)]
+        within: Vec<String>,
     },
     /// One identifier token, respelled wherever it appears.
     RewriteIdentTokens {
@@ -770,8 +773,9 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
     let mut text = source.to_owned();
     for step in &recipe.steps {
         text = match step {
-            Step::RewriteTokenPaths { from, to } => {
-                crate::codemod::rewrite_token_paths(&text, edition, from, to)?
+            Step::RewriteTokenPaths { from, to, within } => {
+                let within: Vec<&str> = within.iter().map(String::as_str).collect();
+                crate::codemod::rewrite_token_paths_within(&text, edition, (from, to), &within)?
             }
             Step::RewriteIdentTokens { from, to } => {
                 crate::codemod::rewrite_ident_tokens(&text, edition, from, to)?
@@ -1065,9 +1069,10 @@ fn based_rules(rules: &[ConstructorRule], base: &str) -> Vec<ConstructorRule> {
 fn based_step(step: &Step, base: &str) -> Step {
     let spell = |text: &String| text.replace("{base}", base);
     match step {
-        Step::RewriteTokenPaths { from, to } => Step::RewriteTokenPaths {
+        Step::RewriteTokenPaths { from, to, within } => Step::RewriteTokenPaths {
             from: spell(from),
             to: spell(to),
+            within: within.clone(),
         },
         Step::RewriteIdentTokens { from, to } => Step::RewriteIdentTokens {
             from: spell(from),
@@ -1519,14 +1524,10 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
             roots = [\"src\"]\n\
             steps = [{ primitive = \"rewrite-paths\", from = \"get\", to = \"get(&f)\" }]\n\
             fixtures = [{ before = \"fn a() { h(&get) }\\n\", after = \"fn a() { h(&get(&f)) }\\n\" }]\n";
+        let files = crate::fsio::files::Memory::new();
         let recipe = parse("r.toml", DOUBLING).expect("parses");
         assert_eq!(
-            run(
-                &crate::fsio::files::Disk,
-                &recipe,
-                Path::new("/nonexistent"),
-                false
-            ),
+            run(&files, &recipe, Path::new("/nonexistent"), false),
             Err(NotRun::FixtureRewritesAgain(0))
         );
     }

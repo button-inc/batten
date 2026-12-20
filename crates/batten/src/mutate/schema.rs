@@ -17402,6 +17402,7 @@ pub fn seal_tested_with(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
     /// A FINISHED CASE IS ONE ROW, NO DIRECTORY (CLOUD-2979): packed, the
     /// record reads back the same through the seam, is still listed, takes a
@@ -21363,15 +21364,18 @@ mod tests {
     /// read as library items.
     #[test]
     fn a_rendered_tree_reads_as_the_original_module_graph() {
+        let files = crate::fsio::files::Memory::new();
         let lib = "mod a;\nmod b;\npub fn helper() {}\n";
         let a = "pub fn x() -> u8 {\n    crate::b::y() + 1\n}\n";
         let b = "pub fn y() -> u8 {\n    2\n}\n";
-        let original = crate::scratch::scratch("schema-graph-original");
-        let rendered = crate::scratch::scratch("schema-graph-rendered");
+        let original = files.scratch("schema-graph-original");
+        let rendered = files.scratch("schema-graph-rendered");
         for (file, text) in [("lib.rs", lib), ("a.rs", a), ("b.rs", b)] {
-            std::fs::write(original.join(file), text).unwrap();
+            files.replace_at(original.join(file), text).unwrap();
         }
-        std::fs::write(rendered.join("lib.rs"), format!("{lib}{}", prelude(2))).unwrap();
+        files
+            .replace_at(rendered.join("lib.rs"), format!("{lib}{}", prelude(2)))
+            .unwrap();
         let switched = render(
             a,
             &[(0, &listed("BinaryOperator", "-", (2, 19), (2, 20)))],
@@ -21388,15 +21392,13 @@ mod tests {
             "{}",
             switched.text
         );
-        std::fs::write(rendered.join("a.rs"), &switched.text).unwrap();
+        files
+            .replace_at(rendered.join("a.rs"), &switched.text)
+            .unwrap();
         let probed = render(b, &[], &BTreeSet::new(), Some(1)).text;
         assert!(probed.contains("crate::__batten_fn(1)"), "{probed}");
-        std::fs::write(rendered.join("b.rs"), probed).unwrap();
-        let read = |root: &std::path::Path| {
-            crate::module_graph::read(&crate::fsio::files::Disk, root)
-                .unwrap()
-                .edges
-        };
+        files.replace_at(rendered.join("b.rs"), probed).unwrap();
+        let read = |root: &std::path::Path| crate::module_graph::read(&files, root).unwrap().edges;
         assert_eq!(read(&rendered), read(&original));
     }
 

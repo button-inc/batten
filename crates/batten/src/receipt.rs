@@ -2606,6 +2606,7 @@ mod tests {
         );
     }
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
     fn statement(head: &str, main: &str, git_dir: &str) -> Statement {
         Statement {
@@ -3200,6 +3201,7 @@ mod tests {
 
     #[test]
     fn the_branch_receipt_filename_matches_the_minter() {
+        let files = crate::fsio::files::Memory::new();
         // The reader↔writer contract (CLOUD-444). The writer creates this file and
         // this module reads it; if the two spellings drift, the gate reports a
         // missing receipt for one that exists — a deny on a claim that was
@@ -3223,7 +3225,7 @@ mod tests {
             created_at: None,
         }];
         let minted = crate::claim::mint(
-            (&crate::fsio::files::Disk, &receipts),
+            (&files, &receipts),
             "user/cloud-444-slug",
             &issues,
             &crate::claim::Verdict::default(),
@@ -3450,12 +3452,13 @@ mod tests {
 
     #[test]
     fn an_absent_receipt_is_missing_not_void() {
+        let files = crate::fsio::files::Memory::new();
         // The two verdicts carry different remedies — mint one, versus mint one
         // again — so collapsing them would cost the reader the distinction.
         let dir = tempdir("absent");
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 dir.to_str().expect("utf-8 scratch path"),
                 "claim",
@@ -3509,6 +3512,7 @@ mod tests {
 
     #[test]
     fn a_re_minted_receipt_clears_the_refusal_that_prescribed_re_minting() {
+        let files = crate::fsio::files::Memory::new();
         // CLOUD-1057's Acceptance, at the verdict rather than at the parse: the loop
         // this closes was a merged branch (`own == 0`) told its receipt was stale,
         // running the step the refusal named, and being told the same thing again
@@ -3516,18 +3520,21 @@ mod tests {
         let dir = tempdir("re-minted");
         let git_dir = dir.to_str().expect("utf-8 scratch path");
         let receipts = dir.join("batten-receipts");
-        std::fs::create_dir_all(&receipts).expect("create the store");
+        files
+            .create_dir_all_at(&receipts)
+            .expect("create the store");
 
         // The state a merged branch is in after one re-mint: a stale base from
         // before the merge, then the base the fresh search recorded.
-        std::fs::write(
-            receipts.join("issue-search.feature"),
-            "CLOUD-1\nbase stale\nCLOUD-1\nbase head\n",
-        )
-        .expect("mint twice");
+        files
+            .replace_at(
+                receipts.join("issue-search.feature"),
+                "CLOUD-1\nbase stale\nCLOUD-1\nbase head\n",
+            )
+            .expect("mint twice");
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "issue-search",
@@ -3542,14 +3549,15 @@ mod tests {
         // And the case the `own == 0` arm exists for still voids: a branch restarted
         // after a merge carries a receipt whose NEWEST base predates the restart, so
         // there is nothing recent to vouch for it.
-        std::fs::write(
-            receipts.join("issue-search.restarted"),
-            "CLOUD-1\nbase older\nCLOUD-1\nbase stale\n",
-        )
-        .expect("mint twice, both before the restart");
+        files
+            .replace_at(
+                receipts.join("issue-search.restarted"),
+                "CLOUD-1\nbase older\nCLOUD-1\nbase stale\n",
+            )
+            .expect("mint twice, both before the restart");
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "issue-search",
@@ -3634,6 +3642,7 @@ mod tests {
 
     #[test]
     fn a_branch_keyed_receipt_answers_for_its_own_branch_and_check_only() {
+        let files = crate::fsio::files::Memory::new();
         // WAS `a_branch_keyed_verdict_is_existence_and_nothing_else`, and the old
         // name was the defect stated as a contract: it wrote a receipt with no
         // base and asserted Valid, which is exactly the state CLOUD-516 measured
@@ -3643,7 +3652,7 @@ mod tests {
         let git_dir = dir.to_str().expect("utf-8 scratch path");
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3654,11 +3663,15 @@ mod tests {
             Validity::Missing
         );
         let receipts = dir.join("batten-receipts");
-        std::fs::create_dir_all(&receipts).expect("create the store");
-        std::fs::write(receipts.join("claim.feature"), "CLOUD-444\nbase aaa\n").expect("mint");
+        files
+            .create_dir_all_at(&receipts)
+            .expect("create the store");
+        files
+            .replace_at(receipts.join("claim.feature"), "CLOUD-444\nbase aaa\n")
+            .expect("mint");
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3672,7 +3685,7 @@ mod tests {
         // keying exists for, and the one thing CLOUD-516 did not change.
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3685,7 +3698,7 @@ mod tests {
         // A receipt for another branch does not vouch for this one.
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3698,7 +3711,7 @@ mod tests {
         // Nor does another check's receipt on the same branch.
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "verify",
@@ -3711,10 +3724,12 @@ mod tests {
         // A directory at the path is not a receipt: reading it fails, which is
         // what makes the store's own parent unable to answer for a check called
         // nothing.
-        std::fs::create_dir_all(receipts.join("claim.dir")).expect("create a directory");
+        files
+            .create_dir_all_at(receipts.join("claim.dir"))
+            .expect("create a directory");
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                &files,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",

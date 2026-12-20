@@ -3295,20 +3295,15 @@ mod tests {
     /// as present.
     #[test]
     fn a_keyed_value_round_trips_and_an_absent_one_is_none() {
-        let git_dir = crate::scratch::scratch("record-keyed-roundtrip");
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("record-keyed-roundtrip");
+        assert_eq!(keyed_read(&files, &git_dir, "fam", "k"), None);
+        keyed_write(&files, &git_dir, "fam", "k", "value\n").unwrap();
         assert_eq!(
-            keyed_read(&crate::fsio::files::Disk, &git_dir, "fam", "k"),
-            None
-        );
-        keyed_write(&crate::fsio::files::Disk, &git_dir, "fam", "k", "value\n").unwrap();
-        assert_eq!(
-            keyed_read(&crate::fsio::files::Disk, &git_dir, "fam", "k"),
+            keyed_read(&files, &git_dir, "fam", "k"),
             Some("value\n".to_owned())
         );
-        assert_eq!(
-            keyed_read(&crate::fsio::files::Disk, &git_dir, "fam", "other"),
-            None
-        );
+        assert_eq!(keyed_read(&files, &git_dir, "fam", "other"), None);
     }
 
     /// Fails by: a branch's claim not partitioning the record it keys.
@@ -3789,19 +3784,12 @@ mod tests {
     /// one `keyed_group_remove` takes, or another group's listed with them.
     #[test]
     fn a_groups_records_are_listed_by_the_name_that_removes_them() {
-        let git_dir = crate::scratch::scratch("record-keyed-group");
-        keyed_group_write(&crate::fsio::files::Disk, &git_dir, "fam", "g", "k1", "one").unwrap();
-        keyed_group_write(&crate::fsio::files::Disk, &git_dir, "fam", "g", "k2", "two").unwrap();
-        keyed_group_write(
-            &crate::fsio::files::Disk,
-            &git_dir,
-            "fam",
-            "other",
-            "k3",
-            "three",
-        )
-        .unwrap();
-        let mut listed = keyed_group_entries(&crate::fsio::files::Disk, &git_dir, "fam", "g");
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("record-keyed-group");
+        keyed_group_write(&files, &git_dir, "fam", "g", "k1", "one").unwrap();
+        keyed_group_write(&files, &git_dir, "fam", "g", "k2", "two").unwrap();
+        keyed_group_write(&files, &git_dir, "fam", "other", "k3", "three").unwrap();
+        let mut listed = keyed_group_entries(&files, &git_dir, "fam", "g");
         listed.sort();
         let mut expected = vec![
             (crate::tools::digest(b"k1"), String::from("one")),
@@ -3809,18 +3797,8 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(listed, expected);
-        keyed_group_remove(
-            &crate::fsio::files::Disk,
-            &git_dir,
-            "fam",
-            "g",
-            &crate::tools::digest(b"k1"),
-        )
-        .unwrap();
-        assert_eq!(
-            keyed_group_entries(&crate::fsio::files::Disk, &git_dir, "fam", "g").len(),
-            1
-        );
+        keyed_group_remove(&files, &git_dir, "fam", "g", &crate::tools::digest(b"k1")).unwrap();
+        assert_eq!(keyed_group_entries(&files, &git_dir, "fam", "g").len(), 1);
     }
 
     /// Fails by: a `--config-in` authority ignored because the working

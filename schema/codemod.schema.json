@@ -159,6 +159,14 @@
             "to": {
               "description": "Its replacement.",
               "type": "string"
+            },
+            "within": {
+              "description": "Only inside these functions, when any are named.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
             }
           },
           "additionalProperties": false,

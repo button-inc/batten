@@ -16043,6 +16043,7 @@ mod tests {
         assert!(!super::is_monitor("Bash"));
     }
 
+    use crate::fsio::files::FilesAt as _;
     #[cfg(test)]
     use crate::hook::EventExt as _;
     #[cfg(test)]
@@ -24183,6 +24184,7 @@ deny contains "refused by themodule" if {
     #[test]
     fn the_shell_fact_is_resolved_for_a_pre_tool_write_only() {
         use crate::facts::Look;
+        let files = crate::fsio::files::Memory::new();
         let policy = ceiling_policy(vec![policy_row("p")]);
         let post = Envelope {
             event: Event::PostTool,
@@ -24193,23 +24195,13 @@ deny contains "refused by themodule" if {
             "premise: a policy row selects it"
         );
         assert_eq!(
-            shell_introduced_for(
-                &crate::fsio::files::Disk,
-                &policy,
-                &post,
-                std::path::Path::new(".")
-            ),
+            shell_introduced_for(&files, &policy, &post, std::path::Path::new(".")),
             Look::CouldNotLook
         );
         // ANTI-VACUITY: the same write before the tool runs is looked at.
         let pre = write_envelope("Write", "x.sh");
         assert_ne!(
-            shell_introduced_for(
-                &crate::fsio::files::Disk,
-                &policy,
-                &pre,
-                std::path::Path::new(".")
-            ),
+            shell_introduced_for(&files, &policy, &pre, std::path::Path::new(".")),
             Look::CouldNotLook
         );
     }
@@ -24656,17 +24648,18 @@ deny contains "refused by themodule" if {
     /// Fails by: inverting the write test.
     #[test]
     fn only_a_write_has_prospective_content() {
+        let files = crate::fsio::files::Memory::new();
         let root = scratch_root("prospective-op");
         let mut write = write_envelope("Write", "a.txt");
         write.input = batten_facts::json::json!({ "content": "landed" });
         assert_eq!(
-            prospective_facts(&crate::fsio::files::Disk, &root, &write),
+            prospective_facts(&files, &root, &write),
             crate::facts::Look::Is(String::from("landed"))
         );
         let mut read = envelope("cat a.txt");
         read.input = batten_facts::json::json!({ "content": "landed" });
         assert_eq!(
-            prospective_facts(&crate::fsio::files::Disk, &root, &read),
+            prospective_facts(&files, &root, &read),
             crate::facts::Look::CouldNotLook
         );
     }
@@ -26646,11 +26639,12 @@ deny contains "refused by themodule" if {
     /// a notebook path and a cell, when either alone makes it a notebook's.
     #[test]
     fn a_notebook_write_could_not_look_for_a_shebang() {
-        let root = crate::scratch::scratch("hook-shell-introduced-notebook");
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("hook-shell-introduced-notebook");
         let with = |input: Value| {
             let mut write = write_envelope("Write", "n.ipynb");
             write.input = input;
-            shell_introduced(&crate::fsio::files::Disk, &root, &write)
+            shell_introduced(&files, &root, &write)
         };
         assert!(
             matches!(
@@ -26734,18 +26728,19 @@ deny contains "refused by themodule" if {
     /// Fails by: a write carrying only one notebook key read as a file write.
     #[test]
     fn either_notebook_key_alone_could_not_look() {
-        let root = crate::scratch::scratch("hook-shell-introduced-notebook");
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("hook-shell-introduced-notebook");
         let mut envelope = write_envelope("Write", "new.sh");
         envelope.input = batten_facts::json::json!({"content": "echo hi\n"});
         // ANTI-VACUITY: the same write without a notebook key is the path arm's.
         assert_eq!(
-            shell_introduced(&crate::fsio::files::Disk, &root, &envelope),
+            shell_introduced(&files, &root, &envelope),
             crate::facts::Look::Is(SHELL_PATH)
         );
         for key in ["notebook_path", "new_source"] {
             envelope.input = batten_facts::json::json!({ key: "new.sh" });
             assert_eq!(
-                shell_introduced(&crate::fsio::files::Disk, &root, &envelope),
+                shell_introduced(&files, &root, &envelope),
                 crate::facts::Look::CouldNotLook,
                 "{key}"
             );
@@ -27067,18 +27062,15 @@ deny contains "refused by themodule" if {
     /// Fails by: the protected walk stopping a visit early, or never.
     #[test]
     fn the_protected_walk_visits_exactly_its_bound() {
-        let root = crate::scratch::scratch("hook-protected-bound");
-        std::fs::create_dir_all(root.join("d")).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("hook-protected-bound");
+        files.create_dir_all_at(root.join("d")).unwrap();
         for at in 0..PROTECTED_WALK_BOUND + 5 {
-            std::fs::write(root.join("d").join(at.to_string()), "").unwrap();
+            files
+                .replace_at(root.join("d").join(at.to_string()), "")
+                .unwrap();
         }
-        let state = protected_state_of(
-            &crate::fsio::files::Disk,
-            &root,
-            &[String::from("d/**")],
-            None,
-        )
-        .unwrap();
+        let state = protected_state_of(&files, &root, &[String::from("d/**")], None).unwrap();
         assert_eq!(
             state.len(),
             PROTECTED_WALK_BOUND - 1,
@@ -27194,16 +27186,17 @@ deny contains "refused by themodule" if {
     /// the digest was lent, not recomputed.
     #[test]
     fn a_protected_entry_whose_stat_is_unmoved_lends_its_prior_digest() {
-        let root = crate::scratch::scratch("hook-protected-lends");
-        std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("hook-protected-lends");
+        files
+            .replace_at(root.join("guarded.rego"), "package x\n")
+            .unwrap();
         let patterns = [String::from("guarded.rego")];
-        let mut prior =
-            protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
+        let mut prior = protected_state_of(&files, &root, &patterns, None).unwrap();
         let entry = prior.get_mut("guarded.rego").unwrap();
         let identity = entry.split_once('#').unwrap().0.to_owned();
         *entry = format!("{identity}#lent");
-        let after =
-            protected_state_of(&crate::fsio::files::Disk, &root, &patterns, Some(&prior)).unwrap();
+        let after = protected_state_of(&files, &root, &patterns, Some(&prior)).unwrap();
         assert_eq!(after["guarded.rego"], format!("{identity}#lent"));
     }
 

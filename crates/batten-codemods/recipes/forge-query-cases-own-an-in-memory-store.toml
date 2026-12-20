@@ -1,0 +1,85 @@
+requires = "^1.16"
+summary = "Each forge-query walk case owns a fresh in-memory filesystem (AU31): bound at entry, its window directory made there, and handed to every walk in place of the disk; a case that walks no store is untouched"
+edition = "2024"
+roots = ["crates/batten/src/forge_query.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_fan_out_walks_each_recorded_member_and_tags_its_rows",
+    "a_whole_walk_records_every_row_reduced_and_closes_the_window",
+    "a_truncated_walk_records_its_prefix_and_says_it_is_one",
+    "the_since_window_keeps_the_recent_rows_and_the_stop_spares_the_next_page",
+    "a_row_exactly_at_the_cut_off_is_kept_and_one_second_older_is_not",
+    "a_null_instant_is_skipped_and_an_absent_one_is_still_could_not_look",
+    "an_undated_row_is_could_not_look_rather_than_outside_the_window",
+    "the_stop_waits_for_a_row_strictly_older_than_the_cut_off",
+    "a_fan_out_counts_the_members_whose_walk_ran_out_of_budget",
+    "an_age_needs_a_clock_and_a_clock_is_all_it_needs",
+    "a_refusing_forge_is_could_not_look_and_names_no_body",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "scratch",
+  ], to = "files.scratch", within = [
+    "a_fan_out_walks_each_recorded_member_and_tags_its_rows",
+    "a_whole_walk_records_every_row_reduced_and_closes_the_window",
+    "a_truncated_walk_records_its_prefix_and_says_it_is_one",
+    "the_since_window_keeps_the_recent_rows_and_the_stop_spares_the_next_page",
+    "a_row_exactly_at_the_cut_off_is_kept_and_one_second_older_is_not",
+    "a_null_instant_is_skipped_and_an_absent_one_is_still_could_not_look",
+    "an_undated_row_is_could_not_look_rather_than_outside_the_window",
+    "the_stop_waits_for_a_row_strictly_older_than_the_cut_off",
+    "a_fan_out_counts_the_members_whose_walk_ran_out_of_budget",
+    "an_age_needs_a_clock_and_a_clock_is_all_it_needs",
+    "a_refusing_forge_is_could_not_look_and_names_no_body",
+  ] },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "a_fan_out_walks_each_recorded_member_and_tags_its_rows",
+    "a_whole_walk_records_every_row_reduced_and_closes_the_window",
+    "a_truncated_walk_records_its_prefix_and_says_it_is_one",
+    "the_since_window_keeps_the_recent_rows_and_the_stop_spares_the_next_page",
+    "a_row_exactly_at_the_cut_off_is_kept_and_one_second_older_is_not",
+    "a_null_instant_is_skipped_and_an_absent_one_is_still_could_not_look",
+    "an_undated_row_is_could_not_look_rather_than_outside_the_window",
+    "the_stop_waits_for_a_row_strictly_older_than_the_cut_off",
+    "a_fan_out_counts_the_members_whose_walk_ran_out_of_budget",
+    "an_age_needs_a_clock_and_a_clock_is_all_it_needs",
+    "a_refusing_forge_is_could_not_look_and_names_no_body",
+  ] },
+]
+fixtures = [
+  { before = """
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(name);
+    dir
+}
+
+#[test]
+fn a_whole_walk_records_every_row_reduced_and_closes_the_window() {
+    let git = scratch("whole");
+    let s = "crate::fsio::files::Disk";
+    assert!(produce(&crate::fsio::files::Disk, &git).is_ok());
+    let _ = each((&crate::fsio::files::Disk, &jobs()), &scratch("each"));
+}
+#[test]
+fn a_template_splits_into_literals_and_names_and_refuses_a_broken_brace() {
+    let _ = produce(&crate::fsio::files::Disk, &scratch("t"));
+}
+""", after = """
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(name);
+    dir
+}
+
+#[test]
+fn a_whole_walk_records_every_row_reduced_and_closes_the_window() {
+    let files = crate::fsio::files::Memory::new();
+    let git = files.scratch("whole");
+    let s = "crate::fsio::files::Disk";
+    assert!(produce(&files, &git).is_ok());
+    let _ = each((&files, &jobs()), &files.scratch("each"));
+}
+#[test]
+fn a_template_splits_into_literals_and_names_and_refuses_a_broken_brace() {
+    let _ = produce(&crate::fsio::files::Disk, &scratch("t"));
+}
+""" },
+]

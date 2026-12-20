@@ -1340,6 +1340,7 @@ fn link_hook(source: &Path, link: &Path) -> std::io::Result<()> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
     #[cfg(test)]
     /// Build a claude-code merged surface carrying `commands` on one event.
     fn surface(commands: &[&str]) -> batten_facts::json::Value {
@@ -1715,10 +1716,11 @@ mod tests {
 
     #[test]
     fn a_user_surface_that_is_the_committed_one_is_skipped() {
+        let files = crate::fsio::files::Memory::new();
         // A checkout AT the home: the user surface is the committed file, which
         // is never this verb's subject.
-        let home = scratch("register-user-at-home");
-        let done = register_user(&crate::fsio::files::Disk, &home, Some(&home), true).unwrap();
+        let home = files.scratch("register-user-at-home");
+        let done = register_user(&files, &home, Some(&home), true).unwrap();
         assert!(done.owed.is_empty(), "{done:?}");
         assert!(done.conflicts.is_empty(), "{done:?}");
     }
@@ -1787,15 +1789,17 @@ mod tests {
     /// counted conflict everywhere else.
     #[test]
     fn a_foreign_merged_hook_is_removed_or_reported() {
-        let home = scratch("register-user-foreign");
+        let files = crate::fsio::files::Memory::new();
+        let home = files.scratch("register-user-foreign");
         let local = home.join(".claude").join("settings.local.json");
-        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
-        std::fs::write(
-            &local,
-            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/opt/x"}]}]}}"#,
-        )
-        .unwrap();
-        let done = register_user(&crate::fsio::files::Disk, &home, None, true).unwrap();
+        files.create_dir_all_at(local.parent().unwrap()).unwrap();
+        files
+            .replace_at(
+                &local,
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/opt/x"}]}]}}"#,
+            )
+            .unwrap();
+        let done = register_user(&files, &home, None, true).unwrap();
         let harness = crate::config_model::Harness::ClaudeCode;
         if done.authoritative {
             assert!(
@@ -1995,11 +1999,12 @@ mod tests {
 
     #[test]
     fn a_repository_beside_the_home_does_not_hide_the_user_surface() {
-        let parent = scratch("register-sibling");
+        let files = crate::fsio::files::Memory::new();
+        let parent = files.scratch("register-sibling");
         let (home, repo) = (parent.join("home"), parent.join("repo"));
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&repo).unwrap();
-        let done = register_user(&crate::fsio::files::Disk, &home, Some(&repo), true).unwrap();
+        files.create_dir_all_at(&home).unwrap();
+        files.create_dir_all_at(&repo).unwrap();
+        let done = register_user(&files, &home, Some(&repo), true).unwrap();
         assert_eq!(done.owed.is_empty(), !done.authoritative, "{done:?}");
     }
 

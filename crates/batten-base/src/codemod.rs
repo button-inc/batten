@@ -818,10 +818,17 @@ pub fn bind_at_entry(
                     let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
                     format!("{}    ", &source[line_start..start])
                 });
-            Some((
-                usize::from(open.text_range().end()),
-                format!("\n{indent}{line}"),
-            ))
+            // AFTER THE BODY'S LEADING ITEMS (`use …;`, a nested `fn`): an item
+            // following a statement is `items_after_statements`, so the binding
+            // goes below them.
+            let at = list
+                .statements()
+                .take_while(|stmt| matches!(stmt, ast::Stmt::Item(_)))
+                .last()
+                .map_or(open.text_range().end(), |item| {
+                    item.syntax().text_range().end()
+                });
+            Some((usize::from(at), format!("\n{indent}{line}")))
         })
         .collect();
     inserts.sort_unstable_by_key(|(at, _)| std::cmp::Reverse(*at));
@@ -2434,6 +2441,23 @@ pub fn rewrite_token_paths(
     from: &str,
     to: &str,
 ) -> Result<String, CouldNotLook> {
+    rewrite_token_paths_within(source, edition, (from, to), &[])
+}
+
+/// [`rewrite_token_paths`], and with `within` non-empty only inside a
+/// function of one of those names: a file whose cases split between the ones
+/// a rewrite moves and the ones it must keep names the moved ones.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn rewrite_token_paths_within(
+    source: &str,
+    edition: Edition,
+    (from, to): (&str, &str),
+    within: &[&str],
+) -> Result<String, CouldNotLook> {
     use ra_ap_syntax::SyntaxKind;
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
@@ -2474,6 +2498,26 @@ pub fn rewrite_token_paths(
         } else {
             index += 1;
         }
+    }
+    if !within.is_empty() {
+        let spans: Vec<std::ops::Range<usize>> = parse
+            .syntax_node()
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|function| {
+                ast::HasName::name(function)
+                    .is_some_and(|name| within.iter().any(|named| name.text() == *named))
+            })
+            .map(|function| {
+                let range = function.syntax().text_range();
+                usize::from(range.start())..usize::from(range.end())
+            })
+            .collect();
+        ranges.retain(|range| {
+            spans
+                .iter()
+                .any(|span| span.start <= range.start && range.end <= span.end)
+        });
     }
     if ranges.is_empty() {
         return Ok(source.to_owned());

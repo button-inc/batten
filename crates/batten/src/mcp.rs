@@ -1923,6 +1923,7 @@ fn frame(text: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
     /// A scratch repository with a ledger holding `lines`, for the record's
     /// composition in process (CLOUD-2904): no `mcp spawn`, no exec.
@@ -2379,17 +2380,12 @@ mod tests {
 
     #[test]
     fn a_source_declaring_no_credential_resolves_to_none() {
+        let files = crate::fsio::files::Memory::new();
         // The byte-identical arm. Without it, adding this key would change what
         // every source that does not use it sends — the silent behaviour change
         // CLOUD-1261's acceptance refuses by name.
         assert_eq!(
-            credential(
-                &crate::fsio::files::Disk,
-                &source_with(None),
-                &no_entry(),
-                &here()
-            )
-            .unwrap(),
+            credential(&files, &source_with(None), &no_entry(), &here()).unwrap(),
             None
         );
     }
@@ -2420,6 +2416,7 @@ mod tests {
 
     #[test]
     fn an_unset_variable_is_an_error_rather_than_an_unauthenticated_call() {
+        let files = crate::fsio::files::Memory::new();
         // The case that matters: falling through to a header-less dispatch would
         // produce a 401 that reads as the server's fault, sending whoever debugs
         // it to the wrong system entirely.
@@ -2432,7 +2429,7 @@ mod tests {
             "this case needs {name} unset to mean anything"
         );
         let err = credential(
-            &crate::fsio::files::Disk,
+            &files,
             &source_with(Some(declared(Some(name), None, ""))),
             &no_entry(),
             &here(),
@@ -2660,12 +2657,13 @@ mod tests {
 
     #[test]
     fn an_undeclared_source_set_and_an_unmatched_server_answer_differently() {
+        let files = crate::fsio::files::Memory::new();
         // Non-negotiable: "nowhere to look" and "looked and did not find" are
         // different facts about the world.
         let empty = McpConfig::default();
         assert_eq!(
             wiring(
-                &crate::fsio::files::Disk,
+                &files,
                 &empty,
                 &crate::fixture_root::fixture_root(
                     "an_undeclared_source_set_and_an_unmatched_server_answer_differently"
@@ -2687,7 +2685,7 @@ mod tests {
         });
         assert_eq!(
             wiring(
-                &crate::fsio::files::Disk,
+                &files,
                 &declared,
                 &crate::fixture_root::fixture_root(
                     "an_undeclared_source_set_and_an_unmatched_server_answer_differently"
@@ -2816,9 +2814,10 @@ mod tests {
     /// Fails by: a set variable read as unset, on either credential route.
     #[test]
     fn a_set_credential_variable_resolves_on_either_route() {
+        let files = crate::fsio::files::Memory::new();
         let path = path_var();
         let (header, secret) = credential(
-            &crate::fsio::files::Disk,
+            &files,
             &source_with(Some(declared(Some("PATH"), None, ""))),
             &no_entry(),
             &here(),
@@ -2829,7 +2828,7 @@ mod tests {
         assert_eq!(secret.spend(), path.trim());
         // A variable naming no readable file is "will not read", never "unset".
         let err = credential(
-            &crate::fsio::files::Disk,
+            &files,
             &source_with(Some(declared(None, Some("PATH"), ""))),
             &no_entry(),
             &here(),
@@ -2844,6 +2843,7 @@ mod tests {
     /// compared with its case, which HTTP ignores.
     #[test]
     fn a_helper_s_printed_header_is_the_credential_sent() {
+        let files = crate::fsio::files::Memory::new();
         if !cfg!(unix) {
             return;
         }
@@ -2853,7 +2853,7 @@ mod tests {
             r#"printf '{"AUTHORIZATION":null,"Authorization":"Bearer tok"}'"#,
         ] {
             let (header, secret) = credential(
-                &crate::fsio::files::Disk,
+                &files,
                 &source_with(Some(helper_row("Authorization"))),
                 &helped_entry(printed),
                 &here(),
@@ -2868,20 +2868,16 @@ mod tests {
     /// Fails by: a scheme the row declares not folded onto the printed value.
     #[test]
     fn a_helper_value_takes_the_row_s_scheme() {
+        let files = crate::fsio::files::Memory::new();
         if !cfg!(unix) {
             return;
         }
         let mut row = helper_row("X-Token");
         row.scheme = "Token".to_owned();
         let entry = helped_entry(r#"printf '{"X-Token":"abc"}'"#);
-        let (_, secret) = credential(
-            &crate::fsio::files::Disk,
-            &source_with(Some(row)),
-            &entry,
-            &here(),
-        )
-        .unwrap()
-        .unwrap();
+        let (_, secret) = credential(&files, &source_with(Some(row)), &entry, &here())
+            .unwrap()
+            .unwrap();
         assert_eq!(secret.spend(), "Token abc");
     }
 
@@ -2889,6 +2885,7 @@ mod tests {
     /// carrying what the helper printed.
     #[test]
     fn a_helper_that_cannot_answer_is_refused_naming_only_the_key() {
+        let files = crate::fsio::files::Memory::new();
         if !cfg!(unix) {
             return;
         }
@@ -2912,7 +2909,7 @@ mod tests {
                 "printed no `Authorization` header",
             ),
         ] {
-            let err = credential(&crate::fsio::files::Disk, &source, &entry, &here())
+            let err = credential(&files, &source, &entry, &here())
                 .expect_err(why)
                 .to_string();
             assert!(err.contains(why), "{why}: {err}");
@@ -3015,19 +3012,21 @@ mod tests {
     /// Fails by: a wiring's scalar headers dropped.
     #[test]
     fn a_wiring_carries_its_scalar_headers() {
-        let dir = scratch("wiring-headers");
-        std::fs::write(
-            dir.join("w.json"),
-            batten_facts::json::json!({"srv": {
-                "url": "https://x.invalid/mcp",
-                "headers": {"X-A": "1", "X-Nested": {"n": 1}},
-            }})
-            .to_string(),
-        )
-        .unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("wiring-headers");
+        files
+            .replace_at(
+                dir.join("w.json"),
+                batten_facts::json::json!({"srv": {
+                    "url": "https://x.invalid/mcp",
+                    "headers": {"X-A": "1", "X-Nested": {"n": 1}},
+                }})
+                .to_string(),
+            )
+            .unwrap();
         let mut config = McpConfig::default();
         config.sources.push(source_with(None));
-        let wired = wiring(&crate::fsio::files::Disk, &config, &dir, "srv").unwrap();
+        let wired = wiring(&files, &config, &dir, "srv").unwrap();
         assert_eq!(wired.endpoint, "https://x.invalid/mcp");
         assert_eq!(wired.headers, vec![("X-A".to_owned(), "1".to_owned())]);
     }

@@ -1177,6 +1177,7 @@ pub fn adopt(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
     /// A RELEASE IS IDEMPOTENT, NEVER SILENT: a receipt already gone releases
     /// cleanly, and one that will not go is refused.
@@ -1990,19 +1991,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line() {
-        let receipts = scratch("token");
+        let files = crate::fsio::files::Memory::new();
+        let receipts = files.scratch("token");
         assert_eq!(receipt_name("user/branch"), "claim.user-branch");
+        assert_eq!(claimed_token(&files, &receipts, "user/branch"), None);
+        files
+            .replace_at(
+                receipts.join(receipt_name("user/branch")),
+                "CLOUD-2 CLOUD-1\nbase abc\n",
+            )
+            .unwrap();
         assert_eq!(
-            claimed_token(&crate::fsio::files::Disk, &receipts, "user/branch"),
-            None
-        );
-        std::fs::write(
-            receipts.join(receipt_name("user/branch")),
-            "CLOUD-2 CLOUD-1\nbase abc\n",
-        )
-        .unwrap();
-        assert_eq!(
-            claimed_token(&crate::fsio::files::Disk, &receipts, "user/branch").as_deref(),
+            claimed_token(&files, &receipts, "user/branch").as_deref(),
             Some("CLOUD-1-CLOUD-2")
         );
     }
