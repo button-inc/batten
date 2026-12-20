@@ -1,0 +1,90 @@
+requires = "^1.16"
+summary = "`artifacts write` and `lint brief` take the run's filesystem (AU31): the dispatcher hands its parse cache's, and the completions, man pages, schemas and reference, and the brief's source, are written and read through it"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_artifacts",
+    "run_artifacts_write",
+    "run_lint_brief",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "run_artifacts",
+    "run_lint_brief",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "run_artifacts_write",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "run_artifacts_write",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "run_artifacts_write",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "run_lint_brief",
+  ] },
+]
+fixtures = [
+  { before = """
+pub fn run(cache: &crate::config::ParseCache, command: Command, out: &mut dyn Write) -> Result<ExitCode> {
+    match command {
+        Command::Artifacts { command } => run_artifacts(&command, out),
+        Command::Brief { path } => run_lint_brief(path.as_deref(), out),
+    }
+}
+fn run_artifacts(command: &Artifacts, out: &mut dyn Write) -> Result<ExitCode> {
+    run_artifacts_write(command, out)
+}
+fn run_artifacts_write(request: &Artifacts, out: &mut dyn Write) -> Result<ExitCode> {
+    let dir = Path::new("out");
+    std::fs::create_dir_all(dir)?;
+    crate::durable::replace(dir.join("a"), "x")?;
+    let note = "std::fs::create_dir_all(dir)";
+    Ok(ExitCode::Success)
+}
+fn run_lint_brief(path: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
+    let text = crate::fsio::stream::source_text(path.unwrap())?;
+    Ok(ExitCode::Success)
+}
+fn other() {
+    std::fs::create_dir_all("kept").ok();
+}
+""", after = """
+pub fn run(cache: &crate::config::ParseCache, command: Command, out: &mut dyn Write) -> Result<ExitCode> {
+    match command {
+        Command::Artifacts { command } => run_artifacts(cache.files(), &command, out),
+        Command::Brief { path } => run_lint_brief(cache.files(), path.as_deref(), out),
+    }
+}
+fn run_artifacts(files: &dyn crate::fsio::files::Files, command: &Artifacts, out: &mut dyn Write) -> Result<ExitCode> {
+    run_artifacts_write(files, command, out)
+}
+fn run_artifacts_write(files: &dyn crate::fsio::files::Files, request: &Artifacts, out: &mut dyn Write) -> Result<ExitCode> {
+    let dir = Path::new("out");
+    files.create_dir_all_at(dir)?;
+    files.replace_at(dir.join("a"), "x")?;
+    let note = "std::fs::create_dir_all(dir)";
+    Ok(ExitCode::Success)
+}
+fn run_lint_brief(files: &dyn crate::fsio::files::Files, path: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
+    let text = files.source_text_at(path.unwrap())?;
+    Ok(ExitCode::Success)
+}
+fn other() {
+    std::fs::create_dir_all("kept").ok();
+}
+""" },
+]

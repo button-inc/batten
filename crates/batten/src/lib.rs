@@ -2768,10 +2768,12 @@ fn clear_outdated(files: &dyn crate::fsio::files::Files, ask: &Outdated) -> Resu
 /// The worktree's root, its config's text and its engine pin, for both halves
 /// of `engine outdated`; it only reads.
 fn declared_release(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> Result<(std::path::PathBuf, String, Option<crate::config_model::Pin>)> {
     let root = git::worktree_root(root)?;
-    let text = crate::fsio::stream::source_text(root.join(crate::config_model::CONFIG_FILE))
+    let text = files
+        .source_text_at(root.join(crate::config_model::CONFIG_FILE))
         .unwrap_or_default();
     let pin = engine::declared(&text);
     Ok((root, text, pin))
@@ -2787,7 +2789,7 @@ fn notice_once(
     ask: &Outdated,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let (root, text, pin) = declared_release(Path::new("."))?;
+    let (root, text, pin) = declared_release(files, Path::new("."))?;
     let Some(engine::PinKind::Release(tag)) = pin.map(crate::config_model::Pin::kind) else {
         return clear_outdated(files, ask);
     };
@@ -2862,7 +2864,7 @@ fn engine_outdated(
         let _ = notice_once(files, ask, out);
         return Ok(ExitCode::Success);
     }
-    let (root, _, pin) = declared_release(Path::new("."))?;
+    let (root, _, pin) = declared_release(files, Path::new("."))?;
     let kind = pin.map(crate::config_model::Pin::kind);
     let tag = match kind {
         Some(engine::PinKind::Release(tag)) => tag,
@@ -12933,7 +12935,7 @@ fn run_policy_explain(
     let mut documents: Vec<batten_facts::json::Value> = Vec::new();
     let mut misses: Vec<&str> = Vec::new();
     for name in names {
-        let sections = explain_name(name, config.as_ref(), &registry)?;
+        let sections = explain_name(cache.files(), name, config.as_ref(), &registry)?;
         if sections.is_empty() {
             misses.push(name);
             continue;
@@ -13023,6 +13025,7 @@ fn run_policy_history(
 
 /// Every section one name resolves to, in print order (CLOUD-2142).
 fn explain_name(
+    files: &dyn crate::fsio::files::Files,
     name: &str,
     config: Option<&resolve::Resolved>,
     registry: &[crate::config_model::DeclaredVerdict],
@@ -13045,7 +13048,7 @@ fn explain_name(
             .rules
             .iter()
             .find(|rule| rule.id == wanted)
-            .or_else(|| owning_row(config, &wanted))
+            .or_else(|| owning_row(files, config, &wanted))
         {
             sections.push(explain_rule(name, rule, &config.facts));
         }
@@ -13301,12 +13304,14 @@ fn run_preset_eject(
 /// compiled set is not a clean list of finding ids, and this verb must answer
 /// without standing up an engine.
 fn owning_row<'a>(
+    files: &dyn crate::fsio::files::Files,
     config: &'a resolve::Resolved,
     id: &str,
 ) -> Option<&'a crate::config_model::Rule> {
     config.rules.iter().find(|rule| {
         rule.module.as_deref().is_some_and(|module| {
-            crate::fsio::stream::source_text(module)
+            files
+                .source_text_at(module)
                 .is_ok_and(|text| policy::finding_ids(&text).contains(id))
         })
     })
@@ -26075,6 +26080,7 @@ fn install_pending_for(
 /// (`[receipt] state_repo_optional`), no module on the call, or
 /// [`session::STATE_REPO_ENV`] unset, and nothing is probed.
 fn state_repo_for(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -26092,9 +26098,14 @@ fn state_repo_for(
         .unwrap_or_default()
         .into_iter()
         .find_map(|(name, url)| (name == "origin").then_some(url));
-    state_repo_hold(&git_dir, &value, origin.as_deref(), now_unix(), |url| {
-        land::receipts::access(fixture, url)
-    })
+    state_repo_hold(
+        files,
+        &git_dir,
+        &value,
+        origin.as_deref(),
+        now_unix(),
+        |url| land::receipts::access(fixture, url),
+    )
 }
 
 /// The record [`state_repo_for`] keeps under the git dir: `granted`, or
@@ -26111,6 +26122,7 @@ const STATE_REPO_REPROBE: u64 = 5;
 /// so the hold lifts with no command once the attach lands. An unknown answer
 /// holds nothing and records nothing: could-not-look is not a refusal.
 fn state_repo_hold(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     value: &str,
     origin: Option<&str>,
@@ -26119,7 +26131,7 @@ fn state_repo_hold(
 ) -> Option<batten_facts::json::Value> {
     let held = |status: u16| batten_facts::json::json!({ "state": "unattached", "status": status, "repository": value.trim() });
     let record = git_dir.join(STATE_REPO_RECORD);
-    let recorded = crate::fsio::stream::source_text(&record).unwrap_or_default();
+    let recorded = files.source_text_at(&record).unwrap_or_default();
     let mut words = recorded.split_whitespace();
     match (words.next(), words.next(), words.next()) {
         (Some("granted"), None, None) => return None,
@@ -26138,11 +26150,11 @@ fn state_repo_hold(
     };
     match probe(&remote) {
         land::receipts::Access::Granted => {
-            let _ = crate::durable::replace(&record, "granted\n");
+            let _ = files.replace_at(&record, "granted\n");
             None
         }
         land::receipts::Access::Refused(status) => {
-            let _ = crate::durable::replace(&record, format!("refused {status} {now}\n"));
+            let _ = files.replace_at(&record, format!("refused {status} {now}\n"));
             Some(held(status))
         }
         land::receipts::Access::Unknown => None,
@@ -26279,16 +26291,16 @@ fn call_facts(
         land_live,
         install_pending: install_pending_for(cache.files(), policy, envelope, harness),
         session_parent: session_parent_for(cache.files(), policy, envelope),
-        state_repo: state_repo_for(fixture, policy, envelope),
+        state_repo: state_repo_for(cache.files(), fixture, policy, envelope),
         lap_held,
         commit_stamp: commit_stamp_for(cache, policy, envelope),
         unread_history: unread_history(cache.files(), envelope),
         dispatch: dispatch_facts(policy, envelope),
         owner_quote: owner_quote_facts(cache.files(), envelope),
-        dispatch_row: dispatch_row_for(envelope),
+        dispatch_row: dispatch_row_for(cache.files(), envelope),
         dispatch_revision: dispatch_revision_for(envelope),
         dispatch_archive: dispatch_archive_for(cache.files(), envelope),
-        row_rulings: row_rulings_for(envelope),
+        row_rulings: row_rulings_for(cache.files(), envelope),
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(cache.files(), policy, envelope),
         commit_subject: commit_subject_for(policy, envelope),
@@ -32150,7 +32162,10 @@ fn owner_quote_facts(
 ///
 /// No age is asked: the digest comparison catches every edit to the body, and
 /// a state-only edit such as the promotion itself changes nothing judged.
-fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json::Value> {
+fn dispatch_row_for(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool {
         return facts::Look::IsNot;
     }
@@ -32160,7 +32175,7 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json
         return facts::Look::IsNot;
     };
     let state = crate::git::store_git_dir(hook_authority_root()).map_or("unread", |git_dir| {
-        dispatch_row_state(&git_dir.join("batten-receipts"), key)
+        dispatch_row_state(files, &git_dir.join("batten-receipts"), key)
     });
     facts::Look::Is(batten_facts::json::json!({ "key": key, "state": state }))
 }
@@ -32267,7 +32282,10 @@ fn dispatch_revision_for(envelope: &hook::Envelope) -> facts::Look<batten_facts:
 /// `kept` the multiset intersection with the call's `description` markers
 /// (`recorded` when there is no `description`), and `patch` whether the call
 /// carries one. Counts only, never a byte of the body.
-fn row_rulings_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json::Value> {
+fn row_rulings_for(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool
         || !envelope.raw_tool.starts_with("mcp__")
         || envelope.raw_tool.rsplit("__").next() != Some("save_issue")
@@ -32288,6 +32306,7 @@ fn row_rulings_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json:
         .ok()
         .and_then(|git_dir| {
             receipt_fields(
+                files,
                 &git_dir
                     .join("batten-receipts")
                     .join(format!("issue-read.{key}")),
@@ -32344,26 +32363,30 @@ fn receipt_safe_key(key: &str) -> bool {
 }
 
 /// One receipt's last non-empty line, split into its fields.
-fn receipt_fields(path: &Path) -> Option<Vec<String>> {
-    let text = crate::fsio::stream::source_text(path).ok()?;
+fn receipt_fields(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<Vec<String>> {
+    let text = files.source_text_at(path).ok()?;
     let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
     Some(line.split_whitespace().map(str::to_owned).collect())
 }
 
 /// The [`dispatch_row_for`] state token for `key` against the receipt `store`.
-fn dispatch_row_state(store: &Path, key: &str) -> &'static str {
+fn dispatch_row_state(
+    files: &dyn crate::fsio::files::Files,
+    store: &Path,
+    key: &str,
+) -> &'static str {
     // A SAFE SUBJECT ONLY: a tracker key's shape, so no message byte can name a
     // path outside the store.
     if !receipt_safe_key(key) {
         return "unread";
     }
-    let Some(read) = receipt_fields(&store.join(format!("issue-read.{key}"))) else {
+    let Some(read) = receipt_fields(files, &store.join(format!("issue-read.{key}"))) else {
         return "unread";
     };
     if read.get(5).map(String::as_str) != Some("ready") {
         return "unready";
     }
-    let Some(groom) = receipt_fields(&store.join(format!("groom.{key}"))) else {
+    let Some(groom) = receipt_fields(files, &store.join(format!("groom.{key}"))) else {
         return "ungroomed";
     };
     match (groom.get(1), read.get(3)) {
@@ -44368,7 +44391,8 @@ mod tests {
     fn an_unattached_state_repo_holds_until_a_probe_answers_200() {
         use crate::land::receipts::Access;
         use std::cell::Cell;
-        let git_dir = crate::scratch::scratch("state-repo-hold");
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = files.scratch("state-repo-hold");
         let origin = Some("https://github.com/acme/app.git");
         let asked = Cell::new(0);
         let answer = Cell::new(Access::Refused(404));
@@ -44376,7 +44400,7 @@ mod tests {
             asked.set(asked.get() + 1);
             answer.get()
         };
-        let held = super::state_repo_hold(&git_dir, "acme/state", origin, 100, probe);
+        let held = super::state_repo_hold(&files, &git_dir, "acme/state", origin, 100, probe);
         assert_eq!(
             held,
             Some(
@@ -44384,7 +44408,9 @@ mod tests {
             )
         );
         assert_eq!(asked.get(), 1);
-        assert!(super::state_repo_hold(&git_dir, "acme/state", origin, 102, probe).is_some());
+        assert!(
+            super::state_repo_hold(&files, &git_dir, "acme/state", origin, 102, probe).is_some()
+        );
         assert_eq!(
             asked.get(),
             1,
@@ -44392,19 +44418,19 @@ mod tests {
         );
         answer.set(Access::Granted);
         assert_eq!(
-            super::state_repo_hold(&git_dir, "acme/state", origin, 106, probe),
+            super::state_repo_hold(&files, &git_dir, "acme/state", origin, 106, probe),
             None
         );
         assert_eq!(asked.get(), 2);
         assert_eq!(
-            super::state_repo_hold(&git_dir, "acme/state", origin, 900, probe),
+            super::state_repo_hold(&files, &git_dir, "acme/state", origin, 900, probe),
             None
         );
         assert_eq!(asked.get(), 2, "a granted record is not re-probed");
 
-        let unknown = crate::scratch::scratch("state-repo-unknown");
+        let unknown = files.scratch("state-repo-unknown");
         assert_eq!(
-            super::state_repo_hold(&unknown, "acme/state", origin, 100, |_: &str| {
+            super::state_repo_hold(&files, &unknown, "acme/state", origin, 100, |_: &str| {
                 Access::Unknown
             }),
             None
