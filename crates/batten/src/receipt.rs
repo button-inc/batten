@@ -1064,6 +1064,7 @@ pub(crate) fn verdicts(
     field_bounds: &BTreeMap<String, crate::config_model::FieldBound>,
     now: std::time::SystemTime,
 ) -> Option<BTreeMap<String, Validity>> {
+    let files = cache.files();
     let facts = repo_facts(cache, Path::new(".")).ok()?;
     // Resolved once, and only when a branch-keyed row asked for it: a head-keyed
     // caller must not pay two extra git invocations for a question it never
@@ -1135,6 +1136,7 @@ pub(crate) fn verdicts(
                     ReceiptKey::Branch => {
                         branch.as_ref().map_or(Validity::Valid, |(branch, own)| {
                             branch_validity(
+                                files,
                                 Path::new(&facts.repo_root),
                                 &facts.git_dir,
                                 check,
@@ -1145,7 +1147,7 @@ pub(crate) fn verdicts(
                         })
                     }
                     ReceiptKey::Named => named.as_ref().map_or(Validity::Valid, |value| {
-                        named_validity(&facts.git_dir, check, value)
+                        named_validity(files, &facts.git_dir, check, value)
                     }),
                     // Resolved once per CHECK rather than once per call, which is
                     // the distinction `branch` and `named` do not have to make:
@@ -1166,7 +1168,7 @@ pub(crate) fn verdicts(
                     ReceiptKey::Delta => delta_identity
                         .as_ref()
                         .map_or(Validity::Missing, |identity| {
-                            named_validity(&facts.git_dir, check, identity)
+                            named_validity(files, &facts.git_dir, check, identity)
                         }),
                 };
                 // THE AGE IS READ LAST, AND ONLY OVER A RECEIPT THAT WAS
@@ -1299,11 +1301,16 @@ fn branch_receipt_name(check: &str, branch: &str) -> String {
 /// legitimately contains separators and is rewritten, where a subject that
 /// contains one is refused by `safe_subject` before it reaches here. Rewriting
 /// would let two subjects collide onto one receipt.
-fn named_validity(git_dir: &str, check: &str, subject: &str) -> Validity {
+fn named_validity(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &str,
+    check: &str,
+    subject: &str,
+) -> Validity {
     let path = Path::new(git_dir)
         .join("batten-receipts")
         .join(format!("{check}.{subject}"));
-    if crate::fsio::stream::source_text(&path).is_ok() {
+    if files.source_text(&path).is_ok() {
         Validity::Valid
     } else {
         Validity::Missing
@@ -1374,6 +1381,7 @@ fn named_validity(git_dir: &str, check: &str, subject: &str) -> Validity {
 /// miss, from the common git dir, where the checkout holding the branch minted
 /// it (CLOUD-3013).
 fn branch_validity(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     git_dir: &str,
     check: &str,
@@ -1381,7 +1389,7 @@ fn branch_validity(
     head: &str,
     own: usize,
 ) -> Validity {
-    let judged = branch_validity_with(git_dir, check, branch, head, own, |base, head| {
+    let judged = branch_validity_with(files, git_dir, check, branch, head, own, |base, head| {
         moved_forward(root, base, head)
     });
     // A BRANCH IS THE REPOSITORY'S, NOT THE WORKTREE'S (CLOUD-3013): a claim
@@ -1393,7 +1401,7 @@ fn branch_validity(
     }
     match crate::git::common_dir(root) {
         Ok(common) if common != git_dir => {
-            branch_validity_with(&common, check, branch, head, own, |base, head| {
+            branch_validity_with(files, &common, check, branch, head, own, |base, head| {
                 moved_forward(root, base, head)
             })
         }
@@ -1416,6 +1424,7 @@ fn moved_forward(root: &Path, base: &str, head: &str) -> Option<usize> {
 /// [`branch_validity`] with the range reader injected, so the direction below is
 /// testable without a repository per case.
 fn branch_validity_with(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &str,
     check: &str,
     branch: &str,
@@ -1426,7 +1435,7 @@ fn branch_validity_with(
     let path = Path::new(git_dir)
         .join("batten-receipts")
         .join(branch_receipt_name(check, branch));
-    let Ok(body) = crate::fsio::stream::source_text(&path) else {
+    let Ok(body) = files.source_text(&path) else {
         return Validity::Missing;
     };
     let recorded = recorded_base(&body);
@@ -2112,6 +2121,7 @@ pub fn run_status(
             "receipt status --base: a base is what a `delta` receipt's change identity is taken against, and no other keying reads one",
         ));
     }
+    let files = cache.files();
     let facts = repo_facts(cache, Path::new("."))?;
     let (subject, verdict) = match key {
         // REFUSED FROM THIS VERB, and stated rather than left inert (CLOUD-987).
@@ -2155,7 +2165,7 @@ pub fn run_status(
             }
             match delta_subject(&facts.repo_root, base) {
                 Some(identity) => {
-                    let verdict = named_validity(&facts.git_dir, check, &identity);
+                    let verdict = named_validity(files, &facts.git_dir, check, &identity);
                     (identity, verdict)
                 }
                 None => ("-".to_owned(), Validity::Missing),
@@ -2169,6 +2179,7 @@ pub fn run_status(
                 ));
             };
             let verdict = branch_validity(
+                files,
                 Path::new(&facts.repo_root),
                 &facts.git_dir,
                 check,
@@ -3216,12 +3227,19 @@ mod tests {
         own: usize,
         ahead: Option<usize>,
     ) -> Validity {
-        let dir = tempdir(case);
+        use crate::fsio::files::Files as _;
+        // THE CLAIM IS HELD ONLY BY THE RUN'S FILESYSTEM: a fresh in-memory
+        // store per case, so only the seam can hand the claim to the judge.
+        let files = crate::fsio::files::Memory::new();
+        let dir = std::path::Path::new("/receipt-branch").join(case);
         let receipts = dir.join("batten-receipts");
-        std::fs::create_dir_all(&receipts).expect("create the store");
-        std::fs::write(receipts.join("claim.branch"), body).expect("mint");
+        files.create_dir_all(&receipts).expect("create the store");
+        files
+            .replace(&receipts.join("claim.branch"), body.as_bytes())
+            .expect("mint");
         branch_validity_with(
-            dir.to_str().expect("utf-8 scratch path"),
+            &files,
+            dir.to_str().expect("utf-8 path"),
             "claim",
             "branch",
             head,
@@ -3249,6 +3267,7 @@ mod tests {
         assert_ne!(own, common);
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &lap,
                 own.to_str().expect("utf-8"),
                 "claim",
@@ -3266,6 +3285,7 @@ mod tests {
         std::fs::create_dir_all(&receipts).expect("create the store");
         std::fs::write(receipts.join("claim.branch"), body).expect("mint");
         branch_validity(
+            &crate::fsio::files::Disk,
             &crate::fixture_root::fixture_root("receipt-branch-validity"),
             dir.to_str().expect("utf-8 scratch path"),
             "claim",
@@ -3388,6 +3408,7 @@ mod tests {
         let dir = tempdir("absent");
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 dir.to_str().expect("utf-8 scratch path"),
                 "claim",
@@ -3459,6 +3480,7 @@ mod tests {
         .expect("mint twice");
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "issue-search",
@@ -3480,6 +3502,7 @@ mod tests {
         .expect("mint twice, both before the restart");
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "issue-search",
@@ -3573,6 +3596,7 @@ mod tests {
         let git_dir = dir.to_str().expect("utf-8 scratch path");
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3587,6 +3611,7 @@ mod tests {
         std::fs::write(receipts.join("claim.feature"), "CLOUD-444\nbase aaa\n").expect("mint");
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3600,6 +3625,7 @@ mod tests {
         // keying exists for, and the one thing CLOUD-516 did not change.
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3612,6 +3638,7 @@ mod tests {
         // A receipt for another branch does not vouch for this one.
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3624,6 +3651,7 @@ mod tests {
         // Nor does another check's receipt on the same branch.
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "verify",
@@ -3639,6 +3667,7 @@ mod tests {
         std::fs::create_dir_all(receipts.join("claim.dir")).expect("create a directory");
         assert_eq!(
             branch_validity(
+                &crate::fsio::files::Disk,
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
