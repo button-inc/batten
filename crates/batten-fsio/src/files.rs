@@ -240,6 +240,25 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// never another holder's, which is `None`.
     fn try_lock(&self, path: &Path) -> io::Result<Option<Held>>;
 
+    /// Keep `path` to its owner alone: group and others lose every
+    /// permission and the owner's are kept (a usual `0755` directory becomes
+    /// `0700`, a `0644` file `0600`). A rename carries it and a copy copies it;
+    /// a replace writes a new file without it, as the disk's inodes do.
+    /// Unenforced where the platform has no such mode (Windows).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn restrict(&self, path: &Path) -> io::Result<()>;
+
+    /// Whether only the owner may reach `path`: no group or other permission.
+    /// `true` where the platform has no such mode.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn is_private(&self, path: &Path) -> io::Result<bool>;
+
     /// Whether anything is at `path`.
     fn exists(&self, path: &Path) -> bool {
         self.meta(path).is_ok()
@@ -363,6 +382,39 @@ impl<T: Files + ?Sized> FilesAt for T {
     }
 }
 
+/// Narrow `path` to the owner's permissions, group and others cleared.
+#[cfg(unix)]
+fn owner_only(path: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(meta.permissions().mode() & 0o700),
+    )
+}
+
+/// No mode to narrow where the platform has none.
+#[cfg(not(unix))]
+fn owner_only(_path: &Path, _meta: &std::fs::Metadata) -> io::Result<()> {
+    Ok(())
+}
+
+/// Whether the disk grants nothing to group or others.
+#[cfg(unix)]
+#[expect(
+    clippy::verbose_bit_mask,
+    reason = "the octal mask names the group and other bits; `trailing_zeros` hides them"
+)]
+fn private_mode(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o077 == 0
+}
+
+/// Private by default where the platform has no such mode.
+#[cfg(not(unix))]
+fn private_mode(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
 /// The real filesystem: this crate's own functions, unchanged.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Disk;
@@ -419,6 +471,14 @@ impl Files for Disk {
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(error)) => Err(error),
         }
+    }
+
+    fn restrict(&self, path: &Path) -> io::Result<()> {
+        owner_only(path, &std::fs::metadata(path)?)
+    }
+
+    fn is_private(&self, path: &Path) -> io::Result<bool> {
+        Ok(private_mode(&std::fs::metadata(path)?))
     }
 
     fn is_host(&self) -> bool {
@@ -533,9 +593,12 @@ mod memory {
         /// The paths whose lock is held: sharing IS the subject here, so a
         /// mutex, shared by every clone as the files are.
         held: Locks,
+        /// The paths kept to their owner ([`Files::restrict`]): the mode the
+        /// disk would record, shared by every clone as the files are.
+        private: Locks,
     }
 
-    /// The held-lock table a filesystem and its clones share.
+    /// A table of paths a filesystem and its clones share.
     type Locks = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<Vec<String>>>>;
 
     /// A held lock's release: its path leaves the table when it drops.
@@ -565,7 +628,18 @@ mod memory {
             Self {
                 root: vfs::VfsPath::new(vfs::MemoryFS::new()),
                 held: Locks::default(),
+                private: Locks::default(),
             }
+        }
+
+        /// The owner-only table, locked for one change.
+        fn marked(
+            &self,
+        ) -> io::Result<std::sync::MutexGuard<'_, std::collections::BTreeSet<Vec<String>>>>
+        {
+            self.private
+                .lock()
+                .map_err(|_| io::Error::other("the owner-only table is poisoned"))
         }
 
         /// THE FACTORY: a fresh filesystem whose `/` is the recorded tree at
@@ -582,6 +656,7 @@ mod memory {
             Self {
                 root: vfs::VfsPath::new(vfs::OverlayFS::new(&[upper, lower])),
                 held: Locks::default(),
+                private: Locks::default(),
             }
         }
 
@@ -725,7 +800,22 @@ mod memory {
             // writer is dropped, and nothing else reads this filesystem.
             let mut file = at.create_file().map_err(io_error)?;
             file.write_all(contents)?;
-            file.flush()
+            file.flush()?;
+            // A NEW FILE, as the disk's replace renames a new inode into
+            // place: whatever mode the old one had is gone.
+            self.marked()?.remove(&Self::parts(path));
+            Ok(())
+        }
+
+        fn restrict(&self, path: &Path) -> io::Result<()> {
+            self.meta(path)?;
+            self.marked()?.insert(Self::parts(path));
+            Ok(())
+        }
+
+        fn is_private(&self, path: &Path) -> io::Result<bool> {
+            self.meta(path)?;
+            Ok(self.marked()?.contains(&Self::parts(path)))
         }
 
         // vfs's own writer: its bytes land on flush and on drop, as a
@@ -858,6 +948,7 @@ mod memory {
         }
 
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            let (from_key, to_key) = (Self::parts(from), Self::parts(to));
             let (from, to) = (self.at(from)?, self.at(to)?);
             if !from.exists().map_err(io_error)? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
@@ -868,7 +959,15 @@ mod memory {
             if to.exists().map_err(io_error)? {
                 to.remove_file().map_err(io_error)?;
             }
-            from.move_file(&to).map_err(io_error)
+            from.move_file(&to).map_err(io_error)?;
+            // The moved file keeps its mode; the replaced one's is gone.
+            let mut marked = self.marked()?;
+            let carried = marked.remove(&from_key);
+            marked.remove(&to_key);
+            if carried {
+                marked.insert(to_key);
+            }
+            Ok(())
         }
 
         fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -882,7 +981,9 @@ mod memory {
             if !at.is_file().map_err(io_error)? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
             }
-            at.remove_file().map_err(io_error)
+            at.remove_file().map_err(io_error)?;
+            self.marked()?.remove(&Self::parts(path));
+            Ok(())
         }
 
         fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
@@ -890,7 +991,10 @@ mod memory {
             if !at.is_dir().map_err(io_error)? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
             }
-            at.remove_dir_all().map_err(io_error)
+            at.remove_dir_all().map_err(io_error)?;
+            let gone = Self::parts(path);
+            self.marked()?.retain(|marked| !marked.starts_with(&gone));
+            Ok(())
         }
 
         fn remove_dir(&self, path: &Path) -> io::Result<()> {
@@ -904,13 +1008,20 @@ mod memory {
                     "directory not empty",
                 ));
             }
-            at.remove_dir().map_err(io_error)
+            at.remove_dir().map_err(io_error)?;
+            self.marked()?.remove(&Self::parts(path));
+            Ok(())
         }
 
         fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
             let mut bytes = Vec::new();
             io::Read::read_to_end(&mut self.open(from)?, &mut bytes)?;
             self.replace(to, &bytes)?;
+            // A copy copies the mode, as the disk's does.
+            let mut marked = self.marked()?;
+            if marked.contains(&Self::parts(from)) {
+                marked.insert(Self::parts(to));
+            }
             Ok(bytes.len() as u64)
         }
 
@@ -1017,6 +1128,38 @@ mod tests {
             read(&spool),
         ]
         .join(" | ")
+    }
+
+    /// OWNER-ONLY: a restricted directory and file read back private, a rename
+    /// carries it, a copy copies it, and a missing path is `NotFound`. What an
+    /// unrestricted path answers is the umask's, so it is never compared.
+    fn private_answers(files: &dyn Files, root: &Path) -> String {
+        let dir = root.join("private");
+        let (file, moved, copied) = (dir.join("record"), dir.join("moved"), dir.join("copied"));
+        let nowhere = root.join("nowhere");
+        let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
+        let private = |path: &Path| files.is_private(path).map_err(|error| error.kind());
+        let made = kind(
+            files
+                .create_dir_all(&dir)
+                .and_then(|()| files.restrict(&dir)),
+        );
+        let written = kind(
+            files
+                .replace(&file, b"x")
+                .and_then(|()| files.restrict(&file)),
+        );
+        let (dir_private, file_private) = (private(&dir), private(&file));
+        let renamed = kind(files.rename(&file, &moved));
+        let moved_private = private(&moved);
+        let copy = files.copy(&moved, &copied).map_err(|error| error.kind());
+        format!(
+            "restrict {made:?} {written:?} private {dir_private:?} {file_private:?} \
+             renamed {renamed:?} {moved_private:?} copied {copy:?} {:?} missing {:?} {:?}",
+            private(&copied),
+            kind(files.restrict(&nowhere)),
+            private(&nowhere),
+        )
     }
 
     /// THE LOCK: taken once, refused to a second taker while held (on disk a
@@ -1145,6 +1288,7 @@ mod tests {
             kind(files.create_dir_all(&at("a/b"))),
             create_answers(files, root),
             lock_answers(files, &at("a/lock"), &at("missing/lock")),
+            private_answers(files, root),
             // A directory read as a file: an error, and never "not found" — a
             // loader that took it for absence would answer with defaults.
             read(&at("a/b")),

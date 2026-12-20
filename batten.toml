@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "4b63b83ac5756e0dda8f87e3053706df92bcfd95542e983263585f6027f19331" }
+engine = { source = "bc48c67b866480fc06fc743d85cc4ffddf253b9399b63c405c924ba91d4866e5" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
