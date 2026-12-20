@@ -2425,12 +2425,12 @@ fn run(
     // That is the entire point: the shell layer this replaces re-derives because
     // a producer's value cannot cross the boundary, so it pays the extraction
     // per consumer. Here the producer pays once and every reader reads.
-    let derived = resolve_derived(rules, root, &files);
+    let derived = resolve_derived(cache.files(), rules, root, &files);
     // Resolved ONCE for the whole run, beside the two above and for the same
     // reason (CLOUD-850), and measured onto its own census row. Extracted rather
     // than inline only because it put `run` over `too_many_lines`; the reasoning
     // it carries is the callee's own.
-    let documents = acquire_declared_measured(rules, root, &files, &scoped)?;
+    let documents = acquire_declared_measured(cache.files(), rules, root, &files, &scoped)?;
 
     // WHAT EARLIER RUNS PRODUCED, acquired once for the whole run beside the
     // three above and for the same reason (CLOUD-851). Bounded by DECLARATION —
@@ -2496,7 +2496,7 @@ fn run(
     // It shares `READ_BUDGET` with the document family rather than carrying its
     // own: both are "declared files this run may open", and two budgets over one
     // resource is two numbers that can disagree.
-    let external = external_facts(rules, READ_BUDGET);
+    let external = external_facts(cache.files(), rules, READ_BUDGET);
     // THE ENGINE'S OWN FINDING STORE (CLOUD-1203 unit B), per declared ref and
     // guarded on the declaration for `produced`'s reason: resolving the store
     // locates the git dir and reads every record file, which a run whose rows ask
@@ -2577,6 +2577,7 @@ fn run(
     let inputs = RunInputs {
         provisions,
         files: &files,
+        fs: cache.files(),
         scoped: &scoped,
         derived: &derived,
         documents: &documents,
@@ -3024,6 +3025,8 @@ struct RunInputs<'a> {
     half: Option<Half>,
     provisions: &'a [crate::config_model::Provision],
     files: &'a [String],
+    /// The run's filesystem, which every declared document is acquired through.
+    fs: &'a dyn crate::fsio::files::Files,
     /// The file set a rule is SELECTED against, which is `files` narrowed by the
     /// caller's declared change-set (CLOUD-519), and `files` itself when no flag
     /// narrowed it.
@@ -3160,7 +3163,7 @@ impl<'a> RunTables<'a> {
         spill_bound: u64,
     ) -> anyhow::Result<Self> {
         let patterns = crate::pattern::compiled(vocabulary.patterns);
-        let traversals = walk_traversals(vocabulary, root, files, &patterns)?;
+        let traversals = walk_traversals(fs, vocabulary, root, files, &patterns)?;
         Ok(Self {
             registers: vocabulary.registers,
             patterns,
@@ -3275,7 +3278,14 @@ fn run_rule_counted(
         RuleKind::Command => command_rule(rule, root, &matched, findings)?,
         RuleKind::Document => {
             for path in matched {
-                document_in_file_counted(rule, root, path, inputs.derived, (findings, reads))?;
+                document_in_file_counted(
+                    inputs.fs,
+                    rule,
+                    root,
+                    path,
+                    inputs.derived,
+                    (findings, reads),
+                )?;
             }
         }
         RuleKind::Secrets => {
@@ -3608,21 +3618,27 @@ pub fn rule_costs() -> Vec<RuleCost> {
 ///
 /// `format` is `None` when the caller could not classify the extension; that is
 /// [`NotAcquired::UnknownFormat`] and costs no I/O.
-pub(crate) fn acquire(root: &Path, rel_path: &str, want: Option<Want>) -> Acquired {
+pub(crate) fn acquire(
+    fs: &dyn crate::fsio::files::Files,
+    root: &Path,
+    rel_path: &str,
+    want: Option<Want>,
+) -> Acquired {
     let mut read = None;
-    acquire_reading(root, rel_path, want, (&mut read, None))
+    acquire_reading(fs, root, rel_path, want, (&mut read, None))
 }
 
 /// [`acquire`], counted in `reads` where a rule is judged: a read a rule
 /// makes, in its own census.
 fn acquire_counted(
+    fs: &dyn crate::fsio::files::Files,
     root: &Path,
     rel_path: &str,
     want: Option<Want>,
     reads: Option<&Reads>,
 ) -> Acquired {
     let mut read = None;
-    acquire_reading(root, rel_path, want, (&mut read, reads))
+    acquire_reading(fs, root, rel_path, want, (&mut read, reads))
 }
 
 /// [`acquire`], reading the file into `read` only where it holds nothing yet,
@@ -3630,6 +3646,7 @@ fn acquire_counted(
 /// still count each form: each is an acquisition, and the census's numbers do
 /// not move with the read's reuse.
 fn acquire_reading(
+    fs: &dyn crate::fsio::files::Files,
     root: &Path,
     rel_path: &str,
     want: Option<Want>,
@@ -3653,16 +3670,16 @@ fn acquire_reading(
     // whole-file read buffers what no answer needs. Only when nothing has read
     // the file yet; bytes another want already holds are parsed in place.
     if matches!(want, Want::Parsed(crate::facts::Format::Markdown)) && read.is_none() {
-        let opened = match crate::fsio::stream::open(root.join(rel_path)) {
+        let opened = match fs.open(&root.join(rel_path)) {
             Ok(opened) => opened,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Acquired::No(NotAcquired::Absent);
             }
             Err(_) => return Acquired::No(NotAcquired::Unreadable),
         };
-        let mut reader = std::io::BufReader::new(opened);
+        let mut reader = std::io::BufReader::new(crate::fsio::stream::Tally::new(opened));
         let looked = crate::facts::Format::Markdown.read_stream(&mut reader);
-        let consumed = crate::fsio::stream::position(reader.get_ref());
+        let consumed = reader.get_ref().consumed();
         match reads {
             Some(reads) => reads.count(consumed),
             None => count_read(consumed),
@@ -3675,7 +3692,9 @@ fn acquire_reading(
         };
     }
     let read = read.get_or_insert_with(|| {
-        crate::fsio::stream::source_bytes(root.join(rel_path)).map_err(|err| err.kind())
+        fs.open(&root.join(rel_path))
+            .and_then(crate::fsio::stream::whole_bytes_of)
+            .map_err(|err| err.kind())
     });
     let bytes = match read {
         Ok(bytes) => bytes.clone(),
@@ -4153,6 +4172,7 @@ fn select_declared(
 /// measured it — silently, since a missing census row and a step that cost nothing
 /// read identically.
 fn acquire_declared_measured(
+    fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
     files: &[String],
@@ -4161,7 +4181,7 @@ fn acquire_declared_measured(
     costs_lock().clear();
     let started = std::time::Instant::now();
     let (files_before, bytes_before) = (files_read(), bytes_read());
-    let documents = acquire_declared(rules, root, files, line_files)?;
+    let documents = acquire_declared(fs, rules, root, files, line_files)?;
     if !documents.is_empty() {
         costs_lock().push(RuleCost {
             rule: DECLARED_ACQUISITION.to_owned(),
@@ -4179,6 +4199,7 @@ fn acquire_declared_measured(
 /// Reading every tracked `.rs` file's lines to judge the one being committed is
 /// what made the commit-time cfg-gated-test step 4.4 s.
 pub(crate) fn acquire_declared(
+    fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
     files: &[String],
@@ -4298,7 +4319,13 @@ pub(crate) fn acquire_declared(
         // file names, and a refusal that printed it would put the shape of a
         // private tree into an error message.
         refuse_over_budget(cache.len(), READ_BUDGET)?;
-        let acquired = acquire_reading(root, &key.0, want_for(&key.0, key.1), (&mut read.1, None));
+        let acquired = acquire_reading(
+            fs,
+            root,
+            &key.0,
+            want_for(&key.0, key.1),
+            (&mut read.1, None),
+        );
         cache.insert(key, acquired);
     }
     Ok(cache)
@@ -4770,7 +4797,11 @@ fn project_uses(
 /// `tests::one_document_acquisition_exists` stays true and this family inherits
 /// the read budget, the counter and the error mapping the document family
 /// already has.
-fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
+fn external_facts(
+    fs: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    budget: usize,
+) -> BTreeMap<String, Acquired> {
     let mut acquired: BTreeMap<String, Acquired> = BTreeMap::new();
     for rule in rules
         .iter()
@@ -4804,7 +4835,10 @@ fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
                 continue;
             };
             let want = want_for(&row.path, Wanted::Document);
-            acquired.insert(row.id.clone(), acquire(Path::new(&dir), &row.path, want));
+            acquired.insert(
+                row.id.clone(),
+                acquire(fs, Path::new(&dir), &row.path, want),
+            );
         }
     }
     acquired
@@ -9559,6 +9593,7 @@ fn forbid_in_files_counted(
 /// the consumer's own config text and is what a reader needs to find the row
 /// again; the value at it is the thing that must not travel.
 fn document_in_file_counted(
+    fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
     rel_path: &str,
@@ -9595,7 +9630,7 @@ fn document_in_file_counted(
     // `Ok(())`, but EACCES/EISDIR is now a could-not-look FINDING rather than
     // `Err` → exit 3. A gate that cannot look reports; it does not abort the
     // run it was one row of.
-    let outcome = acquire_counted(root, rel_path, Some(Want::Parsed(format)), Some(reads));
+    let outcome = acquire_counted(fs, root, rel_path, Some(Want::Parsed(format)), Some(reads));
     // One arm per acquisition outcome, wildcard-free, so a new `NotAcquired`
     // cause or a new `Acquired` shape has to be decided here rather than
     // defaulting to silence. Two of the arms report the same reason today for
@@ -9721,6 +9756,7 @@ fn reference_rule_counted(
     };
     let register_inputs = RegisterInputs {
         files: inputs.files,
+        fs: inputs.fs,
         patterns: &inputs.tables.patterns,
         reads: Some(reads),
     };
@@ -9837,9 +9873,13 @@ fn gather_citations(
             })?;
         let column = cites.column.unwrap_or(1).saturating_sub(1);
         for path in register_paths(declared, register_inputs)? {
-            let Acquired::Lines(lines) =
-                acquire_counted(root, &path, Some(Want::Lines), register_inputs.reads)
-            else {
+            let Acquired::Lines(lines) = acquire_counted(
+                inputs.fs,
+                root,
+                &path,
+                Some(Want::Lines),
+                register_inputs.reads,
+            ) else {
                 continue;
             };
             for (line, row) in register::keyed_rows(&declared.source, &lines) {
@@ -9862,9 +9902,13 @@ fn gather_citations(
         if let Some(pattern) = rule.regex.as_deref() {
             let re = regex::Regex::new(pattern)?;
             for path in matched {
-                let Acquired::Lines(lines) =
-                    acquire_counted(root, path, Some(Want::Lines), register_inputs.reads)
-                else {
+                let Acquired::Lines(lines) = acquire_counted(
+                    inputs.fs,
+                    root,
+                    path,
+                    Some(Want::Lines),
+                    register_inputs.reads,
+                ) else {
                     continue;
                 };
                 for (index, text) in lines.iter().enumerate() {
@@ -9879,6 +9923,7 @@ fn gather_citations(
         } else if let (Some(format), Some(node)) = (rule.format, rule.node.as_deref()) {
             for path in matched {
                 match acquire_counted(
+                    inputs.fs,
                     root,
                     path,
                     Some(Want::Parsed(format)),
@@ -9938,6 +9983,8 @@ fn push_tokens(
 /// registers before a run's [`RunInputs`] exists.
 struct RegisterInputs<'a> {
     files: &'a [String],
+    /// The run's filesystem, which every register document is acquired through.
+    fs: &'a dyn crate::fsio::files::Files,
     patterns: &'a crate::pattern::CompiledPatterns,
     /// The rule whose census these reads count, where one is judged.
     reads: Option<&'a Reads>,
@@ -9973,7 +10020,7 @@ fn build_register(
     for path in &paths {
         match &declared.source {
             Source::Table { .. } => {
-                match acquire_counted(root, path, Some(Want::Lines), inputs.reads) {
+                match acquire_counted(inputs.fs, root, path, Some(Want::Lines), inputs.reads) {
                     Acquired::Lines(text) => lines.push((path.clone(), text)),
                     _ => {
                         return Ok(crate::register::Built::CouldNotLook { at: path.clone() });
@@ -9982,6 +10029,7 @@ fn build_register(
             }
             Source::Documents { .. } => {
                 let parsed = match acquire_counted(
+                    inputs.fs,
                     root,
                     path,
                     Some(Want::Parsed(crate::facts::Format::Markdown)),
@@ -10023,6 +10071,7 @@ fn build_register(
 /// document for one. Each walk reads frontmatter through [`acquire`], the one
 /// acquisition, and only for the nodes it visits.
 fn walk_traversals(
+    fs: &dyn crate::fsio::files::Files,
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     files: &[String],
@@ -10033,6 +10082,7 @@ fn walk_traversals(
     }
     let inputs_for_registers = RegisterInputs {
         files,
+        fs,
         patterns,
         reads: None,
     };
@@ -10067,6 +10117,7 @@ fn walk_traversals(
     }
     let read = |path: &str, field: &str| -> crate::traversal::Read {
         match acquire(
+            fs,
             root,
             path,
             Some(Want::Parsed(crate::facts::Format::Markdown)),
@@ -10153,6 +10204,7 @@ fn unreadable_document(rule: &Rule, rel_path: &str, node_path: &str) -> anyhow::
 /// node is absent, or whose own input could not be resolved yields
 /// [`crate::facts::Look::CouldNotLook`] — never a value that reads as agreement.
 fn resolve_derived(
+    fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
     files: &[String],
@@ -10175,7 +10227,7 @@ fn resolve_derived(
             {
                 continue;
             }
-            resolved.insert(name.to_owned(), derive_one(rule, root, files));
+            resolved.insert(name.to_owned(), derive_one(fs, rule, root, files));
             advanced = true;
         }
         if !advanced {
@@ -10186,7 +10238,12 @@ fn resolve_derived(
 }
 
 /// The value one deriving row publishes: the scalar at its node, three-valued.
-fn derive_one(rule: &Rule, root: &Path, files: &[String]) -> crate::facts::Look<String> {
+fn derive_one(
+    fs: &dyn crate::fsio::files::Files,
+    rule: &Rule,
+    root: &Path,
+    files: &[String],
+) -> crate::facts::Look<String> {
     use crate::facts::Look;
     let (Some(format), Some(node_path), Some(glob)) =
         (rule.format, rule.node.as_deref(), rule.glob.as_deref())
@@ -10216,7 +10273,7 @@ fn derive_one(rule: &Rule, root: &Path, files: &[String]) -> crate::facts::Look<
     // fail to acquire was already `CouldNotLook` here, and still is. What moves
     // is that the four causes are now *stated* in one place rather than three
     // `let ... else` arms that happened to agree.
-    match acquire(root, path, Some(Want::Parsed(format))) {
+    match acquire(fs, root, path, Some(Want::Parsed(format))) {
         // Unreachable: this site always asks for `Want::Parsed`. An arm rather
         // than a wildcard, so a caller that ever asks for lines here has to
         // decide what a node path means over them.
@@ -10337,13 +10394,21 @@ fn forbid_in_files(
 
 #[cfg(test)]
 fn document_in_file(
+    fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
     rel_path: &str,
     derived: &BTreeMap<String, crate::facts::Look<String>>,
     findings: &mut Vec<Finding>,
 ) -> anyhow::Result<()> {
-    document_in_file_counted(rule, root, rel_path, derived, (findings, &Reads::default()))
+    document_in_file_counted(
+        fs,
+        rule,
+        root,
+        rel_path,
+        derived,
+        (findings, &Reads::default()),
+    )
 }
 
 #[cfg(test)]
@@ -10906,8 +10971,14 @@ mod tests {
         // empty document either.
         std::fs::write(dir.join("prose.md"), "# heading\n").unwrap();
 
-        let acquire =
-            |name: &str| super::acquire(&dir, name, super::want_for(name, super::Wanted::Document));
+        let acquire = |name: &str| {
+            super::acquire(
+                &crate::fsio::files::Disk,
+                &dir,
+                name,
+                super::want_for(name, super::Wanted::Document),
+            )
+        };
 
         assert!(
             matches!(acquire("good.toml"), super::Acquired::Parsed(_)),
@@ -11624,9 +11695,14 @@ mod tests {
             ..blank("wants-calls", RuleKind::Policy)
         };
         let files = vec!["subject.rs".to_owned()];
-        let cache =
-            super::acquire_declared(&[as_lines.clone(), as_calls.clone()], &dir, &files, &files)
-                .expect("acquisition succeeds");
+        let cache = super::acquire_declared(
+            &crate::fsio::files::Disk,
+            &[as_lines.clone(), as_calls.clone()],
+            &dir,
+            &files,
+            &files,
+        )
+        .expect("acquisition succeeds");
 
         // BOTH entries exist, under the same path. That is the whole property:
         // one file, two parses, neither displacing the other.
@@ -11825,6 +11901,7 @@ mod tests {
                 half: None,
                 provisions: &[],
                 files,
+                fs: &crate::fsio::files::Disk,
                 scoped: files,
                 // The TREE surface, which is what these unit cases exercise: the
                 // mediated arm is driven through the compiled binary in
@@ -12032,7 +12109,11 @@ mod tests {
             },
         ];
 
-        let acquired = super::external_facts(std::slice::from_ref(&rule), READ_BUDGET);
+        let acquired = super::external_facts(
+            &crate::fsio::files::Disk,
+            std::slice::from_ref(&rule),
+            READ_BUDGET,
+        );
 
         assert!(
             matches!(
@@ -12062,7 +12143,12 @@ mod tests {
         let mut rule = blank("no-external", RuleKind::Policy);
         rule.scope = RuleScope::Tree;
         assert!(
-            super::external_facts(std::slice::from_ref(&rule), READ_BUDGET).is_empty(),
+            super::external_facts(
+                &crate::fsio::files::Disk,
+                std::slice::from_ref(&rule),
+                READ_BUDGET
+            )
+            .is_empty(),
             "a row declaring no out-of-root file must acquire nothing"
         );
     }
@@ -16241,11 +16327,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let want = want_for("dir.json", Wanted::Document);
         let before = documents_acquired();
         assert!(matches!(
-            acquire(&dir, "dir.json", want),
+            acquire(&crate::fsio::files::Disk, &dir, "dir.json", want),
             Acquired::No(NotAcquired::Unreadable)
         ));
         assert!(matches!(
-            acquire(&dir, "absent.json", want),
+            acquire(&crate::fsio::files::Disk, &dir, "absent.json", want),
             Acquired::No(NotAcquired::Absent)
         ));
         assert!(documents_acquired() >= before + 2);
@@ -16290,8 +16376,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             documents: vec![String::from("a.json")],
             ..blank("p", RuleKind::Policy)
         };
-        let tree = acquire_declared_measured(&[row(RuleScope::Tree)], &dir, &files, &files)
-            .expect("acquires");
+        let tree = acquire_declared_measured(
+            &crate::fsio::files::Disk,
+            &[row(RuleScope::Tree)],
+            &dir,
+            &files,
+            &files,
+        )
+        .expect("acquires");
         assert_eq!(tree.len(), 1);
         // Exact, for `a_scan_counts_what_it_read_and_what_each_rule_cost`'s reason:
         // one run per process under nextest, which `test:cargo` uses.
@@ -16301,9 +16393,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             [DECLARED_ACQUISITION],
             "the acquisition is its own cost row"
         );
-        let mediated =
-            acquire_declared_measured(&[row(RuleScope::MediatedCall)], &dir, &files, &files)
-                .expect("acquires");
+        let mediated = acquire_declared_measured(
+            &crate::fsio::files::Disk,
+            &[row(RuleScope::MediatedCall)],
+            &dir,
+            &files,
+            &files,
+        )
+        .expect("acquires");
         assert!(mediated.is_empty());
         assert!(rows().is_empty(), "nothing read, no row");
     }
@@ -16865,6 +16962,36 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
     }
 
+    /// A tree document is acquired through the run's filesystem, by both reads:
+    /// the streamed Markdown parse and the whole read every other want takes.
+    ///
+    /// Fails by: either read reaching the disk instead of the seam (the
+    /// document exists only in memory, so the disk answers `Absent`).
+    #[test]
+    fn a_tree_document_is_acquired_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        // THE TREE IS THE CASE'S OWN, in memory (AU31).
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/rules-acquire-tree");
+        files.create_dir_all(&root).expect("mkdir");
+        files
+            .replace(&root.join("doc.md"), b"---\nid: omega\n---\nbody\n")
+            .expect("write");
+        let markdown = Some(Want::Parsed(crate::facts::Format::Markdown));
+        assert!(matches!(
+            acquire(&files, &root, "doc.md", markdown),
+            Acquired::Parsed(_)
+        ));
+        match acquire(&files, &root, "doc.md", Some(Want::Lines)) {
+            Acquired::Lines(lines) => assert_eq!(lines, ["---", "id: omega", "---", "body"]),
+            _ => panic!("the lines of the in-memory document"),
+        }
+        assert!(matches!(
+            acquire(&crate::fsio::files::Disk, &root, "doc.md", markdown),
+            Acquired::No(NotAcquired::Absent)
+        ));
+    }
+
     /// The recorder's could-not-look lines are read last-write-wins, and a
     /// line missing either half is skipped.
     ///
@@ -16940,7 +17067,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn a_projection_answers_only_from_its_own_form() {
         let dir = temp_dir("rules-project-declared");
         write(&dir, "d.json", "{\"a\": 1}");
-        let parsed = || acquire(&dir, "d.json", want_for("d.json", Wanted::Document));
+        let parsed = || {
+            acquire(
+                &crate::fsio::files::Disk,
+                &dir,
+                "d.json",
+                want_for("d.json", Wanted::Document),
+            )
+        };
         assert!(matches!(parsed(), Acquired::Parsed(_)));
         let key = |path: &str, wanted| (path.to_owned(), wanted);
         let cache: BTreeMap<(String, Wanted), Acquired> = BTreeMap::from([
@@ -17014,7 +17148,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("r", kind)
         };
         let acquired = |rule: Rule| {
-            external_facts(&[rule], usize::MAX)
+            external_facts(&crate::fsio::files::Disk, &[rule], usize::MAX)
                 .into_iter()
                 .map(|(id, outcome)| (id, matches!(outcome, Acquired::No(NotAcquired::RootUnset))))
                 .collect::<Vec<_>>()
@@ -17047,7 +17181,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let external = BTreeMap::from([
             (
                 String::from("p"),
-                acquire(&dir, "x.json", want_for("x.json", Wanted::Document)),
+                acquire(
+                    &crate::fsio::files::Disk,
+                    &dir,
+                    "x.json",
+                    want_for("x.json", Wanted::Document),
+                ),
             ),
             (String::from("n"), Acquired::No(NotAcquired::RootUnset)),
             (String::from("l"), Acquired::Lines(Vec::new())),
@@ -18345,7 +18484,15 @@ violation contains {
         };
         let found = |path: &str| {
             let mut findings = Vec::new();
-            document_in_file(&rule, &dir, path, &BTreeMap::new(), &mut findings).expect("reads");
+            document_in_file(
+                &crate::fsio::files::Disk,
+                &rule,
+                &dir,
+                path,
+                &BTreeMap::new(),
+                &mut findings,
+            )
+            .expect("reads");
             findings.len()
         };
         assert_eq!(found("same.json"), 0);
@@ -18503,6 +18650,7 @@ violation contains {
         };
         let register_inputs = RegisterInputs {
             files: &files,
+            fs: &crate::fsio::files::Disk,
             patterns: &tables.patterns,
             reads: None,
         };
@@ -18573,6 +18721,7 @@ violation contains {
         let patterns = crate::pattern::CompiledPatterns::default();
         let inputs = RegisterInputs {
             files: &files,
+            fs: &crate::fsio::files::Disk,
             patterns: &patterns,
             reads: None,
         };
@@ -18601,6 +18750,7 @@ violation contains {
             &dir,
             &RegisterInputs {
                 files: &doc_files,
+                fs: &crate::fsio::files::Disk,
                 patterns: &patterns,
                 reads: None,
             },
@@ -18633,16 +18783,17 @@ violation contains {
             producer("c", "c", Some("nothing"), "a.json"),
             producer("a", "a", None, "a.json"),
         ];
-        let resolved: Vec<(String, Option<String>)> = resolve_derived(&rules, &dir, &files)
-            .into_iter()
-            .map(|(name, look)| {
-                let value = match look {
-                    crate::facts::Look::Is(value) => Some(value),
-                    crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => None,
-                };
-                (name, value)
-            })
-            .collect();
+        let resolved: Vec<(String, Option<String>)> =
+            resolve_derived(&crate::fsio::files::Disk, &rules, &dir, &files)
+                .into_iter()
+                .map(|(name, look)| {
+                    let value = match look {
+                        crate::facts::Look::Is(value) => Some(value),
+                        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => None,
+                    };
+                    (name, value)
+                })
+                .collect();
         assert_eq!(
             resolved,
             [
@@ -18741,6 +18892,7 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let walked = walk_traversals(
+            &crate::fsio::files::Disk,
             vocabulary,
             &dir,
             &files,
@@ -18788,6 +18940,7 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let refused = walk_traversals(
+            &crate::fsio::files::Disk,
             vocabulary,
             &dir,
             &[],

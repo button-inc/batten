@@ -74,6 +74,39 @@ pub fn position(stream: &Stream) -> usize {
     usize::try_from(stream.at).unwrap_or(usize::MAX)
 }
 
+/// Any reader, counting what it handed out: the cost of a reader that stopped
+/// early, for a caller counting reads over a reader the seam opened (where
+/// [`position`] has no [`Stream`] to ask).
+#[derive(Debug)]
+pub struct Tally<R> {
+    source: R,
+    consumed: usize,
+}
+
+impl<R: Read> Tally<R> {
+    /// Count what `source` hands out from here on.
+    pub const fn new(source: R) -> Self {
+        Self {
+            source,
+            consumed: 0,
+        }
+    }
+
+    /// How many bytes have been read through this tally.
+    #[must_use]
+    pub const fn consumed(&self) -> usize {
+        self.consumed
+    }
+}
+
+impl<R: Read> Read for Tally<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let read = self.source.read(out)?;
+        self.consumed = self.consumed.saturating_add(read);
+        Ok(read)
+    }
+}
+
 impl Read for Stream {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let want = out.len().min(CHUNK);
@@ -614,6 +647,19 @@ mod tests {
         let text: Vec<u8> = (0..(CHUNK * 2 + 17)).map(|n| (n % 251) as u8).collect();
         let path = scratch("bytes", &text);
         assert_eq!(drained(open(&path).expect("open")), text);
+    }
+
+    /// Fails by: a tally that counts the buffer offered instead of the bytes
+    /// handed out, or stops counting after the first read.
+    #[test]
+    fn a_tally_counts_what_it_handed_out() {
+        let mut tally = Tally::new(&b"0123456789"[..]);
+        let mut out = [0_u8; 4];
+        assert_eq!(io::Read::read(&mut tally, &mut out).expect("read"), 4);
+        assert_eq!(tally.consumed(), 4);
+        let mut big = [0_u8; 64];
+        assert_eq!(io::Read::read(&mut tally, &mut big).expect("read"), 6);
+        assert_eq!(tally.consumed(), 10);
     }
 
     /// Fails by: a comparison that passes a prefix, a longer file, or a

@@ -9001,8 +9001,13 @@ pub fn case(
         return Ok(None);
     };
     let tracked = crate::git::tree_files(root)?;
-    let documents =
-        crate::rules::acquire_declared(std::slice::from_ref(rule), root, &tracked, &tracked)?;
+    let documents = crate::rules::acquire_declared(
+        cache.files(),
+        std::slice::from_ref(rule),
+        root,
+        &tracked,
+        &tracked,
+    )?;
     let (input, _) = suite_input(rule, &documents, &tracked)?;
     let crate::facts::Look::Is(suite) = test(
         bundle,
@@ -9108,8 +9113,13 @@ pub(crate) fn policy_rule_verdict(
         return Ok(None);
     };
     let tracked = crate::git::tree_files(root)?;
-    let documents =
-        crate::rules::acquire_declared(std::slice::from_ref(row), root, &tracked, &tracked)?;
+    let documents = crate::rules::acquire_declared(
+        cache.files(),
+        std::slice::from_ref(row),
+        root,
+        &tracked,
+        &tracked,
+    )?;
     let declared = SuiteDeclared::of(row, &tracked)?;
     let (input, _) = suite_input_of(&declared, &documents, &tracked);
     Ok(test_rule(bundle, &input, module, rule))

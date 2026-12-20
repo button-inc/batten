@@ -14282,7 +14282,8 @@ fn run_policy_test(
     // The same shared acquisition a real `check` does, so a suite's input is the
     // one the engine would build — including the one-read-per-path property
     // (CLOUD-850).
-    let documents = rules::acquire_declared(&config.rules, root, &tracked, &tracked)?;
+    let documents =
+        rules::acquire_declared(cache.files(), &config.rules, root, &tracked, &tracked)?;
     // ONE PROJECTION PER DISTINCT DECLARATION (CLOUD-2830): rows declaring the
     // same paths are handed the same input, so it is built once for them.
     let mut inputs: std::collections::HashMap<policy::SuiteDeclared, policy::SuiteInput> =

@@ -1,0 +1,82 @@
+requires = "^1.16"
+summary = "a rule run's tree documents are acquired through the run's filesystem: the reader and every caller in the rule runner take it as `fs` (the runner's own `files` names the judged paths), handed down from the run's tables and its parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs", "crates/batten/src/lib.rs", "crates/batten/src/policy.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "acquire",
+    "acquire_counted",
+    "acquire_reading",
+  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "walk_traversals",
+    "derive_one",
+    "resolve_derived",
+    "acquire_declared",
+    "rules::acquire_declared",
+    "crate::rules::acquire_declared",
+    "acquire_declared_measured",
+    "external_facts",
+    "document_in_file_counted",
+    "document_in_file",
+  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "resolve_derived",
+    "acquire_declared_measured",
+    "external_facts",
+    "acquire_declared",
+    "rules::acquire_declared",
+    "crate::rules::acquire_declared",
+  ], from = [
+    "fs",
+  ], to = "cache.files()", within = [
+    "run",
+    "run_policy_test",
+    "case",
+    "policy_rule_verdict",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "document_in_file_counted",
+    "acquire",
+    "acquire_counted",
+  ], from = [
+    "fs",
+  ], to = "inputs.fs", within = [
+    "run_rule_counted",
+    "gather_citations",
+    "build_register",
+  ] },
+  { primitive = "add-struct-field", ty = "RunInputs", after = "files", field = "fs", value = "&crate::fsio::files::Disk" },
+  { primitive = "add-struct-field", ty = "RegisterInputs", after = "files", field = "fs", value = "&crate::fsio::files::Disk" },
+]
+fixtures = [
+  { before = """
+pub(crate) fn acquire(root: &Path, rel_path: &str, want: Option<Want>) -> Acquired {
+    acquire_reading(root, rel_path, want, (&mut read, None))
+}
+fn acquire_counted(root: &Path, rel_path: &str, want: Option<Want>, reads: Option<&Reads>) -> Acquired {
+    acquire_reading(root, rel_path, want, (&mut read, reads))
+}
+fn acquire_reading(root: &Path, rel_path: &str, want: Option<Want>, pair: P) -> Acquired {
+    let s = "acquire(root, rel_path, want)";
+    Acquired::No(NotAcquired::Absent)
+}
+fn derive_one(rule: &Rule, root: &Path, files: &[String]) -> Look<String> {
+    acquire(root, &files[0], None)
+}
+""", after = """
+pub(crate) fn acquire(fs: &dyn crate::fsio::files::Files, root: &Path, rel_path: &str, want: Option<Want>) -> Acquired {
+    acquire_reading(fs, root, rel_path, want, (&mut read, None))
+}
+fn acquire_counted(fs: &dyn crate::fsio::files::Files, root: &Path, rel_path: &str, want: Option<Want>, reads: Option<&Reads>) -> Acquired {
+    acquire_reading(fs, root, rel_path, want, (&mut read, reads))
+}
+fn acquire_reading(fs: &dyn crate::fsio::files::Files, root: &Path, rel_path: &str, want: Option<Want>, pair: P) -> Acquired {
+    let s = "acquire(root, rel_path, want)";
+    Acquired::No(NotAcquired::Absent)
+}
+fn derive_one(fs: &dyn crate::fsio::files::Files, rule: &Rule, root: &Path, files: &[String]) -> Look<String> {
+    acquire(fs, root, &files[0], None)
+}
+""" },
+]
