@@ -246,7 +246,7 @@ pub fn linearity(root: &Path, tip: &str, head: &str, requires_line: bool) -> Lin
 /// A present `batten.toml` that will not load.
 pub fn requires_line(cache: &crate::config::ParseCache, root: &Path) -> Result<bool> {
     let site = crate::config::authority_site(root, None);
-    if !site.path.is_file() {
+    if !cache.files().is_file(&site.path) {
         return Ok(true);
     }
     Ok(crate::config::load_site(cache, &site)?
@@ -456,7 +456,7 @@ pub fn generated_commands(
         return Ok(Vec::new());
     }
     let site = crate::config::authority_site(root, None);
-    let declared = if site.path.is_file() {
+    let declared = if cache.files().is_file(&site.path) {
         crate::config::load_site(cache, &site)?
             .0
             .land()
@@ -1980,7 +1980,7 @@ pub fn red_head_owed(
     };
     let owed = record.owed()?;
     let site = crate::config::authority_site(root, None);
-    let enabled = site.path.is_file()
+    let enabled = cache.files().is_file(&site.path)
         && crate::config::load_site(cache, &site).is_ok_and(|(config, _)| {
             config
                 .rules()
@@ -8559,14 +8559,23 @@ mod tests {
     /// Only a claimed `false` relaxes the line; absence keeps it.
     #[test]
     fn only_a_claimed_false_relaxes_the_linear_history_rule() {
-        let root = crate::scratch::scratch("land-line");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("land-line");
+        let cache =
+            || crate::config::ParseCache::off().with_files(std::sync::Arc::new(files.clone()));
         assert!(
-            super::requires_line(&crate::config::ParseCache::off(), &root).unwrap(),
+            super::requires_line(&cache(), &root).unwrap(),
             "no batten.toml"
         );
         let config = |body: &str| {
-            std::fs::write(root.join("batten.toml"), format!("version = 1\n{body}")).unwrap();
-            super::requires_line(&crate::config::ParseCache::off(), &root)
+            files
+                .replace(
+                    &root.join("batten.toml"),
+                    format!("version = 1\n{body}").as_bytes(),
+                )
+                .unwrap();
+            super::requires_line(&cache(), &root)
         };
         assert!(config("").unwrap(), "no [ci]");
         assert!(
@@ -8578,7 +8587,10 @@ mod tests {
                 .unwrap()
         );
         assert!(config("not = [toml").is_err());
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            !root.exists(),
+            "the config lives only in the run's filesystem"
+        );
     }
 
     /// No declared gates is a clear ready, and the distinction from `Unrunnable`
