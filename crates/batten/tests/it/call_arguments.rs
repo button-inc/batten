@@ -722,10 +722,9 @@ reason = "publishing needs a key"
         &dir,
         None,
         &|server| {
-            resolved
-                .mcp
-                .as_ref()
-                .is_some_and(|mcp| batten::mcp::answers(mcp, &dir, server))
+            resolved.mcp.as_ref().is_some_and(|mcp| {
+                batten::mcp::answers(&batten::fsio::files::Disk, mcp, &dir, server)
+            })
         },
     )
     .expect("the policy assembles");

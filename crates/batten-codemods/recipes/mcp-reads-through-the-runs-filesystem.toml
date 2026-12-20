@@ -1,0 +1,21 @@
+requires = "^1.16"
+summary = "The MCP connector's reads take the run's filesystem (AU31): the wiring source, its credential file, the permission settings and the spawn ledger; the module's own cases pass the disk they write"
+edition = "2024"
+roots = ["crates/batten/src/mcp.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "siblings_within",
+    "spawn_record",
+    "record_spawn",
+    "credential",
+    "server_map",
+    "entry_in",
+    "located",
+    "answers",
+    "wiring",
+    "unenforceable_in",
+    "granted_in",
+    "bound_in",
+    "bound",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

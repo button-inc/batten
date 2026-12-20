@@ -257,7 +257,12 @@ impl Secret {
 /// when the file it names will not read. **Every message names the VARIABLE and
 /// the source id and nothing else** — never the path it expanded to, which is a
 /// machine's home directory, and never a byte of the value.
-fn credential(source: &Source, entry: &Node, root: &Path) -> Result<Option<(String, Secret)>> {
+fn credential(
+    files: &dyn crate::fsio::files::Files,
+    source: &Source,
+    entry: &Node,
+    root: &Path,
+) -> Result<Option<(String, Secret)>> {
     let Some(row) = &source.credential else {
         return Ok(None);
     };
@@ -291,7 +296,8 @@ fn credential(source: &Source, entry: &Node, root: &Path) -> Result<Option<(Stri
     // POINTER-ONLY IN THE REFUSAL: the io error carries the path it tried, which
     // is an absolute path on somebody's machine, so it is dropped rather than
     // formatted. What a reader needs is which variable to fix.
-    let value = crate::fsio::stream::source_text(std::path::PathBuf::from(at))
+    let value = files
+        .source_text(Path::new(&at))
         .map_err(|_| {
             anyhow::anyhow!("mcp: source {id}'s credential file, named by {name}, will not read")
         })?
@@ -652,11 +658,12 @@ fn by_endpoint<'a>(map: &'a Node, needle: &str) -> Matched<'a> {
 /// Never. The three could-not-look answers are values rather than errors, because
 /// the caller reports them differently and an error would collapse them into one.
 pub fn wiring(
+    files: &dyn crate::fsio::files::Files,
     config: &McpConfig,
     repo_root: &Path,
     server: &str,
 ) -> std::result::Result<Wiring, Unresolved> {
-    let (source, entry, endpoint) = located(config, repo_root, server)?;
+    let (source, entry, endpoint) = located(files, config, repo_root, server)?;
     Ok(Wiring {
         source: source.id.clone(),
         endpoint,
@@ -665,7 +672,7 @@ pub fn wiring(
         // next source would answer this server's question with another
         // harness's wiring, and dispatching without the credential would send
         // a call the row said must be authenticated.
-        credential: credential(source, &entry, repo_root).map_err(|err| {
+        credential: credential(files, source, &entry, repo_root).map_err(|err| {
             Unresolved::CredentialUnusable {
                 source: source.id.clone(),
                 why: err.to_string(),
@@ -689,9 +696,14 @@ pub fn wiring(
 /// would discard. A credential that will not resolve was reachable to
 /// [`wiring`] too (`CredentialUnusable` is not `NotFound`), so the two agree.
 #[must_use]
-pub fn answers(config: &McpConfig, repo_root: &Path, server: &str) -> bool {
+pub fn answers(
+    files: &dyn crate::fsio::files::Files,
+    config: &McpConfig,
+    repo_root: &Path,
+    server: &str,
+) -> bool {
     !matches!(
-        located(config, repo_root, server),
+        located(files, config, repo_root, server),
         Err(Unresolved::NotFound { .. } | Unresolved::Undeclared)
     )
 }
@@ -700,6 +712,7 @@ pub fn answers(config: &McpConfig, repo_root: &Path, server: &str) -> bool {
 /// entry and the endpoint. Shared by [`wiring`] and [`answers`] so declaration
 /// order is decided in one place.
 fn located<'a>(
+    files: &dyn crate::fsio::files::Files,
     config: &'a McpConfig,
     repo_root: &Path,
     server: &str,
@@ -710,7 +723,7 @@ fn located<'a>(
     let mut tried = Vec::new();
     for source in &config.sources {
         tried.push(source.id.clone());
-        let Some(entry) = entry_in(source, repo_root, server, None)? else {
+        let Some(entry) = entry_in(files, source, repo_root, server, None)? else {
             continue;
         };
         let Some(endpoint) = endpoint_of(&entry) else {
@@ -736,12 +749,13 @@ fn located<'a>(
 /// threading a lifetime through both callers to save a small copy on a path that
 /// has already read a file.
 fn entry_in(
+    files: &dyn crate::fsio::files::Files,
     source: &Source,
     repo_root: &Path,
     server: &str,
     file: Option<&Path>,
 ) -> std::result::Result<Option<Node>, Unresolved> {
-    let Some(map) = server_map(source, repo_root, file)? else {
+    let Some(map) = server_map(files, source, repo_root, file)? else {
         return Ok(None);
     };
     Ok(entry_of(source, &map, server)?.cloned())
@@ -758,6 +772,7 @@ fn entry_in(
 /// well as look one up, through the same path resolution, escape checks and
 /// could-not-look arms, rather than a second copy of the walk.
 pub(crate) fn server_map(
+    files: &dyn crate::fsio::files::Files,
     source: &Source,
     repo_root: &Path,
     file: Option<&Path>,
@@ -770,7 +785,7 @@ pub(crate) fn server_map(
         };
         path
     };
-    let Ok(text) = crate::fsio::stream::source_text(path) else {
+    let Ok(text) = files.source_text(&path) else {
         return Ok(None);
     };
     // A FILE THAT EXISTS AND WILL NOT PARSE STOPS THE SEARCH. Falling through
@@ -971,12 +986,13 @@ pub fn is_bare_server_rule(rule: &str, server: &str) -> bool {
 /// Never in the ordinary sense — every could-not-look is an [`Unresolved`]
 /// value, for [`wiring`]'s reason exactly.
 pub fn bound(
+    files: &dyn crate::fsio::files::Files,
     config: &McpConfig,
     repo_root: &Path,
     server: &str,
     settings: &[std::path::PathBuf],
 ) -> std::result::Result<Bound, Unresolved> {
-    bound_in(config, repo_root, server, settings, None)
+    bound_in(files, config, repo_root, server, settings, None)
 }
 
 /// [`bound`], with `file` read in place of each source's own path — the
@@ -986,6 +1002,7 @@ pub fn bound(
 ///
 /// As [`bound`]: every could-not-look is an [`Unresolved`] value.
 pub fn bound_in(
+    files: &dyn crate::fsio::files::Files,
     config: &McpConfig,
     repo_root: &Path,
     server: &str,
@@ -998,7 +1015,7 @@ pub fn bound_in(
     let mut tried = Vec::new();
     for source in &config.sources {
         tried.push(source.id.clone());
-        let Some(entry) = entry_in(source, repo_root, server, file)? else {
+        let Some(entry) = entry_in(files, source, repo_root, server, file)? else {
             continue;
         };
         // A SERVER DECLARING NO `tools` ARRAY IS NOT A SERVER WITH NO TOOLS. The
@@ -1032,11 +1049,11 @@ pub fn bound_in(
                 _ => None,
             })
             .collect();
-        let (unenforceable, postures) = unenforceable_in(settings, server, tools);
+        let (unenforceable, postures) = unenforceable_in(files, settings, server, tools);
         return Ok(Bound {
             declared: tools.len(),
             asks,
-            granted: granted_in(settings, server, &names),
+            granted: granted_in(files, settings, server, &names),
             unenforceable,
             postures,
         });
@@ -1058,6 +1075,7 @@ pub fn bound_in(
 /// row here reddens the posture case it names although this file's declared
 /// suite is the dispatch tier.
 fn unenforceable_in(
+    files: &dyn crate::fsio::files::Files,
     settings: &[std::path::PathBuf],
     server: &str,
     tools: &[Node],
@@ -1078,7 +1096,7 @@ fn unenforceable_in(
         .collect();
     let mut rules = std::collections::BTreeSet::new();
     for path in settings {
-        let Ok(text) = crate::fsio::stream::source_text(path) else {
+        let Ok(text) = files.source_text(path) else {
             continue;
         };
         let Ok(document) = crate::rules::parse_node(Format::Json, &text) else {
@@ -1136,11 +1154,16 @@ fn unenforceable_in(
 /// which names exist; refusing every per-tool grant against it would report a real
 /// grant as absent. Where no name could be read, the grammar is all there is and
 /// the check falls back to it.
-fn granted_in(settings: &[std::path::PathBuf], server: &str, declared: &[String]) -> Option<bool> {
+fn granted_in(
+    files: &dyn crate::fsio::files::Files,
+    settings: &[std::path::PathBuf],
+    server: &str,
+    declared: &[String],
+) -> Option<bool> {
     let prefix = format!("mcp__{server}");
     let mut looked = false;
     for path in settings {
-        let Ok(text) = crate::fsio::stream::source_text(path) else {
+        let Ok(text) = files.source_text(path) else {
             continue;
         };
         let Ok(document) = crate::rules::parse_node(Format::Json, &text) else {
@@ -1479,6 +1502,7 @@ pub fn spawn_ledger(root: &Path) -> Option<std::path::PathBuf> {
 /// read as *the machine was idle*, which is precisely the claim the hypothesis
 /// above turns on.
 fn spawn_record(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     server: &str,
     now: u64,
@@ -1494,7 +1518,7 @@ fn spawn_record(
         .and_then(|text| text.split_whitespace().next().map(str::to_owned))
         .unwrap_or_else(|| String::from("?"));
     // Counted BEFORE the append, so a launch never counts itself.
-    let siblings = siblings_within(&ledger, now);
+    let siblings = siblings_within(files, &ledger, now);
     Some((
         ledger,
         format!("{now}\t{server}\t{pid}\t{load}\t{siblings}\n"),
@@ -1512,8 +1536,8 @@ fn spawn_record(
 /// A timestamp in the FUTURE is skipped rather than counted. Clocks move
 /// backwards on resume, and a negative age counted as a sibling would inflate
 /// exactly the field the hypothesis reads.
-fn siblings_within(ledger: &Path, now: u64) -> usize {
-    let Ok(text) = crate::fsio::stream::lines(ledger) else {
+fn siblings_within(files: &dyn crate::fsio::files::Files, ledger: &Path, now: u64) -> usize {
+    let Ok(text) = files.open(ledger).map(crate::fsio::stream::lines_of) else {
         return 0;
     };
     text.map_while(Result::ok)
@@ -1534,14 +1558,19 @@ fn siblings_within(ledger: &Path, now: u64) -> usize {
 /// the record as composed, for [`SpawnRecord::exec_failed`] — never whether it
 /// reached the disk.
 #[must_use]
-pub fn record_spawn(root: &Path, server: &str) -> Option<SpawnRecord> {
+pub fn record_spawn(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    server: &str,
+) -> Option<SpawnRecord> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let (ledger, line) = spawn_record(root, server, now, std::process::id())?;
-    // One write per record and a sync (`durable::append`), so concurrent spawns
-    // cannot interleave inside a line and a reported record is on disk.
-    drop(crate::durable::append(&ledger, &line));
+    let (ledger, line) = spawn_record(files, root, server, now, std::process::id())?;
+    // One write per record and a sync (the seam's `append`, `durable::append` on
+    // disk), so concurrent spawns cannot interleave inside a line and a
+    // reported record is on disk.
+    drop(files.append(&ledger, &line));
     Some(SpawnRecord { ledger, line })
 }
 
@@ -1911,7 +1940,14 @@ mod tests {
     #[test]
     fn the_record_carries_five_fields() {
         let root = ledger_bench("mcp-record-fields", "");
-        let (ledger, line) = spawn_record(&root, "serena", 2_000_000_000, 4242).expect("a record");
+        let (ledger, line) = spawn_record(
+            &crate::fsio::files::Disk,
+            &root,
+            "serena",
+            2_000_000_000,
+            4242,
+        )
+        .expect("a record");
         assert!(ledger.ends_with(SPAWN_LEDGER));
         let fields: Vec<&str> = line.trim_end().split('\t').collect();
         assert_eq!(fields.len(), 5, "{fields:?}");
@@ -1928,14 +1964,16 @@ mod tests {
     fn a_launch_inside_the_window_counts_the_earlier_one_as_a_sibling() {
         let now = 2_000_000_000;
         let root = ledger_bench("mcp-sibling-inside", "");
-        let (_, first) = spawn_record(&root, "serena", now, 1).expect("a record");
+        let (_, first) =
+            spawn_record(&crate::fsio::files::Disk, &root, "serena", now, 1).expect("a record");
         assert!(
             first.trim_end().ends_with("\t0"),
             "a launch never counts itself: {first}"
         );
         let ledger = root.join(".git").join(SPAWN_LEDGER);
         std::fs::write(&ledger, &first).expect("append the first");
-        let (_, second) = spawn_record(&root, "other", now + 1, 2).expect("a record");
+        let (_, second) =
+            spawn_record(&crate::fsio::files::Disk, &root, "other", now + 1, 2).expect("a record");
         assert!(second.trim_end().ends_with("\t1"), "{second}");
     }
 
@@ -1955,12 +1993,27 @@ mod tests {
             ),
         );
         let ledger = root.join(".git").join(SPAWN_LEDGER);
-        assert_eq!(siblings_within(&ledger, now), 0);
+        assert_eq!(siblings_within(&crate::fsio::files::Disk, &ledger, now), 0);
         assert_eq!(
-            siblings_within(&root.join("absent"), now),
+            siblings_within(&crate::fsio::files::Disk, &root.join("absent"), now),
             0,
             "an unreadable ledger is zero"
         );
+    }
+
+    /// Fails by: the sibling count reading the ledger off the disk rather than
+    /// through the run's filesystem — only the in-memory store holds an entry.
+    #[test]
+    fn the_sibling_count_reads_the_ledger_through_the_runs_filesystem() -> std::io::Result<()> {
+        use crate::fsio::files::Files as _;
+        let now = 2_000_000_000;
+        let files = crate::fsio::files::Memory::new();
+        let ledger = Path::new("/mcp-ledger/.git").join(SPAWN_LEDGER);
+        files.create_dir_all(Path::new("/mcp-ledger/.git"))?;
+        files.append(&ledger, &format!("{}\tserena\t1\t0.0\t0\n", now - 1))?;
+        assert_eq!(siblings_within(&files, &ledger, now), 1);
+        assert_eq!(siblings_within(&crate::fsio::files::Disk, &ledger, now), 0);
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2330,7 +2383,13 @@ mod tests {
         // every source that does not use it sends — the silent behaviour change
         // CLOUD-1261's acceptance refuses by name.
         assert_eq!(
-            credential(&source_with(None), &no_entry(), &here()).unwrap(),
+            credential(
+                &crate::fsio::files::Disk,
+                &source_with(None),
+                &no_entry(),
+                &here()
+            )
+            .unwrap(),
             None
         );
     }
@@ -2373,6 +2432,7 @@ mod tests {
             "this case needs {name} unset to mean anything"
         );
         let err = credential(
+            &crate::fsio::files::Disk,
             &source_with(Some(declared(Some(name), None, ""))),
             &no_entry(),
             &here(),
@@ -2605,6 +2665,7 @@ mod tests {
         let empty = McpConfig::default();
         assert_eq!(
             wiring(
+                &crate::fsio::files::Disk,
                 &empty,
                 &crate::fixture_root::fixture_root(
                     "an_undeclared_source_set_and_an_unmatched_server_answer_differently"
@@ -2626,6 +2687,7 @@ mod tests {
         });
         assert_eq!(
             wiring(
+                &crate::fsio::files::Disk,
                 &declared,
                 &crate::fixture_root::fixture_root(
                     "an_undeclared_source_set_and_an_unmatched_server_answer_differently"
@@ -2756,6 +2818,7 @@ mod tests {
     fn a_set_credential_variable_resolves_on_either_route() {
         let path = path_var();
         let (header, secret) = credential(
+            &crate::fsio::files::Disk,
             &source_with(Some(declared(Some("PATH"), None, ""))),
             &no_entry(),
             &here(),
@@ -2766,6 +2829,7 @@ mod tests {
         assert_eq!(secret.spend(), path.trim());
         // A variable naming no readable file is "will not read", never "unset".
         let err = credential(
+            &crate::fsio::files::Disk,
             &source_with(Some(declared(None, Some("PATH"), ""))),
             &no_entry(),
             &here(),
@@ -2789,6 +2853,7 @@ mod tests {
             r#"printf '{"AUTHORIZATION":null,"Authorization":"Bearer tok"}'"#,
         ] {
             let (header, secret) = credential(
+                &crate::fsio::files::Disk,
                 &source_with(Some(helper_row("Authorization"))),
                 &helped_entry(printed),
                 &here(),
@@ -2809,9 +2874,14 @@ mod tests {
         let mut row = helper_row("X-Token");
         row.scheme = "Token".to_owned();
         let entry = helped_entry(r#"printf '{"X-Token":"abc"}'"#);
-        let (_, secret) = credential(&source_with(Some(row)), &entry, &here())
-            .unwrap()
-            .unwrap();
+        let (_, secret) = credential(
+            &crate::fsio::files::Disk,
+            &source_with(Some(row)),
+            &entry,
+            &here(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(secret.spend(), "Token abc");
     }
 
@@ -2842,7 +2912,7 @@ mod tests {
                 "printed no `Authorization` header",
             ),
         ] {
-            let err = credential(&source, &entry, &here())
+            let err = credential(&crate::fsio::files::Disk, &source, &entry, &here())
                 .expect_err(why)
                 .to_string();
             assert!(err.contains(why), "{why}: {err}");
@@ -2957,7 +3027,7 @@ mod tests {
         .unwrap();
         let mut config = McpConfig::default();
         config.sources.push(source_with(None));
-        let wired = wiring(&config, &dir, "srv").unwrap();
+        let wired = wiring(&crate::fsio::files::Disk, &config, &dir, "srv").unwrap();
         assert_eq!(wired.endpoint, "https://x.invalid/mcp");
         assert_eq!(wired.headers, vec![("X-A".to_owned(), "1".to_owned())]);
     }
@@ -2968,6 +3038,7 @@ mod tests {
     #[test]
     fn a_server_answers_without_its_helper_being_run() {
         assert!(!answers(
+            &crate::fsio::files::Disk,
             &McpConfig::default(),
             &crate::fixture_root::fixture_root("a_server_answers_without_its_helper_being_run"),
             "srv"
@@ -2987,15 +3058,18 @@ mod tests {
         config
             .sources
             .push(source_with(Some(helper_row("Authorization"))));
-        assert!(answers(&config, &dir, "srv"), "a found row answers");
         assert!(
-            !answers(&config, &dir, "elsewhere"),
+            answers(&crate::fsio::files::Disk, &config, &dir, "srv"),
+            "a found row answers"
+        );
+        assert!(
+            !answers(&crate::fsio::files::Disk, &config, &dir, "elsewhere"),
             "an absent server does not"
         );
         assert!(!ran.exists(), "answering never runs the helper");
         if cfg!(unix) {
             assert!(matches!(
-                wiring(&config, &dir, "srv"),
+                wiring(&crate::fsio::files::Disk, &config, &dir, "srv"),
                 Err(Unresolved::CredentialUnusable { .. })
             ));
             assert!(ran.exists(), "dispatch is what runs it");
@@ -3054,7 +3128,7 @@ mod tests {
         let mut config = McpConfig::default();
         config.sources.push(source_with(None));
         assert_eq!(
-            bound(&config, &dir, "srv", &[allow]).unwrap(),
+            bound(&crate::fsio::files::Disk, &config, &dir, "srv", &[allow]).unwrap(),
             Bound {
                 declared: 1,
                 asks: 1,
@@ -3094,12 +3168,17 @@ mod tests {
             ],
         );
         assert_eq!(
-            unenforceable_in(&[per_tool], "srv", &tools),
+            unenforceable_in(&crate::fsio::files::Disk, &[per_tool], "srv", &tools),
             (2, vec!["always_ask".to_owned(), "ask_once".to_owned()])
         );
         let bare = settings(&dir, "bare.json", &["mcp__srv"]);
         assert_eq!(
-            unenforceable_in(std::slice::from_ref(&bare), "srv", &tools),
+            unenforceable_in(
+                &crate::fsio::files::Disk,
+                std::slice::from_ref(&bare),
+                "srv",
+                &tools
+            ),
             (1, vec!["always_ask".to_owned(), "ask_once".to_owned()])
         );
         let Node::List(granted) = node(&batten_facts::json::json!([
@@ -3108,7 +3187,7 @@ mod tests {
             panic!("a list parses to a list");
         };
         assert_eq!(
-            unenforceable_in(&[bare], "srv", &granted),
+            unenforceable_in(&crate::fsio::files::Disk, &[bare], "srv", &granted),
             (0, Vec::new()),
             "nothing asks, so the bare rule is enforceable"
         );
@@ -3124,7 +3203,7 @@ mod tests {
             file += 1;
             let path = settings(&dir, &format!("{file}.json"), allow);
             let declared: Vec<String> = declared.iter().map(|name| (*name).to_owned()).collect();
-            granted_in(&[path], "srv", &declared)
+            granted_in(&crate::fsio::files::Disk, &[path], "srv", &declared)
         };
         assert_eq!(granted(&["mcp__srv"], &["a"]), Some(true), "the bare rule");
         assert_eq!(granted(&["other"], &["a"]), Some(false));
@@ -3146,7 +3225,12 @@ mod tests {
         assert_eq!(granted(&["mcp__srv__"], &[]), Some(false), "an empty tool");
         assert_eq!(granted(&["mcp__srv__*"], &[]), Some(false), "a wildcard");
         assert_eq!(
-            granted_in(&[dir.join("absent.json")], "srv", &[]),
+            granted_in(
+                &crate::fsio::files::Disk,
+                &[dir.join("absent.json")],
+                "srv",
+                &[]
+            ),
             None,
             "could not look"
         );

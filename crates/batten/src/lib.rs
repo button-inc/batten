@@ -6244,7 +6244,7 @@ pub fn mcp_spawn_with(
     overrides: &Overrides,
     become_launch: impl FnOnce(&[String]) -> Result<std::convert::Infallible>,
 ) -> Result<ExitCode> {
-    let record = mcp::record_spawn(root, server);
+    let record = mcp::record_spawn(cache.files(), root, server);
     let launch = provisioned_launch(cache, answering, command, overrides)
         .unwrap_or_else(|| command.to_vec());
     let failed = become_launch(&launch).map(|never| match never {});
@@ -6405,7 +6405,7 @@ fn run_mcp(
 
     let params = mcp_call_params(params.as_deref())?;
 
-    let wiring = match mcp::wiring(&config, &repo, server) {
+    let wiring = match mcp::wiring(cache.files(), &config, &repo, server) {
         Ok(wiring) => wiring,
         // POINTER-ONLY, and loudly. The three answers stay apart in the message
         // because a repository that declared no source, a root this host does not
@@ -6537,7 +6537,7 @@ fn run_session(
     // The same two exit classes `mcp call` keeps apart: a repository declaring
     // nowhere to dispatch is a statement about the invocation (1); a root this
     // host does not set or a wiring file that will not parse is could-not-look (3).
-    let wiring = match mcp::wiring(&config, &repo, server) {
+    let wiring = match mcp::wiring(parse_cache.files(), &config, &repo, server) {
         Ok(wiring) => wiring,
         Err(mcp::Unresolved::Undeclared) => {
             return Err(UsageError::raise(format!(
@@ -26455,11 +26455,16 @@ impl HookDispatch {
 
 /// Whether a declared MCP source in `resolved` answers `server`, for
 /// [`hook::Policy::from_resolved`], which may not reach `mcp` itself.
-fn mcp_answers(resolved: &resolve::Resolved, root: &Path, server: &str) -> bool {
+fn mcp_answers(
+    files: &dyn crate::fsio::files::Files,
+    resolved: &resolve::Resolved,
+    root: &Path,
+    server: &str,
+) -> bool {
     resolved
         .mcp
         .as_ref()
-        .is_some_and(|mcp| mcp::answers(mcp, root, server))
+        .is_some_and(|mcp| mcp::answers(files, mcp, root, server))
 }
 
 /// [`dispatch_envelope`]'s cheap prologue: an event the host does not declare
@@ -27896,7 +27901,7 @@ fn config_write_breaks(
         moved.config_in = Some(scratch.to_string_lossy().into_owned());
         resolve::resolve(cache, root, &moved).and_then(|resolved| {
             hook::Policy::from_resolved(&resolved, harness, root, None, &|server| {
-                mcp_answers(&resolved, root, server)
+                mcp_answers(cache.files(), &resolved, root, server)
             })
         })
     });
@@ -30216,7 +30221,7 @@ impl session_setup::Steps for SessionSteps<'_> {
         // `tests/it/mcp_dispatch.rs` states for every dispatch (CLOUD-2888).
         let config = self.mcp?;
         let server = config.session_server.as_deref()?;
-        let wiring = mcp::wiring(config, self.root, server).ok()?;
+        let wiring = mcp::wiring(self.cache.files(), config, self.root, server).ok()?;
         let params = batten_facts::json::json!({ "name": "get_session", "arguments": {} });
         let result = mcp::dispatch(self.answering, &wiring, "tools/call", &params).ok()?;
         Some(mcp::payload(&result).value)
@@ -36742,7 +36747,7 @@ fn load_hook_config(
         harness,
         here,
         overrides.config_from.as_deref(),
-        &|server| mcp_answers(&resolved, here, server),
+        &|server| mcp_answers(cache.files(), &resolved, here, server),
     )?;
     let loaded = std::sync::Arc::new((policy, resolved.prune.clone()));
     HookLoads::keep(loads, here, overrides, harness, &loaded);
@@ -42644,7 +42649,7 @@ pub fn land_ready_owes(
     }
     resolved.rules = kept.into();
     let built = hook::Policy::from_resolved(&resolved, harness, root, None, &|server| {
-        mcp_answers(&resolved, root, server)
+        mcp_answers(cache.files(), &resolved, root, server)
     })?;
     let policy = &built;
     // BARE, so no branch name is ever spliced into a command line to be parsed.
@@ -45742,7 +45747,12 @@ mod tests {
         )
         .expect("the authority resolves");
         assert!(resolved.mcp.is_none(), "the premise: no MCP source");
-        assert!(!super::mcp_answers(&resolved, &dir, "linear"));
+        assert!(!super::mcp_answers(
+            &crate::fsio::files::Disk,
+            &resolved,
+            &dir,
+            "linear"
+        ));
     }
 
     /// Fails by: the writer's host judging links whatever this engine is, so a

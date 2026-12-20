@@ -80,7 +80,8 @@ fn a_connector_whose_tools_all_ask_is_mandatory_approval_not_an_ungranted_one() 
     // somebody to a settings screen that does not exist for the second, which
     // that memory records happening more than once.
     let dir = repo("bound-mandatory", &wiring_with(&["always_ask"; 4]));
-    let census = mcp::bound(&config(), &dir, "tracker", &[]).expect("the source answers");
+    let census = mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "tracker", &[])
+        .expect("the source answers");
 
     assert_eq!(census.declared, 4);
     assert_eq!(census.asks, 4);
@@ -98,7 +99,8 @@ fn a_connector_with_a_mix_is_ordinary_however_many_ask() {
         "bound-mixed",
         &wiring_with(&["always_allow", "always_allow", "always_ask"]),
     );
-    let census = mcp::bound(&config(), &dir, "tracker", &[]).expect("the source answers");
+    let census = mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "tracker", &[])
+        .expect("the source answers");
 
     assert_eq!(census.asks, 1, "one tool asks");
     assert!(
@@ -115,7 +117,7 @@ fn a_wiring_file_that_will_not_parse_is_could_not_look_and_never_a_clean_census(
     let dir = repo("bound-unreadable", "{ this is not json");
 
     assert_eq!(
-        mcp::bound(&config(), &dir, "tracker", &[]),
+        mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "tracker", &[]),
         Err(Unresolved::Unreadable {
             source: "project".to_owned()
         }),
@@ -130,7 +132,7 @@ fn a_server_no_source_names_is_not_found_rather_than_empty() {
     let dir = repo("bound-absent", &wiring_with(&["always_allow"]));
 
     assert_eq!(
-        mcp::bound(&config(), &dir, "absent", &[]),
+        mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "absent", &[]),
         Err(Unresolved::NotFound {
             tried: vec!["project".to_owned()]
         })
@@ -143,7 +145,8 @@ fn a_present_but_empty_tools_array_is_a_real_reading_of_zero() {
     // no tools is an answer, and `mandatory()` must not fire on it — otherwise
     // the emptiest possible wiring reads as the most locked-down connector.
     let dir = repo("bound-empty", &wiring_with(&[]));
-    let census = mcp::bound(&config(), &dir, "tracker", &[]).expect("the source answers");
+    let census = mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "tracker", &[])
+        .expect("the source answers");
 
     assert_eq!(census.declared, 0);
     assert!(
@@ -168,7 +171,8 @@ fn a_tool_declaring_no_posture_does_not_count_as_asking() {
     })
     .to_string();
     let dir = repo("bound-no-posture", &raw);
-    let census = mcp::bound(&config(), &dir, "tracker", &[]).expect("the source answers");
+    let census = mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "tracker", &[])
+        .expect("the source answers");
 
     assert_eq!(census.declared, 2);
     assert_eq!(census.asks, 1, "only the tool that says so is counted");
@@ -190,7 +194,14 @@ fn a_registered_server_with_no_grant_is_a_finding() {
     // the live server name goes.
     let dir = repo("bound-ungranted", &wiring_with(&["always_allow"]));
     let file = settings(&dir, "settings.json", &["mcp__other", "Read"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
 
     assert_eq!(
         census.granted,
@@ -203,7 +214,14 @@ fn a_registered_server_with_no_grant_is_a_finding() {
 fn a_server_level_grant_answers_for_the_server() {
     let dir = repo("bound-granted", &wiring_with(&["always_allow"]));
     let file = settings(&dir, "settings.json", &["mcp__tracker"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
 
     assert_eq!(census.granted, Some(true));
 }
@@ -215,7 +233,14 @@ fn a_per_tool_grant_answers_for_the_server_too() {
     // passed — it was asserting the defect below rather than this property.
     let dir = repo("bound-granted-tool", &wiring_with(&["always_allow"]));
     let file = settings(&dir, "settings.json", &["mcp__tracker__tool_0"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
 
     assert_eq!(census.granted, Some(true));
 }
@@ -229,7 +254,14 @@ fn a_grant_naming_a_tool_the_server_does_not_declare_is_not_a_grant() {
     // reassurance `mem:serena-setup` measured, from a typo instead of a glob.
     let dir = repo("bound-unknown-tool", &wiring_with(&["always_allow"]));
     let file = settings(&dir, "settings.json", &["mcp__tracker__typo"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
 
     assert_eq!(
         census.granted,
@@ -248,7 +280,14 @@ fn a_server_wide_grant_still_covers_every_tool() {
         &wiring_with(&["always_allow", "always_allow"]),
     );
     let file = settings(&dir, "settings.json", &["mcp__tracker"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
 
     assert_eq!(census.granted, Some(true));
 }
@@ -261,7 +300,14 @@ fn the_wildcard_spelling_reads_as_a_grant_and_is_not_honoured() {
     // would report `granted` over exactly the configuration that does not grant.
     let dir = repo("bound-wildcard", &wiring_with(&["always_allow"]));
     let file = settings(&dir, "settings.json", &["mcp__tracker__*"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
 
     assert_eq!(
         census.granted,
@@ -277,7 +323,14 @@ fn a_prefix_that_merely_starts_the_same_does_not_grant() {
     // reports a grant nobody wrote.
     let dir = repo("bound-prefix", &wiring_with(&["always_allow"]));
     let file = settings(&dir, "settings.json", &["mcp__tracker2"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
 
     assert_eq!(census.granted, Some(false));
 }
@@ -288,8 +341,14 @@ fn no_readable_settings_file_is_could_not_look_and_never_ungranted() {
     // comparison did not happen; reporting `false` would be a finding about the
     // environment dressed as a finding about the session.
     let dir = repo("bound-nosettings", &wiring_with(&["always_allow"]));
-    let census = mcp::bound(&config(), &dir, "tracker", &[dir.join("nothing.json")])
-        .expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[dir.join("nothing.json")],
+    )
+    .expect("the source answers");
 
     assert_eq!(
         census.granted, None,
@@ -302,7 +361,14 @@ fn an_unparseable_settings_file_is_could_not_look_too() {
     let dir = repo("bound-badsettings", &wiring_with(&["always_allow"]));
     let at = dir.join("settings.json");
     std::fs::write(&at, "{ not json").expect("the settings file writes");
-    let census = mcp::bound(&config(), &dir, "tracker", &[at]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[at],
+    )
+    .expect("the source answers");
 
     assert_eq!(census.granted, None);
 }
@@ -316,8 +382,14 @@ fn a_later_file_can_grant_what_an_earlier_one_does_not() {
     let dir = repo("bound-two-files", &wiring_with(&["always_allow"]));
     let repo_file = settings(&dir, "repo.json", &["Read"]);
     let user_file = settings(&dir, "user.json", &["mcp__tracker"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[repo_file, user_file])
-        .expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[repo_file, user_file],
+    )
+    .expect("the source answers");
 
     assert_eq!(census.granted, Some(true));
 }
@@ -329,7 +401,8 @@ fn no_finding_carries_a_tool_name_or_a_key() {
     // UUID, a tool name, a header or an endpoint could occupy — so this asserts
     // the shape stays that way rather than scanning an output for leaks.
     let dir = repo("bound-pointer", &wiring_with(&["always_ask"]));
-    let census = mcp::bound(&config(), &dir, "tracker", &[]).expect("the source answers");
+    let census = mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "tracker", &[])
+        .expect("the source answers");
 
     let rendered = format!("{census:?}");
     assert!(
@@ -354,7 +427,14 @@ fn the_census_counts_an_allow_rule_on_a_tool_that_asks_and_names_its_posture() {
         "settings.json",
         &["mcp__tracker__tool_0", "mcp__tracker__tool_1"],
     );
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
 
     assert_eq!(census.unenforceable, 1);
     assert_eq!(census.postures, vec!["always_ask".to_owned()]);
@@ -367,12 +447,26 @@ fn the_census_reads_the_bare_server_rule_as_one_grant() {
     // tool asks — and none when every tool is `always_allow`.
     let dir = repo("bound-bare", &wiring_with(&["always_ask", "always_ask"]));
     let file = settings(&dir, "settings.json", &["mcp__tracker"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
     assert_eq!(census.unenforceable, 1);
 
     let dir = repo("bound-bare-allowed", &wiring_with(&["always_allow"]));
     let file = settings(&dir, "settings.json", &["mcp__tracker"]);
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
     assert_eq!(census.unenforceable, 0);
 }
 
@@ -386,7 +480,14 @@ fn a_wildcard_or_unknown_tool_rule_is_not_counted_unenforceable() {
         "settings.json",
         &["mcp__tracker__*", "mcp__tracker__typo"],
     );
-    let census = mcp::bound(&config(), &dir, "tracker", &[file]).expect("the source answers");
+    let census = mcp::bound(
+        &batten::fsio::files::Disk,
+        &config(),
+        &dir,
+        "tracker",
+        &[file],
+    )
+    .expect("the source answers");
     assert_eq!(census.unenforceable, 0);
 }
 
@@ -417,6 +518,7 @@ box = "upstream.example.test/v1/meta"
 "#,
     )
     .expect("the source table parses");
-    let census = mcp::bound(&config, &dir, "box", &[]).expect("the selector resolves");
+    let census = mcp::bound(&batten::fsio::files::Disk, &config, &dir, "box", &[])
+        .expect("the selector resolves");
     assert_eq!(census.declared, 1);
 }

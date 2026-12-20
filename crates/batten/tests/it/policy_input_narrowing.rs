@@ -77,7 +77,7 @@ fn module_policy(dir: &Path) -> Policy {
         resolved
             .mcp
             .as_ref()
-            .is_some_and(|mcp| batten::mcp::answers(mcp, dir, server))
+            .is_some_and(|mcp| batten::mcp::answers(&batten::fsio::files::Disk, mcp, dir, server))
     })
     .expect("the policy assembles")
 }

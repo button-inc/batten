@@ -1,0 +1,12 @@
+requires = "^1.16"
+summary = "The hook's MCP reachability check hands `mcp::answers` the run's parse cache's filesystem (AU31); its own case passes the disk it writes"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mcp::answers",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "mcp_answers",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

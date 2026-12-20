@@ -80,6 +80,7 @@ fn unenforceable(inputs: &Inputs<'_>, settings: &str) -> Vec<String> {
     let mut findings = Vec::new();
     for alias in &inputs.config.permission_aliases {
         let Ok(bound) = mcp::bound_in(
+            inputs.files,
             inputs.config,
             inputs.repo_root,
             alias,

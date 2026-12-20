@@ -191,7 +191,9 @@ fn governed_maps<'a>(inputs: &Inputs<'a>) -> Vec<Governed<'a>> {
         if selectors.is_empty() {
             continue;
         }
-        if let Ok(Some(map)) = mcp::server_map(source, inputs.repo_root, inputs.wiring) {
+        if let Ok(Some(map)) =
+            mcp::server_map(inputs.files, source, inputs.repo_root, inputs.wiring)
+        {
             maps.push((map, selectors));
         }
     }

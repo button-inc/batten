@@ -427,8 +427,9 @@ pub fn read_round(
 
 fn available(source: &crate::rest::Source, input: &RoundInput<'_>) -> bool {
     use crate::rest::SourceKind::{Command, Mcp};
-    let answers =
-        |mcp: &crate::config_model::McpConfig| crate::mcp::answers(mcp, input.root, &source.server);
+    let answers = |mcp: &crate::config_model::McpConfig| {
+        crate::mcp::answers(input.files, mcp, input.root, &source.server)
+    };
     match source.kind {
         Mcp => input.mcp.is_some_and(answers),
         Command => {
@@ -480,7 +481,8 @@ fn read_document(source: &crate::rest::Source, input: &RoundInput<'_>) -> Option
     use crate::rest::SourceKind::{Command, Mcp};
     match source.kind {
         Mcp => {
-            let wiring = crate::mcp::wiring(input.mcp?, input.root, &source.server).ok()?;
+            let wiring =
+                crate::mcp::wiring(input.files, input.mcp?, input.root, &source.server).ok()?;
             let template = if source.arguments.is_empty() {
                 "{}"
             } else {
