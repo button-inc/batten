@@ -1009,6 +1009,8 @@ fn read_tracked(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use crate::fsio::files::Files as _;
+    use crate::fsio::files::FilesAt as _;
     #[cfg(test)]
     use std::fs;
     use std::path::PathBuf;
@@ -1029,20 +1031,26 @@ mod tests {
 
     /// [`ADMITTED`] as `batten.toml`, its module, and the admitted subject
     /// `src/held.rs` beside an unrelated `src/other.rs`.
-    fn admission_fixture(name: &str) -> PathBuf {
-        let dir = crate::scratch::scratch(name);
-        fs::create_dir_all(dir.join("policy")).unwrap();
-        fs::create_dir_all(dir.join("src")).unwrap();
-        fs::write(dir.join("policy/owned.rego"), "package owned\n").unwrap();
-        fs::write(dir.join("src/held.rs"), "held\n").unwrap();
-        fs::write(dir.join("src/other.rs"), "other\n").unwrap();
-        fs::write(dir.join("batten.toml"), ADMITTED).unwrap();
+    fn admission_fixture(files: &crate::fsio::files::Memory, name: &str) -> PathBuf {
+        let dir = files.scratch(name);
+        files.create_dir_all_at(dir.join("policy")).unwrap();
+        files.create_dir_all_at(dir.join("src")).unwrap();
+        files
+            .replace_at(dir.join("policy/owned.rego"), "package owned\n")
+            .unwrap();
+        files.replace_at(dir.join("src/held.rs"), "held\n").unwrap();
+        files
+            .replace_at(dir.join("src/other.rs"), "other\n")
+            .unwrap();
+        files.replace_at(dir.join("batten.toml"), ADMITTED).unwrap();
         dir
     }
 
-    fn admission_epoch(dir: &std::path::Path) -> String {
+    fn admission_epoch(files: &crate::fsio::files::Memory, dir: &std::path::Path) -> String {
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         super::for_admission(
-            &crate::config::ParseCache::off(),
+            &cache_off(),
             dir,
             None,
             "owned",
@@ -1058,9 +1066,12 @@ mod tests {
     /// unbound `0b52c8aa`, issued by a branch build and spent by the pin.
     #[test]
     fn an_admission_binds_no_engine_version() {
-        let dir = admission_fixture("epoch-admission-entries");
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+        let dir = admission_fixture(&files, "epoch-admission-entries");
         let entries = super::admission_entries(
-            &crate::config::ParseCache::off(),
+            &cache_off(),
             &dir,
             None,
             "owned",
@@ -1079,8 +1090,9 @@ mod tests {
     /// unbound `eba66262` and `2d907ce9` within minutes of the owner's answer.
     #[test]
     fn an_unrelated_change_keeps_an_admission_bound() {
-        let dir = admission_fixture("epoch-admission-kept");
-        let issued = admission_epoch(&dir);
+        let files = crate::fsio::files::Memory::new();
+        let dir = admission_fixture(&files, "epoch-admission-kept");
+        let issued = admission_epoch(&files, &dir);
         // A PIN BUMP TOO: every session's pin moves on this branch.
         let moved = format!("engine = {{ release = \"v9.9.9\" }}\n\n{ADMITTED}")
             .replace("severity = \"warn\"", "severity = \"deny\"")
@@ -1089,9 +1101,11 @@ mod tests {
                 "rule = \"other\"\nreason = \"moved\"\n",
             )
             + "\n[[verb]]\nid = \"added\"\n";
-        fs::write(dir.join("batten.toml"), moved).unwrap();
-        fs::write(dir.join("src/other.rs"), "moved\n").unwrap();
-        assert_eq!(admission_epoch(&dir), issued);
+        files.replace_at(dir.join("batten.toml"), moved).unwrap();
+        files
+            .replace_at(dir.join("src/other.rs"), "moved\n")
+            .unwrap();
+        assert_eq!(admission_epoch(&files, &dir), issued);
     }
 
     /// WHAT IT ADMITS STILL UNBINDS IT: the rule's own row, a verdict row
@@ -1100,6 +1114,7 @@ mod tests {
     /// repository. Fails by: any one of them left out of the binding.
     #[test]
     fn a_change_to_what_it_admits_unbinds_an_admission() {
+        let files = crate::fsio::files::Memory::new();
         let row = ADMITTED.replace(
             "module = \"policy/owned.rego\"\n",
             "module = \"policy/owned.rego\"\nseverity = \"warn\"\n",
@@ -1111,10 +1126,14 @@ mod tests {
             ("module", "policy/owned.rego", "package owned\n# moved\n"),
         ];
         for (what, path, text) in edits {
-            let dir = admission_fixture(&format!("epoch-admission-{what}"));
-            let issued = admission_epoch(&dir);
-            fs::write(dir.join(path), text).unwrap();
-            assert_ne!(admission_epoch(&dir), issued, "a changed {what} unbinds");
+            let dir = admission_fixture(&files, &format!("epoch-admission-{what}"));
+            let issued = admission_epoch(&files, &dir);
+            files.replace_at(dir.join(path), text).unwrap();
+            assert_ne!(
+                admission_epoch(&files, &dir),
+                issued,
+                "a changed {what} unbinds"
+            );
         }
     }
 
@@ -1167,7 +1186,7 @@ mod tests {
     /// of the same surface answers, on the miss that writes and the read after.
     #[test]
     fn the_cached_epoch_is_the_uncached_one() {
-        let dir = repo("cached", "version = 1\n");
+        let dir = repo_on_disk("cached", "version = 1\n");
         crate::testing::contain_state(&dir.join("state"));
         let uncached = describe(&crate::config::ParseCache::off(), &dir, None).unwrap();
         assert_eq!(
@@ -1184,7 +1203,7 @@ mod tests {
     /// entry that answers for a surface whose file has since changed.
     #[test]
     fn the_cache_is_written_and_never_outlives_its_surface() {
-        let dir = repo("cache-written", "version = 1\n");
+        let dir = repo_on_disk("cache-written", "version = 1\n");
         crate::testing::contain_state(&dir.join("state"));
         describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap();
         let entry = cache_path(&state_dir(&crate::fsio::files::Disk, &dir).unwrap()).unwrap();
@@ -1204,7 +1223,18 @@ mod tests {
     }
 
     /// A scratch repository whose `batten.toml` is `text`.
-    fn repo(name: &str, text: &str) -> PathBuf {
+    fn repo(files: &crate::fsio::files::Memory, name: &str, text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join("batten-epoch-tests").join(name);
+        let _ = files.remove_dir_all(&dir);
+        files.create_dir_all_at(&dir).unwrap();
+        files.replace_at(dir.join("batten.toml"), text).unwrap();
+        dir
+    }
+
+    /// [`repo`] on the disk, for the cases whose subject is the cache entry
+    /// filed under the clone's state directory: git discovers that directory
+    /// from a real checkout, and `contain_state` redirects it process-wide.
+    fn repo_on_disk(name: &str, text: &str) -> PathBuf {
         let dir = std::env::temp_dir().join("batten-epoch-tests").join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1251,10 +1281,13 @@ mod tests {
 
     #[test]
     fn the_same_surface_hashes_the_same_twice() {
-        let dir = repo("stable", "version = 1\n");
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+        let dir = repo(&files, "stable", "version = 1\n");
         assert_eq!(
-            compute(&crate::config::ParseCache::off(), &dir, None).unwrap(),
-            compute(&crate::config::ParseCache::off(), &dir, None).unwrap()
+            compute(&cache_off(), &dir, None).unwrap(),
+            compute(&cache_off(), &dir, None).unwrap()
         );
     }
 
@@ -1282,41 +1315,49 @@ mod tests {
 
     #[test]
     fn changing_a_tracked_file_changes_the_epoch() {
-        let dir = repo("changes", "version = 1\n");
-        let before = compute(&crate::config::ParseCache::off(), &dir, None).unwrap();
-        fs::write(
-            dir.join("batten.toml"),
-            "version = 1\nstrictness = \"strict\"\n",
-        )
-        .unwrap();
-        assert_ne!(
-            before,
-            compute(&crate::config::ParseCache::off(), &dir, None).unwrap()
-        );
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+        let dir = repo(&files, "changes", "version = 1\n");
+        let before = compute(&cache_off(), &dir, None).unwrap();
+        files
+            .replace_at(
+                dir.join("batten.toml"),
+                "version = 1\nstrictness = \"strict\"\n",
+            )
+            .unwrap();
+        assert_ne!(before, compute(&cache_off(), &dir, None).unwrap());
     }
 
     #[test]
     fn a_line_ending_difference_does_not_change_the_epoch() {
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         // The same policy checked out on Windows must attribute identically, or
         // the epoch would distinguish runs governed by the same rules.
-        let unix = repo("eol-lf", "version = 1\n");
-        let windows = repo("eol-crlf", "version = 1\r\n");
+        let unix = repo(&files, "eol-lf", "version = 1\n");
+        let windows = repo(&files, "eol-crlf", "version = 1\r\n");
         assert_eq!(
-            compute(&crate::config::ParseCache::off(), &unix, None).unwrap(),
-            compute(&crate::config::ParseCache::off(), &windows, None).unwrap()
+            compute(&cache_off(), &unix, None).unwrap(),
+            compute(&cache_off(), &windows, None).unwrap()
         );
     }
 
     #[test]
     fn an_unreadable_tracked_path_is_refused_by_name() {
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         // The load-bearing refusal: skipping would compute a *stable* epoch over
         // a surface that changed, which looks exactly like a valid answer. It is
         // a Usage error because the tracked set is config.
         let dir = repo(
+            &files,
             "unreadable",
             "version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"gone\"]\n",
         );
-        let err = compute(&crate::config::ParseCache::off(), &dir, None).unwrap_err();
+        let err = compute(&cache_off(), &dir, None).unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
         assert!(
             err.to_string().contains("gone"),
@@ -1326,8 +1367,11 @@ mod tests {
 
     #[test]
     fn the_epoch_is_lowercase_hex_of_the_expected_width() {
-        let dir = repo("shape", "version = 1\n");
-        let epoch = compute(&crate::config::ParseCache::off(), &dir, None).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+        let dir = repo(&files, "shape", "version = 1\n");
+        let epoch = compute(&cache_off(), &dir, None).unwrap();
         assert_eq!(epoch.len(), 64);
         assert!(
             epoch
@@ -1342,6 +1386,7 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod rule_surface_tests {
+    use crate::fsio::files::FilesAt as _;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -1373,7 +1418,35 @@ mod rule_surface_tests {
     }
 
     /// A scratch repository with `config`, the module and an `AGENTS.md`.
-    fn repo(name: &str, config: &str) -> PathBuf {
+    fn repo(files: &crate::fsio::files::Memory, name: &str, config: &str) -> PathBuf {
+        let dir = files.scratch(name);
+        files.create_dir_all_at(dir.join("policy")).unwrap();
+        files.replace_at(dir.join("batten.toml"), config).unwrap();
+        files
+            .replace_at(dir.join("policy/held.rego"), MODULE)
+            .unwrap();
+        files
+            .replace_at(
+                dir.join("policy/other.rego"),
+                "package batten.other\n\nimport rego.v1\n\nrules contains \"x\"\n",
+            )
+            .unwrap();
+        files
+            .replace_at(dir.join("AGENTS.md"), "# guide\n")
+            .unwrap();
+        dir
+    }
+
+    fn epoch(files: &crate::fsio::files::Memory, dir: &Path) -> String {
+        let cache_off =
+            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+        for_rule(&cache_off(), dir, None, RULE, VERDICT).unwrap()
+    }
+
+    /// [`repo`] on the disk, for the case whose subject is the rule's cache
+    /// entry under the clone's state directory, which git discovers from a
+    /// real checkout.
+    fn repo_on_disk(name: &str, config: &str) -> PathBuf {
         let dir = crate::scratch::scratch(name);
         fs::create_dir_all(dir.join("policy")).unwrap();
         fs::write(dir.join("batten.toml"), config).unwrap();
@@ -1387,7 +1460,8 @@ mod rule_surface_tests {
         dir
     }
 
-    fn epoch(dir: &Path) -> String {
+    /// [`epoch`] over the disk, beside [`repo_on_disk`].
+    fn epoch_on_disk(dir: &Path) -> String {
         for_rule(&crate::config::ParseCache::off(), dir, None, RULE, VERDICT).unwrap()
     }
 
@@ -1396,13 +1470,22 @@ mod rule_surface_tests {
     /// config edit voiding the held admission (#1276).
     #[test]
     fn an_unrelated_verb_row_or_tracked_file_leaves_the_epoch() {
-        let dir = repo("epoch-rule-unrelated", &config("", "restore it"));
-        let before = epoch(&dir);
-        fs::write(dir.join("batten.toml"), config("", "copy it instead")).unwrap();
-        assert_eq!(epoch(&dir), before, "the module reads no `[[verb]]` row");
-        fs::write(dir.join("AGENTS.md"), "# guide, edited\n").unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = repo(&files, "epoch-rule-unrelated", &config("", "restore it"));
+        let before = epoch(&files, &dir);
+        files
+            .replace_at(dir.join("batten.toml"), config("", "copy it instead"))
+            .unwrap();
         assert_eq!(
-            epoch(&dir),
+            epoch(&files, &dir),
+            before,
+            "the module reads no `[[verb]]` row"
+        );
+        files
+            .replace_at(dir.join("AGENTS.md"), "# guide, edited\n")
+            .unwrap();
+        assert_eq!(
+            epoch(&files, &dir),
             before,
             "the row hands it no `AGENTS.md` content"
         );
@@ -1412,6 +1495,7 @@ mod rule_surface_tests {
     /// in its epoch, or one whose store it does read dropped from it.
     #[test]
     fn only_a_recorder_row_for_a_store_it_reads_moves_the_epoch() {
+        let files = crate::fsio::files::Memory::new();
         let recorder = |name: &str, record: &str| {
             format!(
                 "\n[[recorder]]\nname = \"{name}\"\nrecord = \"{record}\"\ntool = \"save_issue\"\n\
@@ -1427,16 +1511,27 @@ mod rule_surface_tests {
                 recorder(read, "board-writes")
             )
         };
-        let dir = repo("epoch-rule-recorder", &with("unread", "read"));
-        let before = epoch(&dir);
-        fs::write(dir.join("batten.toml"), with("unread-renamed", "read")).unwrap();
-        assert_eq!(epoch(&dir), before, "the module reads no `other-writes`");
-        fs::write(
-            dir.join("batten.toml"),
-            with("unread-renamed", "read-renamed"),
-        )
-        .unwrap();
-        assert_ne!(epoch(&dir), before, "the module reads `board-writes`");
+        let dir = repo(&files, "epoch-rule-recorder", &with("unread", "read"));
+        let before = epoch(&files, &dir);
+        files
+            .replace_at(dir.join("batten.toml"), with("unread-renamed", "read"))
+            .unwrap();
+        assert_eq!(
+            epoch(&files, &dir),
+            before,
+            "the module reads no `other-writes`"
+        );
+        files
+            .replace_at(
+                dir.join("batten.toml"),
+                with("unread-renamed", "read-renamed"),
+            )
+            .unwrap();
+        assert_ne!(
+            epoch(&files, &dir),
+            before,
+            "the module reads `board-writes`"
+        );
     }
 
     /// A rule WITH a module is served from its cache entry while the module is
@@ -1448,11 +1543,15 @@ mod rule_surface_tests {
     /// its epoch on every refusal (CLOUD-2789, shard 0/8's survivor).
     #[test]
     fn a_module_rules_cached_epoch_is_served_while_its_module_holds() {
-        let dir = repo("epoch-rule-cached", &config("", "restore it"));
+        let dir = repo_on_disk("epoch-rule-cached", &config("", "restore it"));
         let cold =
             super::for_rule_cached(&crate::config::ParseCache::off(), &dir, None, RULE, VERDICT)
                 .unwrap();
-        assert_eq!(cold, epoch(&dir), "the cache answers what `for_rule` does");
+        assert_eq!(
+            cold,
+            epoch_on_disk(&dir),
+            "the cache answers what `for_rule` does"
+        );
         let root = super::state_dir(&crate::fsio::files::Disk, &dir)
             .as_deref()
             .and_then(crate::cache::root_under)
@@ -1494,24 +1593,27 @@ mod rule_surface_tests {
     /// row or its module changing leaves an admission bound.
     #[test]
     fn its_own_row_or_module_moves_the_epoch() {
-        let dir = repo("epoch-rule-own", &config("", "restore it"));
-        let before = epoch(&dir);
-        fs::write(
-            dir.join("batten.toml"),
-            config(
-                "base = \"origin/main\"\ndelta_sources = [\"**\"]\n",
-                "restore it",
-            ),
-        )
-        .unwrap();
-        let moved = epoch(&dir);
+        let files = crate::fsio::files::Memory::new();
+        let dir = repo(&files, "epoch-rule-own", &config("", "restore it"));
+        let before = epoch(&files, &dir);
+        files
+            .replace_at(
+                dir.join("batten.toml"),
+                config(
+                    "base = \"origin/main\"\ndelta_sources = [\"**\"]\n",
+                    "restore it",
+                ),
+            )
+            .unwrap();
+        let moved = epoch(&files, &dir);
         assert_ne!(moved, before, "its own row moved");
-        fs::write(
-            dir.join("policy/held.rego"),
-            format!("{MODULE}\n# edited\n"),
-        )
-        .unwrap();
-        assert_ne!(epoch(&dir), moved, "its module moved");
+        files
+            .replace_at(
+                dir.join("policy/held.rego"),
+                format!("{MODULE}\n# edited\n"),
+            )
+            .unwrap();
+        assert_ne!(epoch(&files, &dir), moved, "its module moved");
     }
 
     /// A row with no module reads no file content, so `batten.toml` is still
@@ -1523,6 +1625,7 @@ mod rule_surface_tests {
     /// the whole config and voids its admissions on any edit (CLOUD-2789).
     #[test]
     fn a_moduleless_row_naming_the_config_keeps_its_projection() {
+        let files = crate::fsio::files::Memory::new();
         let moduleless = |severity: &str| {
             format!(
                 "version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"AGENTS.md\"]\n\n\
@@ -1533,10 +1636,16 @@ mod rule_surface_tests {
                  module = \"policy/other.rego\"\nseverity = \"{severity}\"\n"
             )
         };
-        let dir = repo("epoch-rule-moduleless", &moduleless("deny"));
-        let before = epoch(&dir);
-        fs::write(dir.join("batten.toml"), moduleless("warn")).unwrap();
-        assert_eq!(epoch(&dir), before, "another rule's row is not its input");
+        let dir = repo(&files, "epoch-rule-moduleless", &moduleless("deny"));
+        let before = epoch(&files, &dir);
+        files
+            .replace_at(dir.join("batten.toml"), moduleless("warn"))
+            .unwrap();
+        assert_eq!(
+            epoch(&files, &dir),
+            before,
+            "another rule's row is not its input"
+        );
     }
 
     /// Fails by: a read the projection cannot name (`input.facts`) narrowed as
@@ -1544,21 +1653,39 @@ mod rule_surface_tests {
     /// dropped.
     #[test]
     fn an_unnamed_read_or_a_declared_document_still_moves_the_epoch() {
-        let dir = repo("epoch-rule-opaque", &config("", "restore it"));
-        fs::write(
-            dir.join("policy/held.rego"),
-            MODULE.replace("count(input.tree[\"base-delta\"]) > 0", "input.facts.x"),
-        )
-        .unwrap();
-        let before = epoch(&dir);
-        fs::write(dir.join("batten.toml"), config("", "copy it instead")).unwrap();
-        assert_ne!(epoch(&dir), before, "an unnamed read keeps every table");
+        let files = crate::fsio::files::Memory::new();
+        let dir = repo(&files, "epoch-rule-opaque", &config("", "restore it"));
+        files
+            .replace_at(
+                dir.join("policy/held.rego"),
+                MODULE.replace("count(input.tree[\"base-delta\"]) > 0", "input.facts.x"),
+            )
+            .unwrap();
+        let before = epoch(&files, &dir);
+        files
+            .replace_at(dir.join("batten.toml"), config("", "copy it instead"))
+            .unwrap();
+        assert_ne!(
+            epoch(&files, &dir),
+            before,
+            "an unnamed read keeps every table"
+        );
 
         let documents = "documents = [\"AGENTS.md\"]\n";
-        let dir = repo("epoch-rule-document", &config(documents, "restore it"));
-        let before = epoch(&dir);
-        fs::write(dir.join("AGENTS.md"), "# guide, edited\n").unwrap();
-        assert_ne!(epoch(&dir), before, "a declared document is an input");
+        let dir = repo(
+            &files,
+            "epoch-rule-document",
+            &config(documents, "restore it"),
+        );
+        let before = epoch(&files, &dir);
+        files
+            .replace_at(dir.join("AGENTS.md"), "# guide, edited\n")
+            .unwrap();
+        assert_ne!(
+            epoch(&files, &dir),
+            before,
+            "a declared document is an input"
+        );
     }
 
     /// This repository's own `issue file held` module reads only keys the
