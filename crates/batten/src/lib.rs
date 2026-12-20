@@ -28766,7 +28766,7 @@ fn admitted(
         out,
         err,
     )?;
-    snapshot_protected(policy, envelope, &decision);
+    snapshot_protected(cache.files(), policy, envelope, &decision);
     Ok(decision)
 }
 
@@ -28805,7 +28805,12 @@ fn protected_snapshot_path(root: &Path, call: &str) -> Option<PathBuf> {
 /// Only an ALLOWED shell call is snapshotted: a refused one never runs. A
 /// failure to write is silent and costs only the comparison — the pre-call
 /// gate has already judged every path the command names.
-fn snapshot_protected(policy: &hook::Policy, envelope: &hook::Envelope, decision: &hook::Decision) {
+fn snapshot_protected(
+    files: &dyn crate::fsio::files::Files,
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+    decision: &hook::Decision,
+) {
     if envelope.event != crate::config_model::Event::PreTool
         || envelope.operation != hook::Operation::Execute
         || matches!(decision, hook::Decision::Deny(_))
@@ -28823,9 +28828,9 @@ fn snapshot_protected(policy: &hook::Policy, envelope: &hook::Envelope, decision
     let digests = protected_digest_cache(hook_authority_root());
     let prior: Option<std::collections::BTreeMap<String, String>> = digests
         .as_deref()
-        .and_then(|path| crate::fsio::stream::source_text(path).ok())
+        .and_then(|path| files.source_text(path).ok())
         .and_then(|text| batten_facts::json::from_str(&text).ok());
-    let Some((root, patterns, state)) = policy.protected_snapshot(prior.as_ref()) else {
+    let Some((root, patterns, state)) = policy.protected_snapshot(files, prior.as_ref()) else {
         return;
     };
     // ABSOLUTE, BECAUSE THE POST-CALL HOOK RUNS WHERE THE CALL LEFT IT (#1276):
@@ -28838,9 +28843,12 @@ fn snapshot_protected(policy: &hook::Policy, envelope: &hook::Envelope, decision
     if prior.as_ref() != Some(&state)
         && let Some(cache) = digests.as_deref()
         && let Some(parent) = cache.parent()
-        && std::fs::create_dir_all(parent).is_ok()
+        && files.create_dir_all(parent).is_ok()
     {
-        let _cached = crate::durable::replace(cache, batten_facts::json::json!(state).to_string());
+        let _cached = files.replace(
+            cache,
+            batten_facts::json::json!(state).to_string().as_bytes(),
+        );
     }
     // WHERE HISTORY STOOD BEFORE THE CALL (CLOUD-2923): the post-call arm
     // excuses a change that is only `HEAD` moving forward onto commits the
@@ -28858,11 +28866,11 @@ fn snapshot_protected(policy: &hook::Policy, envelope: &hook::Envelope, decision
         "head": head, "at": at,
     });
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && files.create_dir_all(parent).is_err()
     {
         return;
     }
-    let _written = crate::durable::replace(&path, body.to_string());
+    let _written = files.replace(&path, body.to_string().as_bytes());
 }
 
 /// The `paths` whose working-tree bytes equal their blob at the CURRENT `HEAD`,
@@ -28982,10 +28990,10 @@ fn protected_escape(
     let Some(path) = protected_snapshot_path(hook_authority_root(), call) else {
         return Ok(None);
     };
-    let Ok(text) = crate::fsio::stream::source_text(&path) else {
+    let Ok(text) = cache.files().source_text(&path) else {
         return Ok(None);
     };
-    let _removed = std::fs::remove_file(&path);
+    let _removed = cache.files().remove_file(&path);
     let Ok(snapshot) = batten_facts::json::from_str::<batten_facts::json::Value>(&text) else {
         return Ok(None);
     };
@@ -28994,7 +29002,8 @@ fn protected_escape(
         batten_facts::json::from_value(snapshot["patterns"].clone()).unwrap_or_default();
     let before: std::collections::BTreeMap<String, String> =
         batten_facts::json::from_value(snapshot["state"].clone()).unwrap_or_default();
-    let Some(after) = hook::protected_state_of(&root, &patterns, Some(&before)) else {
+    let Some(after) = hook::protected_state_of(cache.files(), &root, &patterns, Some(&before))
+    else {
         return Ok(None);
     };
     let changed = hook::protected_changes(&before, &after);

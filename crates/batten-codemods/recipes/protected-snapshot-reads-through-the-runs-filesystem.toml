@@ -1,0 +1,83 @@
+requires = "^1.16"
+summary = "the protected-path snapshot (its walk, digests, digest cache and per-call record) reads and writes through the run's filesystem: the hook's admission and post-call escape hand on their parse cache's filesystem, the walk the one it was handed (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "protected_state",
+    "walk_protected",
+    "content_digest",
+    "protected_state_of",
+    "hook::protected_state_of",
+    "snapshot_protected",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "protected_state",
+    "walk_protected",
+    "content_digest",
+  ], from = [
+    "cache.files()",
+  ], to = "files", within = [
+    "protected_state",
+    "walk_protected",
+    "protected_state_of",
+    "protected_snapshot",
+  ] },
+]
+fixtures = [
+  { before = """
+pub(crate) fn protected_state(root: &Path, protected: &PathSet, prior: Option<&Map>) -> Map {
+    walk_protected(root, start, protected, prior, &mut state);
+    state
+}
+fn walk_protected(root: &Path, start: &str, protected: &PathSet, prior: Option<&Map>, state: &mut Map) {
+    let digest = reused.unwrap_or_else(|| content_digest(&path));
+    let s = "content_digest(&path)";
+}
+fn content_digest(path: &Path) -> String {
+    String::new()
+}
+impl Policy {
+    pub(crate) fn protected_snapshot(&self, prior: Option<&Map>) -> Option<Map> {
+        Some(protected_state(&root, &self.protected, prior))
+    }
+}
+pub(crate) fn protected_state_of(root: &Path, patterns: &[String], prior: Option<&Map>) -> Option<Map> {
+    Some(protected_state(root, &set, prior))
+}
+fn admitted(cache: &C, policy: &P) {
+    snapshot_protected(policy, envelope, &decision);
+}
+fn snapshot_protected(policy: &P, envelope: &E, decision: &D) {}
+fn protected_escape(cache: &C) {
+    let after = hook::protected_state_of(&root, &patterns, Some(&before));
+}
+""", after = """
+pub(crate) fn protected_state(files: &dyn crate::fsio::files::Files, root: &Path, protected: &PathSet, prior: Option<&Map>) -> Map {
+    walk_protected(files, root, start, protected, prior, &mut state);
+    state
+}
+fn walk_protected(files: &dyn crate::fsio::files::Files, root: &Path, start: &str, protected: &PathSet, prior: Option<&Map>, state: &mut Map) {
+    let digest = reused.unwrap_or_else(|| content_digest(files, &path));
+    let s = "content_digest(&path)";
+}
+fn content_digest(files: &dyn crate::fsio::files::Files, path: &Path) -> String {
+    String::new()
+}
+impl Policy {
+    pub(crate) fn protected_snapshot(&self, prior: Option<&Map>) -> Option<Map> {
+        Some(protected_state(files, &root, &self.protected, prior))
+    }
+}
+pub(crate) fn protected_state_of(files: &dyn crate::fsio::files::Files, root: &Path, patterns: &[String], prior: Option<&Map>) -> Option<Map> {
+    Some(protected_state(files, root, &set, prior))
+}
+fn admitted(cache: &C, policy: &P) {
+    snapshot_protected(cache.files(), policy, envelope, &decision);
+}
+fn snapshot_protected(files: &dyn crate::fsio::files::Files, policy: &P, envelope: &E, decision: &D) {}
+fn protected_escape(cache: &C) {
+    let after = hook::protected_state_of(cache.files(), &root, &patterns, Some(&before));
+}
+""" },
+]

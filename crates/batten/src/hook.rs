@@ -14284,6 +14284,7 @@ fn protects(policy: &Policy, path: &str) -> bool {
 /// is bounded: a protected set reaching past the bound is read as far as the
 /// bound, which can only miss a file, never invent a change.
 pub(crate) fn protected_state(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     protected: &crate::path_set::PathSet,
     prior: Option<&std::collections::BTreeMap<String, String>>,
@@ -14295,7 +14296,7 @@ pub(crate) fn protected_state(
             None => pattern,
             Some(at) => pattern[..at].rsplit_once('/').map_or("", |(dir, _)| dir),
         };
-        walk_protected(root, start, protected, prior, &mut state);
+        walk_protected(files, root, start, protected, prior, &mut state);
     }
     state
 }
@@ -14305,6 +14306,7 @@ const PROTECTED_WALK_BOUND: usize = 20_000;
 
 /// Record `start` (a file, or every protected file under a directory).
 fn walk_protected(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     start: &str,
     protected: &crate::path_set::PathSet,
@@ -14323,59 +14325,67 @@ fn walk_protected(
         } else {
             root.join(&relative)
         };
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        let Ok(meta) = files.symlink_meta(&path) else {
             continue;
         };
-        if meta.is_dir() {
-            if relative == ".git" || relative.ends_with("/.git") {
+        match meta.kind {
+            crate::fsio::files::Kind::Dir => {
+                if relative == ".git" || relative.ends_with("/.git") {
+                    continue;
+                }
+                let Ok(names) = files.list(&path) else {
+                    continue;
+                };
+                for name in names {
+                    pending.push(if relative.is_empty() {
+                        name
+                    } else {
+                        format!("{relative}/{name}")
+                    });
+                }
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(&path) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                pending.push(if relative.is_empty() {
-                    name
-                } else {
-                    format!("{relative}/{name}")
-                });
-            }
-        } else if protected.contains(&relative) {
-            let identity = fingerprint(&meta);
+            crate::fsio::files::Kind::File | crate::fsio::files::Kind::Other => {}
+        }
+        if protected.contains(&relative) {
+            let identity = fingerprint(files, &path, meta.len);
             let reused = prior
                 .and_then(|prior| prior.get(&relative))
                 .and_then(|entry| entry.split_once('#'))
-                .filter(|(was, _)| *was == identity)
+                .filter(|(was, _)| Some(*was) == identity.as_deref())
                 .map(|(_, digest)| digest.to_owned());
-            let digest = reused.unwrap_or_else(|| content_digest(&path));
+            let identity = identity.unwrap_or_else(|| String::from("unstated"));
+            let digest = reused.unwrap_or_else(|| content_digest(files, &path));
             state.insert(relative, format!("{identity}#{digest}"));
         }
     }
 }
 
-/// A file's identity for [`protected_state`]: length, modification time and,
-/// on unix, inode.
-fn fingerprint(meta: &std::fs::Metadata) -> String {
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos());
-    #[cfg(unix)]
-    let inode = std::os::unix::fs::MetadataExt::ino(meta);
-    #[cfg(not(unix))]
-    let inode = 0_u64;
-    format!("{}:{modified}:{inode}", meta.len())
+/// A file's identity for [`protected_state`]: its length and the change
+/// identity the run's filesystem records for it (git's stat tuple on disk).
+/// `None` where that filesystem records none, so no prior digest is reused
+/// and the file is read again.
+fn fingerprint(files: &dyn crate::fsio::files::Files, path: &Path, len: u64) -> Option<String> {
+    files
+        .identity(path)
+        .map(|(stat, changed)| format!("{len}:{stat}:{}", changed.as_nanos()))
 }
 
 /// A file's bytes as a BLAKE3 hex digest; an unreadable file is its own
 /// marker, which differs from every digest, so it can only read as changed.
-fn content_digest(path: &Path) -> String {
-    crate::fsio::stream::source_bytes(path).map_or_else(
-        |_| String::from("unreadable"),
-        |bytes| blake3::hash(&bytes).to_hex().to_string(),
-    )
+fn content_digest(files: &dyn crate::fsio::files::Files, path: &Path) -> String {
+    let mut hasher = blake3::Hasher::new();
+    files
+        .open(path)
+        .and_then(|stream| {
+            crate::fsio::stream::each_chunk_of(stream, |chunk| {
+                hasher.update(chunk);
+            })
+        })
+        .map_or_else(
+            |_| String::from("unreadable"),
+            |()| hasher.finalize().to_hex().to_string(),
+        )
 }
 
 /// The content half of a [`protected_state`] entry: the digest after `#`, or
@@ -14411,6 +14421,7 @@ impl Policy {
     /// reading, whose digests are reused wherever a stat has not moved.
     pub(crate) fn protected_snapshot(
         &self,
+        files: &dyn crate::fsio::files::Files,
         prior: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Option<(
         std::path::PathBuf,
@@ -14427,7 +14438,7 @@ impl Policy {
             .into_iter()
             .map(ToOwned::to_owned)
             .collect();
-        let state = protected_state(&root, &self.protected, prior);
+        let state = protected_state(files, &root, &self.protected, prior);
         Some((root, patterns, state))
     }
 }
@@ -14436,12 +14447,13 @@ impl Policy {
 /// they came from, reusing `prior`'s digest wherever the stat is unchanged;
 /// `None` when they no longer compile.
 pub(crate) fn protected_state_of(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     patterns: &[String],
     prior: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Option<std::collections::BTreeMap<String, String>> {
     let set = crate::path_set::PathSet::includes("protected", patterns).ok()?;
-    Some(protected_state(root, &set, prior))
+    Some(protected_state(files, root, &set, prior))
 }
 
 /// Compose the protected-path refusal: what was aimed where, and what to run.
@@ -26886,7 +26898,13 @@ deny contains "refused by themodule" if {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, file).unwrap();
         }
-        let state = protected_state_of(&root, &[String::from("**")], None).unwrap();
+        let state = protected_state_of(
+            &crate::fsio::files::Disk,
+            &root,
+            &[String::from("**")],
+            None,
+        )
+        .unwrap();
         assert_eq!(
             state.keys().map(String::as_str).collect::<Vec<_>>(),
             ["a", "sub/b"]
@@ -27054,7 +27072,13 @@ deny contains "refused by themodule" if {
         for at in 0..PROTECTED_WALK_BOUND + 5 {
             std::fs::write(root.join("d").join(at.to_string()), "").unwrap();
         }
-        let state = protected_state_of(&root, &[String::from("d/**")], None).unwrap();
+        let state = protected_state_of(
+            &crate::fsio::files::Disk,
+            &root,
+            &[String::from("d/**")],
+            None,
+        )
+        .unwrap();
         assert_eq!(
             state.len(),
             PROTECTED_WALK_BOUND - 1,
@@ -27077,13 +27101,51 @@ deny contains "refused by themodule" if {
     /// foreground call, and the post-call comparison refused that call
     /// (CLOUD-2789).
     #[test]
+    fn a_protected_tree_is_walked_and_digested_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let root = Path::new("/r");
+        files
+            .create_dir_all(&root.join("d/deep"))
+            .expect("in-memory directories");
+        files
+            .replace(&root.join("d/deep/guarded.rego"), b"package x\n")
+            .expect("an in-memory module");
+        files
+            .replace(&root.join("d/loose.txt"), b"not protected\n")
+            .expect("an in-memory file");
+        let patterns = [String::from("d/**/*.rego")];
+        let before = protected_state_of(&files, root, &patterns, None).unwrap();
+        assert_eq!(
+            before.keys().collect::<Vec<_>>(),
+            ["d/deep/guarded.rego"],
+            "the walk reaches the nested module and only it"
+        );
+        files
+            .replace(&root.join("d/deep/guarded.rego"), b"package y\n")
+            .expect("an in-memory rewrite");
+        let after = protected_state_of(&files, root, &patterns, Some(&before)).unwrap();
+        assert_eq!(
+            protected_changes(&before, &after),
+            ["d/deep/guarded.rego"],
+            "new bytes in the store are a change"
+        );
+        assert!(
+            protected_state_of(&crate::fsio::files::Disk, root, &patterns, None)
+                .unwrap()
+                .is_empty(),
+            "the disk holds no such tree"
+        );
+    }
+
+    #[test]
     fn a_rewrite_of_identical_bytes_is_no_protected_change() {
         let root = crate::scratch::scratch("hook-protected-same-bytes");
         std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
         let patterns = [String::from("guarded.rego")];
-        let before = protected_state_of(&root, &patterns, None).unwrap();
+        let before = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
         rewrite_via_rename(&root, "guarded.rego", "package x\n");
-        let after = protected_state_of(&root, &patterns, None).unwrap();
+        let after = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
         assert!(
             protected_changes(&before, &after).is_empty(),
             "same bytes through a new inode is not a write: {before:?} -> {after:?}"
@@ -27097,9 +27159,9 @@ deny contains "refused by themodule" if {
         let root = crate::scratch::scratch("hook-protected-other-bytes");
         std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
         let patterns = [String::from("guarded.rego")];
-        let before = protected_state_of(&root, &patterns, None).unwrap();
+        let before = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
         rewrite_via_rename(&root, "guarded.rego", "package y\n");
-        let after = protected_state_of(&root, &patterns, None).unwrap();
+        let after = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
         assert_eq!(protected_changes(&before, &after), ["guarded.rego"]);
     }
 
@@ -27111,7 +27173,7 @@ deny contains "refused by themodule" if {
         let root = crate::scratch::scratch("hook-protected-in-place");
         std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
         let patterns = [String::from("guarded.rego")];
-        let before = protected_state_of(&root, &patterns, None).unwrap();
+        let before = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .open(root.join("guarded.rego"))
@@ -27121,7 +27183,8 @@ deny contains "refused by themodule" if {
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
             .unwrap();
         drop(file);
-        let after = protected_state_of(&root, &patterns, Some(&before)).unwrap();
+        let after =
+            protected_state_of(&crate::fsio::files::Disk, &root, &patterns, Some(&before)).unwrap();
         assert_eq!(protected_changes(&before, &after), ["guarded.rego"]);
     }
 
@@ -27134,11 +27197,13 @@ deny contains "refused by themodule" if {
         let root = crate::scratch::scratch("hook-protected-lends");
         std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
         let patterns = [String::from("guarded.rego")];
-        let mut prior = protected_state_of(&root, &patterns, None).unwrap();
+        let mut prior =
+            protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
         let entry = prior.get_mut("guarded.rego").unwrap();
         let identity = entry.split_once('#').unwrap().0.to_owned();
         *entry = format!("{identity}#lent");
-        let after = protected_state_of(&root, &patterns, Some(&prior)).unwrap();
+        let after =
+            protected_state_of(&crate::fsio::files::Disk, &root, &patterns, Some(&prior)).unwrap();
         assert_eq!(after["guarded.rego"], format!("{identity}#lent"));
     }
 
