@@ -8159,6 +8159,20 @@ pub fn write_sites(envelope: &Envelope, start: &Path) -> Option<Vec<(Value, std:
     Some(sites)
 }
 
+/// The directory a call's relative writes resolve from: the call's own working
+/// directory where the run's filesystem holds it as a directory, else `root`.
+fn written_start(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &Envelope,
+    root: &Path,
+) -> PathBuf {
+    envelope
+        .cwd
+        .clone()
+        .filter(|dir| files.is_dir(dir))
+        .unwrap_or_else(|| root.to_path_buf())
+}
+
 /// Every file this call writes, by any route, each as
 /// `{"path": <path>, "types": [<type>…]}` (task #49): a write tool's target,
 /// each output redirection's, and each operand a program writes
@@ -10218,12 +10232,7 @@ fn call_document_wanting(
             // route: a module keys a gate on what is written, never on which
             // tool wrote it. Projected only for a reader, as every fact is.
             crate::facts::Fact::Written => {
-                let start = envelope
-                    .cwd
-                    .clone()
-                    .filter(|dir| dir.is_dir())
-                    .unwrap_or_else(|| root.to_path_buf());
-                Some(written(envelope, root, &start))
+                Some(written(envelope, root, &written_start(files, envelope, root)))
             }
             // WHAT THIS SESSION HAS READ (task #49), from the receipts the
             // post-call records under the session home's git directory, where
@@ -16765,6 +16774,28 @@ mod tests {
             .context("one entry with a path")?;
         anyhow::ensure!(Path::new(shown).is_absolute(), "unrooted entry: {shown}");
         Ok(())
+    }
+
+    /// A call's working directory starts its relative writes only where the
+    /// run's filesystem holds it as a directory.
+    ///
+    /// Fails by: the directory probe asking the disk, which holds none of it.
+    #[test]
+    fn a_calls_directory_is_the_written_start_only_where_the_store_holds_it() {
+        let files = crate::fsio::files::Memory::new();
+        let held = files.scratch("hook-written-start");
+        let at = |cwd: &Path| {
+            let mut call = envelope("echo x > f.rs");
+            call.cwd = Some(cwd.to_path_buf());
+            super::written_start(&files, &call, Path::new("/repo"))
+        };
+        assert_eq!(at(&held), held, "a directory the store holds is the start");
+        assert!(!held.exists(), "it is held in the store alone");
+        assert_eq!(
+            at(Path::new("/nowhere")),
+            Path::new("/repo"),
+            "a directory the store lacks falls back to the root"
+        );
     }
 
     /// Writing nothing is an empty list; writes that cannot be placed are
