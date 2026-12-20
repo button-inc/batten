@@ -87,7 +87,6 @@ crates/batten/src/reclaim.rs 1
 crates/batten/src/record.rs 27
 crates/batten/src/recorder.rs 5
 crates/batten/src/release.rs 1
-crates/batten/src/release_state.rs 1
 crates/batten/src/replay.rs 34
 crates/batten/src/rules.rs 16
 crates/batten/src/sbom.rs 27

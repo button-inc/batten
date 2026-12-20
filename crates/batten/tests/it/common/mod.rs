@@ -6582,30 +6582,28 @@ impl Ran {
     /// A verb's `Result` and the two channels it wrote, its error mapped to the
     /// exit the binary's boundary maps it to.
     pub(crate) fn of(answered: anyhow::Result<batten::ExitCode>, out: &[u8], err: &[u8]) -> Self {
+        Self::of_in(batten::output::Mode::default(), answered, out, err)
+    }
+
+    /// [`Ran::of`] under the output mode the run resolved, as `main` reports
+    /// a failure under it.
+    pub(crate) fn of_in(
+        mode: batten::output::Mode,
+        answered: anyhow::Result<batten::ExitCode>,
+        out: &[u8],
+        err: &[u8],
+    ) -> Self {
         let mut err = String::from_utf8_lossy(err).into_owned();
         let code = match answered {
             Ok(code) => code.code(),
             Err(failure) => {
-                // A PASSTHROUGH SAYS NOTHING, as `main::report` returns its byte
-                // and prints nothing: the wrapped command's own streams are
-                // the whole answer (16 Dec, `exec`'s transparent case).
-                if failure.downcast_ref::<batten::Passthrough>().is_none() {
-                    use std::fmt::Write as _;
-                    let _ = writeln!(err, "{failure:#}");
-                }
-                // AS `main` MAPS THEM: a deny on the exit-code contract is an
-                // `Err` carrying a `Denial` (exit 2), and a passthrough carries
-                // its own byte. Reading either as internal turned every
-                // in-process refusal into a 3.
-                if let Some(passthrough) = failure.downcast_ref::<batten::Passthrough>() {
-                    i32::from(passthrough.byte())
-                } else if failure.downcast_ref::<batten::Denial>().is_some() {
-                    batten::exit::ExitCode::Violation.code()
-                } else if failure.downcast_ref::<batten::UsageError>().is_some() {
-                    batten::exit::ExitCode::Usage.code()
-                } else {
-                    batten::exit::ExitCode::Internal.code()
-                }
+                // THE BINARY'S OWN RENDERING: `main` and this door both call
+                // `report_failure`, so a classed refusal keeps its
+                // `batten deny <class>` head in process (`config_fault_class`).
+                let mut said = Vec::new();
+                let byte = batten::report_failure(&failure, mode, &mut said);
+                err.push_str(&String::from_utf8_lossy(&said));
+                i32::from(byte)
             }
         };
         Self {
@@ -7037,10 +7035,17 @@ pub(crate) fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> R
             };
         }
         Err(refused) => {
+            // AS `main` RENDERS IT: one classed finding, not clap's own text.
+            let mut said = Vec::new();
+            batten::report_usage(
+                &refused.render().to_string(),
+                batten::output::Mode::default(),
+                &mut said,
+            );
             return Ran {
                 code: batten::exit::ExitCode::Usage.code(),
                 out: String::new(),
-                err: refused.to_string(),
+                err: String::from_utf8_lossy(&said).into_owned(),
             };
         }
     };
@@ -7104,7 +7109,12 @@ fn run_entered(
     // here ignored `--silent`, `-v` and the rest, so a ladder-gated line
     // printed in process that the binary withholds.
     let flags = batten::output::Presentation::from_argv(command_line.iter().skip(1).cloned());
-    let mode = batten::output::resolve(&flags).unwrap_or_default();
+    // A BAD `BATTEN_LOG_LEVEL` IS A USAGE ERROR, as `main` reports it under the
+    // default mode; `unwrap_or_default` here answered the verb instead (exit 0).
+    let mode = match batten::output::resolve(&flags) {
+        Ok(mode) => mode,
+        Err(failure) => return Ran::of(Err(failure), &[], &[]),
+    };
     // A STOP THAT UNWOUND HERE DIRECTLY IS NOT ALSO PENDING: the hook recorded
     // it on its way past, and left recorded the next run would raise it again.
     let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -7143,7 +7153,7 @@ fn run_entered(
     out.extend(out_said);
     err.extend(children.stderr);
     err.extend(err_said);
-    Ran::of(answered, &out, &err)
+    Ran::of_in(mode, answered, &out, &err)
 }
 
 /// [`run_in`] with `stdin` piped to the verb, as [`run_with_stdin`] pipes it:

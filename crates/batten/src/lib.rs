@@ -721,6 +721,84 @@ pub fn finish_run(err: &mut dyn Write) {
     }
 }
 
+/// Clap's own usage error, as the same classed finding (CLOUD-2078): its first
+/// line is the subject and the usage hint it prints after follows as diagnosis.
+/// The binary and the in-process door both call it, so a parse refusal reads
+/// the same either way.
+pub fn report_usage(rendered: &str, mode: output::Mode, err: &mut dyn Write) {
+    let mut lines = rendered.trim().lines();
+    let head = lines
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches("error: ")
+        .to_owned();
+    let subjects = [verdict::artifact(&head)];
+    let refusal =
+        refusal::Refusal::engine(error::Native::UsageRefused, &subjects, refusal::Fix::None);
+    let mut text = refusal.render_finding(refusal::Arm::Full);
+    let rest: Vec<&str> = lines.collect();
+    if !rest.is_empty() {
+        text.push('\n');
+        text.push_str(rest.join("\n").trim_start_matches('\n'));
+    }
+    let _ = output::error(mode, err, &text);
+}
+
+/// Write a verb's failure to `err` and pick its exit byte, whoever ran it
+/// (#1276): the binary's `main` and the in-process door both call this, so a
+/// config fault reads `batten deny <class>` in process as the binary prints
+/// it. Measured: the door wrote `{failure:#}`, so every classed usage
+/// refusal lost its head (`config_fault_class`).
+///
+/// Four destinations, by type, none gated by the ladder: a passthrough's own
+/// byte with nothing of Batten's; a mediation deny's reason unprefixed (exit
+/// `2`); a usage error (exit `1`) and an internal failure (exit `3`) each as
+/// ONE CLASSED FINDING (CLOUD-2078), further lines and a captured backtrace
+/// following as diagnosis. A reader that hung up is internal and silent: the
+/// run did not finish printing, and a finding would diagnose no defect.
+pub fn report_failure(failure: &anyhow::Error, mode: output::Mode, err: &mut dyn Write) -> u8 {
+    if let Some(passthrough) = failure.downcast_ref::<Passthrough>() {
+        return passthrough.byte();
+    }
+    if let Some(denial) = failure.downcast_ref::<Denial>() {
+        let _ = output::verdict(err, &denial.to_string());
+        return ExitCode::Violation.byte();
+    }
+    if failure.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+    }) {
+        return ExitCode::Internal.byte();
+    }
+    let code = if failure.downcast_ref::<UsageError>().is_some() {
+        ExitCode::Usage
+    } else {
+        ExitCode::Internal
+    };
+    let mut text = match refusal::of_failure(failure) {
+        Some((refusal, rest)) => {
+            let mut text = refusal.render_finding(refusal::Arm::Full);
+            if !rest.is_empty() {
+                text.push('\n');
+                text.push_str(&rest);
+            }
+            text
+        }
+        None => failure.to_string(),
+    };
+    // A BACKTRACE DIAGNOSES BATTEN, so only an internal failure carries one: a
+    // usage refusal is about the caller's input, and frames there are noise.
+    if code == ExitCode::Internal
+        && failure.backtrace().status() == std::backtrace::BacktraceStatus::Captured
+    {
+        text.push('\n');
+        text.push_str(&failure.backtrace().to_string());
+    }
+    let _ = output::error(mode, err, &text);
+    code.byte()
+}
+
 /// Execute a parsed [`Cli`], writing any data output to `out`, and return the
 /// [`ExitCode`] to hand back to the OS.
 ///

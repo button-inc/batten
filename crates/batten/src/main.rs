@@ -7,7 +7,7 @@
 //! consult, so `--quiet` could only ever be a promise. The lint that used to
 //! permit `print_stderr` here is gone with it.
 
-use std::io::{self, Write};
+use std::io::Write;
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -147,75 +147,7 @@ fn main() -> ExitCode {
 /// projection every other refusal takes. A message's further lines, and a
 /// backtrace `RUST_BACKTRACE` captured, follow the finding as diagnosis.
 fn report(failure: &anyhow::Error, mode: Mode, err: &mut dyn Write) -> ExitCode {
-    if let Some(passthrough) = failure.downcast_ref::<batten::Passthrough>() {
-        return ExitCode::from(passthrough.byte());
-    }
-    if let Some(denial) = failure.downcast_ref::<batten::Denial>() {
-        let _ = output::verdict(err, &denial.to_string());
-        return batten::ExitCode::Violation.into();
-    }
-    // A READER THAT HUNG UP IS NOT A BATTEN FAULT. `batten capture list | head`
-    // closes stdout once it has its lines, and the next write fails `EPIPE`.
-    // The run did not complete, so the code stays `Internal` — success would
-    // claim a verdict it never finished printing — but a finding and a
-    // backtrace would diagnose a defect that does not exist.
-    if failure.chain().any(|cause| {
-        cause
-            .downcast_ref::<io::Error>()
-            .is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
-    }) {
-        return batten::ExitCode::Internal.into();
-    }
-    let code = if failure.downcast_ref::<batten::UsageError>().is_some() {
-        batten::ExitCode::Usage
-    } else {
-        batten::ExitCode::Internal
-    };
-    let mut text = match batten::refusal::of_failure(failure) {
-        Some((refusal, rest)) => {
-            let mut text = refusal.render_finding(batten::refusal::Arm::Full);
-            if !rest.is_empty() {
-                text.push('\n');
-                text.push_str(&rest);
-            }
-            text
-        }
-        None => failure.to_string(),
-    };
-    // A BACKTRACE DIAGNOSES BATTEN, so only an internal failure carries one: a
-    // usage refusal is about the caller's input, and frames there are noise.
-    if code == batten::ExitCode::Internal
-        && failure.backtrace().status() == std::backtrace::BacktraceStatus::Captured
-    {
-        text.push('\n');
-        text.push_str(&failure.backtrace().to_string());
-    }
-    let _ = output::error(mode, err, &text);
-    code.into()
-}
-
-/// Clap's own usage error, as the same classed finding (CLOUD-2078): its first
-/// line is the subject and the usage hint it prints after follows as diagnosis.
-fn report_usage(rendered: &str, mode: Mode, err: &mut dyn Write) {
-    let mut lines = rendered.trim().lines();
-    let head = lines
-        .next()
-        .unwrap_or_default()
-        .trim_start_matches("error: ")
-        .to_owned();
-    let subjects = [batten::verdict::artifact(&head)];
-    let refusal = batten::refusal::Refusal::engine(
-        batten::error::Native::UsageRefused,
-        &subjects,
-        batten::refusal::Fix::None,
-    );
-    let mut text = refusal.render_finding(batten::refusal::Arm::Full);
-    let rest: Vec<&str> = lines.collect();
-    if !rest.is_empty() {
-        text.push('\n');
-        text.push_str(rest.join("\n").trim_start_matches('\n'));
-    }
-    let _ = output::error(mode, err, &text);
+    ExitCode::from(batten::report_failure(failure, mode, err))
 }
 
 fn real_main(
@@ -253,7 +185,7 @@ fn real_main(
                 let _ = failure.print();
                 return Ok(batten::ExitCode::Success);
             }
-            report_usage(&failure.render().to_string(), mode, err);
+            batten::report_usage(&failure.render().to_string(), mode, err);
             return Ok(batten::ExitCode::Usage);
         }
     };

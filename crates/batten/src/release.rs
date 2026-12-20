@@ -1013,7 +1013,7 @@ pub fn run(
             err,
         ),
         crate::cli::ReleaseCommand::Pin { at } => {
-            crate::release_state::run_pin(root, at.as_deref(), out, err)
+            crate::release_state::run_pin(cache.files(), root, at.as_deref(), out, err)
         }
         crate::cli::ReleaseCommand::Settings { last_run } => {
             crate::release_guard::run_settings(cache, fixture, last_run.as_deref(), out, err)

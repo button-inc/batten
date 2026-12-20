@@ -5674,8 +5674,10 @@ fn config_epoch_emits_the_digest_and_the_surface_it_covers() {
 #[test]
 fn config_lint_emits_its_document_even_when_clean() {
     // A data channel emits unconditionally. JSON that is sometimes absent is
-    // unparseable, which is why the empty case is the one worth pinning.
-    let dir = repo_with_committed_config("lint-json-clean");
+    // unparseable, which is why the empty case is the one worth pinning. A
+    // config with no rows: this repository's own carries rules the operator
+    // disabled and admitted, which are smells the document rightly lists.
+    let dir = repo_with_config("lint-json-clean", "version = 1\n");
     let output = batten_with(&dir, &["config", "lint", "-J"], &[]);
     let document: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("lint -J is JSON");
@@ -8852,9 +8854,21 @@ fn embedded_config(path: &str, key: &str, max_tokens: usize) -> String {
     )
 }
 
-/// A YAML document whose `prompt` key holds exactly `tokens` estimated tokens.
+/// A single-line value that loads to exactly `tokens` `o200k` tokens, by the
+/// engine's own counter (as [`instructions_of`] sizes a file).
+fn value_of(tokens: usize) -> String {
+    let count = |value: &str| batten::budget::tokens(&batten::budget::loaded(value));
+    let mut value = String::from("x");
+    while count(&value) < tokens {
+        value.push_str(" x");
+    }
+    assert_eq!(count(&value), tokens, "the value overshot {tokens} tokens");
+    value
+}
+
+/// A YAML document whose `prompt` key holds exactly `tokens` tokens.
 fn prompt_of(tokens: usize) -> String {
-    format!("prompt: '{}'\nunrelated: 1\n", "x".repeat(tokens * 4))
+    format!("prompt: '{}'\nunrelated: 1\n", value_of(tokens))
 }
 
 #[test]
@@ -8989,16 +9003,17 @@ fn an_embedded_key_is_read_from_toml_and_json_by_the_same_rule() {
     // either names a format the engine reads or is refused. TOML and JSON are
     // vendored already, so covering them costs nothing and keeps "YAML only"
     // from reading as a rule about one consumer's host.
+    let two = value_of(2);
     for (file, document) in [
-        ("host.toml", "prompt = 'xxxxxxxx'\n"),
-        ("host.json", "{\"prompt\": \"xxxxxxxx\"}\n"),
+        ("host.toml", format!("prompt = '{two}'\n")),
+        ("host.json", format!("{{\"prompt\": \"{two}\"}}\n")),
     ] {
         let dir = repo_with_config(
             &format!("budget-embedded-{file}"),
             &embedded_config(file, "prompt", 100),
         );
         common::write(&dir, "AGENTS.md", &instructions_of(10));
-        common::write(&dir, file, document);
+        common::write(&dir, file, &document);
 
         let output = common::run(&dir, &["policy", "budget", "-J"]);
         assert_eq!(output.status.code(), Some(0));
@@ -9019,7 +9034,7 @@ fn a_dotted_embedded_key_walks_maps_and_a_non_string_leaf_is_a_miss() {
         &embedded_config("host.yml", "a.b", 100),
     );
     common::write(&dir, "AGENTS.md", &instructions_of(10));
-    common::write(&dir, "host.yml", "a:\n  b: 'xxxxxxxx'\n");
+    common::write(&dir, "host.yml", &format!("a:\n  b: '{}'\n", value_of(2)));
     let output = common::run(&dir, &["policy", "budget", "-J"]);
     assert_eq!(output.status.code(), Some(0));
     let parsed: batten_facts::json::Value =

@@ -1627,14 +1627,20 @@ fn run_bake_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_pin(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     at: Option<&str>,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
+    // THE RUN'S ROOT, NOT THE PROCESS DIRECTORY: the working-tree read named a
+    // bare `batten.toml`, so a run at another root printed whatever pin the
+    // process's directory held.
     let text = match at {
         Some(rev) => crate::git::show(root, rev, "batten.toml").map_err(|why| why.to_string()),
-        None => crate::fsio::stream::source_text("batten.toml").map_err(|why| why.to_string()),
+        None => files
+            .source_text(&root.join("batten.toml"))
+            .map_err(|why| why.to_string()),
     };
     let text = match text {
         Ok(text) => text,
@@ -2294,6 +2300,32 @@ mod tests {
             ..facts(SHA)
         };
         assert!(matches!(land_state(&wrong_version), LandState::DraftBad(_)));
+    }
+
+    /// Fails by: the working-tree read naming a bare `batten.toml` — both runs
+    /// then print the process directory's pin (or none), not their root's.
+    #[test]
+    fn the_pin_is_read_from_the_run_s_root() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        for (root, pin) in [("/one", "v0.0.221"), ("/two", "v0.0.222")] {
+            files.create_dir_all(Path::new(root)).unwrap();
+            let config = format!("version = 1\nengine = {{ release = \"{pin}\" }}\n");
+            files
+                .replace(&Path::new(root).join("batten.toml"), config.as_bytes())
+                .unwrap();
+        }
+        for (root, pin) in [("/one", "v0.0.221"), ("/two", "v0.0.222")] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = run_pin(&files, Path::new(root), None, &mut out, &mut err).unwrap();
+            assert_eq!(
+                code,
+                crate::ExitCode::Success,
+                "{}",
+                String::from_utf8_lossy(&err)
+            );
+            assert_eq!(String::from_utf8(out).unwrap(), format!("{pin}\n"));
+        }
     }
 
     #[test]

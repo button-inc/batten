@@ -81,6 +81,18 @@ impl ExitCode {
         self as i32
     }
 
+    /// The same value as a process exit byte: total over the four variants,
+    /// so no conversion can fail and none needs a fallback.
+    #[must_use]
+    pub const fn byte(self) -> u8 {
+        match self {
+            ExitCode::Success => 0,
+            ExitCode::Usage => 1,
+            ExitCode::Violation => 2,
+            ExitCode::Internal => 3,
+        }
+    }
+
     /// The inverse of [`code`]: the variant a raw exit names, or `None` where
     /// the table has no row for it (CLOUD-2376).
     ///
