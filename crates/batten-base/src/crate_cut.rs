@@ -652,15 +652,16 @@ fn new_manifest(
 ///
 /// A file under `root` that cannot be read, or a planned write that fails.
 pub fn run_cut(
+    files: &dyn crate::fsio::files::Files,
     root: &std::path::Path,
     cut: &Cut<'_>,
     dry_run: bool,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::exit::ExitCode> {
     use crate::exit::ExitCode;
-    let (mut files, mut manifests) = (BTreeMap::new(), BTreeMap::new());
-    for path in workspace_sources(root)? {
-        let text = crate::fsio::stream::source_text(&path)?;
+    let (mut sources, mut manifests) = (BTreeMap::new(), BTreeMap::new());
+    for path in workspace_sources(files, root)? {
+        let text = files.source_text(&path)?;
         let relative = path
             .strip_prefix(root)
             .unwrap_or(&path)
@@ -669,10 +670,10 @@ pub fn run_cut(
         if relative.ends_with("Cargo.toml") {
             manifests.insert(relative, text);
         } else {
-            files.insert(relative, text);
+            sources.insert(relative, text);
         }
     }
-    let plan = cut_crate(cut, &files, &manifests);
+    let plan = cut_crate(cut, &sources, &manifests);
     for site in &plan.refused {
         writeln!(out, "refused {site}")?;
     }
@@ -694,12 +695,12 @@ pub fn run_cut(
         for (relative, text) in &plan.writes {
             let target = root.join(relative);
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
+                files.create_dir_all(parent)?;
             }
-            batten_facts::durable::replace(&target, text)?;
+            files.replace(&target, text.as_bytes())?;
         }
         for relative in &plan.removes {
-            std::fs::remove_file(root.join(relative))?;
+            files.remove_file(&root.join(relative))?;
         }
     }
     writeln!(
@@ -714,16 +715,19 @@ pub fn run_cut(
 
 /// Every `.rs` file and `Cargo.toml` under `root`, skipping build output,
 /// hidden directories and test fixtures.
-fn workspace_sources(root: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+fn workspace_sources(
+    files: &dyn crate::fsio::files::Files,
+    root: &std::path::Path,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let path = entry?.path();
-            let name = path
-                .file_name()
-                .map_or_default(|name| name.to_string_lossy().into_owned());
-            if path.is_dir() {
+        for name in files.list(&dir)? {
+            let path = dir.join(&name);
+            let is_dir = files
+                .meta(&path)
+                .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::Dir);
+            if is_dir {
                 if name != "target" && name != "fixtures" && !name.starts_with('.') {
                     pending.push(path);
                 }
@@ -784,9 +788,11 @@ mod tests {
     /// (or only those), or a file other than a `.rs` or `Cargo.toml` kept.
     #[test]
     fn the_workspace_walk_keeps_sources_and_skips_build_output() {
-        let root = batten_facts::scratch::scratch("crate-cut-workspace-sources");
+        use crate::fsio::files::Files as _;
+        let store = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/workspace");
         for dir in ["sub", "target", "fixtures", ".hidden"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
+            store.create_dir_all(&root.join(dir)).unwrap();
         }
         for file in [
             "Cargo.toml",
@@ -797,9 +803,9 @@ mod tests {
             "fixtures/d.rs",
             ".hidden/e.rs",
         ] {
-            std::fs::write(root.join(file), "").unwrap();
+            store.replace(&root.join(file), b"").unwrap();
         }
-        let mut found: Vec<String> = workspace_sources(&root)
+        let mut found: Vec<String> = workspace_sources(&store, &root)
             .unwrap()
             .iter()
             .map(|path| {
@@ -818,23 +824,29 @@ mod tests {
     /// with a refusal goes on to plan.
     #[test]
     fn a_cut_run_exits_on_whether_the_set_is_closed() {
-        let root = batten_facts::scratch::scratch("crate-cut-run-exit");
+        use crate::fsio::files::Files as _;
+        let store = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/workspace");
         for dir in ["a/src", "b/src"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
+            store.create_dir_all(&root.join(dir)).unwrap();
         }
-        std::fs::write(root.join("a/Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
-        std::fs::write(root.join("a/src/lib.rs"), "").unwrap();
-        std::fs::write(root.join("b/src/lib.rs"), "pub mod m;\n").unwrap();
+        store
+            .replace(&root.join("a/Cargo.toml"), b"[package]\nname = \"a\"\n")
+            .unwrap();
+        store.replace(&root.join("a/src/lib.rs"), b"").unwrap();
+        store
+            .replace(&root.join("b/src/lib.rs"), b"pub mod m;\n")
+            .unwrap();
         let run = |modules: &[&str]| {
             let cut = Cut {
                 from: "a",
                 name: "b",
                 modules,
             };
-            run_cut(&root, &cut, true, &mut Vec::new()).unwrap()
+            run_cut(&store, &root, &cut, true, &mut Vec::new()).unwrap()
         };
         assert_eq!(run(&["m"]), crate::exit::ExitCode::Success, "already cut");
-        std::fs::remove_file(root.join("b/src/lib.rs")).unwrap();
+        store.remove_file(&root.join("b/src/lib.rs")).unwrap();
         assert_eq!(
             run(&["m"]),
             crate::exit::ExitCode::Violation,

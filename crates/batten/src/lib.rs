@@ -1539,7 +1539,7 @@ pub fn run(
                 name: &name,
                 modules: &modules,
             };
-            crate::crate_cut::run_cut(Path::new("."), &cut, dry_run, out)
+            crate::crate_cut::run_cut(cache.files(), Path::new("."), &cut, dry_run, out)
         }
         Some(Command::Modules {
             command: cli::ModulesCommand::Ratchet { record, check },

@@ -11,6 +11,27 @@ use std::collections::BTreeMap;
 
 use batten::crate_cut::{Cut, Plan, cut_crate, respell_body};
 
+/// The workspace these maps describe, held in a fresh in-memory store under
+/// `/workspace`: each case owns its own, so nothing is shared or left on disk.
+fn held(
+    files: &BTreeMap<String, String>,
+    manifests: &BTreeMap<String, String>,
+) -> (batten::fsio::files::Memory, std::path::PathBuf) {
+    use batten::fsio::files::Files as _;
+    let store = batten::fsio::files::Memory::new();
+    let root = std::path::PathBuf::from("/workspace");
+    for (path, text) in files.iter().chain(manifests) {
+        let target = root.join(path);
+        store
+            .create_dir_all(target.parent().expect("a parent"))
+            .expect("mkdir in memory");
+        store
+            .replace(&target, text.as_bytes())
+            .expect("write in memory");
+    }
+    (store, root)
+}
+
 fn tree() -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let files = [
         (
@@ -136,20 +157,16 @@ fn a_closed_module_set_moves_to_its_own_crate_with_every_path_respelled() {
     assert!(!small.contains("Why big exists"), "{small}");
 }
 
-/// Fails by: the run over the tree on disk reading no `.rs` file or no
-/// manifest, so it plans other than the fixture does in memory.
+/// Fails by: the run's walk over the held tree reading no `.rs` file or no
+/// manifest, so it plans other than the fixture's maps do, or reading the
+/// disk instead of the run's filesystem, where none of the tree exists.
 #[test]
-fn a_cut_run_over_the_tree_on_disk_plans_what_the_fixture_plans() {
+fn a_cut_run_over_the_held_tree_plans_what_the_fixture_plans() {
     let (files, manifests) = tree();
-    let root = crate::common::scratch("crate-cut-on-disk");
-    for (path, text) in files.iter().chain(&manifests) {
-        let target = root.join(path);
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::write(target, text).unwrap();
-    }
+    let (store, root) = held(&files, &manifests);
     let plan = cut_crate(&CUT, &files, &manifests);
     let mut out = Vec::new();
-    batten::crate_cut::run_cut(&root, &CUT, true, &mut out).unwrap();
+    batten::crate_cut::run_cut(&store, &root, &CUT, true, &mut out).unwrap();
     let said = String::from_utf8(out).unwrap();
     for path in plan.writes.keys() {
         assert!(said.contains(&format!("write {path}\n")), "{path}: {said}");
@@ -163,18 +180,30 @@ fn a_cut_run_over_the_tree_on_disk_plans_what_the_fixture_plans() {
 #[test]
 fn a_dry_run_over_a_directory_plans_from_its_sources() {
     let (files, manifests) = tree();
-    let root = crate::common::scratch("crate-cut-dry-run");
-    for (path, text) in files.iter().chain(&manifests) {
-        let target = root.join(path);
-        std::fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
-        std::fs::write(&target, text).expect("write");
-    }
+    let (store, root) = held(&files, &manifests);
     let mut out = Vec::new();
-    let code = batten::crate_cut::run_cut(&root, &CUT, true, &mut out).expect("the cut runs");
+    let code =
+        batten::crate_cut::run_cut(&store, &root, &CUT, true, &mut out).expect("the cut runs");
     assert_eq!(code, batten::exit::ExitCode::Success);
     let said = String::from_utf8(out).expect("utf-8");
     assert!(said.contains("write crates/small/src/a.rs"), "{said}");
     assert!(said.contains("remove crates/big/src/a.rs"), "{said}");
+}
+
+/// Fails by: the cut's writes or removals landing anywhere but the run's
+/// filesystem — the held store still holding the moved file at its old
+/// path, or not holding it at its new one.
+#[test]
+fn a_cut_writes_and_removes_through_the_runs_filesystem() {
+    use batten::fsio::files::Files as _;
+    let (files, manifests) = tree();
+    let (store, root) = held(&files, &manifests);
+    let mut out = Vec::new();
+    let code =
+        batten::crate_cut::run_cut(&store, &root, &CUT, false, &mut out).expect("the cut runs");
+    assert_eq!(code, batten::exit::ExitCode::Success);
+    assert!(store.exists(&root.join("crates/small/src/a.rs")));
+    assert!(!store.exists(&root.join("crates/big/src/a.rs")));
 }
 
 #[test]
@@ -297,14 +326,9 @@ fn run_cut_reads_the_workspace_but_not_hidden_or_fixture_trees() {
         stray.to_owned(),
     );
     files.insert("crates/big/.cache/g.rs".to_owned(), stray.to_owned());
-    let root = crate::common::scratch("crate-cut-run");
-    for (path, text) in files.iter().chain(&manifests) {
-        let target = root.join(path);
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::write(target, text).unwrap();
-    }
+    let (store, root) = held(&files, &manifests);
     let mut out = Vec::new();
-    let code = batten::crate_cut::run_cut(&root, &CUT, true, &mut out).unwrap();
+    let code = batten::crate_cut::run_cut(&store, &root, &CUT, true, &mut out).unwrap();
     let out = String::from_utf8(out).unwrap();
     assert_eq!(code, batten::exit::ExitCode::Success, "{out}");
     assert!(out.contains("write crates/small/src/a.rs\n"), "{out}");

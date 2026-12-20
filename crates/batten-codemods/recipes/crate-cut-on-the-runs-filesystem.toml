@@ -1,0 +1,10 @@
+requires = "^1.16"
+summary = "A crate cut reads the workspace and writes its plan through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten-base/src/crate_cut.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_cut",
+    "workspace_sources",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
