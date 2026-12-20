@@ -62,7 +62,6 @@ crates/batten/src/lap_corpus.rs 7
 crates/batten/src/lap_tree.rs 7
 crates/batten/src/lib.rs 164
 crates/batten/src/lint.rs 3
-crates/batten/src/markers.rs 1
 crates/batten/src/mcp.rs 6
 crates/batten/src/mutate.rs 72
 crates/batten/src/mutate/cover.rs 10

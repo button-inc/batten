@@ -757,7 +757,8 @@ fn suppression_marker_counts_come_from_config_not_from_the_crate() {
         &format!("{} {}\n", waiver.token, scoped.token),
     );
 
-    let hits = batten::markers::find(&repo.dir, config.markers()).expect("scan for markers");
+    let hits = batten::markers::find(&batten::fsio::files::Disk, &repo.dir, config.markers())
+        .expect("scan for markers");
     let counts = batten::markers::counts(config.markers(), &hits);
     assert_eq!(
         counts.get(&waiver.id),
@@ -783,7 +784,8 @@ fn marker_hits_are_pointers_and_never_the_matched_line() {
         &format!("{} {secret}\n", config.markers()[0].token),
     );
 
-    let hits = batten::markers::find(&repo.dir, config.markers()).expect("scan for markers");
+    let hits = batten::markers::find(&batten::fsio::files::Disk, &repo.dir, config.markers())
+        .expect("scan for markers");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "src/a.txt");
     assert_eq!(hits[0].line, 1);
@@ -807,8 +809,10 @@ fn marker_scanning_is_byte_stable_and_skips_binaries() {
     // the scan either.
     repo.write_bytes("src/blob.txt", &[0u8, 159, 146, 150]);
 
-    let first = batten::markers::find(&repo.dir, config.markers()).expect("scan");
-    let second = batten::markers::find(&repo.dir, config.markers()).expect("scan again");
+    let first = batten::markers::find(&batten::fsio::files::Disk, &repo.dir, config.markers())
+        .expect("scan");
+    let second = batten::markers::find(&batten::fsio::files::Disk, &repo.dir, config.markers())
+        .expect("scan again");
     assert_eq!(first, second, "identical tree, identical hits");
     assert_eq!(first.len(), 6);
     let order: Vec<(&str, usize)> = first
@@ -828,7 +832,7 @@ fn no_markers_configured_finds_nothing() {
     let repo = repo("markers-none");
     repo.write("a.txt", "anything at all\n");
     assert!(
-        batten::markers::find(&repo.dir, &[])
+        batten::markers::find(&batten::fsio::files::Disk, &repo.dir, &[])
             .expect("scan")
             .is_empty()
     );

@@ -110,11 +110,18 @@ fn scannable<T>(read: io::Result<T>, path: &str) -> Result<Option<T>> {
 /// propagates, because silently counting zero markers in a file nobody could
 /// open is the false-clean answer this module must not give.
 ///
+/// Each file's bytes are read through `files`, the run's filesystem; the walk
+/// that lists them is git's.
+///
 /// # Errors
 ///
 /// Returns an internal error (→ exit `3`) when the tree cannot be walked or a
 /// file cannot be read.
-pub fn find(root: &Path, markers: &[Marker]) -> Result<Vec<Hit>> {
+pub fn find(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    markers: &[Marker],
+) -> Result<Vec<Hit>> {
     // Cheap when irrelevant (house-style §4): no markers configured means no
     // tree walk at all.
     if markers.is_empty() {
@@ -132,7 +139,10 @@ pub fn find(root: &Path, markers: &[Marker]) -> Result<Vec<Hit>> {
         // STREAMED (S1), HELD PER FILE: a file found not UTF-8 part way is
         // skipped whole, as the whole read skipped it, so its hits so far wait
         // in `found` until the file reads to its end.
-        let Some(lines) = scannable(crate::fsio::stream::lines(root.join(&path)), &path)? else {
+        let opened = files
+            .open(&root.join(&path))
+            .map(crate::fsio::stream::lines_of);
+        let Some(lines) = scannable(opened, &path)? else {
             continue;
         };
         let mut found = Vec::new();
@@ -234,13 +244,32 @@ mod tests {
         let dir = scratch("markers-not-utf8");
         fs::write(dir.join("binary.bin"), [0xff_u8, 0xfe, 0x00, 0x01]).expect("write binary");
         fs::write(dir.join("code.rs"), "A\n").expect("write text");
-        let hits = find(&dir, &[marker("m", "A")]).expect("a binary file is not an error");
+        let hits = find(&crate::fsio::files::Disk, &dir, &[marker("m", "A")])
+            .expect("a binary file is not an error");
         assert_eq!(
             hits.len(),
             1,
             "the marker in the readable file is still found"
         );
         assert_eq!(hits[0].path, "code.rs");
+    }
+
+    #[test]
+    fn each_file_is_read_through_the_run_s_filesystem() {
+        // The walk lists `code.rs` from the tree; its bytes come from the run's
+        // filesystem. The disk copy holds no marker and the in-memory one does,
+        // so a scan reading the disk behind the run's back finds nothing.
+        use crate::fsio::files::Files as _;
+        let dir = scratch("markers-through-files");
+        fs::write(dir.join("code.rs"), "nothing here\n").expect("write disk copy");
+        let files = crate::fsio::files::Memory::new();
+        files.create_dir_all(&dir).expect("seed the directory");
+        files
+            .replace(&dir.join("code.rs"), b"A\n")
+            .expect("seed the run's copy");
+        let hits = find(&files, &dir, &[marker("m", "A")]).expect("scan");
+        assert_eq!(hits.len(), 1, "the run's copy is the one scanned");
+        assert_eq!((hits[0].path.as_str(), hits[0].line), ("code.rs", 1));
     }
 
     #[test]
@@ -319,7 +348,7 @@ mod tests {
         // So BOTH arms assert, and neither returns early (CLOUD-2059): where the
         // bits do not bite, the walk reads the file like any other and reports its
         // marker, so the case still says what the walk does with what it can read.
-        let found = find(&dir, &[marker("m", "A")]);
+        let found = find(&crate::fsio::files::Disk, &dir, &[marker("m", "A")]);
         if crate::fsio::stream::source_text(&unreadable).is_ok() {
             let hits = found.expect("a file the caller can read walks clean");
             assert_eq!(hits.len(), 1, "its one marker is found: {hits:?}");
@@ -394,7 +423,7 @@ mod tests {
             ..marker("m", "A")
         };
         assert_eq!(
-            find(&dir, &[scoped]).unwrap(),
+            find(&crate::fsio::files::Disk, &dir, &[scoped]).unwrap(),
             vec![Hit {
                 path: "in.rs".to_owned(),
                 line: 3,
