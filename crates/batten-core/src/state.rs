@@ -231,23 +231,37 @@ fn session_authority_file(state: &Path, session: &str) -> PathBuf {
 ///
 /// Returns an error when the state root cannot be resolved or the record cannot
 /// be written.
-pub fn record_session_authority(session: &str, root: &Path) -> Result<()> {
+pub fn record_session_authority(
+    files: &dyn crate::fsio::files::Files,
+    session: &str,
+    root: &Path,
+) -> Result<()> {
     let path = session_authority_file(&state_root()?, session);
     let text = root.to_string_lossy();
-    if crate::fsio::stream::holds(&path, text.as_bytes()) {
+    if files
+        .open(&path)
+        .is_ok_and(|stream| crate::fsio::stream::holds_of(stream, text.as_bytes()))
+    {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        files
+            .create_dir_all(parent)
+            .with_context(|| format!("create {}", parent.display()))?;
     }
-    crate::durable::replace(&path, text.as_bytes())
+    files
+        .replace(&path, text.as_bytes())
         .with_context(|| format!("write {}", path.display()))
 }
 
 /// The authority root this session last resolved, if it still carries one.
 #[must_use]
-pub fn recorded_session_authority(session: &str, file: &str) -> Option<PathBuf> {
-    recorded_session_authority_in(&state_root().ok()?, session, file)
+pub fn recorded_session_authority(
+    files: &dyn crate::fsio::files::Files,
+    session: &str,
+    file: &str,
+) -> Option<PathBuf> {
+    recorded_session_authority_in(files, &state_root().ok()?, session, file)
 }
 
 /// [`recorded_session_authority`] under the state root `state`.
@@ -259,11 +273,21 @@ pub fn recorded_session_authority(session: &str, file: &str) -> Option<PathBuf> 
 /// the capture store, the sighting record) would otherwise write under a
 /// directory that no longer governs anything.
 #[must_use]
-pub fn recorded_session_authority_in(state: &Path, session: &str, file: &str) -> Option<PathBuf> {
+pub fn recorded_session_authority_in(
+    files: &dyn crate::fsio::files::Files,
+    state: &Path,
+    session: &str,
+    file: &str,
+) -> Option<PathBuf> {
     let root = PathBuf::from(
-        crate::fsio::stream::source_text(session_authority_file(state, session)).ok()?,
+        files
+            .source_text(&session_authority_file(state, session))
+            .ok()?,
     );
-    (root.is_absolute() && root.join(file).is_file()).then_some(root)
+    let holds_file = files
+        .meta(&root.join(file))
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File);
+    (root.is_absolute() && holds_file).then_some(root)
 }
 
 #[cfg(test)]
@@ -275,28 +299,31 @@ mod tests {
     fn a_recorded_root_that_lost_its_authority_is_not_used() {
         // CLOUD-2204: a ghost root is never handed back as the session's
         // authority, so nothing downstream writes under a dead checkout.
-        let base = std::env::temp_dir().join(format!("batten-ghost-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (state, root) = (base.join("state"), base.join("repo"));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("batten.toml"), "version = 1\n").unwrap();
-        let file = session_authority_file(&state, "s");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, root.to_string_lossy().as_bytes()).unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let (state, root) = (Path::new("/state"), Path::new("/repo"));
+        files.create_dir_all(root).unwrap();
+        files
+            .replace(&root.join("batten.toml"), b"version = 1\n")
+            .unwrap();
+        let file = session_authority_file(state, "s");
+        files.create_dir_all(file.parent().unwrap()).unwrap();
+        files
+            .replace(&file, root.to_string_lossy().as_bytes())
+            .unwrap();
         assert_eq!(
-            recorded_session_authority_in(&state, "s", "batten.toml"),
-            Some(root.clone())
+            recorded_session_authority_in(&files, state, "s", "batten.toml"),
+            Some(root.to_path_buf())
         );
-        std::fs::remove_file(root.join("batten.toml")).unwrap();
+        files.remove_file(&root.join("batten.toml")).unwrap();
         assert_eq!(
-            recorded_session_authority_in(&state, "s", "batten.toml"),
+            recorded_session_authority_in(&files, state, "s", "batten.toml"),
             None
         );
         assert_eq!(
-            recorded_session_authority_in(&state, "other", "batten.toml"),
+            recorded_session_authority_in(&files, state, "other", "batten.toml"),
             None
         );
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -533,20 +560,25 @@ mod tests {
     /// when the session moves to another repository.
     #[test]
     fn a_session_authority_follows_the_session_between_repositories() {
-        let scratch = crate::scratch::scratch("state-session-authority");
+        use crate::fsio::files::Files as _;
+        let scratch = Path::new("/session-authority");
         crate::testing::contain_state(&scratch.join("data"));
+        let files = crate::fsio::files::Memory::new();
         let (first, second) = (scratch.join("first"), scratch.join("second"));
         for root in [&first, &second] {
-            std::fs::create_dir_all(root).unwrap();
-            std::fs::write(root.join("batten.toml"), "").unwrap();
+            files.create_dir_all(root).unwrap();
+            files.replace(&root.join("batten.toml"), b"").unwrap();
         }
-        assert_eq!(recorded_session_authority("s", "batten.toml"), None);
-        record_session_authority("s", &first).unwrap();
+        assert_eq!(recorded_session_authority(&files, "s", "batten.toml"), None);
+        record_session_authority(&files, "s", &first).unwrap();
         assert_eq!(
-            recorded_session_authority("s", "batten.toml"),
+            recorded_session_authority(&files, "s", "batten.toml"),
             Some(first.clone())
         );
-        record_session_authority("s", &second).unwrap();
-        assert_eq!(recorded_session_authority("s", "batten.toml"), Some(second));
+        record_session_authority(&files, "s", &second).unwrap();
+        assert_eq!(
+            recorded_session_authority(&files, "s", "batten.toml"),
+            Some(second)
+        );
     }
 }

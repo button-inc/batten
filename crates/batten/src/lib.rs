@@ -1255,7 +1255,7 @@ pub fn run(
             repair: true,
             json: false,
             ..
-        }) if session_setup_owed(Path::new(".")) => {
+        }) if session_setup_owed(cache.files(), Path::new(".")) => {
             run_session_setup(cache, fixture.answering(), Path::new("."), &overrides)
         }
         Some(Command::Startup { repair, json, .. }) => {
@@ -4597,7 +4597,7 @@ fn run_design_audit(
 /// checkout's parent left the dispatch, the one command the hold admits,
 /// failing `not a git repository`, and the session held for good. The session
 /// id the harness gives its tool shells names the home its hook recorded.
-fn session_setup_home(root: &Path) -> Option<PathBuf> {
+fn session_setup_home(files: &dyn crate::fsio::files::Files, root: &Path) -> Option<PathBuf> {
     let dot = root;
     (session_setup::git_dir_of(dot).is_none() && crate::git::store_git_dir(dot).is_err())
         .then(|| {
@@ -4606,7 +4606,11 @@ fn session_setup_home(root: &Path) -> Option<PathBuf> {
                 .filter_map(|harness| harness.session_variable())
                 .filter_map(host::var)
                 .find_map(|session| {
-                    state::recorded_session_authority(&session, crate::config_model::CONFIG_FILE)
+                    state::recorded_session_authority(
+                        files,
+                        &session,
+                        crate::config_model::CONFIG_FILE,
+                    )
                 })
         })
         .flatten()
@@ -4615,8 +4619,8 @@ fn session_setup_home(root: &Path) -> Option<PathBuf> {
 /// Whether `startup --repair`, run here, is this session's setup task
 /// ([`session_setup::owes_task`]), resolved where [`run_session_setup`]
 /// resolves it.
-fn session_setup_owed(root: &Path) -> bool {
-    let recorded = session_setup_home(root);
+fn session_setup_owed(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
+    let recorded = session_setup_home(files, root);
     let here = recorded.as_deref().unwrap_or(root);
     session_setup::git_dir_of(here)
         .or_else(|| crate::git::store_git_dir(here).ok())
@@ -4635,7 +4639,7 @@ fn run_session_setup(
     overrides: &Overrides,
 ) -> Result<ExitCode> {
     let dot = root;
-    let recorded = session_setup_home(root);
+    let recorded = session_setup_home(cache.files(), root);
     let here = recorded.as_deref().unwrap_or(dot);
     let resolved = resolve::resolve(cache, here, overrides)?;
     // THE HOOK'S OWN RESOLUTION, so the task and every reader of it name one
@@ -36496,7 +36500,11 @@ fn seed_hook_authority(
         .filter(|dir| dir.is_dir())
         .unwrap_or_else(|| PathBuf::from("."));
     let start_root = authority_placed(&start);
-    let home = session_home(envelope.session.as_deref(), start_root.as_deref());
+    let home = session_home(
+        cache.files(),
+        envelope.session.as_deref(),
+        start_root.as_deref(),
+    );
     let placed = hook::call_targets(envelope, &start).and_then(|targets| placed_roots(&targets));
     let judging = target_root(placed.as_deref());
     let root = judging.or_else(|| home.clone()).map(|root| {
@@ -36539,15 +36547,19 @@ fn authority_placed(dir: &Path) -> Option<PathBuf> {
 
 /// The session's home: recorded by the first call whose start directory places
 /// an authority, and moved only within the same repository or off a ghost.
-fn session_home(session: Option<&str>, start_root: Option<&Path>) -> Option<PathBuf> {
+fn session_home(
+    files: &dyn crate::fsio::files::Files,
+    session: Option<&str>,
+    start_root: Option<&Path>,
+) -> Option<PathBuf> {
     let Some(session) = session else {
         return start_root.map(Path::to_path_buf);
     };
-    let home = state::recorded_session_authority(session, crate::config_model::CONFIG_FILE);
+    let home = state::recorded_session_authority(files, session, crate::config_model::CONFIG_FILE);
     if let Some(start_root) = start_root
         && (home.is_none() || same_repository(home.as_deref(), start_root))
     {
-        let _ = state::record_session_authority(session, start_root);
+        let _ = state::record_session_authority(files, session, start_root);
         return Some(start_root.to_path_buf());
     }
     home

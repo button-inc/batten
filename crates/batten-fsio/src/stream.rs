@@ -96,9 +96,13 @@ impl Read for Stream {
 /// stopped at the first chunk that differs. An unreadable file holds nothing.
 #[must_use]
 pub fn holds(path: impl AsRef<Path>, expected: &[u8]) -> bool {
-    let Ok(mut stream) = open(path) else {
-        return false;
-    };
+    open(path).is_ok_and(|stream| holds_of(stream, expected))
+}
+
+/// [`holds`] over any reader: one the run's filesystem opened. A reader that
+/// fails holds nothing.
+#[must_use]
+pub fn holds_of(mut stream: impl io::Read, expected: &[u8]) -> bool {
     let mut chunk = vec![0_u8; CHUNK];
     let mut rest = expected;
     loop {
@@ -612,6 +616,11 @@ mod tests {
         changed[CHUNK + 2] ^= 1;
         assert!(!holds(&path, &changed));
         assert!(!holds(path.with_file_name("absent"), b""));
+        // The reader form judges any reader the same way, a failing one as
+        // holding nothing.
+        assert!(holds_of(&text[..], &text));
+        assert!(!holds_of(&text[..], &changed));
+        assert!(!holds_of(&text[..text.len() - 1], &text));
     }
 
     /// Fails by: a torn last line handed on as a record, or a terminated
