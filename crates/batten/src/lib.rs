@@ -1065,7 +1065,7 @@ pub fn run(
         // layer and nothing a `batten.local.toml` could weaken.
         Some(Command::Lint { command }) => match command {
             LintCommand::Brief { path, json } => {
-                run_lint_brief(&mut input, path.as_deref(), json, out)
+                run_lint_brief(cache.files(), &mut input, path.as_deref(), json, out)
             }
         },
         // Edits the COMMITTED authority, never a layered view of it: the rows
@@ -1621,7 +1621,7 @@ pub fn run(
                 census::run_shell(cache.files(), declared, &root, json, out)
             }
         },
-        Some(Command::Artifacts { command }) => run_artifacts(&command, out),
+        Some(Command::Artifacts { command }) => run_artifacts(cache.files(), &command, out),
         Some(Command::Engine { command }) => run_engine(
             cache,
             fixture.answering(),
@@ -4025,9 +4025,13 @@ fn verb_exists(runs: &dyn Fn(&[&str]) -> Result<bool>, args: &[&str]) -> Result<
 ///
 /// A usage error when nothing is named; otherwise whatever a render, a directory
 /// or a write reports.
-fn run_artifacts(command: &cli::ArtifactsCommand, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_artifacts(
+    files: &dyn crate::fsio::files::Files,
+    command: &cli::ArtifactsCommand,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     match command {
-        cli::ArtifactsCommand::Write(request) => run_artifacts_write(request, out),
+        cli::ArtifactsCommand::Write(request) => run_artifacts_write(files, request, out),
     }
 }
 
@@ -4045,7 +4049,11 @@ fn spec_paths(commands: &[spec::CommandSpec], into: &mut Vec<String>) {
 /// # Errors
 ///
 /// As [`run_artifacts`].
-fn run_artifacts_write(request: &cli::ArtifactsWrite, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_artifacts_write(
+    files: &dyn crate::fsio::files::Files,
+    request: &cli::ArtifactsWrite,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     if request.completions.is_none()
         && request.man.is_none()
         && request.schema.is_none()
@@ -4060,7 +4068,7 @@ fn run_artifacts_write(request: &cli::ArtifactsWrite, out: &mut dyn Write) -> Re
 
     if let Some(dir) = request.completions.as_deref() {
         let dir = Path::new(dir);
-        std::fs::create_dir_all(dir)?;
+        files.create_dir_all_at(dir)?;
         for (shell, name) in [
             (clap_complete::Shell::Bash, "bash"),
             (clap_complete::Shell::Zsh, "zsh"),
@@ -4068,22 +4076,22 @@ fn run_artifacts_write(request: &cli::ArtifactsWrite, out: &mut dyn Write) -> Re
         ] {
             let mut script: Vec<u8> = Vec::new();
             clap_complete::generate(shell, &mut surface::command(), "batten", &mut script);
-            crate::durable::replace(dir.join(format!("batten.{name}")), script)?;
+            files.replace_at(dir.join(format!("batten.{name}")), script)?;
         }
         writeln!(out, "completions={}", dir.display())?;
     }
 
     if let Some(dir) = request.man.as_deref() {
         let dir = Path::new(dir);
-        std::fs::create_dir_all(dir)?;
+        files.create_dir_all_at(dir)?;
         // CLEARED FIRST, because the page set SHRINKS when a verb is removed, and
         // an overwrite-only refresh would leave the removed verb's page installable
         // and documenting a command that no longer parses. Only `*.1` is removed:
         // the directory is the caller's, and what else lives there is not ours.
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
+        for name in files.list(dir)? {
+            let path = dir.join(name);
             if path.extension().is_some_and(|ext| ext == "1") {
-                std::fs::remove_file(&path)?;
+                files.remove_file_at(&path)?;
             }
         }
         let program = root.get_name().to_owned();
@@ -4093,14 +4101,14 @@ fn run_artifacts_write(request: &cli::ArtifactsWrite, out: &mut dyn Write) -> Re
             let selected = (!path.is_empty()).then_some(path.as_str());
             let page = render::man(&root, selected)?;
             let name = format!("{}.1", render::page_name(&program, path));
-            crate::durable::replace(dir.join(name), page)?;
+            files.replace_at(dir.join(name), page)?;
         }
         writeln!(out, "man={} pages={}", dir.display(), paths.len())?;
     }
 
     if let Some(dir) = request.schema.as_deref() {
         let dir = Path::new(dir);
-        std::fs::create_dir_all(dir)?;
+        files.create_dir_all_at(dir)?;
         for (name, body) in [
             ("batten.schema.json", config::schema()?),
             ("batten.local.schema.json", config::override_schema()?),
@@ -4108,7 +4116,7 @@ fn run_artifacts_write(request: &cli::ArtifactsWrite, out: &mut dyn Write) -> Re
             ("policy-call.schema.json", policy::call_input_schema()?),
             ("codemod.schema.json", codemod_recipe::schema()?),
         ] {
-            crate::durable::replace(dir.join(name), format!("{body}\n"))?;
+            files.replace_at(dir.join(name), format!("{body}\n"))?;
         }
         writeln!(out, "schema={}", dir.display())?;
     }
@@ -4129,9 +4137,9 @@ fn run_artifacts_write(request: &cli::ArtifactsWrite, out: &mut dyn Write) -> Re
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
-            std::fs::create_dir_all(parent)?;
+            files.create_dir_all_at(parent)?;
         }
-        crate::durable::replace(path, text)?;
+        files.replace_at(path, text)?;
         writeln!(out, "reference={}", path.display())?;
     }
     Ok(ExitCode::Success)
@@ -41209,6 +41217,7 @@ fn pointer_value(entry: &resolve::Attributed) -> String {
 /// caller mistake, and answering "no missing sections" over them would be a pass
 /// nobody measured.
 fn run_lint_brief(
+    files: &dyn crate::fsio::files::Files,
     input: &mut crate::input::Input,
     path: Option<&str>,
     json: bool,
@@ -41222,7 +41231,7 @@ fn run_lint_brief(
                 UsageError::raise("the brief on stdin is not valid UTF-8".to_owned())
             })?
         }
-        Some(source) => crate::fsio::stream::source_text(source).map_err(|err| {
+        Some(source) => files.source_text_at(source).map_err(|err| {
             UsageError::raise(format!("cannot read the brief at {source}: {err}"))
         })?,
     };

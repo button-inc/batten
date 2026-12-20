@@ -65,12 +65,37 @@ fn completions_are_the_bytes_generate_emits() {
     }
 }
 
+/// The schemas are written through the run's filesystem (AU31): the store the
+/// run is handed holds every surface, byte-identical to `generate`, and the
+/// disk under the same path holds none of them.
+///
+/// Fails by: a schema written past the run's filesystem, or bytes that differ
+/// from `generate schema --surface`.
 #[test]
 fn every_schema_surface_is_the_bytes_generate_emits() {
+    use batten::fsio::files::Files as _;
+
     let dir = scratch("schema");
-    let output = run(&dir, &["artifacts", "write", "--schema", "out"]);
-    assert!(output.status.success(), "{}", stdout(&output));
-    assert_eq!(stdout(&output), "schema=out\n");
+    let files = batten::fsio::files::Memory::new();
+    let out = dir.join("out");
+    let ran = common::run_in_entry(
+        &dir,
+        &[
+            "artifacts",
+            "write",
+            "--schema",
+            out.to_str().expect("a UTF-8 path"),
+        ],
+        batten::Entry::in_process().with_files(std::sync::Arc::new(files.clone())),
+    );
+    assert_eq!(
+        ran.code,
+        batten::exit::ExitCode::Success.code(),
+        "{}",
+        ran.err
+    );
+    assert_eq!(ran.out, format!("schema={}\n", out.display()));
+    assert!(!out.exists(), "nothing reached the disk");
     for (file, surface) in [
         ("batten.schema.json", "authority"),
         ("batten.local.schema.json", "override"),
@@ -78,8 +103,10 @@ fn every_schema_surface_is_the_bytes_generate_emits() {
         ("policy-call.schema.json", "policy-call"),
     ] {
         assert_eq!(
-            batten::fsio::stream::source_bytes(dir.join("out").join(file))
-                .expect("the schema was written"),
+            files
+                .source_text(&out.join(file))
+                .expect("the schema was written to the run's filesystem")
+                .into_bytes(),
             generated(&dir, &["generate", "schema", "--surface", surface]),
             "{file} is byte-identical to `generate schema --surface {surface}`"
         );
