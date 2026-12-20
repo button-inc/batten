@@ -547,6 +547,26 @@ mod memory {
             }
         }
 
+        /// A fresh directory `/name` in this filesystem, made and returned:
+        /// the in-memory counterpart of a case's scratch directory, owned by
+        /// the case that owns this filesystem.
+        ///
+        /// # Panics
+        ///
+        /// When the directory cannot be made, which an empty in-memory
+        /// filesystem never refuses.
+        #[must_use]
+        #[expect(
+            clippy::expect_used,
+            reason = "a case's own empty store refusing a directory is a broken test"
+        )]
+        pub fn scratch(&self, name: &str) -> PathBuf {
+            let dir = Path::new("/").join(name);
+            self.create_dir_all(&dir)
+                .expect("a fresh in-memory directory");
+            dir
+        }
+
         /// THE RECORDER'S HALF: the tree a real run left at `produced` (on
         /// disk) copied to a new directory `into`, by `vfs`'s own `copy_dir`
         /// between two `PhysicalFS` roots, so [`Memory::seeded`] reads back
@@ -594,6 +614,22 @@ mod memory {
             let relative = Self::parts(path);
             if relative.is_empty() {
                 return Ok(self.root.clone());
+            }
+            // A FILE ALONG THE WAY IS NOT ABSENCE: the kernel answers a path
+            // under a file `NotADirectory` (Windows `NotFound`), and a caller
+            // reading it as "nothing there" reports a store missing that it
+            // could not look into.
+            let mut walk = self.root.clone();
+            for part in &relative[..relative.len() - 1] {
+                walk = walk.join(part).map_err(io_error)?;
+                if walk.is_file().map_err(io_error)? {
+                    let kind = if cfg!(windows) {
+                        io::ErrorKind::NotFound
+                    } else {
+                        io::ErrorKind::NotADirectory
+                    };
+                    return Err(io::Error::new(kind, "not a directory"));
+                }
             }
             self.root.join(relative.join("/")).map_err(io_error)
         }
@@ -920,6 +956,20 @@ mod tests {
         )
     }
 
+    /// A PATH UNDER A FILE: opened, written and listed, each answered as the
+    /// kernel answers it (`NotADirectory`; Windows `NotFound`), never as
+    /// absence — a caller reading "not found" there reports a store missing
+    /// that it could not look into.
+    fn under_a_file(files: &dyn Files, under: &Path) -> String {
+        let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
+        format!(
+            "under a file: open {:?} write {:?} list {:?}",
+            files.open(under).map(drop).map_err(|error| error.kind()),
+            kind(files.replace(under, b"x")),
+            files.list(under).map(drop).map_err(|error| error.kind()),
+        )
+    }
+
     /// A DIRECTORY REMOVED AS A FILE: refused, and never as absence — a caller
     /// reading "not found" as "already gone" reports a removal that did not
     /// happen. The kind is the platform's own (Linux `IsADirectory`, macOS
@@ -1000,6 +1050,7 @@ mod tests {
             // loader that took it for absence would answer with defaults.
             read(&at("a/b")),
             kind(files.replace(&at("a/b/f"), b"one")),
+            under_a_file(files, &at("a/b/f/under")),
             kind(files.replace(&at("a/b/f"), b"two")),
             read(&at("a/b/f")),
             // A FILE'S IDENTITY: present for a file, absent for a missing path,

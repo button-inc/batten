@@ -1211,6 +1211,7 @@ fn adopt_in(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
     #[cfg(test)]
     fn material(common: &str, roots: &[&str], remotes: &[(&str, &str)], name: &str) -> KeyMaterial {
         KeyMaterial {
@@ -1519,22 +1520,17 @@ mod tests {
     /// inline fallback answering where it should not (CLOUD-1365).
     #[test]
     fn resolving_an_address_names_each_outcome_apart() {
-        let dir = crate::scratch::scratch("store-resolve-address");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("store-resolve-address");
         let domain = identity::AddressDomain::Capture;
         let good = identity::ContentAddress::of(domain, b"payload");
         // Nothing stored: missing, and a good inline copy answers as inline.
         assert_eq!(
-            resolve_address(&crate::fsio::files::Disk, &dir, domain, &good, None),
+            resolve_address(&files, &dir, domain, &good, None),
             (Resolution::Missing, Provenance::Store)
         );
         assert_eq!(
-            resolve_address(
-                &crate::fsio::files::Disk,
-                &dir,
-                domain,
-                &good,
-                Some(b"payload")
-            ),
+            resolve_address(&files, &dir, domain, &good, Some(b"payload")),
             (
                 Resolution::Resolved(b"payload".to_vec()),
                 Provenance::Inline
@@ -1542,33 +1538,31 @@ mod tests {
         );
         // A bad inline copy never overwrites the store's own verdict.
         assert_eq!(
-            resolve_address(
-                &crate::fsio::files::Disk,
-                &dir,
-                domain,
-                &good,
-                Some(b"forged")
-            ),
+            resolve_address(&files, &dir, domain, &good, Some(b"forged")),
             (Resolution::Missing, Provenance::Store)
         );
         // The right bytes resolve from the store.
-        std::fs::write(dir.join(good.render()), b"payload").unwrap();
+        files
+            .replace_at(dir.join(good.render()), b"payload")
+            .unwrap();
         assert_eq!(
-            resolve_address(&crate::fsio::files::Disk, &dir, domain, &good, None),
+            resolve_address(&files, &dir, domain, &good, None),
             (Resolution::Resolved(b"payload".to_vec()), Provenance::Store)
         );
         // Wrong bytes at an address are a mismatch, not an absence.
         let other = identity::ContentAddress::of(domain, b"expected");
-        std::fs::write(dir.join(other.render()), b"tampered").unwrap();
+        files
+            .replace_at(dir.join(other.render()), b"tampered")
+            .unwrap();
         assert_eq!(
-            resolve_address(&crate::fsio::files::Disk, &dir, domain, &other, None),
+            resolve_address(&files, &dir, domain, &other, None),
             (Resolution::Mismatch, Provenance::Store)
         );
         // A directory at an address has no bytes to hash.
         let hollow = identity::ContentAddress::of(domain, b"hollow");
-        std::fs::create_dir_all(dir.join(hollow.render())).unwrap();
+        files.create_dir_all_at(dir.join(hollow.render())).unwrap();
         assert_eq!(
-            resolve_address(&crate::fsio::files::Disk, &dir, domain, &hollow, None),
+            resolve_address(&files, &dir, domain, &hollow, None),
             (Resolution::Corrupt, Provenance::Store)
         );
     }
@@ -1576,19 +1570,20 @@ mod tests {
     /// Fails by: a store "directory" that is a file read as an empty store.
     #[test]
     fn a_store_directory_that_is_a_file_cannot_be_looked_into() {
+        let files = crate::fsio::files::Memory::new();
         if !cfg!(unix) {
             // Windows answers a path under a file with `NotFound`, so there the
             // store reads as absent: CLOUD-2503 owns that divergence.
             return;
         }
-        let dir = crate::scratch::scratch("store-resolve-blocked");
+        let dir = files.scratch("store-resolve-blocked");
         let domain = identity::AddressDomain::Capture;
         let good = identity::ContentAddress::of(domain, b"payload");
         // Could not look, never absent.
         let blocked = dir.join("not-a-dir");
-        std::fs::write(&blocked, b"").unwrap();
+        files.replace_at(&blocked, b"").unwrap();
         assert_eq!(
-            resolve_address(&crate::fsio::files::Disk, &blocked, domain, &good, None),
+            resolve_address(&files, &blocked, domain, &good, None),
             (Resolution::Unavailable, Provenance::Store)
         );
     }
@@ -1597,7 +1592,8 @@ mod tests {
     /// partially trusted, or a blank marker read as an id.
     #[test]
     fn a_record_and_its_marker_round_trip_and_fail_closed() {
-        let dir = crate::scratch::scratch("store-record-roundtrip");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("store-record-roundtrip");
         let record = StoreRecord {
             schema: STORE_SCHEMA,
             id: StoreId("ef".repeat(32)),
@@ -1605,38 +1601,35 @@ mod tests {
             migrations: Vec::new(),
         };
         let store = dir.join("store");
-        write_record(&crate::fsio::files::Disk, &store, &record).unwrap();
-        assert_eq!(
-            read_record(&crate::fsio::files::Disk, &store),
-            Some(record.clone())
-        );
+        write_record(&files, &store, &record).unwrap();
+        assert_eq!(read_record(&files, &store), Some(record.clone()));
         let future = StoreRecord {
             schema: STORE_SCHEMA + 1,
             ..record.clone()
         };
-        write_record(&crate::fsio::files::Disk, &store, &future).unwrap();
-        assert_eq!(read_record(&crate::fsio::files::Disk, &store), None);
+        write_record(&files, &store, &future).unwrap();
+        assert_eq!(read_record(&files, &store), None);
 
         let common = dir.join("common");
-        std::fs::create_dir_all(&common).unwrap();
+        files.create_dir_all_at(&common).unwrap();
         let common = common.to_string_lossy().into_owned();
-        assert_eq!(read_marker(&crate::fsio::files::Disk, &common), None);
-        write_marker(&crate::fsio::files::Disk, &common, &record.id).unwrap();
-        assert_eq!(
-            read_marker(&crate::fsio::files::Disk, &common),
-            Some(record.id)
-        );
-        std::fs::write(Path::new(&common).join(MARKER_FILE), "  \n").unwrap();
-        assert_eq!(read_marker(&crate::fsio::files::Disk, &common), None);
+        assert_eq!(read_marker(&files, &common), None);
+        write_marker(&files, &common, &record.id).unwrap();
+        assert_eq!(read_marker(&files, &common), Some(record.id));
+        files
+            .replace_at(Path::new(&common).join(MARKER_FILE), "  \n")
+            .unwrap();
+        assert_eq!(read_marker(&files, &common), None);
     }
 
     /// Fails by: an adoption that records a migration nothing moved, or omits
     /// the one that did.
     #[test]
     fn adopting_records_a_migration_only_when_material_moved() {
-        let dir = crate::scratch::scratch("store-adopt-commit");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("store-adopt-commit");
         let common = dir.join("common");
-        std::fs::create_dir_all(&common).unwrap();
+        files.create_dir_all_at(&common).unwrap();
         let unchanged = material(&common.to_string_lossy(), &["aaa"], &[], "repo");
         let record = StoreRecord {
             schema: STORE_SCHEMA,
@@ -1645,7 +1638,7 @@ mod tests {
             migrations: Vec::new(),
         };
         let bound = commit(
-            &crate::fsio::files::Disk,
+            &files,
             Opened::Adopted {
                 record: record.clone(),
                 dir: dir.join("store"),
@@ -1664,7 +1657,7 @@ mod tests {
             ..unchanged
         };
         let bound = commit(
-            &crate::fsio::files::Disk,
+            &files,
             Opened::Adopted {
                 record: record.clone(),
                 dir: dir.join("store"),
@@ -1676,10 +1669,7 @@ mod tests {
         assert_eq!(bound.record.migrations.len(), 1);
         assert_eq!(bound.record.migrations[0].changed, vec!["repoName"]);
         assert!(is_rfc3339(&bound.record.migrations[0].at));
-        assert_eq!(
-            read_record(&crate::fsio::files::Disk, &dir.join("store")),
-            Some(bound.record)
-        );
+        assert_eq!(read_record(&files, &dir.join("store")), Some(bound.record));
     }
 
     /// Fails by: observing nothing, a minted store that cannot be found again
