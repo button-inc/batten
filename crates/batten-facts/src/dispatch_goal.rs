@@ -24,6 +24,8 @@
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
+use batten_fsio::files::Files;
+
 /// The heading a brief's goal Check sits under.
 const CHECK_HEADING: &str = "## Check";
 
@@ -104,6 +106,7 @@ pub fn branch_of<'a>(arguments: &'a batten_facts::json::Value, prompt: &'a str) 
 ///
 /// A directory or file that cannot be written.
 pub fn record(
+    files: &dyn Files,
     dir: &Path,
     tool: &str,
     arguments: &batten_facts::json::Value,
@@ -121,19 +124,19 @@ pub fn record(
     let (Some(check), Some(session)) = (goal_check(prompt), session_in(result)) else {
         return Ok(false);
     };
-    let written = write_once(&check_path(dir, session), check)?;
+    let written = write_once(files, &check_path(dir, session), check)?;
     if written && let Some(branch) = branch_of(arguments, prompt) {
-        write_once(&dir.join("branches").join(session), branch)?;
+        write_once(files, &dir.join("branches").join(session), branch)?;
     }
     Ok(written)
 }
 
 /// Write `text` to `path` unless it already exists.
-fn write_once(path: &Path, text: &str) -> std::io::Result<bool> {
+fn write_once(files: &dyn Files, path: &Path, text: &str) -> std::io::Result<bool> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
-    batten_fsio::durable::create_exclusive(path, format!("{text}\n"))
+    files.create_exclusive(path, format!("{text}\n").as_bytes())
 }
 
 /// The path of a session's recorded goal Check.
@@ -144,11 +147,11 @@ pub fn check_path(dir: &Path, session: &str) -> PathBuf {
 
 /// The branch a session was dispatched on, if one was recorded.
 #[must_use]
-pub fn branch(dir: &Path, session: &str) -> Option<String> {
+pub fn branch(files: &dyn Files, dir: &Path, session: &str) -> Option<String> {
     if !safe_session(session) {
         return None;
     }
-    let file = std::fs::File::open(dir.join("branches").join(session)).ok()?;
+    let file = files.open(&dir.join("branches").join(session)).ok()?;
     std::io::BufReader::new(file)
         .lines()
         .next()?
@@ -167,9 +170,15 @@ pub fn receipt_row(session: &str, sha: &str, exit: i32) -> String {
 /// # Errors
 ///
 /// A ledger that cannot be opened or written.
-pub fn append_receipt(dir: &Path, session: &str, sha: &str, exit: i32) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    batten_fsio::durable::append(&dir.join("ledger.tsv"), &receipt_row(session, sha, exit))
+pub fn append_receipt(
+    files: &dyn Files,
+    dir: &Path,
+    session: &str,
+    sha: &str,
+    exit: i32,
+) -> std::io::Result<()> {
+    files.create_dir_all(dir)?;
+    files.append(&dir.join("ledger.tsv"), &receipt_row(session, sha, exit))
 }
 
 /// Whether the ledger holds an exit-0 receipt for `session` at `tip`, with no
@@ -191,7 +200,8 @@ pub fn archive_admitted(ledger: impl BufRead, session: &str, tip: &str) -> bool 
 
 /// [`archive_admitted`] over the ledger file in `dir`; no ledger admits nothing.
 #[must_use]
-pub fn archive_admitted_in(dir: &Path, session: &str, tip: &str) -> bool {
-    std::fs::File::open(dir.join("ledger.tsv"))
+pub fn archive_admitted_in(files: &dyn Files, dir: &Path, session: &str, tip: &str) -> bool {
+    files
+        .open(&dir.join("ledger.tsv"))
         .is_ok_and(|file| archive_admitted(std::io::BufReader::new(file), session, tip))
 }

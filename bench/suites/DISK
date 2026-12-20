@@ -14,7 +14,6 @@ crates/batten-core/src/lease.rs 8
 crates/batten-core/src/stream_input.rs 7
 crates/batten-facts/src/cache.rs 8
 crates/batten-facts/src/digest.rs 1
-crates/batten-facts/src/dispatch_goal.rs 4
 crates/batten-facts/src/scratch.rs 15
 crates/batten-facts/src/unit_store.rs 7
 crates/batten/src/admission.rs 13
@@ -44,7 +43,7 @@ crates/batten/src/land.rs 13
 crates/batten/src/land/receipts.rs 41
 crates/batten/src/lap_corpus.rs 7
 crates/batten/src/lap_tree.rs 7
-crates/batten/src/lib.rs 164
+crates/batten/src/lib.rs 163
 crates/batten/src/mcp.rs 6
 crates/batten/src/mutate.rs 72
 crates/batten/src/mutate/cover.rs 10

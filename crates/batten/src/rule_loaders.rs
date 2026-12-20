@@ -438,9 +438,9 @@ mod tests {
         assert_eq!(types.globs(&table), ["**/*.rs"]);
         let paths = Governs {
             types: Vec::new(),
-            paths: vec!["mise.toml".to_owned(), "mise-tasks/**".to_owned()],
+            paths: vec!["tool.toml".to_owned(), "tool-tasks/**".to_owned()],
         };
-        assert_eq!(paths.globs(&table), ["mise-tasks/**", "mise.toml"]);
+        assert_eq!(paths.globs(&table), ["tool-tasks/**", "tool.toml"]);
         Ok(())
     }
 

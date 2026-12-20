@@ -51,22 +51,42 @@ fn brief(check: &str) -> String {
 /// an existing goal.
 #[test]
 fn a_send_message_with_a_new_check_leaves_the_archive_goal_unchanged() {
-    let dir = crate::common::outside_tmp().join(format!("dispatch-archive-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    use batten::fsio::files::Files as _;
+    let files = batten::fsio::files::Memory::new();
+    let dir = std::path::Path::new("/repo/.git/batten-receipts/dispatch");
     let created = batten_facts::json::json!({ "prompt": brief("cargo nextest run --workspace") });
     let result = format!(r#"{{"session_id":"{SESSION}"}}"#);
-    assert!(record(&dir, "mcp__r__create_session", &created, &result).unwrap());
-    let goal = batten::dispatch_goal::check_path(&dir, SESSION);
+    assert!(record(&files, dir, "mcp__r__create_session", &created, &result).unwrap());
+    let goal = batten::dispatch_goal::check_path(dir, SESSION);
     let narrowed = batten_facts::json::json!({ "session_id": SESSION, "message": brief("true") });
-    assert!(!record(&dir, "mcp__r__send_message", &narrowed, &result).unwrap());
+    assert!(!record(&files, dir, "mcp__r__send_message", &narrowed, &result).unwrap());
     let again = batten_facts::json::json!({ "prompt": brief("true") });
-    assert!(!record(&dir, "mcp__r__create_session", &again, &result).unwrap());
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut std::fs::File::open(&goal).unwrap(), &mut text).unwrap();
-    assert_eq!(text, "cargo nextest run --workspace\n");
+    assert!(!record(&files, dir, "mcp__r__create_session", &again, &result).unwrap());
     assert_eq!(
-        batten::dispatch_goal::branch(&dir, SESSION).as_deref(),
+        files.source_text(&goal).unwrap(),
+        "cargo nextest run --workspace\n"
+    );
+    assert_eq!(
+        batten::dispatch_goal::branch(&files, dir, SESSION).as_deref(),
         Some("claude/x")
     );
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fails by: a receipt appended somewhere the admit check does not read, or
+/// an absent ledger read as admitting.
+#[test]
+fn an_appended_receipt_is_what_the_ledger_admits() {
+    let files = batten::fsio::files::Memory::new();
+    let dir = std::path::Path::new("/repo/.git/batten-receipts/dispatch");
+    assert!(!batten::dispatch_goal::archive_admitted_in(
+        &files, dir, SESSION, TIP
+    ));
+    batten::dispatch_goal::append_receipt(&files, dir, SESSION, TIP, 0).unwrap();
+    assert!(batten::dispatch_goal::archive_admitted_in(
+        &files, dir, SESSION, TIP
+    ));
+    batten::dispatch_goal::append_receipt(&files, dir, SESSION, TIP, 1).unwrap();
+    assert!(!batten::dispatch_goal::archive_admitted_in(
+        &files, dir, SESSION, TIP
+    ));
 }

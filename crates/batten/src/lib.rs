@@ -6467,13 +6467,21 @@ fn run_mcp(
 /// about the tip. Exit 0 the Check passed and an exit-0 receipt is recorded; 2
 /// it failed (its receipt is recorded) or the checkout is not at the tip; 3 no
 /// goal or branch was recorded for the session, or no tip resolves.
-fn run_session_verify(root: &Path, session: &str, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_session_verify(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    session: &str,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
     let dir = batten_facts::dispatch_goal::dir(&crate::git::store_git_dir(&repo)?);
     let check = batten_facts::dispatch_goal::check_path(&dir, session);
+    let check_is_file = files
+        .meta(&check)
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File);
     let (true, Some(branch)) = (
-        batten_facts::dispatch_goal::safe_session(session) && check.is_file(),
-        batten_facts::dispatch_goal::branch(&dir, session),
+        batten_facts::dispatch_goal::safe_session(session) && check_is_file,
+        batten_facts::dispatch_goal::branch(files, &dir, session),
     ) else {
         writeln!(out, "session verify: {session} no-goal")?;
         return Ok(ExitCode::Internal);
@@ -6495,7 +6503,7 @@ fn run_session_verify(root: &Path, session: &str, out: &mut dyn Write) -> Result
             None => return Err(error),
         },
     };
-    batten_facts::dispatch_goal::append_receipt(&dir, session, &tip, exit)?;
+    batten_facts::dispatch_goal::append_receipt(files, &dir, session, &tip, exit)?;
     writeln!(out, "session verify: {session} {tip} exit {exit}")?;
     Ok(if exit == 0 {
         ExitCode::Success
@@ -6519,7 +6527,9 @@ fn run_session(
 ) -> Result<ExitCode> {
     let (server, sessions) = match command {
         cli::SessionCommand::Watch { server, sessions } => (server, sessions),
-        cli::SessionCommand::Verify { session } => return run_session_verify(root, session, out),
+        cli::SessionCommand::Verify { session } => {
+            return run_session_verify(parse_cache.files(), root, session, out);
+        }
     };
     let repo = git::repo_root(root)?;
     let resolved = resolve::resolve(parse_cache, root, overrides)?;
@@ -26052,7 +26062,7 @@ fn call_facts(
         owner_quote: owner_quote_facts(envelope),
         dispatch_row: dispatch_row_for(envelope),
         dispatch_revision: dispatch_revision_for(envelope),
-        dispatch_archive: dispatch_archive_for(envelope),
+        dispatch_archive: dispatch_archive_for(cache.files(), envelope),
         row_rulings: row_rulings_for(envelope),
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(policy, envelope),
@@ -31847,7 +31857,10 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json
 /// recorded, the branch's remote-tracking ref does not resolve, or the ledger
 /// holds no exit-0 row at that tip. A store that cannot be found is
 /// could-not-look, projected `null`, which the module refuses on.
-fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json::Value> {
+fn dispatch_archive_for(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool
         || !envelope.raw_tool.starts_with("mcp__")
         || !envelope.raw_tool.ends_with("__archive_session")
@@ -31864,13 +31877,15 @@ fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::
         .get("session_id")
         .and_then(batten_facts::json::Value::as_str)
         .unwrap_or_default();
-    let admitted = batten_facts::dispatch_goal::branch(&dir, session)
+    let admitted = batten_facts::dispatch_goal::branch(files, &dir, session)
         .and_then(|branch| {
             git::resolve_ref(root, &format!("refs/remotes/origin/{branch}"))
                 .ok()
                 .flatten()
         })
-        .is_some_and(|tip| batten_facts::dispatch_goal::archive_admitted_in(&dir, session, &tip));
+        .is_some_and(|tip| {
+            batten_facts::dispatch_goal::archive_admitted_in(files, &dir, session, &tip)
+        });
     facts::Look::Is(batten_facts::json::json!({ "admitted": admitted }))
 }
 
@@ -31878,7 +31893,7 @@ fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::
 /// session id (CLOUD-3140). Once per session: a later `send_message` reaches
 /// no writer, and an existing goal is never replaced. A failed write records
 /// nothing and the archive gate then refuses, which is the safe side.
-fn record_dispatch_goal(envelope: &hook::Envelope) {
+fn record_dispatch_goal(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope) {
     if envelope.event != crate::config_model::Event::PostTool || envelope.result.is_null() {
         return;
     }
@@ -31887,6 +31902,7 @@ fn record_dispatch_goal(envelope: &hook::Envelope) {
     };
     let result = facts::payload_in(&envelope.result).unwrap_or_else(|| envelope.result.clone());
     let _ = batten_facts::dispatch_goal::record(
+        files,
         &batten_facts::dispatch_goal::dir(&git_dir),
         &envelope.raw_tool,
         &envelope.input,
@@ -32112,7 +32128,7 @@ fn record_post_tool(
     // so it is keyed to a HOST fact rather than to a row a branch could edit.
     record_asked(envelope, harness);
     record_history_reads(cache.files(), envelope);
-    record_dispatch_goal(envelope);
+    record_dispatch_goal(cache.files(), envelope);
     // CLOUD-1051's, on the same selector and after it. A mint renders a closed
     // template; a recorder may additionally run a declared program and record
     // what it decided, which is what a board write's refinement column IS.
