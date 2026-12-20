@@ -388,6 +388,21 @@ pub(crate) fn outside_tmp() -> PathBuf {
     .clone()
 }
 
+/// The data home the developer running the suite has, never a case's scratch
+/// state: the one place outside a child's environment a suite names the XDG
+/// variable (CLOUD-619), so a case reaching this repository's own provisioned
+/// tools asks here rather than deriving it.
+pub(crate) fn developer_data_home() -> Option<PathBuf> {
+    batten_ambient::host::var("XDG_DATA_HOME")
+        .map(std::ffi::OsString::from)
+        .map(PathBuf::from)
+        .or_else(|| {
+            batten_ambient::host::var("HOME")
+                .map(std::ffi::OsString::from)
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        })
+}
+
 /// Remove the state dirs earlier runs leaked into the user's real data home
 /// (CLOUD-3043), before children got a data home of their own.
 ///
@@ -399,15 +414,7 @@ fn collect_leaked_state() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let Some(home) = batten_ambient::host::var("XDG_DATA_HOME")
-        .map(std::ffi::OsString::from)
-        .map(PathBuf::from)
-        .or_else(|| {
-            batten_ambient::host::var("HOME")
-                .map(std::ffi::OsString::from)
-                .map(|home| PathBuf::from(home).join(".local/share"))
-        })
-    else {
+    let Some(home) = developer_data_home() else {
         return;
     };
     let root = home.join("batten");

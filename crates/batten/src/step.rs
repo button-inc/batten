@@ -7433,7 +7433,7 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
     frame(
         &mut hasher,
         "baseline",
-        read(crate::baseline::path(root)?).as_deref(),
+        read(crate::baseline::path(cache.files(), root)?).as_deref(),
     );
     let mut records: Vec<(String, Vec<u8>)> = crate::admission::store_dir(root)
         .ok()

@@ -65,7 +65,6 @@ crates/batten/src/semver.rs 9
 crates/batten/src/session_setup.rs 23
 crates/batten/src/step.rs 31
 crates/batten/src/step_state.rs 4
-crates/batten/src/store.rs 9
 crates/batten/src/taskset.rs 6
 crates/batten/src/tokens.rs 9
 crates/batten/src/transcript.rs 7

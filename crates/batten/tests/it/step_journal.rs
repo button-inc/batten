@@ -1239,13 +1239,7 @@ fn mutants_provision() -> &'static str {
         // THIS REPOSITORY'S OWN STORE, never the case's scratch state:
         // `binary_path` follows the state root in force, which a case points at
         // a scratch directory holding nothing.
-        let data = batten_ambient::host::var("XDG_DATA_HOME").map_or_else(
-            || {
-                std::path::PathBuf::from(batten_ambient::host::var("HOME").expect("a home"))
-                    .join(".local/share")
-            },
-            std::path::PathBuf::from,
-        );
+        let data = crate::common::developer_data_home().expect("a home");
         let store = batten::state::repo_state_dir_under(&data, &batten::git::state_checkout(&root))
             .expect("this repository's state directory");
         let binary = batten::provision::entry_dir(&store, &entry)

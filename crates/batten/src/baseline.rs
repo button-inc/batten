@@ -280,11 +280,11 @@ fn any_baseline_exists(files: &dyn Files) -> bool {
 ///
 /// Propagates a store-resolution failure. Resolution **reads and never writes**,
 /// which is what keeps `check`'s declared `read` effect honest.
-pub fn path(root: &Path) -> Result<Option<PathBuf>> {
+pub fn path(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<Option<PathBuf>> {
     let Ok(repo) = crate::git::repo_root(root) else {
         return Ok(None);
     };
-    let opened = store::resolve(&repo)?;
+    let opened = store::resolve(files, &repo)?;
     Ok(store::bound_dir(&opened).map(|dir| dir.join(BASELINE_FILE)))
 }
 
@@ -310,7 +310,7 @@ pub fn load(files: &dyn Files, root: &Path) -> Result<Option<Baseline>> {
     if !any_baseline_exists(files) {
         return Ok(None);
     }
-    let Some(file) = path(root)? else {
+    let Some(file) = path(files, root)? else {
         return Ok(None);
     };
     if !files.exists(&file) {
@@ -342,7 +342,7 @@ pub fn load(files: &dyn Files, root: &Path) -> Result<Option<Baseline>> {
 /// Raises a [`crate::UsageError`] when no store is bound — there is nowhere
 /// honest to put it — and propagates an I/O failure otherwise.
 pub fn save(files: &dyn Files, root: &Path, baseline: &Baseline) -> Result<PathBuf> {
-    let file = path(root)?.ok_or_else(|| {
+    let file = path(files, root)?.ok_or_else(|| {
         UsageError::raise(
             "no findings store is bound to this checkout; run `batten state adopt` first"
                 .to_owned(),
@@ -973,8 +973,10 @@ mod tests {
         );
     }
 
-    /// A committed repository with a bound store, under a contained state root.
-    fn bound_repository(name: &str) -> PathBuf {
+    /// A committed repository whose store is bound through `files`, under a
+    /// contained state root. The repository is real (its identity is read from
+    /// git); the store record and the marker live where `files` puts them.
+    fn bound_repository(files: &dyn Files, name: &str) -> PathBuf {
         let scratch = crate::scratch::scratch(name);
         crate::testing::contain_state(&scratch.join("data"));
         let repo = scratch.join("repo");
@@ -982,7 +984,10 @@ mod tests {
         crate::gitwrite::init_on_main(&repo).unwrap();
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &["a.txt".to_owned()], "first").unwrap();
-        store::commit(store::resolve(&repo).unwrap()).unwrap();
+        files
+            .create_dir_all(Path::new(&crate::git::common_dir(&repo).unwrap()))
+            .unwrap();
+        store::commit(files, store::resolve(files, &repo).unwrap()).unwrap();
         repo
     }
 
@@ -993,8 +998,8 @@ mod tests {
         // The store is resolved from a real repository; the baseline file lives
         // in this case's own in-memory filesystem, so no other case's mint is
         // seen by the short-circuit.
-        let repo = bound_repository("baseline-round-trip");
         let files = crate::fsio::files::Memory::new();
+        let repo = bound_repository(&files, "baseline-round-trip");
         assert!(
             !any_baseline_exists(&files),
             "the premise: nothing minted yet"
@@ -1002,7 +1007,7 @@ mod tests {
         assert_eq!(load(&files, &repo).unwrap(), None);
         let baseline = minted_over(vec![finding("no-todo", "lib.rs", "TODO old")]);
         let file = save(&files, &repo, &baseline).unwrap();
-        assert_eq!(path(&repo).unwrap(), Some(file.clone()));
+        assert_eq!(path(&files, &repo).unwrap(), Some(file.clone()));
         assert!(file.ends_with(BASELINE_FILE));
         assert!(any_baseline_exists(&files));
         assert!(!file.exists(), "the disk was not written");
@@ -1021,7 +1026,7 @@ mod tests {
     /// Fails by: uncommitted work admitted to a mint.
     #[test]
     fn uncommitted_work_may_not_be_baselined() {
-        let repo = bound_repository("baseline-mintable");
+        let repo = bound_repository(&crate::fsio::files::Memory::new(), "baseline-mintable");
         std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
         assert!(matches!(
             mintable(&repo, None).unwrap(),

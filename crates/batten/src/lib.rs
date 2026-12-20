@@ -1271,7 +1271,7 @@ pub fn run(
         // config chain does not apply, because which store a checkout owns is
         // not a policy question and no `batten.toml` may answer it.
         Some(Command::State { command }) => match command {
-            StateCommand::Adopt { store } => store::run_adopt(store.as_deref(), err),
+            StateCommand::Adopt { store } => store::run_adopt(cache.files(), store.as_deref(), err),
             StateCommand::Record => run_state_record(
                 (cache, Path::new(".")),
                 &overrides,
@@ -1988,9 +1988,9 @@ fn record_forge_refusal(
     let key = envelope.forge.as_ref().map(|forge| forge.key.as_str());
     // BOUND HERE, unlike the ripcord's read: `forge intake` is a write verb,
     // and a refusal no store holds is one the drain can never deliver.
-    let recorded = store::resolve(root)
+    let recorded = store::resolve(cache.files(), root)
         .ok()
-        .and_then(|opened| store::commit(opened).ok())
+        .and_then(|opened| store::commit(cache.files(), opened).ok())
         .map(|bound| bound.dir)
         .zip(git::head_commit(root).ok())
         .map(|(dir, head)| {
@@ -5823,7 +5823,7 @@ fn run_state_record(
     let write_lock = take_write_lock(&git_dir.join(DRAIN_LOCK), surface)?;
     let holds_lock = write_lock.is_some();
 
-    let bound = store::commit(store::resolve(&repo)?)?;
+    let bound = store::commit(cache.files(), store::resolve(cache.files(), &repo)?)?;
     if let Some(note) = &bound.note {
         writeln!(err, "batten: {note}")?;
     }
@@ -6010,7 +6010,7 @@ fn run_state_migrate(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
-    let opened = store::resolve(&repo)?;
+    let opened = store::resolve(cache.files(), &repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         return Err(UsageError::raise(
             "no store is bound to this repository; run `batten state adopt` first",
@@ -6073,7 +6073,7 @@ fn run_state_settle(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
-    let opened = store::resolve(&repo)?;
+    let opened = store::resolve(cache.files(), &repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         return Err(UsageError::raise(
             "no store is bound to this repository; run `batten state adopt` first",
@@ -12575,7 +12575,7 @@ fn run_state_list(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
-    let opened = store::resolve(&repo)?;
+    let opened = store::resolve(cache.files(), &repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         // Nothing bound yet: an empty listing, not an error. The note rides the
         // §3 ladder above `normal` rather than being written directly — an
@@ -28934,7 +28934,7 @@ fn record_ripcord(
     envelope: &hook::Envelope,
     err: &mut dyn Write,
 ) {
-    let recorded = store::resolve(root)
+    let recorded = store::resolve(cache.files(), root)
         .ok()
         .and_then(|opened| store::bound_dir(&opened))
         .zip(git::head_commit(root).ok())
@@ -29060,7 +29060,7 @@ fn record_findings(
         );
     };
     let root = hook_authority_root();
-    let Some((dir, head)) = store::resolve(root)
+    let Some((dir, head)) = store::resolve(cache.files(), root)
         .ok()
         .and_then(|opened| store::bound_dir(&opened))
         .zip(git::head_commit(root).ok())
@@ -30096,7 +30096,7 @@ fn forget_drain_result(cache: &crate::config::ParseCache, envelope: &hook::Envel
     let Ok(repo) = git::repo_root(hook_session_home()) else {
         return;
     };
-    let Ok(resolved) = store::resolve(&repo) else {
+    let Ok(resolved) = store::resolve(cache.files(), &repo) else {
         return;
     };
     let Some(dir) = store::bound_dir(&resolved) else {
@@ -30618,7 +30618,7 @@ fn stop_facts_at(
     // A store this checkout is not bound to yields no denials — an answer, not a
     // gap. `resolve` reads and never writes, which is what keeps the stop gate's
     // `read` effect honest.
-    let store_dir = store::bound_dir(&store::resolve(&repo)?);
+    let store_dir = store::bound_dir(&store::resolve(cache.files(), &repo)?);
     stop::facts(cache, Some(&repo), target.as_deref(), store_dir.as_deref())
 }
 
@@ -31473,7 +31473,7 @@ fn drain_advisories(
     let Ok(repo) = git::repo_root(here) else {
         return Ok(());
     };
-    let Some(dir) = store::bound_dir(&store::resolve(&repo)?) else {
+    let Some(dir) = store::bound_dir(&store::resolve(cache.files(), &repo)?) else {
         return Ok(());
     };
     let Some(session) = envelope.session.as_deref() else {
@@ -33880,7 +33880,7 @@ fn unlanded_claim(cache: &crate::config::ParseCache, root: &Path) -> Option<Unla
     // nothing wrote to and reports silence. Measured: the nudge went quiet over a
     // fixture whose `batten state list` showed the finding.
     let repo = git::repo_root(root).ok()?;
-    let opened = store::resolve(&repo).ok()?;
+    let opened = store::resolve(cache.files(), &repo).ok()?;
     let dir = store::bound_dir(&opened)?;
     let records = findings::load_all(cache, &dir).ok()?;
     let (identity, count) = records
@@ -37832,7 +37832,7 @@ fn register_advisories(
     let context = findings::Context::new(format!("refs/heads/{branch}"));
     let commit = git::head_commit(root)?;
 
-    let bound = store::commit(store::resolve(&repo)?)?;
+    let bound = store::commit(cache.files(), store::resolve(cache.files(), &repo)?)?;
     if let Some(note) = &bound.note {
         writeln!(err, "batten: {note}")?;
     }
@@ -37910,7 +37910,7 @@ fn register_enforce_findings(
     err: &mut dyn Write,
 ) -> Result<bool> {
     let repo = git::repo_root(root)?;
-    let opened = store::resolve(&repo)?;
+    let opened = store::resolve(cache.files(), &repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         output::message(
             mode,
@@ -45856,9 +45856,12 @@ mod tests {
             .expect("the record runs")
         };
         let occurrences = || {
-            let store = super::store::commit(super::store::resolve(&repo).unwrap())
-                .unwrap()
-                .dir;
+            let store = super::store::commit(
+                &crate::fsio::files::Disk,
+                super::store::resolve(&crate::fsio::files::Disk, &repo).unwrap(),
+            )
+            .unwrap()
+            .dir;
             let records =
                 super::findings::load_all(&crate::config::ParseCache::off(), &store).unwrap();
             let todo = records

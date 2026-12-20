@@ -51,6 +51,9 @@ struct Census {
     parser: usize,
 }
 
+/// An item compiled only under test: `#[test]`, or a `cfg` predicate that
+/// holds only when `test` does — `test` itself, or `all(…)` with `test` among
+/// its terms. `any(test, …)` also compiles outside tests, so it is shipped code.
 fn is_test_item(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         let path = attr.path();
@@ -58,8 +61,20 @@ fn is_test_item(attrs: &[syn::Attribute]) -> bool {
             || (path.is_ident("cfg")
                 && attr
                     .parse_args::<syn::Meta>()
-                    .is_ok_and(|meta| meta.path().is_ident("test")))
+                    .is_ok_and(|meta| only_under_test(&meta)))
     })
+}
+
+fn only_under_test(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(path) => path.is_ident("test"),
+        syn::Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|terms| terms.iter().any(only_under_test)),
+        syn::Meta::List(_) | syn::Meta::NameValue(_) => false,
+    }
 }
 
 fn is_text(ty: &syn::Type) -> bool {
@@ -286,6 +301,10 @@ fn each_shape_is_counted_and_test_code_is_not() {
         fn parse_kind(text: &str) -> bool { text == "b" }
         #[cfg(test)]
         mod tests { fn t() { assert!("a" == "a"); Some(1).unwrap(); } }
+        #[cfg(all(test, feature = "memory"))]
+        mod gated { fn t() { let _ = "a" == "b"; Some(1).unwrap(); } }
+        #[cfg(any(test, feature = "memory"))]
+        fn shipped_with_a_feature() -> bool { "c" == "d" }
         #[test]
         fn alone() { let _ = "a" != "b"; }
     "#;
@@ -295,8 +314,9 @@ fn each_shape_is_counted_and_test_code_is_not() {
         "status and mode are text state"
     );
     assert_eq!(
-        counts["literal_comparison"], 1,
-        "only the one outside a parser and test"
+        counts["literal_comparison"], 2,
+        "the one outside a parser and test, and the one `any(test, …)` ships; \
+         `all(test, …)` is test code"
     );
     assert_eq!(counts["match_as_str"], 1);
     assert_eq!(

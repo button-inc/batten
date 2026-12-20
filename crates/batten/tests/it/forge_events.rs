@@ -142,7 +142,7 @@ fn a_wake_refusal_exits_zero_and_lands_in_the_findings_store() {
     );
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     assert_eq!(dispatched(&dir), 1);
-    let store = batten::store::resolve(&dir)
+    let store = batten::store::resolve(&batten::fsio::files::Disk, &dir)
         .ok()
         .and_then(|opened| batten::store::bound_dir(&opened))
         .expect("a bound store");

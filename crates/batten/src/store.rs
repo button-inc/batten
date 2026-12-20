@@ -444,34 +444,43 @@ fn changed_fields(recorded: &KeyMaterial, observed: &KeyMaterial) -> Vec<String>
 /// unparseable, or future-schema record is not partially trusted. Returning
 /// `None` routes it through the same path as "no store here", which ends in a
 /// loud fresh-mint or a stranger report rather than a silent half-read.
-fn read_record(dir: &Path) -> Option<StoreRecord> {
-    let text = crate::fsio::stream::source_text(dir.join(STORE_FILE)).ok()?;
+fn read_record(files: &dyn crate::fsio::files::Files, dir: &Path) -> Option<StoreRecord> {
+    let text = files.source_text(&dir.join(STORE_FILE)).ok()?;
     let record: StoreRecord = batten_facts::json::from_str(&text).ok()?;
     (record.schema == STORE_SCHEMA).then_some(record)
 }
 
 /// Write a store record atomically.
 ///
-/// Temp file plus rename within the same directory, so a concurrent worktree
-/// reading the store never observes a torn record — a half-written `store.json`
-/// would read as *absent* under [`read_record`], and a store that vanishes is
-/// exactly the orphan this module exists to prevent.
-fn write_record(dir: &Path, record: &StoreRecord) -> Result<()> {
-    std::fs::create_dir_all(dir)
+/// The filesystem's atomic replace (on disk: temp file, sync, rename within the
+/// same directory), so a concurrent worktree reading the store never observes a
+/// torn record — a half-written `store.json` would read as *absent* under
+/// [`read_record`], and a store that vanishes is exactly the orphan this module
+/// exists to prevent.
+fn write_record(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    record: &StoreRecord,
+) -> Result<()> {
+    files
+        .create_dir_all(dir)
         .with_context(|| format!("create the store directory {}", dir.display()))?;
     let json = batten_facts::json::to_string_pretty(record)?;
-    let temp = dir.join(format!("{STORE_FILE}.{}.tmp", std::process::id()));
-    crate::durable::replace(&temp, format!("{json}\n"))
-        .with_context(|| format!("write the store record {}", temp.display()))?;
-    std::fs::rename(&temp, dir.join(STORE_FILE))
-        .with_context(|| format!("publish the store record in {}", dir.display()))?;
-    Ok(())
+    let path = dir.join(STORE_FILE);
+    files
+        .replace(&path, format!("{json}\n").as_bytes())
+        .with_context(|| format!("write the store record {}", path.display()))
 }
 
 /// Point the repository at its store, so a move can be followed back.
-fn write_marker(common_dir: &str, id: &StoreId) -> Result<()> {
+fn write_marker(
+    files: &dyn crate::fsio::files::Files,
+    common_dir: &str,
+    id: &StoreId,
+) -> Result<()> {
     let path = Path::new(common_dir).join(MARKER_FILE);
-    crate::durable::replace(&path, id.as_str())
+    files
+        .replace(&path, id.as_str().as_bytes())
         .with_context(|| format!("write the store marker {}", path.display()))
 }
 
@@ -480,16 +489,22 @@ fn write_marker(common_dir: &str, id: &StoreId) -> Result<()> {
 /// DECIDED FROM WHAT IS THERE: a marker already naming this store is the state
 /// the write would produce. A synced replace of it on every `Stop` was the
 /// hook's one `fsync` that nothing needed (2026-11-15).
-fn refresh_marker(common_dir: &str, id: &StoreId) -> Result<()> {
-    if read_marker(common_dir).as_ref() == Some(id) {
+fn refresh_marker(
+    files: &dyn crate::fsio::files::Files,
+    common_dir: &str,
+    id: &StoreId,
+) -> Result<()> {
+    if read_marker(files, common_dir).as_ref() == Some(id) {
         return Ok(());
     }
-    write_marker(common_dir, id)
+    write_marker(files, common_dir, id)
 }
 
 /// The store id this repository's marker names, if any.
-fn read_marker(common_dir: &str) -> Option<StoreId> {
-    let text = crate::fsio::stream::source_text(Path::new(common_dir).join(MARKER_FILE)).ok()?;
+fn read_marker(files: &dyn crate::fsio::files::Files, common_dir: &str) -> Option<StoreId> {
+    let text = files
+        .source_text(&Path::new(common_dir).join(MARKER_FILE))
+        .ok()?;
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| StoreId(trimmed.to_owned()))
 }
@@ -498,17 +513,21 @@ fn read_marker(common_dir: &str) -> Option<StoreId> {
 ///
 /// Sorted by path so a scan's answer — and any report derived from it — does not
 /// depend on filesystem `read_dir` order.
-fn scan_stores() -> Result<Vec<(PathBuf, StoreRecord)>> {
+fn scan_stores(files: &dyn crate::fsio::files::Files) -> Result<Vec<(PathBuf, StoreRecord)>> {
     let root = state::state_root()?;
-    let Ok(entries) = std::fs::read_dir(&root) else {
+    let Ok(names) = files.list(&root) else {
         // No state root yet is the ordinary first-run case, not a failure.
         return Ok(Vec::new());
     };
-    let mut found: Vec<(PathBuf, StoreRecord)> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .filter_map(|path| read_record(&path).map(|record| (path, record)))
+    let mut found: Vec<(PathBuf, StoreRecord)> = names
+        .into_iter()
+        .map(|name| root.join(name))
+        .filter(|path| {
+            files
+                .meta(path)
+                .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::Dir)
+        })
+        .filter_map(|path| read_record(files, &path).map(|record| (path, record)))
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
@@ -524,7 +543,7 @@ fn scan_stores() -> Result<Vec<(PathBuf, StoreRecord)>> {
 ///
 /// Returns an error when `repo_root` is not a readable git repository, or when
 /// the OS state directory cannot be resolved.
-pub fn resolve(repo_root: &Path) -> Result<Opened> {
+pub fn resolve(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Opened> {
     let mut observed = observe_cheap(repo_root)?;
     let expected = state::repo_state_dir(&crate::git::state_checkout(repo_root))?;
 
@@ -535,8 +554,8 @@ pub fn resolve(repo_root: &Path) -> Result<Opened> {
     // are carried from the record instead of observed, which is what keeps the
     // common case — every hook call in a checkout that has a store — off a walk
     // of every commit. Every path below decides identity by evidence, and walks.
-    if let Some(marked) = read_marker(&observed.common_dir) {
-        if let Some(record) = read_record(&expected).filter(|record| record.id == marked) {
+    if let Some(marked) = read_marker(files, &observed.common_dir) {
+        if let Some(record) = read_record(files, &expected).filter(|record| record.id == marked) {
             observed
                 .root_commits
                 .clone_from(&record.key_material.root_commits);
@@ -549,7 +568,7 @@ pub fn resolve(repo_root: &Path) -> Result<Opened> {
             });
         }
         observed.root_commits = git::root_commits(repo_root)?;
-        if let Some((dir, record)) = scan_stores()?
+        if let Some((dir, record)) = scan_stores(files)?
             .into_iter()
             .find(|(_, record)| record.id == marked)
         {
@@ -568,7 +587,7 @@ pub fn resolve(repo_root: &Path) -> Result<Opened> {
     }
 
     // 2. The store at the expected location — is it ours, or a stranger's?
-    if let Some(record) = read_record(&expected) {
+    if let Some(record) = read_record(files, &expected) {
         return Ok(match match_criterion(&record.key_material, &observed) {
             Some(criterion) => {
                 let migrations = migration_for(&record, &observed, criterion);
@@ -589,7 +608,7 @@ pub fn resolve(repo_root: &Path) -> Result<Opened> {
 
     // 3. Nothing at the expected path. The repository may have moved, or been
     //    renamed: ask every other store whether it recognises this one.
-    let mut candidates: Vec<(PathBuf, StoreRecord, MatchCriterion)> = scan_stores()?
+    let mut candidates: Vec<(PathBuf, StoreRecord, MatchCriterion)> = scan_stores(files)?
         .into_iter()
         .filter_map(|(dir, record)| {
             match_criterion(&record.key_material, &observed)
@@ -906,13 +925,14 @@ pub enum Provenance {
 /// beside the outcome so its use is recorded rather than invisible.
 #[must_use]
 pub fn resolve_address(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     domain: identity::AddressDomain,
     address: &identity::ContentAddress,
     inline: Option<&[u8]>,
 ) -> (Resolution, Provenance) {
     let at = dir.join(address.render());
-    let stored = match std::fs::symlink_metadata(&at) {
+    let stored = match files.symlink_meta(&at) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Resolution::Missing,
         // COULD NOT LOOK, never absent. A permission error or an I/O fault says
         // nothing about whether the payload is there.
@@ -920,8 +940,11 @@ pub fn resolve_address(
         // AN ENTRY THAT IS NOT A FILE HAS NO BYTES TO HASH. A directory or a
         // symlink at an address is a store that has been damaged in a way reading
         // cannot repair, and it is not the same as a wrong digest.
-        Ok(meta) if !meta.is_file() => Resolution::Corrupt,
-        Ok(_) => match crate::fsio::stream::source_bytes(&at) {
+        Ok(meta) if meta.kind != crate::fsio::files::Kind::File => Resolution::Corrupt,
+        Ok(_) => match files
+            .open(&at)
+            .and_then(crate::fsio::stream::whole_bytes_of)
+        {
             Err(_) => Resolution::Unavailable,
             Ok(bytes) => verified(domain, address, bytes),
         },
@@ -980,7 +1003,7 @@ pub struct Bound {
 /// Returns a [`UsageError`] for [`Opened::Candidate`], which is precisely the
 /// case a human must decide: binding it automatically is what would let a
 /// stranger's store be adopted on a reused path.
-pub fn commit(opened: Opened) -> Result<Bound> {
+pub fn commit(files: &dyn crate::fsio::files::Files, opened: Opened) -> Result<Bound> {
     match opened {
         Opened::Existing {
             mut record,
@@ -993,7 +1016,7 @@ pub fn commit(opened: Opened) -> Result<Bound> {
             // the first time takes this arm with no migration to record, and
             // without an unconditional write it would never get the pointer that
             // makes the *next* move survivable.
-            refresh_marker(&observed.common_dir, &record.id)?;
+            refresh_marker(files, &observed.common_dir, &record.id)?;
             if migrations.is_empty() {
                 return Ok(Bound {
                     record,
@@ -1008,7 +1031,7 @@ pub fn commit(opened: Opened) -> Result<Bound> {
             ));
             record.migrations.extend(migrations);
             record.key_material = observed;
-            write_record(&dir, &record)?;
+            write_record(files, &dir, &record)?;
             Ok(Bound { record, dir, note })
         }
         Opened::Adopted {
@@ -1036,8 +1059,8 @@ pub fn commit(opened: Opened) -> Result<Bound> {
                 });
             }
             record.key_material = observed;
-            write_record(&dir, &record)?;
-            write_marker(&record.key_material.common_dir, &record.id)?;
+            write_record(files, &dir, &record)?;
+            write_marker(files, &record.key_material.common_dir, &record.id)?;
             Ok(Bound { record, dir, note })
         }
         Opened::Candidate { id, criterion, .. } => Err(UsageError::raise(format!(
@@ -1052,8 +1075,8 @@ pub fn commit(opened: Opened) -> Result<Bound> {
                 key_material: observed,
                 migrations: Vec::new(),
             };
-            write_record(&dir, &record)?;
-            write_marker(&record.key_material.common_dir, &record.id)?;
+            write_record(files, &dir, &record)?;
+            write_marker(files, &record.key_material.common_dir, &record.id)?;
             let note = Some(format!("store {} minted", record.id));
             Ok(Bound { record, dir, note })
         }
@@ -1076,8 +1099,8 @@ pub fn commit(opened: Opened) -> Result<Bound> {
                 record.key_material.repo_name,
                 record.id.short()
             ));
-            write_record(&sibling, &record)?;
-            write_marker(&record.key_material.common_dir, &record.id)?;
+            write_record(files, &sibling, &record)?;
+            write_marker(files, &record.key_material.common_dir, &record.id)?;
             let note = Some(format!(
                 "store {} minted beside {occupant} (same directory name, different repository)",
                 record.id
@@ -1114,22 +1137,31 @@ fn describe(migrations: &[Migration]) -> String {
 ///
 /// Returns a [`UsageError`] when the current directory is not a git repository,
 /// or when a named store does not exist.
-pub fn run_adopt(store: Option<&str>, err: &mut dyn std::io::Write) -> Result<ExitCode> {
+pub fn run_adopt(
+    files: &dyn crate::fsio::files::Files,
+    store: Option<&str>,
+    err: &mut dyn std::io::Write,
+) -> Result<ExitCode> {
     let root = git::repo_root(Path::new("."))?;
-    adopt_in(&root, store, err)
+    adopt_in(files, &root, store, err)
 }
 
 /// [`run_adopt`] for the repository rooted at `root`, which a case names outright
 /// rather than through the process's working directory.
-fn adopt_in(root: &Path, store: Option<&str>, err: &mut dyn std::io::Write) -> Result<ExitCode> {
-    let opened = resolve(root)?;
+fn adopt_in(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    store: Option<&str>,
+    err: &mut dyn std::io::Write,
+) -> Result<ExitCode> {
+    let opened = resolve(files, root)?;
 
     let opened = match store {
         None => match opened {
             // The verb exists to bind exactly this case, so it is upgraded from
             // "report and refuse" to "adopt" — deliberately, by a human.
             Opened::Candidate { id, dir, criterion } => {
-                match read_record(&dir).filter(|record| record.id == id) {
+                match read_record(files, &dir).filter(|record| record.id == id) {
                     Some(record) => Opened::Adopted {
                         record,
                         dir,
@@ -1147,7 +1179,7 @@ fn adopt_in(root: &Path, store: Option<&str>, err: &mut dyn std::io::Write) -> R
         },
         Some(named) => {
             let observed = observe(root)?;
-            let Some((dir, record)) = scan_stores()?
+            let Some((dir, record)) = scan_stores(files)?
                 .into_iter()
                 .find(|(_, record)| record.id.as_str() == named)
             else {
@@ -1168,7 +1200,7 @@ fn adopt_in(root: &Path, store: Option<&str>, err: &mut dyn std::io::Write) -> R
         }
     };
 
-    let bound = commit(opened)?;
+    let bound = commit(files, opened)?;
     if let Some(note) = bound.note {
         writeln!(err, "batten: {note}")?;
     }
@@ -1492,11 +1524,17 @@ mod tests {
         let good = identity::ContentAddress::of(domain, b"payload");
         // Nothing stored: missing, and a good inline copy answers as inline.
         assert_eq!(
-            resolve_address(&dir, domain, &good, None),
+            resolve_address(&crate::fsio::files::Disk, &dir, domain, &good, None),
             (Resolution::Missing, Provenance::Store)
         );
         assert_eq!(
-            resolve_address(&dir, domain, &good, Some(b"payload")),
+            resolve_address(
+                &crate::fsio::files::Disk,
+                &dir,
+                domain,
+                &good,
+                Some(b"payload")
+            ),
             (
                 Resolution::Resolved(b"payload".to_vec()),
                 Provenance::Inline
@@ -1504,27 +1542,33 @@ mod tests {
         );
         // A bad inline copy never overwrites the store's own verdict.
         assert_eq!(
-            resolve_address(&dir, domain, &good, Some(b"forged")),
+            resolve_address(
+                &crate::fsio::files::Disk,
+                &dir,
+                domain,
+                &good,
+                Some(b"forged")
+            ),
             (Resolution::Missing, Provenance::Store)
         );
         // The right bytes resolve from the store.
         std::fs::write(dir.join(good.render()), b"payload").unwrap();
         assert_eq!(
-            resolve_address(&dir, domain, &good, None),
+            resolve_address(&crate::fsio::files::Disk, &dir, domain, &good, None),
             (Resolution::Resolved(b"payload".to_vec()), Provenance::Store)
         );
         // Wrong bytes at an address are a mismatch, not an absence.
         let other = identity::ContentAddress::of(domain, b"expected");
         std::fs::write(dir.join(other.render()), b"tampered").unwrap();
         assert_eq!(
-            resolve_address(&dir, domain, &other, None),
+            resolve_address(&crate::fsio::files::Disk, &dir, domain, &other, None),
             (Resolution::Mismatch, Provenance::Store)
         );
         // A directory at an address has no bytes to hash.
         let hollow = identity::ContentAddress::of(domain, b"hollow");
         std::fs::create_dir_all(dir.join(hollow.render())).unwrap();
         assert_eq!(
-            resolve_address(&dir, domain, &hollow, None),
+            resolve_address(&crate::fsio::files::Disk, &dir, domain, &hollow, None),
             (Resolution::Corrupt, Provenance::Store)
         );
     }
@@ -1544,7 +1588,7 @@ mod tests {
         let blocked = dir.join("not-a-dir");
         std::fs::write(&blocked, b"").unwrap();
         assert_eq!(
-            resolve_address(&blocked, domain, &good, None),
+            resolve_address(&crate::fsio::files::Disk, &blocked, domain, &good, None),
             (Resolution::Unavailable, Provenance::Store)
         );
     }
@@ -1561,23 +1605,29 @@ mod tests {
             migrations: Vec::new(),
         };
         let store = dir.join("store");
-        write_record(&store, &record).unwrap();
-        assert_eq!(read_record(&store), Some(record.clone()));
+        write_record(&crate::fsio::files::Disk, &store, &record).unwrap();
+        assert_eq!(
+            read_record(&crate::fsio::files::Disk, &store),
+            Some(record.clone())
+        );
         let future = StoreRecord {
             schema: STORE_SCHEMA + 1,
             ..record.clone()
         };
-        write_record(&store, &future).unwrap();
-        assert_eq!(read_record(&store), None);
+        write_record(&crate::fsio::files::Disk, &store, &future).unwrap();
+        assert_eq!(read_record(&crate::fsio::files::Disk, &store), None);
 
         let common = dir.join("common");
         std::fs::create_dir_all(&common).unwrap();
         let common = common.to_string_lossy().into_owned();
-        assert_eq!(read_marker(&common), None);
-        write_marker(&common, &record.id).unwrap();
-        assert_eq!(read_marker(&common), Some(record.id));
+        assert_eq!(read_marker(&crate::fsio::files::Disk, &common), None);
+        write_marker(&crate::fsio::files::Disk, &common, &record.id).unwrap();
+        assert_eq!(
+            read_marker(&crate::fsio::files::Disk, &common),
+            Some(record.id)
+        );
         std::fs::write(Path::new(&common).join(MARKER_FILE), "  \n").unwrap();
-        assert_eq!(read_marker(&common), None);
+        assert_eq!(read_marker(&crate::fsio::files::Disk, &common), None);
     }
 
     /// Fails by: an adoption that records a migration nothing moved, or omits
@@ -1594,12 +1644,15 @@ mod tests {
             key_material: unchanged.clone(),
             migrations: Vec::new(),
         };
-        let bound = commit(Opened::Adopted {
-            record: record.clone(),
-            dir: dir.join("store"),
-            observed: unchanged.clone(),
-            criterion: MatchCriterion::RootCommit,
-        })
+        let bound = commit(
+            &crate::fsio::files::Disk,
+            Opened::Adopted {
+                record: record.clone(),
+                dir: dir.join("store"),
+                observed: unchanged.clone(),
+                criterion: MatchCriterion::RootCommit,
+            },
+        )
         .unwrap();
         assert!(bound.record.migrations.is_empty());
         assert_eq!(
@@ -1610,17 +1663,23 @@ mod tests {
             repo_name: "renamed".to_owned(),
             ..unchanged
         };
-        let bound = commit(Opened::Adopted {
-            record: record.clone(),
-            dir: dir.join("store"),
-            observed: moved,
-            criterion: MatchCriterion::RootCommit,
-        })
+        let bound = commit(
+            &crate::fsio::files::Disk,
+            Opened::Adopted {
+                record: record.clone(),
+                dir: dir.join("store"),
+                observed: moved,
+                criterion: MatchCriterion::RootCommit,
+            },
+        )
         .unwrap();
         assert_eq!(bound.record.migrations.len(), 1);
         assert_eq!(bound.record.migrations[0].changed, vec!["repoName"]);
         assert!(is_rfc3339(&bound.record.migrations[0].at));
-        assert_eq!(read_record(&dir.join("store")), Some(bound.record));
+        assert_eq!(
+            read_record(&crate::fsio::files::Disk, &dir.join("store")),
+            Some(bound.record)
+        );
     }
 
     /// Fails by: observing nothing, a minted store that cannot be found again
@@ -1637,15 +1696,18 @@ mod tests {
         assert_eq!(observed.root_commits.len(), 1);
         assert_eq!(observed.repo_name, state::derive_repo_name(&repo).unwrap());
 
-        let opened = resolve(&repo).unwrap();
+        let opened = resolve(&crate::fsio::files::Disk, &repo).unwrap();
         assert!(matches!(opened, Opened::Fresh { .. }), "{opened:?}");
-        let minted = commit(opened).unwrap();
+        let minted = commit(&crate::fsio::files::Disk, opened).unwrap();
         let id = minted.record.id.clone();
         assert_eq!(minted.note, Some(format!("store {id} minted")));
-        assert_eq!(read_marker(&observed.common_dir), Some(id.clone()));
+        assert_eq!(
+            read_marker(&crate::fsio::files::Disk, &observed.common_dir),
+            Some(id.clone())
+        );
 
         // Found again at its own location, by its marker, with nothing moved.
-        match resolve(&repo).unwrap() {
+        match resolve(&crate::fsio::files::Disk, &repo).unwrap() {
             Opened::Existing {
                 record,
                 dir: found,
@@ -1664,7 +1726,7 @@ mod tests {
         let mut text = crate::fsio::stream::source_text(&config).unwrap();
         text.push_str("[remote \"origin\"]\n\turl = https://h/o/r\n");
         std::fs::write(&config, text).unwrap();
-        let opened = resolve(&repo).unwrap();
+        let opened = resolve(&crate::fsio::files::Disk, &repo).unwrap();
         match &opened {
             Opened::Existing { migrations, .. } => {
                 assert_eq!(migrations.len(), 1);
@@ -1674,20 +1736,24 @@ mod tests {
             }
             other => panic!("expected a migrating existing store, got {other:?}"),
         }
-        let migrated = commit(opened).unwrap();
+        let migrated = commit(&crate::fsio::files::Disk, opened).unwrap();
         assert_eq!(
             migrated.note,
             Some(format!("store {id} migrated (remotes)"))
         );
         assert_eq!(
-            read_record(&minted.dir).unwrap().key_material.remotes.len(),
+            read_record(&crate::fsio::files::Disk, &minted.dir)
+                .unwrap()
+                .key_material
+                .remotes
+                .len(),
             1
         );
 
         // Moved out of its expected directory: followed by the marker.
         let elsewhere = state::state_root().unwrap().join("elsewhere");
         std::fs::rename(&minted.dir, &elsewhere).unwrap();
-        match resolve(&repo).unwrap() {
+        match resolve(&crate::fsio::files::Disk, &repo).unwrap() {
             Opened::Adopted {
                 record,
                 dir: found,
@@ -1709,7 +1775,11 @@ mod tests {
         let dir = crate::scratch::scratch("store-marked-no-walk");
         crate::testing::contain_state(&dir.join("state"));
         let repo = repo_in(&dir, "proj");
-        let minted = commit(resolve(&repo).unwrap()).unwrap();
+        let minted = commit(
+            &crate::fsio::files::Disk,
+            resolve(&crate::fsio::files::Disk, &repo).unwrap(),
+        )
+        .unwrap();
         let recorded = minted.record.key_material.root_commits.clone();
         assert_eq!(recorded.len(), 1);
 
@@ -1722,7 +1792,7 @@ mod tests {
         std::fs::write(&head, was).unwrap();
         assert_eq!(observe(&repo).unwrap().root_commits.len(), 2, "the premise");
 
-        match resolve(&repo).unwrap() {
+        match resolve(&crate::fsio::files::Disk, &repo).unwrap() {
             Opened::Existing {
                 observed,
                 migrations,
@@ -1743,31 +1813,51 @@ mod tests {
         crate::testing::contain_state(&dir.join("state"));
         let one = repo_in(&dir, "one");
         let two = repo_in(&dir, "two");
-        let first = commit(resolve(&one).unwrap()).unwrap();
-        let second = commit(resolve(&two).unwrap()).unwrap();
+        let first = commit(
+            &crate::fsio::files::Disk,
+            resolve(&crate::fsio::files::Disk, &one).unwrap(),
+        )
+        .unwrap();
+        let second = commit(
+            &crate::fsio::files::Disk,
+            resolve(&crate::fsio::files::Disk, &two).unwrap(),
+        )
+        .unwrap();
         let common = observe(&one).unwrap().common_dir;
 
         // Candidate: only the common dir matches, so resolution refuses to
         // bind and the verb binds it deliberately.
         std::fs::remove_file(Path::new(&common).join(MARKER_FILE)).unwrap();
-        let mut record = read_record(&first.dir).unwrap();
+        let mut record = read_record(&crate::fsio::files::Disk, &first.dir).unwrap();
         record.key_material.root_commits = vec!["0".repeat(40)];
         let moved = state::state_root().unwrap().join("aside");
         std::fs::remove_dir_all(&first.dir).unwrap();
-        write_record(&moved, &record).unwrap();
+        write_record(&crate::fsio::files::Disk, &moved, &record).unwrap();
         // `two`'s store shares nothing with `one`, so it cannot be the match.
         assert!(matches!(
-            resolve(&one).unwrap(),
+            resolve(&crate::fsio::files::Disk, &one).unwrap(),
             Opened::Candidate { ref id, .. } if *id == record.id
         ));
         let mut err = Vec::new();
-        adopt_in(&one, None, &mut err).unwrap();
-        assert_eq!(read_marker(&common), Some(record.id.clone()));
+        adopt_in(&crate::fsio::files::Disk, &one, None, &mut err).unwrap();
+        assert_eq!(
+            read_marker(&crate::fsio::files::Disk, &common),
+            Some(record.id.clone())
+        );
 
         // Named: `one` is bound to `two`'s store, and to no other — `one`'s own
         // store is a readable record the lookup would otherwise land on.
         let mut err = Vec::new();
-        adopt_in(&one, Some(second.record.id.as_str()), &mut err).unwrap();
-        assert_eq!(read_marker(&common), Some(second.record.id));
+        adopt_in(
+            &crate::fsio::files::Disk,
+            &one,
+            Some(second.record.id.as_str()),
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(
+            read_marker(&crate::fsio::files::Disk, &common),
+            Some(second.record.id)
+        );
     }
 }
