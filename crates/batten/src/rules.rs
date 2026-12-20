@@ -2525,7 +2525,7 @@ fn run(
     // `forge_facts`' reason, and here the guard matters more: resolving this
     // reads and parses every response in the store, so a run whose rows ask for
     // none must not pay for one.
-    let captured = captured_facts(rules, root);
+    let captured = captured_facts(cache.files(), rules, root);
     let state = if tree_half || declared_state.is_empty() {
         None
     } else {
@@ -5275,6 +5275,7 @@ fn minted_facts(
 /// store was read and answered nothing"), which is exactly what a board gate must
 /// not infer from a store nobody filled.
 fn captured_facts(
+    files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
 ) -> Option<BTreeMap<String, batten_facts::json::Value>> {
@@ -5288,7 +5289,7 @@ fn captured_facts(
     // `reduce`'s OWN `None` rides through rather than being flattened: a store
     // that could not be addressed is could-not-look, and turning it into an empty
     // map here would undo the distinction the function just made.
-    crate::captured::reduce(root, &declared)
+    crate::captured::reduce(files, root, &declared)
 }
 
 /// Resolve the symbol fact, and ONLY when a row declared it (CLOUD-760).
@@ -17112,10 +17113,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             captured: declared.clone(),
             ..blank("p", RuleKind::Policy)
         };
-        let answer = captured_facts(&[row], &dir);
+        let disk = crate::fsio::files::Disk;
+        let answer = captured_facts(&disk, &[row], &dir);
         assert!(answer.is_some(), "the store is addressable here");
-        assert_eq!(answer, crate::captured::reduce(&dir, &declared));
-        assert_eq!(captured_facts(&[blank("p", RuleKind::Policy)], &dir), None);
+        assert_eq!(answer, crate::captured::reduce(&disk, &dir, &declared));
+        assert_eq!(
+            captured_facts(&disk, &[blank("p", RuleKind::Policy)], &dir),
+            None
+        );
     }
 
     /// A rule set declaring no symbols spends nothing and answers "not asked".

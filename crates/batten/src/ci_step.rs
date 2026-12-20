@@ -50,6 +50,7 @@
 //! readers will act on nothing.
 
 use std::io::Write;
+use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow};
 
@@ -219,7 +220,12 @@ fn append_to(named: Option<std::ffi::OsString>, var: &str, text: &str) -> Result
 /// that cannot be started; a [`crate::Passthrough`] carrying an unmapped
 /// non-zero code; an I/O error when an output, summary or save file will not
 /// take its write.
-pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run(
+    files: &dyn crate::fsio::files::Files,
+    request: &StepRequest,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let map = mapping(&request.on)?;
     if !map.is_empty() && request.verdict.is_none() {
         return Err(UsageError::raise(
@@ -240,7 +246,8 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
         return Err(UsageError::raise("ci step: no command after `--`"));
     };
     let stdin = match request.stdin {
-        Some(ref path) => crate::fsio::stream::source_text(path)
+        Some(ref path) => files
+            .source_text(Path::new(path))
             .map_err(|e| UsageError::raise(format!("ci step: --stdin {path}: {e}")))?,
         None => String::new(),
     };
@@ -312,6 +319,7 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::{Files as _, Memory};
     #[cfg(test)]
     #[test]
     fn a_runner_file_takes_the_text_only_where_one_is_named() {
@@ -401,7 +409,7 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(&request, &mut out, &mut err).unwrap(),
+            run(&Memory::new(), &request, &mut out, &mut err).unwrap(),
             ExitCode::Success
         );
         assert!(String::from_utf8(out).unwrap().starts_with("cargo "));
@@ -419,7 +427,7 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(&request, &mut out, &mut err).unwrap(),
+            run(&Memory::new(), &request, &mut out, &mut err).unwrap(),
             ExitCode::Success
         );
         assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
@@ -433,7 +441,30 @@ mod tests {
             ..StepRequest::default()
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(run(&request, &mut out, &mut err).is_err());
+        assert!(run(&Memory::new(), &request, &mut out, &mut err).is_err());
+        assert!(out.is_empty(), "nothing ran");
+    }
+
+    /// Fails by: `--stdin` read from the process's disk instead of the run's
+    /// filesystem — the stored file is then missing and the command never
+    /// sees it, or a missing one is not refused before the command runs.
+    #[test]
+    fn the_stdin_file_is_read_through_the_run_s_filesystem() {
+        let files = Memory::new();
+        files.create_dir_all(Path::new("/ci")).unwrap();
+        files.replace(Path::new("/ci/in.txt"), b"piped\n").unwrap();
+        let cat = |stdin: &str| StepRequest {
+            command: vec!["cat".to_owned()],
+            stdin: Some(stdin.to_owned()),
+            ..StepRequest::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run(&files, &cat("/ci/in.txt"), &mut out, &mut err).unwrap();
+        assert_eq!(code, ExitCode::Success, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(String::from_utf8(out).unwrap(), "piped\n");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let missing = run(&files, &cat("/ci/absent.txt"), &mut out, &mut err).unwrap_err();
+        assert!(missing.downcast_ref::<UsageError>().is_some());
         assert!(out.is_empty(), "nothing ran");
     }
 

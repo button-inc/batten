@@ -10286,6 +10286,7 @@ fn run_claim_bot(
     let receipts = crate::git::store_git_dir(repo)?.join("batten-receipts");
     let base = claim_base(cache, repo, repo, "claim bot", overrides)?;
     bot::mint(
+        cache.files(),
         &receipts,
         &branch,
         &attested,
@@ -41517,7 +41518,7 @@ fn run_ci(
         }
         // The runner's file glue a step used a shell for (CLOUD-843, Phase 4).
         // It reads no policy, so the §8 chain supplies nothing.
-        cli::CiCommand::Step(ref request) => ci_step::run(request, out, err),
+        cli::CiCommand::Step(ref request) => ci_step::run(cache.files(), request, out, err),
     }
 }
 

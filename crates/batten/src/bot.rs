@@ -225,6 +225,7 @@ pub fn receipt_name(branch: &str) -> String {
 ///
 /// [`UsageError`] when the receipt cannot be written.
 pub fn mint(
+    files: &dyn crate::fsio::files::Files,
     receipts: &std::path::Path,
     branch: &str,
     attested: &Attested,
@@ -240,14 +241,14 @@ pub fn mint(
     writeln!(body, "derived-at {at}")?;
     writeln!(body, "base {}", base.unwrap_or("-"))?;
 
-    std::fs::create_dir_all(receipts).map_err(|err| {
+    files.create_dir_all(receipts).map_err(|err| {
         UsageError::raise(format!(
             "claim bot: cannot create {}: {err}",
             receipts.display()
         ))
     })?;
     let path = receipts.join(receipt_name(branch));
-    crate::durable::replace(&path, body).map_err(|err| {
+    files.replace(&path, body.as_bytes()).map_err(|err| {
         UsageError::raise(format!("claim bot: cannot write {}: {err}", path.display()))
     })?;
     Ok(path)
@@ -1016,14 +1017,17 @@ mod tests {
 
     #[test]
     fn a_minted_receipt_is_the_pointer_lines_at_the_branch_s_name() {
-        let receipts = crate::scratch::scratch("bot-mint");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let receipts = std::path::Path::new("/git/batten-receipts");
         let attested = Attested {
             key: "CLOUD-700".to_owned(),
             login: "renovate[bot]".to_owned(),
             pr: "7".to_owned(),
         };
         let path = mint(
-            &receipts,
+            &files,
+            receipts,
             "renovate/x",
             &attested,
             None,
@@ -1032,9 +1036,8 @@ mod tests {
         .unwrap();
         assert_eq!(path, receipts.join("bot.renovate-x"));
         assert_eq!(
-            crate::fsio::stream::source_text(&path).unwrap(),
+            files.source_text(&path).unwrap(),
             "CLOUD-700\nbot renovate[bot]\npr 7\nderived-at 2026-01-01T00:00:00Z\nbase -\n"
         );
-        let _ = std::fs::remove_dir_all(&receipts);
     }
 }

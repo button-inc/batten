@@ -120,13 +120,14 @@ const RESPONSES: &str = "response";
 /// unreadable one stay apart for a reason a caller cannot accidentally cause.
 #[must_use]
 pub fn reduce(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     declared: &[CaptureQuery],
 ) -> Option<BTreeMap<String, batten_facts::json::Value>> {
     // ABSOLUTE, because `state::derive_repo_name` refuses a relative root and
     // `check` does not promise one. A failure here is a store that could not be
     // addressed, which is could-not-look and never an empty answer.
-    let root = std::fs::canonicalize(root).ok()?;
+    let root = files.canonicalize(root).ok()?;
     let root = root.as_path();
     let captures = crate::capture::list(root).ok()?;
     // Read once per capture rather than once per (capture, row): a store holding
@@ -349,6 +350,7 @@ mod tests {
             reduce: Reduction::Token,
         };
         let found = super::reduce(
+            &crate::fsio::files::Disk,
             &given,
             &[
                 row("by-path", "CLOUD-1", Some("id")),
