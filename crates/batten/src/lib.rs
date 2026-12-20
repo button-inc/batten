@@ -13493,7 +13493,7 @@ fn run_override_spend(
     // It also stops `override spend` costing a full policy scan of the tree —
     // measured at ~90s on this repository, on a verb whose entire job is to
     // render a block it was handed the address for.
-    let anchor = admission::load(root, admission).map_or_else(
+    let anchor = admission::load(cache.files(), root, admission).map_or_else(
         // No record under that address. Passing the empty token rather than
         // failing keeps the refusal where it belongs: `consume` reports
         // `Unknown`, which is what an unrecognised address IS, instead of this
@@ -13530,7 +13530,7 @@ fn run_override_spend(
         anchor: &anchor,
         epoch: &epoch,
     };
-    match admission::consume(root, admission, &situation)? {
+    match admission::consume(cache.files(), root, admission, &situation)? {
         Ok(record) => {
             // The pointer line first and unchanged: the address and the class,
             // which is what a reader needs to find the record.
@@ -13595,7 +13595,7 @@ fn owner_answered(
     if !admission::OWNER_ONLY.contains(&rule) {
         return true;
     }
-    let Some(since) = admission::issued_at(root, admission) else {
+    let Some(since) = admission::issued_at(files, root, admission) else {
         return false;
     };
     let path = admission::subject_path(subject);
@@ -14157,7 +14157,7 @@ fn run_override_request(
         .ok()
         .flatten()
         .unwrap_or_default();
-    let prev = admission::chain_head(root, rule, subject)?;
+    let prev = admission::chain_head(cache.files(), root, rule, subject)?;
     let binding = admission::Binding {
         rule: rule.to_owned(),
         verdict: resolved.id.clone(),
@@ -14168,7 +14168,7 @@ fn run_override_request(
         prev,
         author,
     };
-    let issued = admission::issue(root, binding)?;
+    let issued = admission::issue(cache.files(), root, binding)?;
     // The admission alone on stdout. It authorizes nothing on its own — the
     // record's existence and state do — which is exactly what makes it safe to
     // print, log, and quote in a commit.
@@ -28674,7 +28674,7 @@ fn admit_mediated(
     // the HEAD and the epoch it would be asked under are not resolved for it.
     // A shortcut with the same answer, so it carries no mutant: the cost gate
     // is `perf-assert`, and `holds_any`'s own case pins what it reads.
-    if !admission::holds_any(root) {
+    if !admission::holds_any(cache.files(), root) {
         return Ok(decision);
     }
     let Ok(head) = git::head_commit(root) else {
@@ -28691,7 +28691,15 @@ fn admit_mediated(
         };
         let mut found = None;
         for anchor in call_anchors(root, refusal.rule(), subject, &head) {
-            found = admission::admitted(root, refusal.rule(), class, subject, &anchor, &epoch)?;
+            found = admission::admitted(
+                cache.files(),
+                root,
+                refusal.rule(),
+                class,
+                subject,
+                &anchor,
+                &epoch,
+            )?;
             if found.is_some() {
                 break;
             }
@@ -28978,7 +28986,9 @@ fn write_admitted(
         return Ok(false);
     };
     for anchor in call_anchors(root, rule, path, head) {
-        if admission::admitted_path(root, rule, verdict, path, &anchor, &epoch)?.is_some() {
+        if admission::admitted_path(cache.files(), root, rule, verdict, path, &anchor, &epoch)?
+            .is_some()
+        {
             return Ok(true);
         }
     }
@@ -39423,8 +39433,15 @@ fn apply_admissions(
             kept.push(finding);
             continue;
         };
-        let mut admitted =
-            admission::admitted(root, &finding.rule, class, &finding.path, &anchor, &epoch)?;
+        let mut admitted = admission::admitted(
+            cache.files(),
+            root,
+            &finding.rule,
+            class,
+            &finding.path,
+            &anchor,
+            &epoch,
+        )?;
         if admitted.is_none() {
             let message = head_message.get_or_insert_with(|| {
                 git::commit_record(root, "HEAD")

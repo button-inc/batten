@@ -769,19 +769,27 @@ fn lock(dir: &Path) -> Result<batten_ambient::lock_wait::Held> {
 /// Fail-closed on an unreadable record, the same posture [`crate::receipt`] takes:
 /// a record that cannot be read is never an authorization.
 #[must_use]
-pub fn load(repo_root: &Path, admission: &str) -> Option<Record> {
+pub fn load(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    admission: &str,
+) -> Option<Record> {
     let path = record_path(repo_root, admission).ok()?;
     // THE FILE, ELSE THE SPENT ROW (CLOUD-1544): a record spent in another
     // container arrives as a unit-store row, and reads spent here.
-    let bytes = crate::fsio::stream::source_bytes(path).ok().or_else(|| {
-        crate::record::open_units(repo_root)?
-            .get(
-                batten_facts::unit_store::OVERRIDE,
-                format!("{admission}.json").as_bytes(),
-            )
-            .ok()
-            .flatten()
-    })?;
+    let bytes = files
+        .open(&path)
+        .and_then(crate::fsio::stream::whole_bytes_of)
+        .ok()
+        .or_else(|| {
+            crate::record::open_units(repo_root)?
+                .get(
+                    batten_facts::unit_store::OVERRIDE,
+                    format!("{admission}.json").as_bytes(),
+                )
+                .ok()
+                .flatten()
+        })?;
     let record: Record = batten_facts::json::from_slice(&bytes).ok()?;
     (record.predicate_type == PREDICATE_TYPE).then_some(record)
 }
@@ -793,13 +801,14 @@ pub fn load(repo_root: &Path, admission: &str) -> Option<Record> {
 /// rewrites an issued record but its spend, which reads this first. The store
 /// lives in the state directory, outside the repository.
 #[must_use]
-pub fn issued_at(repo_root: &Path, admission: &str) -> Option<u64> {
+pub fn issued_at(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    admission: &str,
+) -> Option<u64> {
     let path = record_path(repo_root, admission).ok()?;
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
-    modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|since| since.as_secs())
+    // The seam's change identity carries the modification time.
+    files.identity(&path).map(|(_, since)| since.as_secs())
 }
 
 /// The rules whose refusal names an OWNER-ONLY route (CLOUD-2926): the agent's
@@ -813,16 +822,19 @@ pub const OWNER_ONLY: &[&str] = &["protected-mutation", "issue edit dropped"];
 ///
 /// One temp file and one rename, so a reader never sees a partial record. The
 /// caller holds the lock.
-fn store(repo_root: &Path, record: &Record) -> Result<()> {
+fn store(files: &dyn crate::fsio::files::Files, repo_root: &Path, record: &Record) -> Result<()> {
     let path = record_path(repo_root, &record.admission)?;
     let dir = path
         .parent()
         .context("the override record path has a parent")?;
-    std::fs::create_dir_all(dir)
+    files
+        .create_dir_all(dir)
         .with_context(|| format!("create the override store at {}", dir.display()))?;
     let bytes =
         batten_facts::json::to_vec_pretty(record).context("serialize the override record")?;
-    crate::durable::replace(&path, bytes).with_context(|| format!("install {}", path.display()))
+    files
+        .replace(&path, &bytes)
+        .with_context(|| format!("install {}", path.display()))
 }
 
 /// Issue an admission for `binding`, returning its address.
@@ -835,18 +847,22 @@ fn store(repo_root: &Path, record: &Record) -> Result<()> {
 /// # Errors
 ///
 /// Returns an error when the store cannot be locked or written.
-pub fn issue(repo_root: &Path, binding: Binding) -> Result<String> {
+pub fn issue(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    binding: Binding,
+) -> Result<String> {
     let dir = store_dir(repo_root)?;
     let _guard = lock(&dir)?;
     let record = Record::issue(binding);
-    if load(repo_root, &record.admission).is_some() {
+    if load(files, repo_root, &record.admission).is_some() {
         // Already articulated in exactly these words. Do not rewrite it — that
         // would reset a spent record to issued, which is the replay this scheme
         // exists to make impossible.
         return Ok(record.admission);
     }
     let admission = record.admission.clone();
-    store(repo_root, &record)?;
+    store(files, repo_root, &record)?;
     Ok(admission)
 }
 
@@ -866,13 +882,14 @@ pub fn issue(repo_root: &Path, binding: Binding) -> Result<String> {
 /// unwritable record. A refusal is `Ok(Err(..))`-shaped through [`Refused`]
 /// because a rejected capability is a verdict about the request, not a fault.
 pub fn consume(
+    files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     admission: &str,
     expected: &Situation<'_>,
 ) -> Result<Result<Record, Refused>> {
     let dir = store_dir(repo_root)?;
     let _guard = lock(&dir)?;
-    let Some(record) = load(repo_root, admission) else {
+    let Some(record) = load(files, repo_root, admission) else {
         return Ok(Err(Refused::Unknown));
     };
     if !record.recomputes() {
@@ -884,14 +901,14 @@ pub fn consume(
     if record.state == State::Spent {
         return Ok(Err(Refused::Spent));
     }
-    if !chain_terminates(repo_root, &record) {
+    if !chain_terminates(files, repo_root, &record) {
         return Ok(Err(Refused::ChainBroken));
     }
     let spent = Record {
         state: State::Spent,
         ..record.clone()
     };
-    store(repo_root, &spent)?;
+    store(files, repo_root, &spent)?;
     // THE SPEND IS A ROW TOO (CLOUD-1544), published as every unit row is,
     // so the next container reads it spent. No store (not a repository)
     // keeps the file alone.
@@ -974,7 +991,11 @@ impl Situation<'_> {
 /// link a spent record names, so a chain built from now on never needs the
 /// abandoned head it would otherwise lose. History is read once, and only when
 /// the store misses; a walk that cannot read it refuses.
-fn chain_terminates(repo_root: &Path, record: &Record) -> bool {
+fn chain_terminates(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    record: &Record,
+) -> bool {
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     seen.insert(record.admission.clone());
     let mut cursor = record.binding.prev.clone();
@@ -983,7 +1004,7 @@ fn chain_terminates(repo_root: &Path, record: &Record) -> bool {
         if !seen.insert(link.clone()) {
             return false;
         }
-        if let Some(previous) = load(repo_root, &link) {
+        if let Some(previous) = load(files, repo_root, &link) {
             // A SPENT LINK IS A TERMINUS (CLOUD-2904): its own spend already
             // walked its chain to an end, so links older than it need not still
             // exist here (an unspent head issued in a reclaimed container never
@@ -1011,6 +1032,31 @@ fn chain_terminates(repo_root: &Path, record: &Record) -> bool {
     true
 }
 
+/// Every record the store holds that parses, in name order: the one reading the
+/// chain head and both `admitted` lookups make. A store that cannot be listed
+/// holds none; a file that will not read or parse is not a record.
+///
+/// # Errors
+///
+/// Returns an error when the store's path cannot be resolved.
+fn stored(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Vec<Record>> {
+    let dir = store_dir(repo_root)?;
+    let Ok(names) = files.list(&dir) else {
+        return Ok(Vec::new());
+    };
+    Ok(names
+        .into_iter()
+        .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|name| {
+            files
+                .open(&dir.join(name))
+                .and_then(crate::fsio::stream::whole_bytes_of)
+                .ok()
+        })
+        .filter_map(|bytes| batten_facts::json::from_slice::<Record>(&bytes).ok())
+        .collect())
+}
+
 /// The head of the `(rule, subject)` chain, for a caller about to articulate a
 /// new admission.
 ///
@@ -1021,27 +1067,16 @@ fn chain_terminates(repo_root: &Path, record: &Record) -> bool {
 /// # Errors
 ///
 /// Returns an error when the store cannot be read.
-pub fn chain_head(repo_root: &Path, rule: &str, subject: &str) -> Result<Option<String>> {
-    let dir = store_dir(repo_root)?;
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(None);
-    };
-    let mut records: Vec<Record> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
-        let Ok(bytes) = crate::fsio::stream::source_bytes(&path) else {
-            continue;
-        };
-        let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {
-            continue;
-        };
-        if record.binding.rule == rule && record.binding.subject == subject {
-            records.push(record);
-        }
-    }
+pub fn chain_head(
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    rule: &str,
+    subject: &str,
+) -> Result<Option<String>> {
+    let records: Vec<Record> = stored(files, repo_root)?
+        .into_iter()
+        .filter(|record| record.binding.rule == rule && record.binding.subject == subject)
+        .collect();
     let claimed: std::collections::BTreeSet<String> = records
         .iter()
         .filter_map(|record| record.binding.prev.clone())
@@ -1059,14 +1094,14 @@ pub fn chain_head(repo_root: &Path, rule: &str, subject: &str) -> Result<Option<
 /// both: the same answer, without the work, on every denied call of a session
 /// that has never recorded an admission (2026-11-15).
 #[must_use]
-pub fn holds_any(repo_root: &Path) -> bool {
+pub fn holds_any(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> bool {
     let Ok(dir) = store_dir(repo_root) else {
         return false;
     };
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+    files.list(&dir).is_ok_and(|names| {
+        names
+            .iter()
+            .any(|name| Path::new(name).extension().is_some_and(|ext| ext == "json"))
     })
 }
 
@@ -1108,6 +1143,7 @@ pub fn holds_any(repo_root: &Path) -> bool {
 /// a store this cannot read must not be able to ADMIT anything, which is the
 /// fail-closed direction for a suppression.
 pub fn admitted(
+    files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     rule: &str,
     verdict: &str,
@@ -1115,21 +1151,7 @@ pub fn admitted(
     anchor: &str,
     epoch: &str,
 ) -> Result<Option<String>> {
-    let dir = store_dir(repo_root)?;
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(None);
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
-        let Ok(bytes) = crate::fsio::stream::source_bytes(&path) else {
-            continue;
-        };
-        let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {
-            continue;
-        };
+    for record in stored(files, repo_root)? {
         if record.state != State::Spent {
             continue;
         }
@@ -1191,6 +1213,7 @@ pub fn admitted(
 ///
 /// Propagates only a store-resolution failure, as [`admitted`] does.
 pub fn admitted_path(
+    files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     rule: &str,
     verdict: &str,
@@ -1198,21 +1221,7 @@ pub fn admitted_path(
     anchor: &str,
     epoch: &str,
 ) -> Result<Option<String>> {
-    let dir = store_dir(repo_root)?;
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(None);
-    };
-    for entry in entries.flatten() {
-        let file = entry.path();
-        if file.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
-        let Ok(bytes) = crate::fsio::stream::source_bytes(&file) else {
-            continue;
-        };
-        let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {
-            continue;
-        };
+    for record in stored(files, repo_root)? {
         let binding = &record.binding;
         let named = subject_path(&binding.subject) == path;
         if record.state == State::Spent
@@ -1399,15 +1408,19 @@ mod tests {
         let scratch = crate::scratch::scratch("admission-admitted-path");
         crate::testing::contain_state(&scratch.join("data"));
         let root = scratch.join("repo");
+        // The repository directory anchors the store's address (`store_dir`
+        // canonicalizes it); the store itself is the case's own, in memory (AU31).
         std::fs::create_dir_all(&root).unwrap();
+        let files = crate::fsio::files::Memory::new();
         let spent = |binding: Binding| Record {
             state: State::Spent,
             ..Record::issue(binding)
         };
         let bound = binding();
         let anchor = bound.anchor.token();
-        store(&root, &spent(bound.clone())).unwrap();
+        store(&files, &root, &spent(bound.clone())).unwrap();
         store(
+            &files,
             &root,
             &Record::issue(Binding {
                 subject: "c.rs".to_owned(),
@@ -1416,12 +1429,26 @@ mod tests {
         )
         .unwrap();
         let ask = |rule: &str, verdict: &str, path: &str, anchor: &str, epoch: &str| {
-            admitted_path(&root, rule, verdict, path, anchor, epoch).unwrap()
+            admitted_path(&files, &root, rule, verdict, path, anchor, epoch).unwrap()
         };
         let (rule, verdict, epoch) = (bound.rule.as_str(), bound.verdict.as_str(), "epoch-1");
         assert!(
             ask(rule, verdict, "a.rs", &anchor, epoch).is_some(),
             "the premise"
+        );
+        assert_eq!(
+            admitted_path(
+                &crate::fsio::files::Disk,
+                &root,
+                rule,
+                verdict,
+                "a.rs",
+                &anchor,
+                epoch
+            )
+            .unwrap(),
+            None,
+            "the record went to the run's filesystem, not the disk"
         );
         assert_eq!(
             ask(rule, verdict, "b.rs", &anchor, epoch),
@@ -1451,17 +1478,25 @@ mod tests {
     /// then be skipped — or an empty one read as holding one.
     #[test]
     fn holds_any_is_whether_the_store_has_a_record() {
+        use crate::fsio::files::Files as _;
         let dir = crate::scratch::scratch("admission-holds-any");
         crate::testing::contain_state(&dir.join("state"));
         let repo = dir.join("repo");
+        // The repository directory anchors the store's address (`store_dir`
+        // canonicalizes it); the store itself is the case's own, in memory (AU31).
         std::fs::create_dir_all(&repo).unwrap();
-        assert!(!holds_any(&repo), "no store directory");
+        let files = crate::fsio::files::Memory::new();
+        assert!(!holds_any(&files, &repo), "no store directory");
         let store = store_dir(&repo).unwrap();
-        std::fs::create_dir_all(&store).unwrap();
-        std::fs::write(store.join(".lock"), "").unwrap();
-        assert!(!holds_any(&repo), "a lock is not a record");
-        std::fs::write(store.join("a.json"), "{}").unwrap();
-        assert!(holds_any(&repo), "a record");
+        files.create_dir_all(&store).unwrap();
+        files.replace(&store.join(".lock"), b"").unwrap();
+        assert!(!holds_any(&files, &repo), "a lock is not a record");
+        files.replace(&store.join("a.json"), b"{}").unwrap();
+        assert!(holds_any(&files, &repo), "a record");
+        assert!(
+            !holds_any(&crate::fsio::files::Disk, &repo),
+            "the record is the run's filesystem's, not the disk's"
+        );
     }
 
     #[test]
@@ -1536,15 +1571,19 @@ mod tests {
         };
         std::fs::create_dir_all(store_dir(&repo).unwrap()).unwrap();
         assert!(
-            chain_terminates(&repo, &child(&root.admission)),
+            chain_terminates(&crate::fsio::files::Disk, &repo, &child(&root.admission)),
             "a spent link in history resolves"
         );
         assert!(
-            !chain_terminates(&repo, &child("never-spent-head")),
+            !chain_terminates(&crate::fsio::files::Disk, &repo, &child("never-spent-head")),
             "a link in neither the store nor history refuses, as a deleted middle would"
         );
         assert!(
-            !chain_terminates(&repo, &child(&tampered.admission)),
+            !chain_terminates(
+                &crate::fsio::files::Disk,
+                &repo,
+                &child(&tampered.admission)
+            ),
             "a block that does not recompute refuses"
         );
     }
@@ -1573,13 +1612,13 @@ mod tests {
         let spent = behind("spent.rs", State::Spent);
         let issued = behind("issued.rs", State::Issued);
         let mut edited = behind("edited.rs", State::Spent);
-        store(&repo, &spent).unwrap();
-        store(&repo, &issued).unwrap();
+        store(&crate::fsio::files::Disk, &repo, &spent).unwrap();
+        store(&crate::fsio::files::Disk, &repo, &issued).unwrap();
         edited
             .binding
             .answers
             .insert("lost".to_owned(), "edited after".to_owned());
-        store(&repo, &edited).unwrap();
+        store(&crate::fsio::files::Disk, &repo, &edited).unwrap();
         let child = |prev: &str| {
             Record::issue(Binding {
                 prev: Some(prev.to_owned()),
@@ -1587,15 +1626,15 @@ mod tests {
             })
         };
         assert!(
-            chain_terminates(&repo, &child(&spent.admission)),
+            chain_terminates(&crate::fsio::files::Disk, &repo, &child(&spent.admission)),
             "a spent link ends the chain"
         );
         assert!(
-            !chain_terminates(&repo, &child(&issued.admission)),
+            !chain_terminates(&crate::fsio::files::Disk, &repo, &child(&issued.admission)),
             "an issued link whose head is gone still refuses"
         );
         assert!(
-            !chain_terminates(&repo, &child(&edited.admission)),
+            !chain_terminates(&crate::fsio::files::Disk, &repo, &child(&edited.admission)),
             "a spent link edited after its spend refuses"
         );
     }

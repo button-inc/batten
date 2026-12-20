@@ -616,6 +616,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     let anchor = Anchor::Call { head };
     let token = anchor.token();
     let issued = admission::issue(
+        &batten::fsio::files::Disk,
         &dir,
         Binding {
             rule: RULE.to_owned(),
@@ -637,6 +638,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     )
     .expect("issued");
     admission::consume(
+        &batten::fsio::files::Disk,
         &dir,
         &issued,
         &Situation {

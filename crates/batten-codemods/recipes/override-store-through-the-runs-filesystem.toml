@@ -1,0 +1,52 @@
+requires = "^1.16"
+summary = "the override store's records are read, listed and written through the run's filesystem; its lock stays an OS advisory lock on the disk (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/admission.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load",
+    "issued_at",
+    "store",
+    # `issue` is threaded by hand: `Record::issue`, an associated function of
+    # the same name, would take the parameter too.
+    "consume",
+    "chain_terminates",
+    "chain_head",
+    "holds_any",
+    "admitted",
+    "admitted_path",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+fixtures = [
+  { before = """
+pub fn consume(repo_root: &Path, binding: Binding) -> Result<String> {
+    let s = "load(repo_root, x)";
+    if load(repo_root, &record.admission).is_some() {
+        return Ok(record.admission);
+    }
+    store(repo_root, &record)?;
+    batten_ambient::lock_wait::acquire(file)
+}
+fn load(repo_root: &Path, admission: &str) -> Option<Record> {
+    None
+}
+fn store(repo_root: &Path, record: &Record) -> Result<()> {
+    Ok(())
+}
+""", after = """
+pub fn consume(files: &dyn crate::fsio::files::Files, repo_root: &Path, binding: Binding) -> Result<String> {
+    let s = "load(repo_root, x)";
+    if load(files, repo_root, &record.admission).is_some() {
+        return Ok(record.admission);
+    }
+    store(files, repo_root, &record)?;
+    batten_ambient::lock_wait::acquire(file)
+}
+fn load(files: &dyn crate::fsio::files::Files, repo_root: &Path, admission: &str) -> Option<Record> {
+    None
+}
+fn store(files: &dyn crate::fsio::files::Files, repo_root: &Path, record: &Record) -> Result<()> {
+    Ok(())
+}
+""" },
+]

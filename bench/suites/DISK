@@ -12,7 +12,7 @@ crates/batten-facts/src/cache.rs 8
 crates/batten-facts/src/digest.rs 1
 crates/batten-facts/src/scratch.rs 15
 crates/batten-facts/src/unit_store.rs 7
-crates/batten/src/admission.rs 13
+crates/batten/src/admission.rs 3
 crates/batten/src/artifact.rs 2
 crates/batten/src/attestation.rs 10
 crates/batten/src/build_lease.rs 11
