@@ -143,7 +143,7 @@ pub fn describe_cached(
     // shortcut rather than by a skip.
     let stamps = stamp_tracked(dir, &tracked);
     // Resolved once for the read and the write.
-    let state = state_dir(dir);
+    let state = state_dir(cache.files(), dir);
     let path = state.as_deref().and_then(cache_path);
 
     if let Some(stamps) = stamps.as_ref()
@@ -164,7 +164,7 @@ pub fn describe_cached(
     {
         write_cache(path, &cache_key(&tracked, &stamps), &epoch);
         // The retired record sat beside the state rather than under `cache/`.
-        let _ = std::fs::remove_file(state.join(RETIRED_FILE));
+        let _ = cache.files().remove_file(&state.join(RETIRED_FILE));
     }
     Ok((epoch, tracked))
 }
@@ -188,7 +188,7 @@ pub fn describe(
     let tracked = tracked_paths(&config)?;
     let mut entries = Vec::new();
     for path in &tracked {
-        let contents = read_tracked(dir, path, base_ref)?;
+        let contents = read_tracked(cache.files(), dir, path, base_ref)?;
         entries.push((path.clone(), contents));
     }
     Ok((surface_fingerprint(&entries).to_hex(), tracked))
@@ -240,8 +240,8 @@ fn cache_key(tracked: &[String], stamps: &[crate::cache::Stamp]) -> String {
 /// [`crate::state::derive_repo_name`] refuses it and every run would silently
 /// take the no-cache path. A cache that is never written is not a safe default —
 /// it is a feature that reports success and does nothing.
-fn state_dir(dir: &Path) -> Option<PathBuf> {
-    let absolute = std::fs::canonicalize(dir).ok()?;
+fn state_dir(files: &dyn crate::fsio::files::Files, dir: &Path) -> Option<PathBuf> {
+    let absolute = files.canonicalize(dir).ok()?;
     crate::state::repo_state_dir(&crate::git::state_checkout(&absolute)).ok()
 }
 
@@ -352,7 +352,7 @@ pub fn for_rule(
     let reads = match row.and_then(|row| row.module.as_deref()) {
         Some(module) => {
             let path = canonical_repo_path(module)?;
-            let source = read_tracked(dir, &path, base_ref)?;
+            let source = read_tracked(cache.files(), dir, &path, base_ref)?;
             Some(Reads {
                 patterns: pattern_reads(&source),
                 input: std::str::from_utf8(&source)
@@ -389,7 +389,7 @@ pub fn for_rule(
         {
             continue;
         }
-        let contents = read_tracked(dir, path, base_ref)?;
+        let contents = read_tracked(cache.files(), dir, path, base_ref)?;
         if is_config && !config_read_whole {
             let answer = |_: &str| -> Result<Reads> { Ok(reads.clone().unwrap_or_default()) };
             let (projected, declared) = project_reading(&contents, rule, verdict, &answer)?;
@@ -404,7 +404,7 @@ pub fn for_rule(
     }
     if let Some(module) = module {
         let path = canonical_repo_path(&module)?;
-        let contents = read_tracked(dir, &path, base_ref)?;
+        let contents = read_tracked(cache.files(), dir, &path, base_ref)?;
         entries.push((path, contents));
     }
     entries.push((
@@ -441,7 +441,7 @@ pub fn for_admission(
     verdict: &str,
     subject: &str,
 ) -> Result<String> {
-    match admission_entries(dir, base_ref, rule, verdict, subject)? {
+    match admission_entries(cache, dir, base_ref, rule, verdict, subject)? {
         Some(entries) => Ok(surface_fingerprint(&entries).to_hex()),
         None => for_rule(cache, dir, base_ref, rule, verdict),
     }
@@ -454,6 +454,7 @@ pub fn for_admission(
 type Entries = Vec<(String, Vec<u8>)>;
 
 fn admission_entries(
+    cache: &crate::config::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
     rule: &str,
@@ -461,7 +462,7 @@ fn admission_entries(
     subject: &str,
 ) -> Result<Option<Entries>> {
     let config_file = crate::config_model::CONFIG_FILE;
-    let text = read_tracked(dir, config_file, base_ref)?;
+    let text = read_tracked(cache.files(), dir, config_file, base_ref)?;
     let table: toml::Table = std::str::from_utf8(&text)
         .ok()
         .and_then(|text| toml::from_str(text).ok())
@@ -499,7 +500,7 @@ fn admission_entries(
         .find_map(|row| row.get("module").and_then(toml::Value::as_str))
     {
         let path = canonical_repo_path(module)?;
-        let contents = read_tracked(dir, &path, base_ref)?;
+        let contents = read_tracked(cache.files(), dir, &path, base_ref)?;
         entries.push((path, contents));
     }
     // THE SUBJECT AS COMMITTED, never the working tree: an admitted write
@@ -510,7 +511,8 @@ fn admission_entries(
     let path = crate::admission::subject_path(subject);
     if !path.is_empty()
         && let Ok(path) = canonical_repo_path(path)
-        && let Ok(contents) = read_tracked(dir, &path, Some(base_ref.unwrap_or("HEAD")))
+        && let Ok(contents) =
+            read_tracked(cache.files(), dir, &path, Some(base_ref.unwrap_or("HEAD")))
     {
         entries.push((format!("subject:{path}"), contents));
     }
@@ -541,7 +543,7 @@ pub fn for_rule_cached(
         return for_rule(cache, dir, base_ref, rule, verdict);
     }
     let (surface, _) = describe_cached(cache, dir, None)?;
-    let entry = state_dir(dir)
+    let entry = state_dir(cache.files(), dir)
         .as_deref()
         .and_then(crate::cache::root_under)
         .map(|root| {
@@ -562,28 +564,31 @@ pub fn for_rule_cached(
     // names, so the entry stores that path and the module's digest, and a hit
     // re-reads the module alone — never the config it was projected from.
     if let Some(entry) = entry.as_deref()
-        && let Ok(stored) = crate::fsio::stream::source_text(entry)
+        && let Ok(stored) = cache.files().source_text(entry)
         && let Some((value, rest)) = stored.split_once('\n')
         && let Some((module, digest)) = rest.split_once('\n')
-        && module_digest(dir, (!module.is_empty()).then_some(module)) == digest
+        && module_digest(cache.files(), dir, (!module.is_empty()).then_some(module)) == digest
     {
         return Ok(value.to_owned());
     }
     let value = for_rule(cache, dir, None, rule, verdict)?;
-    let module = crate::fsio::stream::source_bytes(dir.join(crate::config_model::CONFIG_FILE))
+    let files = cache.files();
+    let module = files
+        .open(&dir.join(crate::config_model::CONFIG_FILE))
+        .and_then(crate::fsio::stream::whole_bytes_of)
         .ok()
         .and_then(|text| project(&text, rule, verdict, &|_| Ok(None)).ok())
         .and_then(|(_, module)| module);
     if let Some(entry) = entry.as_deref()
         && let Some(parent) = entry.parent()
-        && std::fs::create_dir_all(parent).is_ok()
+        && files.create_dir_all(parent).is_ok()
     {
         let text = format!(
             "{value}\n{}\n{}",
             module.as_deref().unwrap_or_default(),
-            module_digest(dir, module.as_deref())
+            module_digest(files, dir, module.as_deref())
         );
-        let _ = crate::durable::replace(entry, text);
+        let _ = files.replace(entry, text.as_bytes());
     }
     Ok(value)
 }
@@ -591,9 +596,18 @@ pub fn for_rule_cached(
 /// The digest of the module at `module` in the working tree, or of nothing for
 /// a rule with none; an unreadable module digests as absent, which no stored
 /// digest of a present one equals.
-fn module_digest(dir: &Path, module: Option<&str>) -> String {
+fn module_digest(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    module: Option<&str>,
+) -> String {
     let bytes = module
-        .and_then(|module| crate::fsio::stream::source_bytes(dir.join(module)).ok())
+        .and_then(|module| {
+            files
+                .open(&dir.join(module))
+                .and_then(crate::fsio::stream::whole_bytes_of)
+                .ok()
+        })
         .unwrap_or_default();
     surface_fingerprint(&[(String::from("module"), bytes)]).to_hex()
 }
@@ -973,14 +987,22 @@ fn rego_code(source: &str) -> String {
 ///
 /// A failure names the path: a refusal the reader cannot act on is barely
 /// better than a silent skip.
-fn read_tracked(dir: &Path, path: &str, base_ref: Option<&str>) -> Result<Vec<u8>> {
+fn read_tracked(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    path: &str,
+    base_ref: Option<&str>,
+) -> Result<Vec<u8>> {
     match base_ref {
         Some(reference) => git::show(dir, reference, path).map(String::into_bytes),
-        None => crate::fsio::stream::source_bytes(dir.join(path)).map_err(|err| {
-            UsageError::raise(format!(
-                "cannot read tracked config-surface path {path}: {err}"
-            ))
-        }),
+        None => files
+            .open(&dir.join(path))
+            .and_then(crate::fsio::stream::whole_bytes_of)
+            .map_err(|err| {
+                UsageError::raise(format!(
+                    "cannot read tracked config-surface path {path}: {err}"
+                ))
+            }),
     }
 }
 
@@ -1037,9 +1059,16 @@ mod tests {
     #[test]
     fn an_admission_binds_no_engine_version() {
         let dir = admission_fixture("epoch-admission-entries");
-        let entries = super::admission_entries(&dir, None, "owned", "owned refused", "src/held.rs")
-            .unwrap()
-            .expect("no bundle");
+        let entries = super::admission_entries(
+            &crate::config::ParseCache::off(),
+            &dir,
+            None,
+            "owned",
+            "owned refused",
+            "src/held.rs",
+        )
+        .unwrap()
+        .expect("no bundle");
         let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["batten.toml", "policy/owned.rego"]);
     }
@@ -1158,7 +1187,7 @@ mod tests {
         let dir = repo("cache-written", "version = 1\n");
         crate::testing::contain_state(&dir.join("state"));
         describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap();
-        let entry = cache_path(&state_dir(&dir).unwrap()).unwrap();
+        let entry = cache_path(&state_dir(&crate::fsio::files::Disk, &dir).unwrap()).unwrap();
         assert!(crate::cache::held(&entry), "{}", entry.display());
         // Whichever case contained the process first, the entry lies under it.
         let contained = crate::testing::contained_data_dir().unwrap();
@@ -1227,6 +1256,28 @@ mod tests {
             compute(&crate::config::ParseCache::off(), &dir, None).unwrap(),
             compute(&crate::config::ParseCache::off(), &dir, None).unwrap()
         );
+    }
+
+    /// THE SURFACE IS READ THROUGH THE RUN'S FILESYSTEM: the authority and a
+    /// tracked file held only by an in-memory store hash, and a change to the
+    /// tracked file there moves the epoch. Fails by: either read off the disk,
+    /// which holds neither.
+    #[test]
+    fn the_surface_is_read_through_the_runs_filesystem() -> Result<()> {
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let root = Path::new("/epoch-held");
+        files.create_dir_all(root)?;
+        files.replace(
+            &root.join("batten.toml"),
+            b"version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"notes.md\"]\n",
+        )?;
+        files.replace(&root.join("notes.md"), b"first\n")?;
+        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let before = compute(&cache, root, None)?;
+        files.replace(&root.join("notes.md"), b"second\n")?;
+        assert_ne!(before, compute(&cache, root, None)?);
+        Ok(())
     }
 
     #[test]
@@ -1402,7 +1453,7 @@ mod rule_surface_tests {
             super::for_rule_cached(&crate::config::ParseCache::off(), &dir, None, RULE, VERDICT)
                 .unwrap();
         assert_eq!(cold, epoch(&dir), "the cache answers what `for_rule` does");
-        let root = super::state_dir(&dir)
+        let root = super::state_dir(&crate::fsio::files::Disk, &dir)
             .as_deref()
             .and_then(crate::cache::root_under)
             .unwrap()
@@ -1606,10 +1657,16 @@ mod module_digest_tests {
         let dir = crate::scratch::scratch("epoch-module-digest");
         std::fs::write(dir.join("a.rego"), "package a").unwrap();
         std::fs::write(dir.join("b.rego"), "package b").unwrap();
-        let a = module_digest(&dir, Some("a.rego"));
-        assert_eq!(a, module_digest(&dir, Some("a.rego")));
-        assert_ne!(a, module_digest(&dir, Some("b.rego")));
-        assert_ne!(a, module_digest(&dir, None));
+        let a = module_digest(&crate::fsio::files::Disk, &dir, Some("a.rego"));
+        assert_eq!(
+            a,
+            module_digest(&crate::fsio::files::Disk, &dir, Some("a.rego"))
+        );
+        assert_ne!(
+            a,
+            module_digest(&crate::fsio::files::Disk, &dir, Some("b.rego"))
+        );
+        assert_ne!(a, module_digest(&crate::fsio::files::Disk, &dir, None));
         assert_eq!(a.len(), 64, "a hex digest");
     }
 
