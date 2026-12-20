@@ -409,7 +409,7 @@ fn answer(
             Ok(vec![format!("spdx={spdx}"), format!("cdx={cdx}")])
         }
         Mode::BinaryName { target } => {
-            let version = manifest_version(root)?;
+            let version = manifest_version(cache.files(), root)?;
             Ok(vec![format!(
                 "sbom={}",
                 binary_asset(binary_out, &declared.subject, &version, target)
@@ -417,11 +417,17 @@ fn answer(
         }
         Mode::Tree => {
             let (spdx, cdx) = tree_names(tree_out, &declared.subject);
-            derive_tree(declared, root, &root.join(&spdx), &root.join(&cdx))?;
+            derive_tree(
+                cache.files(),
+                declared,
+                root,
+                &root.join(&spdx),
+                &root.join(&cdx),
+            )?;
             Ok(vec![format!("spdx={spdx}"), format!("cdx={cdx}")])
         }
         Mode::Binary { binary, target } => {
-            let version = manifest_version_for_binary(root, binary)?;
+            let version = manifest_version_for_binary(cache.files(), root, binary)?;
             let asset = binary_asset(binary_out, &declared.subject, &version, target);
             let count = derive_binary(
                 cache.files(),
@@ -471,8 +477,19 @@ fn first_quoted(text: &str, prefix: &str) -> Option<String> {
 }
 
 /// The manifest's version: the first `version = "…"` line.
-fn manifest_version(root: &Path) -> Result<String> {
-    let text = crate::fsio::stream::source_text(root.join("Cargo.toml")).unwrap_or_default();
+/// Whether `path` is, through `files`, of `kind` (links followed).
+fn is_kind(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    kind: crate::fsio::files::Kind,
+) -> bool {
+    files.meta(path).is_ok_and(|meta| meta.kind == kind)
+}
+
+fn manifest_version(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<String> {
+    let text = files
+        .source_text(&root.join("Cargo.toml"))
+        .unwrap_or_default();
     match first_quoted(&text, "version = \"") {
         Some(version) if !version.is_empty() => Ok(version),
         _ => unseen("could not read a version from Cargo.toml"),
@@ -480,23 +497,33 @@ fn manifest_version(root: &Path) -> Result<String> {
 }
 
 /// The version, after the two readings a binary scan owes first.
-fn manifest_version_for_binary(root: &Path, binary: &str) -> Result<String> {
-    if !Path::new(binary).is_file() {
+fn manifest_version_for_binary(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    binary: &str,
+) -> Result<String> {
+    if !is_kind(files, Path::new(binary), crate::fsio::files::Kind::File) {
         return unseen(format!(
             "no binary at {binary}, so there is nothing to inventory"
         ));
     }
-    if !root.join("Cargo.lock").is_file() {
+    if !is_kind(
+        files,
+        &root.join("Cargo.lock"),
+        crate::fsio::files::Kind::File,
+    ) {
         return unseen(
             "no Cargo.lock, so the recovered crates cannot be held against anything. A gate that checks nothing must not report green",
         );
     }
-    manifest_version(root)
+    manifest_version(files, root)
 }
 
 /// `Organization: <first author>` of the manifest, or NOASSERTION.
-fn workspace_supplier(root: &Path) -> String {
-    let text = crate::fsio::stream::source_text(root.join("Cargo.toml")).unwrap_or_default();
+fn workspace_supplier(files: &dyn crate::fsio::files::Files, root: &Path) -> String {
+    let text = files
+        .source_text(&root.join("Cargo.toml"))
+        .unwrap_or_default();
     match first_quoted(&text, "authors = [") {
         Some(author) if !author.is_empty() => organization(&author),
         _ => NOASSERTION.to_owned(),
@@ -532,8 +559,8 @@ fn holder_lines(text: &str) -> Vec<String> {
 }
 
 /// A file's text, or nothing for one a line scan would call binary.
-fn scannable(path: &Path) -> Option<String> {
-    let bytes = crate::fsio::stream::source_bytes(path).ok()?;
+fn scannable(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<String> {
+    let bytes = crate::fsio::stream::whole_bytes_of(files.open(path).ok()?).ok()?;
     if bytes.contains(&0) {
         return None;
     }
@@ -542,52 +569,52 @@ fn scannable(path: &Path) -> Option<String> {
 
 /// The licence-shaped files directly in `dir`, in the retired glob's order:
 /// each prefix in turn, case-insensitively, names sorted within it.
-fn license_files(dir: &Path) -> Vec<PathBuf> {
-    let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(dir).map_or_default(|entries| {
-        entries
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.path().is_file())
-            .map(|entry| {
-                (
-                    entry.file_name().to_string_lossy().into_owned(),
-                    entry.path(),
-                )
+fn license_files(files: &dyn crate::fsio::files::Files, dir: &Path) -> Vec<PathBuf> {
+    let mut names: Vec<(String, PathBuf)> = files.list(dir).map_or_default(|listed| {
+        listed
+            .into_iter()
+            .map(|name| {
+                let path = dir.join(&name);
+                (name, path)
             })
+            .filter(|(_, path)| is_kind(files, path, crate::fsio::files::Kind::File))
             .collect()
     });
     names.sort();
-    let mut files = Vec::new();
+    let mut found = Vec::new();
     for prefix in LICENSE_PREFIXES {
         for (name, path) in &names {
             if name.to_ascii_uppercase().starts_with(prefix) {
-                files.push(path.clone());
+                found.push(path.clone());
             }
         }
     }
-    files
+    found
 }
 
 /// The first holder line in `files`, in order.
-fn first_holder(files: &[PathBuf]) -> Option<String> {
-    files
+fn first_holder(files: &dyn crate::fsio::files::Files, paths: &[PathBuf]) -> Option<String> {
+    paths
         .iter()
-        .filter_map(|file| scannable(file))
+        .filter_map(|file| scannable(files, file))
         .find_map(|text| holder_lines(&text).into_iter().next())
 }
 
 /// Every regular file under `dir`, symlinks not followed.
-fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn walk(files: &dyn crate::fsio::files::Files, dir: &Path, into: &mut Vec<PathBuf>) {
+    let Ok(names) = files.list(dir) else {
         return;
     };
-    for entry in entries.filter_map(std::result::Result::ok) {
-        let Ok(kind) = entry.file_type() else {
+    for name in names {
+        let path = dir.join(name);
+        // NOT FOLLOWED: a link's own kind, as `DirEntry::file_type` reported.
+        let Ok(meta) = files.symlink_meta(&path) else {
             continue;
         };
-        if kind.is_dir() {
-            walk(&entry.path(), into);
-        } else if kind.is_file() {
-            into.push(entry.path());
+        match meta.kind {
+            crate::fsio::files::Kind::Dir => walk(files, &path, into),
+            crate::fsio::files::Kind::File => into.push(path),
+            crate::fsio::files::Kind::Other => {}
         }
     }
 }
@@ -595,15 +622,15 @@ fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
 /// One unpacked crate's holder line, or empty: licence files first, then the
 /// most frequent anchored line in the tree, ties broken on the sorted line so
 /// two runs agree.
-fn copyright_of(dir: &Path) -> String {
-    if let Some(line) = first_holder(&license_files(dir)) {
+fn copyright_of(files: &dyn crate::fsio::files::Files, dir: &Path) -> String {
+    if let Some(line) = first_holder(files, &license_files(files, dir)) {
         return line;
     }
-    let mut files = Vec::new();
-    walk(dir, &mut files);
+    let mut paths = Vec::new();
+    walk(files, dir, &mut paths);
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for file in files {
-        if let Some(text) = scannable(&file) {
+    for file in paths {
+        if let Some(text) = scannable(files, &file) {
             for line in holder_lines(&text) {
                 *counts.entry(line).or_default() += 1;
             }
@@ -618,8 +645,8 @@ fn copyright_of(dir: &Path) -> String {
 }
 
 /// The workspace's own statement: root licence files only, never recursive.
-fn workspace_copyright(root: &Path) -> String {
-    first_holder(&license_files(root)).unwrap_or_else(|| NONE.to_owned())
+fn workspace_copyright(files: &dyn crate::fsio::files::Files, root: &Path) -> String {
+    first_holder(files, &license_files(files, root)).unwrap_or_else(|| NONE.to_owned())
 }
 
 /// A string field, or empty.
@@ -1070,8 +1097,8 @@ fn spawn(program: &str, args: &[&str], root: &Path, capture: bool) -> Option<(bo
 }
 
 /// Read and parse one JSON document.
-fn read_json(path: &Path) -> Option<Value> {
-    batten_facts::json::from_str(&crate::fsio::stream::source_text(path).ok()?).ok()
+fn read_json(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<Value> {
+    batten_facts::json::from_str(&files.source_text(path).ok()?).ok()
 }
 
 /// Write one JSON document in place through a temporary, so a failed write never
@@ -1086,6 +1113,7 @@ fn write_json(path: &Path, document: &Value) -> Result<()> {
 /// The cargo pass: fetch the pinned sources, read the metadata, and read each
 /// sourced package's holder line out of the registry cache.
 fn cargo_entities(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     own_supplier: &str,
     own_copyright: &str,
@@ -1122,14 +1150,14 @@ fn cargo_entities(
             },
             PathBuf::from,
         );
-    let mut roots: Vec<PathBuf> = std::fs::read_dir(home.join("registry").join("src"))
-        .map_or_default(|entries| {
-            entries
-                .filter_map(std::result::Result::ok)
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .collect()
-        });
+    let registry = home.join("registry").join("src");
+    let mut roots: Vec<PathBuf> = files.list(&registry).map_or_default(|names| {
+        names
+            .into_iter()
+            .map(|name| registry.join(name))
+            .filter(|path| is_kind(files, path, crate::fsio::files::Kind::Dir))
+            .collect()
+    });
     roots.sort();
     let mut copyrights = BTreeMap::new();
     let mut missing = 0_usize;
@@ -1143,12 +1171,12 @@ fn cargo_entities(
         let Some(dir) = roots
             .iter()
             .map(|root| root.join(&unpacked))
-            .find(|dir| dir.is_dir())
+            .find(|dir| is_kind(files, dir, crate::fsio::files::Kind::Dir))
         else {
             missing += 1;
             continue;
         };
-        copyrights.insert(format!("{name}@{version}"), copyright_of(&dir));
+        copyrights.insert(format!("{name}@{version}"), copyright_of(files, &dir));
     }
     // Pointer-only: a count, never the crate names.
     if missing != 0 {
@@ -1162,8 +1190,14 @@ fn cargo_entities(
 
 /// Derive the tree's two documents at `spdx` and `cdx`, returning the cargo
 /// metadata the enrichment read.
-fn derive_tree(declared: &Declared, root: &Path, spdx: &Path, cdx: &Path) -> Result<Value> {
-    let derived = derive_tree_inner(declared, root, spdx, cdx);
+fn derive_tree(
+    files: &dyn crate::fsio::files::Files,
+    declared: &Declared,
+    root: &Path,
+    spdx: &Path,
+    cdx: &Path,
+) -> Result<Value> {
+    let derived = derive_tree_inner(files, declared, root, spdx, cdx);
     if derived.is_err() {
         // Nothing written behind a refusal: a document the passes never finished
         // would be published as though they had.
@@ -1174,15 +1208,21 @@ fn derive_tree(declared: &Declared, root: &Path, spdx: &Path, cdx: &Path) -> Res
 }
 
 /// [`derive_tree`]'s work, with the cleanup left to the caller.
-fn derive_tree_inner(declared: &Declared, root: &Path, spdx: &Path, cdx: &Path) -> Result<Value> {
+fn derive_tree_inner(
+    files: &dyn crate::fsio::files::Files,
+    declared: &Declared,
+    root: &Path,
+    spdx: &Path,
+    cdx: &Path,
+) -> Result<Value> {
     // Bound before the scan, so a manifest this cannot read fails before syft
     // spends a minute cataloguing a tree whose subject it could not name.
-    let version = manifest_version(root)?;
-    let own_supplier = workspace_supplier(root);
-    let own_copyright = workspace_copyright(root);
+    let version = manifest_version(files, root)?;
+    let own_supplier = workspace_supplier(files, root);
+    let own_copyright = workspace_copyright(files, root);
     let actions = match &declared.actions {
         None => None,
-        Some(table) => match crate::fsio::stream::source_text(root.join(table)) {
+        Some(table) => match files.source_text(&root.join(table)) {
             Ok(text) => Some(actions_table(&text)),
             Err(_) => {
                 return unseen(format!(
@@ -1218,12 +1258,15 @@ fn derive_tree_inner(declared: &Declared, root: &Path, spdx: &Path, cdx: &Path) 
     if !matches!(spawn("syft", &args, root, false), Some((true, _))) {
         return unseen("syft could not scan the tree, so no inventory was produced");
     }
-    let (Some(spdx_doc), Some(cdx_doc)) = (read_json(spdx), read_json(cdx)) else {
+    let (Some(spdx_doc), Some(cdx_doc)) = (
+        read_json(&crate::fsio::files::Disk, spdx),
+        read_json(&crate::fsio::files::Disk, cdx),
+    ) else {
         return unseen("syft wrote a document that does not parse, so no inventory was produced");
     };
     let mut spdx_doc = normalise_spdx(spdx_doc);
     let mut cdx_doc = normalise_cdx(cdx_doc);
-    let (metadata, entities) = cargo_entities(root, &own_supplier, &own_copyright)?;
+    let (metadata, entities) = cargo_entities(files, root, &own_supplier, &own_copyright)?;
     enrich_spdx(&mut spdx_doc, &entities);
     enrich_cdx(&mut cdx_doc, &entities);
     if let Some(actions) = &actions {
@@ -1294,7 +1337,9 @@ fn derive_binary(
             "syft could not scan {binary}, so its contents are unverified"
         ));
     }
-    let Some(recovered) = read_json(&scan).map(|scan| recovered_crates(&scan)) else {
+    let Some(recovered) =
+        read_json(&crate::fsio::files::Disk, &scan).map(|scan| recovered_crates(&scan))
+    else {
         let _ = std::fs::remove_file(asset);
         return unseen("could not read the scan's artifact list, so the inventory is unverified");
     };
@@ -1526,14 +1571,14 @@ fn kept_document(root: &Path, derived: &Path) -> Option<PathBuf> {
 
 /// Keep `--record`'s first derivation for `--conformance` to read
 /// ([`kept_document`]). Best effort: a document not kept is derived again.
-fn keep_for_conformance(root: &Path, derived: &Path) {
+fn keep_for_conformance(files: &dyn crate::fsio::files::Files, root: &Path, derived: &Path) {
     let Some(kept) = kept_document(root, derived) else {
         return;
     };
     if let Some(dir) = kept.parent()
-        && std::fs::create_dir_all(dir).is_ok()
+        && files.create_dir_all(dir).is_ok()
     {
-        let _ = std::fs::copy(derived, &kept);
+        let _ = files.copy(derived, &kept);
     }
 }
 
@@ -1558,11 +1603,14 @@ fn record_inventory(
             &declared.subject,
         );
         let (spdx, cdx) = (PathBuf::from(spdx), PathBuf::from(cdx));
-        let metadata = derive_tree(declared, root, &spdx, &cdx)?;
+        let metadata = derive_tree(cache.files(), declared, root, &spdx, &cdx)?;
         if run == "one" {
-            keep_for_conformance(root, &spdx);
+            keep_for_conformance(&crate::fsio::files::Disk, root, &spdx);
         }
-        let (Some(spdx), Some(cdx)) = (read_json(&spdx), read_json(&cdx)) else {
+        let (Some(spdx), Some(cdx)) = (
+            read_json(&crate::fsio::files::Disk, &spdx),
+            read_json(&crate::fsio::files::Disk, &cdx),
+        ) else {
             return unseen("the derived documents do not read back, so there is nothing to record");
         };
         runs.push((spdx, cdx, metadata));
@@ -1636,11 +1684,11 @@ fn record_conformance(
     let spdx = match kept_document(root, &derived) {
         Some(kept) if kept.is_file() => kept,
         _ => {
-            derive_tree(declared, root, &derived, Path::new(&cdx))?;
+            derive_tree(files, declared, root, &derived, Path::new(&cdx))?;
             derived
         }
     };
-    let version = read_json(&spdx)
+    let version = read_json(&crate::fsio::files::Disk, &spdx)
         .and_then(|document| {
             document
                 .get("spdxVersion")
@@ -1670,7 +1718,8 @@ fn record_conformance(
         let counts = if code == 0 {
             "-".to_owned()
         } else {
-            read_json(&report).map_or_else(|| "-".to_owned(), |report| report_counts(&report))
+            read_json(&crate::fsio::files::Disk, &report)
+                .map_or_else(|| "-".to_owned(), |report| report_counts(&report))
         };
         let _ = writeln!(body, "standard\t{standard}\t{code}\t{counts}");
     }
@@ -1857,23 +1906,41 @@ mod tests {
     /// The most frequent holder line wins, whatever its sort order.
     #[test]
     fn the_most_frequent_holder_line_is_the_crate_s() {
-        let dir = crate::scratch::scratch("sbom-frequent");
-        std::fs::write(
-            dir.join("a.rs"),
-            "// Copyright 2020 Zed\n// Copyright 2020 Alpha\n",
-        )
-        .unwrap();
-        std::fs::write(dir.join("b.rs"), "// Copyright 2020 Zed\n").unwrap();
-        assert_eq!(copyright_of(&dir), "Copyright 2020 Zed");
-        let _ = std::fs::remove_dir_all(&dir);
+        use crate::fsio::files::Files as _;
+        // THE WALK READS THE FILESYSTEM IT IS HANDED: an in-memory crate the
+        // disk does not hold, with a nested file the walk must descend to and a
+        // binary one the scan must skip.
+        let files = crate::fsio::files::Memory::default();
+        let dir = Path::new("/registry/zed-1.0.0");
+        files.create_dir_all(&dir.join("src")).unwrap();
+        files
+            .replace(
+                &dir.join("a.rs"),
+                b"// Copyright 2020 Zed\n// Copyright 2020 Alpha\n",
+            )
+            .unwrap();
+        files
+            .replace(&dir.join("src").join("b.rs"), b"// Copyright 2020 Zed\n")
+            .unwrap();
+        files
+            .replace(
+                &dir.join("blob.bin"),
+                b"\0// Copyright 2020 Alpha\n// Copyright 2020 Alpha\n",
+            )
+            .unwrap();
+        assert_eq!(copyright_of(&files, dir), "Copyright 2020 Zed");
+        assert_eq!(copyright_of(&crate::fsio::files::Disk, dir), "");
     }
 
     #[test]
     fn a_workspace_with_no_licence_file_states_none() {
         let dir = crate::scratch::scratch("sbom-no-licence");
-        assert_eq!(workspace_copyright(&dir), NONE);
+        assert_eq!(workspace_copyright(&crate::fsio::files::Disk, &dir), NONE);
         std::fs::write(dir.join("LICENSE"), "Copyright 2024 Holder\n").unwrap();
-        assert_eq!(workspace_copyright(&dir), "Copyright 2024 Holder");
+        assert_eq!(
+            workspace_copyright(&crate::fsio::files::Disk, &dir),
+            "Copyright 2024 Holder"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1881,15 +1948,24 @@ mod tests {
     fn an_empty_version_or_author_is_not_one() {
         let dir = crate::scratch::scratch("sbom-empty-fields");
         std::fs::write(dir.join("Cargo.toml"), "version = \"\"\nauthors = [\"\"]\n").unwrap();
-        assert!(manifest_version(&dir).is_err());
-        assert_eq!(workspace_supplier(&dir), NOASSERTION);
+        assert!(manifest_version(&crate::fsio::files::Disk, &dir).is_err());
+        assert_eq!(
+            workspace_supplier(&crate::fsio::files::Disk, &dir),
+            NOASSERTION
+        );
         std::fs::write(
             dir.join("Cargo.toml"),
             "version = \"1.2.3\"\nauthors = [\"Holder\"]\n",
         )
         .unwrap();
-        assert_eq!(manifest_version(&dir).unwrap(), "1.2.3");
-        assert_eq!(workspace_supplier(&dir), "Organization: Holder");
+        assert_eq!(
+            manifest_version(&crate::fsio::files::Disk, &dir).unwrap(),
+            "1.2.3"
+        );
+        assert_eq!(
+            workspace_supplier(&crate::fsio::files::Disk, &dir),
+            "Organization: Holder"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

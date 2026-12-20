@@ -1,0 +1,71 @@
+requires = "^1.16"
+summary = "the SBOM's own reads go through the run's filesystem: manifest version and supplier, the actions table, the licence scan and tree walk; `answer` and `record_inventory` hand on their parse cache's filesystem; a document a child wrote (syft's, the checker's report) and the kept conformance copy are the disk, named at the call (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/sbom.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "manifest_version",
+    "manifest_version_for_binary",
+    "workspace_supplier",
+    "scannable",
+    "license_files",
+    "walk",
+    "first_holder",
+    "copyright_of",
+    "workspace_copyright",
+    "read_json",
+    "cargo_entities",
+    "derive_tree",
+    "derive_tree_inner",
+    "keep_for_conformance",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "manifest_version",
+    "manifest_version_for_binary",
+    "derive_tree",
+    "keep_for_conformance",
+    "read_json",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "answer",
+    "record_inventory",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "read_json",
+    "keep_for_conformance",
+  ], from = [
+    "files",
+    "cache.files()",
+  ], to = "&crate::fsio::files::Disk", within = [
+    "derive_tree_inner",
+    "derive_binary",
+    "record_inventory",
+    "record_conformance",
+  ] },
+]
+fixtures = [
+  { before = """
+fn scannable(path: &Path) -> Option<String> {
+    None
+}
+fn first_holder(paths: &[PathBuf]) -> Option<String> {
+    paths.iter().filter_map(|file| scannable(file)).next()
+}
+fn answer(cache: &C, root: &Path) {
+    let version = manifest_version(root)?;
+    let s = "scannable(path)";
+}
+""", after = """
+fn scannable(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<String> {
+    None
+}
+fn first_holder(files: &dyn crate::fsio::files::Files, paths: &[PathBuf]) -> Option<String> {
+    paths.iter().filter_map(|file| scannable(files, file)).next()
+}
+fn answer(cache: &C, root: &Path) {
+    let version = manifest_version(cache.files(), root)?;
+    let s = "scannable(path)";
+}
+""" },
+]
