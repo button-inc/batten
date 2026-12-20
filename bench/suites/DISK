@@ -20,7 +20,6 @@ crates/batten/src/admission.rs 13
 crates/batten/src/artifact.rs 2
 crates/batten/src/asked.rs 7
 crates/batten/src/attestation.rs 10
-crates/batten/src/baseline.rs 6
 crates/batten/src/build_lease.rs 11
 crates/batten/src/capture.rs 57
 crates/batten/src/census.rs 6

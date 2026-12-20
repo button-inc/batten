@@ -126,6 +126,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::UsageError;
 use crate::findings::Finding;
 use crate::findings::{Check, NotObserved, Remediation};
+use crate::fsio::files::Files;
 use crate::identity::{self, CountChange, FindingKind, StoredIdentity};
 use crate::rules::Scan;
 use crate::severity::RuleSeverity;
@@ -248,16 +249,16 @@ impl Baseline {
 /// An unreadable or absent state root is `false` for the same reason: nothing has
 /// been recorded, so nothing can be suppressed. The direction is safe — findings
 /// report.
-fn any_baseline_exists() -> bool {
+fn any_baseline_exists(files: &dyn Files) -> bool {
     let Ok(root) = state::state_root() else {
         return false;
     };
-    let Ok(entries) = std::fs::read_dir(&root) else {
+    let Ok(names) = files.list(&root) else {
         return false;
     };
-    entries
-        .flatten()
-        .any(|entry| entry.path().join(BASELINE_FILE).exists())
+    names
+        .iter()
+        .any(|name| files.exists(&root.join(name).join(BASELINE_FILE)))
 }
 
 /// Where the baseline lives for the checkout containing `root`, or `None` when
@@ -305,19 +306,20 @@ pub fn path(root: &Path) -> Result<Option<PathBuf>> {
 ///
 /// Raises when the file exists and cannot be read or parsed, or carries a schema
 /// outside this build's range.
-pub fn load(root: &Path) -> Result<Option<Baseline>> {
-    if !any_baseline_exists() {
+pub fn load(files: &dyn Files, root: &Path) -> Result<Option<Baseline>> {
+    if !any_baseline_exists(files) {
         return Ok(None);
     }
     let Some(file) = path(root)? else {
         return Ok(None);
     };
-    if !file.exists() {
+    if !files.exists(&file) {
         return Ok(None);
     }
-    let bytes = crate::fsio::stream::source_bytes(&file)
+    let text = files
+        .source_text(&file)
         .with_context(|| format!("read {}", file.display()))?;
-    let baseline: Baseline = batten_facts::json::from_slice(&bytes)
+    let baseline: Baseline = batten_facts::json::from_str(&text)
         .with_context(|| format!("parse the baseline at {}", file.display()))?;
     if baseline.schema != BASELINE_SCHEMA {
         anyhow::bail!(
@@ -332,14 +334,14 @@ pub fn load(root: &Path) -> Result<Option<Baseline>> {
 
 /// Write `baseline` for `root`, atomically.
 ///
-/// Temp-file plus rename, following [`crate::findings`]'s record writer: a
-/// half-written baseline would suppress an arbitrary prefix of the set.
+/// Through [`Files::replace`], which is atomic: a half-written baseline would
+/// suppress an arbitrary prefix of the set.
 ///
 /// # Errors
 ///
 /// Raises a [`crate::UsageError`] when no store is bound — there is nowhere
 /// honest to put it — and propagates an I/O failure otherwise.
-pub fn save(root: &Path, baseline: &Baseline) -> Result<PathBuf> {
+pub fn save(files: &dyn Files, root: &Path, baseline: &Baseline) -> Result<PathBuf> {
     let file = path(root)?.ok_or_else(|| {
         UsageError::raise(
             "no findings store is bound to this checkout; run `batten state adopt` first"
@@ -347,13 +349,14 @@ pub fn save(root: &Path, baseline: &Baseline) -> Result<PathBuf> {
         )
     })?;
     if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        files
+            .create_dir_all(parent)
+            .with_context(|| format!("create {}", parent.display()))?;
     }
-    let temp = file.with_extension("json.tmp");
     let mut json = batten_facts::json::to_string_pretty(baseline)?;
     json.push('\n');
-    crate::durable::replace(&temp, json).with_context(|| format!("write {}", temp.display()))?;
-    std::fs::rename(&temp, &file)
+    files
+        .replace(&file, json.as_bytes())
         .with_context(|| format!("install the baseline at {}", file.display()))?;
     Ok(file)
 }
@@ -987,21 +990,32 @@ mod tests {
     /// or the short-circuit answering a constant.
     #[test]
     fn a_saved_baseline_is_what_the_next_load_reads() {
+        // The store is resolved from a real repository; the baseline file lives
+        // in this case's own in-memory filesystem, so no other case's mint is
+        // seen by the short-circuit.
         let repo = bound_repository("baseline-round-trip");
-        assert!(!any_baseline_exists(), "the premise: nothing minted yet");
-        assert_eq!(load(&repo).unwrap(), None);
+        let files = crate::fsio::files::Memory::new();
+        assert!(
+            !any_baseline_exists(&files),
+            "the premise: nothing minted yet"
+        );
+        assert_eq!(load(&files, &repo).unwrap(), None);
         let baseline = minted_over(vec![finding("no-todo", "lib.rs", "TODO old")]);
-        let file = save(&repo, &baseline).unwrap();
+        let file = save(&files, &repo, &baseline).unwrap();
         assert_eq!(path(&repo).unwrap(), Some(file.clone()));
         assert!(file.ends_with(BASELINE_FILE));
-        assert!(any_baseline_exists());
-        assert_eq!(load(&repo).unwrap(), Some(baseline.clone()));
+        assert!(any_baseline_exists(&files));
+        assert!(!file.exists(), "the disk was not written");
+        assert_eq!(load(&files, &repo).unwrap(), Some(baseline.clone()));
         let future = Baseline {
             schema: BASELINE_SCHEMA + 1,
             ..baseline
         };
-        save(&repo, &future).unwrap();
-        assert!(load(&repo).is_err(), "an unknown schema is never empty");
+        save(&files, &repo, &future).unwrap();
+        assert!(
+            load(&files, &repo).is_err(),
+            "an unknown schema is never empty"
+        );
     }
 
     /// Fails by: uncommitted work admitted to a mint.

@@ -5194,7 +5194,7 @@ fn run_baseline(
     )?;
 
     if prune {
-        let Some(existing) = baseline::load(&root)? else {
+        let Some(existing) = baseline::load(cache.files(), &root)? else {
             output::verdict(
                 err,
                 "baseline --prune: no baseline is recorded for this checkout",
@@ -5215,7 +5215,7 @@ fn run_baseline(
             )?;
             return Ok(ExitCode::Success);
         }
-        let file = baseline::save(&root, &pruned)?;
+        let file = baseline::save(cache.files(), &root, &pruned)?;
         output::message(
             mode,
             Verbosity::Normal,
@@ -5261,7 +5261,7 @@ fn run_baseline(
         )?;
         return Ok(ExitCode::Success);
     }
-    let file = baseline::save(&root, &minted)?;
+    let file = baseline::save(cache.files(), &root, &minted)?;
     // The audit line every mint owes, unconditional at `Normal` for the same
     // reason a waiver's is: a suppression this size must not be a detail a
     // default run has to ask for. Pointer-only — a ref, a sha and a count.
@@ -38968,13 +38968,13 @@ fn run_inputs_digest(
 fn apply_baseline(
     findings: Vec<crate::findings::Finding>,
     scan: &rules::Scan,
-    root: &Path,
+    (files, root): (&dyn crate::fsio::files::Files, &Path),
     // The tree half's judged rows (step 13a): only their entries apply there.
     judged: Option<&std::collections::BTreeSet<&str>>,
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<Vec<crate::findings::Finding>> {
-    let Some(mut recorded) = baseline::load(root)? else {
+    let Some(mut recorded) = baseline::load(files, root)? else {
         return Ok(findings);
     };
     // A split `enforce` holds each half to its own rows' entries (step 13a).
@@ -40409,7 +40409,14 @@ fn run_rules(
             .filter(|id| !scan.other_half.contains(*id))
             .collect()
     });
-    let findings = apply_baseline(findings, &scan, &root, judged.as_ref(), mode, err)?;
+    let findings = apply_baseline(
+        findings,
+        &scan,
+        (cache.files(), &root),
+        judged.as_ref(),
+        mode,
+        err,
+    )?;
 
     // The admission filter (CLOUD-1120), between the two — see its own doc. It
     // reads `base_ref`, bound once at the top: this used to rebind the identical
