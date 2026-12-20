@@ -1765,13 +1765,20 @@ fn red_head_path(root: &Path, branch: &str) -> Option<std::path::PathBuf> {
 /// # Errors
 ///
 /// A store directory or file that will not open or write.
-pub fn record_red_head(root: &Path, branch: &str, sha: &str, reading: &RedReading) -> Result<()> {
+pub fn record_red_head(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    sha: &str,
+    reading: &RedReading,
+) -> Result<()> {
     let (failed, running) = (&reading.failed, &reading.running);
     let Some(path) = red_head_path(root, branch) else {
         return Ok(());
     };
     let directory = path.parent().unwrap_or(root);
-    std::fs::create_dir_all(directory)
+    files
+        .create_dir_all(directory)
         .with_context(|| format!("land: create the record store {}", directory.display()))?;
     let lines = std::iter::once(format!("head {sha}"))
         .chain(
@@ -1781,7 +1788,8 @@ pub fn record_red_head(root: &Path, branch: &str, sha: &str, reading: &RedReadin
         )
         .chain(running.iter().map(|name| format!("running {name}")));
     let text: String = lines.map(|line| line + "\n").collect();
-    crate::durable::replace(&path, text)
+    files
+        .replace(&path, text.as_bytes())
         .with_context(|| format!("land: write the red-head record {}", path.display()))
 }
 
@@ -1795,10 +1803,12 @@ pub const CHECK_LOG_READ: &str = "check-log-read";
 pub const CHECK_RUN_READ: &str = "check-run-read";
 
 /// Whether the failed run `id` was read: either receipt pays it.
-fn run_was_read(store: &Path, id: &str) -> bool {
-    [CHECK_LOG_READ, CHECK_RUN_READ]
-        .iter()
-        .any(|family| store.join(format!("{family}.{id}")).is_file())
+fn run_was_read(files: &dyn crate::fsio::files::Files, store: &Path, id: &str) -> bool {
+    [CHECK_LOG_READ, CHECK_RUN_READ].iter().any(|family| {
+        files
+            .meta(&store.join(format!("{family}.{id}")))
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+    })
 }
 
 /// A branch's red-head record as read, each failed run's `read` already asked
@@ -1879,11 +1889,15 @@ impl RedHead {
 
 /// `branch`'s red-head record. `IsNot` with none; `CouldNotLook` outside a
 /// repository or on a record that will not read.
-fn read_red_head(root: &Path, branch: &str) -> crate::facts::Look<RedHead> {
+fn read_red_head(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> crate::facts::Look<RedHead> {
     let Some(path) = red_head_path(root, branch) else {
         return crate::facts::Look::CouldNotLook;
     };
-    let lines = match crate::fsio::stream::lines(&path) {
+    let lines = match files.open(&path).map(crate::fsio::stream::lines_of) {
         Ok(lines) => lines,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return crate::facts::Look::IsNot;
@@ -1896,7 +1910,7 @@ fn read_red_head(root: &Path, branch: &str) -> crate::facts::Look<RedHead> {
     let mut torn = false;
     let record = RedHead::parse(
         lines.map_while(|line| line.map_err(|_| torn = true).ok()),
-        |id| run_was_read(store, id),
+        |id| run_was_read(files, store, id),
     );
     if torn {
         return crate::facts::Look::CouldNotLook;
@@ -1911,14 +1925,17 @@ fn read_red_head(root: &Path, branch: &str) -> crate::facts::Look<RedHead> {
 /// on); `CouldNotLook` outside a repository or on a record that will not read.
 /// `read` is [`run_was_read`]'s stat of a receipt, never the log itself.
 #[must_use]
-pub fn red_head_fact(root: &Path) -> crate::facts::Look<batten_facts::json::Value> {
+pub fn red_head_fact(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> crate::facts::Look<batten_facts::json::Value> {
     let Ok(branch) = crate::git::current_branch(root) else {
         return crate::facts::Look::CouldNotLook;
     };
     let Some(branch) = branch else {
         return crate::facts::Look::IsNot;
     };
-    match read_red_head(root, &branch) {
+    match read_red_head(files, root, &branch) {
         crate::facts::Look::Is(record) => match batten_facts::json::to_value(record) {
             Ok(document) => crate::facts::Look::Is(document),
             Err(_) => crate::facts::Look::CouldNotLook,
@@ -1948,7 +1965,7 @@ pub fn red_head_owed(
     root: &Path,
     branch: &str,
 ) -> Option<Vec<String>> {
-    let crate::facts::Look::Is(record) = read_red_head(root, branch) else {
+    let crate::facts::Look::Is(record) = read_red_head(cache.files(), root, branch) else {
         return None;
     };
     let owed = record.owed()?;
@@ -1969,11 +1986,15 @@ pub fn red_head_owed(
 /// # Errors
 ///
 /// A record that exists and will not be removed.
-pub fn clear_red_head(root: &Path, branch: &str) -> Result<bool> {
+pub fn clear_red_head(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> Result<bool> {
     let Some(path) = red_head_path(root, branch) else {
         return Ok(false);
     };
-    match std::fs::remove_file(&path) {
+    match files.remove_file(&path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error)
@@ -5142,8 +5163,10 @@ pub fn retire_branch(
     });
     // THE RED-HEAD RECORD IS KEYED ITS OWN WAY (`red_head_slug`, injective where
     // the shared slug is not), so it is cleared through its own spelling rather
-    // than matched by the prefix sweep above.
-    let receipts = receipts + usize::from(clear_red_head(root, branch).unwrap_or(false));
+    // than matched by the prefix sweep above. On the disk until the retirement
+    // carries the run's filesystem, with this function's own record sweep.
+    let receipts = receipts
+        + usize::from(clear_red_head(&crate::fsio::files::Disk, root, branch).unwrap_or(false));
 
     Retired {
         remote: remote_gone,
@@ -8253,19 +8276,30 @@ mod tests {
     /// read receipt pays its run.
     #[test]
     fn a_red_head_record_is_written_read_and_cleared_at_one_path() {
+        use crate::fsio::files::Files as _;
+        // THE RECORD STORE IS THE CASE'S OWN, in memory (AU31); the repository
+        // is real only so the record's path can be named under its git dir.
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-red-head");
         crate::gitwrite::init_on_main(&root).unwrap();
         let branch = "work/red";
         assert!(matches!(
-            super::read_red_head(&root, branch),
+            super::read_red_head(&files, &root, branch),
             crate::facts::Look::IsNot
         ));
         let reading = super::RedReading {
             failed: vec![(101, String::from("windows"))],
             running: vec![String::from("musl")],
         };
-        super::record_red_head(&root, branch, "abc", &reading).unwrap();
-        let crate::facts::Look::Is(record) = super::read_red_head(&root, branch) else {
+        super::record_red_head(&files, &root, branch, "abc", &reading).unwrap();
+        assert!(
+            matches!(
+                super::read_red_head(&crate::fsio::files::Disk, &root, branch),
+                crate::facts::Look::IsNot
+            ),
+            "the record was written to the run's filesystem, not the disk"
+        );
+        let crate::facts::Look::Is(record) = super::read_red_head(&files, &root, branch) else {
             panic!("the record reads back");
         };
         assert_eq!(record.head, "abc");
@@ -8277,31 +8311,35 @@ mod tests {
             ])
         );
         let path = super::red_head_path(&root, branch).unwrap();
-        std::fs::write(
-            path.parent()
-                .unwrap()
-                .join(format!("{}.101", super::CHECK_LOG_READ)),
-            "read",
-        )
-        .unwrap();
-        let crate::facts::Look::Is(paid) = super::read_red_head(&root, branch) else {
+        files
+            .replace(
+                &path
+                    .parent()
+                    .unwrap()
+                    .join(format!("{}.101", super::CHECK_LOG_READ)),
+                b"read",
+            )
+            .unwrap();
+        let crate::facts::Look::Is(paid) = super::read_red_head(&files, &root, branch) else {
             panic!("the record reads back");
         };
         assert_eq!(paid.owed(), None, "a read failure owes nothing");
-        assert!(super::clear_red_head(&root, branch).unwrap());
-        assert!(!super::clear_red_head(&root, branch).unwrap());
+        assert!(super::clear_red_head(&files, &root, branch).unwrap());
+        assert!(!super::clear_red_head(&files, &root, branch).unwrap());
         assert_eq!(
             super::red_head_owed(&crate::config::ParseCache::off(), &root, branch),
             None
         );
         // A record that is there and will not read or remove is no absence.
         let blocked = "work/blocked";
-        std::fs::create_dir_all(super::red_head_path(&root, blocked).unwrap()).unwrap();
+        let blocked_path = super::red_head_path(&root, blocked).unwrap();
+        files.create_dir_all(&blocked_path).unwrap();
+        files.replace(&blocked_path.join("inside"), b"x").unwrap();
         assert!(matches!(
-            super::read_red_head(&root, blocked),
+            super::read_red_head(&files, &root, blocked),
             crate::facts::Look::CouldNotLook
         ));
-        assert!(super::clear_red_head(&root, blocked).is_err());
+        assert!(super::clear_red_head(&files, &root, blocked).is_err());
     }
 
     /// A failing entry gate refuses unless it is advisory, and a passing one
@@ -8378,7 +8416,14 @@ mod tests {
             failed: vec![(1, String::from("ci"))],
             running: Vec::new(),
         };
-        super::record_red_head(&root, "work/gone", "abc", &reading).unwrap();
+        super::record_red_head(
+            &crate::fsio::files::Disk,
+            &root,
+            "work/gone",
+            "abc",
+            &reading,
+        )
+        .unwrap();
         let retired = super::retire_branch(&crate::rest::Fixture::live(), &root, "", "work/gone");
         assert!(!retired.remote, "an unreachable remote deleted nothing");
         assert_eq!(retired.receipts, 3);
