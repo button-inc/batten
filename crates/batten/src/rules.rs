@@ -2572,7 +2572,7 @@ fn run(
     // SHARED, never copied, and merged on first read (CLOUD-2904): the run only
     // reads it to render a remedy, and a run that finds nothing never does.
     let registry = Registry::merging(vocabulary.verdicts);
-    let tables = RunTables::new(vocabulary, root, &files, spill_bound)?;
+    let tables = RunTables::new(vocabulary, (cache.files(), root), &files, spill_bound)?;
 
     let inputs = RunInputs {
         provisions,
@@ -3155,7 +3155,7 @@ impl<'a> RunTables<'a> {
     /// Compile the patterns and walk every declared traversal.
     fn new(
         vocabulary: crate::policy::Vocabulary<'a>,
-        root: &'a Path,
+        (fs, root): (&'a dyn crate::fsio::files::Files, &'a Path),
         files: &'a [String],
         spill_bound: u64,
     ) -> anyhow::Result<Self> {
@@ -3166,7 +3166,7 @@ impl<'a> RunTables<'a> {
             patterns,
             traversals,
             spill_bound,
-            shell: Some(crate::census::TreeReader::new(root, files)),
+            shell: Some(crate::census::TreeReader::new(fs, root, files)),
         })
     }
 }

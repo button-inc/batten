@@ -1609,7 +1609,7 @@ pub fn run(
                     .census
                     .as_ref()
                     .and_then(|census| census.shell.as_ref());
-                census::run_shell(declared, &root, json, out)
+                census::run_shell(cache.files(), declared, &root, json, out)
             }
         },
         Some(Command::Artifacts { command }) => run_artifacts(&command, out),

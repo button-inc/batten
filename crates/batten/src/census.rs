@@ -49,8 +49,10 @@
 //! A path, a line, a unit's declared name and a count. Never a byte of a body.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::Path;
+
+use crate::fsio::files::Files;
 
 use anyhow::Result;
 use serde::Serialize;
@@ -604,6 +606,7 @@ pub struct GeneratedEntry {
 /// file is a NEW read: [`take`]'s loop skips every file that is not shell, and a
 /// test file is not.
 fn generated_on_disk(
+    files: &dyn Files,
     root: &Path,
     declared: &ShellCensus,
     tracked: &BTreeSet<String>,
@@ -614,7 +617,7 @@ fn generated_on_disk(
             .iter()
             .map(|entry| (entry.path.as_str(), entry.check.as_deref())),
         &mut tracked.iter().map(String::as_str),
-        &|file| crate::fsio::stream::source_text(root.join(file)).ok(),
+        &|file| files.source_text(&root.join(file)).ok(),
     )
 }
 
@@ -679,12 +682,22 @@ fn engine_source(path: &str) -> bool {
 }
 
 /// Every engine spawn site in the tracked tree at `root`.
-fn spawns_on_disk(root: &Path, tracked: &BTreeSet<String>) -> Vec<SpawnEntry> {
+/// A tracked file's bytes through the run's filesystem; `None` for a path that
+/// is not a readable file (a submodule's gitlink, a file deleted from the
+/// working tree).
+fn tracked_bytes(files: &dyn Files, root: &Path, path: &str) -> Option<Vec<u8>> {
+    files
+        .open(&root.join(path))
+        .and_then(crate::fsio::stream::whole_bytes_of)
+        .ok()
+}
+
+fn spawns_on_disk(files: &dyn Files, root: &Path, tracked: &BTreeSet<String>) -> Vec<SpawnEntry> {
     tracked
         .iter()
         .filter(|path| engine_source(path))
         .filter_map(|path| {
-            let bytes = crate::fsio::stream::source_bytes(root.join(path)).ok()?;
+            let bytes = tracked_bytes(files, root, path)?;
             Some(spawn_sites(path, &String::from_utf8_lossy(&bytes)))
         })
         .flatten()
@@ -1105,7 +1118,12 @@ fn manifest_entries(path: &str, lines: &[&str], manifest: &Manifest) -> Vec<Mani
 /// refuses, and an internal error (→ exit `3`) for a declared manifest that
 /// cannot be read — a census that skipped it would report a smaller number than
 /// the tree carries.
-pub fn take(root: &Path, declared: &ShellCensus, tracked: &BTreeSet<String>) -> Result<Report> {
+pub fn take(
+    files: &dyn Files,
+    root: &Path,
+    declared: &ShellCensus,
+    tracked: &BTreeSet<String>,
+) -> Result<Report> {
     declared.validate()?;
     let exempt: Vec<Selector> = declared
         .exempt
@@ -1123,12 +1141,14 @@ pub fn take(root: &Path, declared: &ShellCensus, tracked: &BTreeSet<String>) -> 
     let mut set_apart: BTreeMap<String, usize> = BTreeMap::new();
 
     for manifest in &declared.manifests {
-        let text = crate::fsio::stream::source_text(root.join(&manifest.path)).map_err(|err| {
-            anyhow::anyhow!(
-                "census shell: the declared manifest {} cannot be read: {err}",
-                manifest.path
-            )
-        })?;
+        let text = files
+            .source_text(&root.join(&manifest.path))
+            .map_err(|err| {
+                anyhow::anyhow!(
+                    "census shell: the declared manifest {} cannot be read: {err}",
+                    manifest.path
+                )
+            })?;
         let lines: Vec<&str> = text.lines().collect();
         let entries = manifest_entries(&manifest.path, &lines, manifest);
         if is_exempt(&manifest.path) {
@@ -1150,7 +1170,7 @@ pub fn take(root: &Path, declared: &ShellCensus, tracked: &BTreeSet<String>) -> 
         let is_workflow = workflows.iter().any(|selector| selector.matches(path));
         // A path that is not a file — a submodule's gitlink, a file deleted from
         // the working tree — has no lines to count.
-        let Ok(bytes) = crate::fsio::stream::source_bytes(root.join(path)) else {
+        let Some(bytes) = tracked_bytes(files, root, path) else {
             continue;
         };
         // Decoding every tracked file to ask about its first two bytes would
@@ -1194,8 +1214,8 @@ pub fn take(root: &Path, declared: &ShellCensus, tracked: &BTreeSet<String>) -> 
         }
     }
 
-    report.generated = generated_on_disk(root, declared, tracked);
-    report.spawns = spawns_on_disk(root, tracked);
+    report.generated = generated_on_disk(files, root, declared, tracked);
+    report.spawns = spawns_on_disk(files, root, tracked);
     report.manifests.sort();
     report.steps.sort();
     report.files.sort();
@@ -1362,6 +1382,7 @@ impl Homes {
 /// is kept, so a second row reading the same tree pays nothing.
 #[derive(Debug)]
 pub struct TreeReader<'a> {
+    files: &'a dyn Files,
     root: &'a Path,
     tracked: &'a [String],
     candidates: std::sync::OnceLock<BTreeSet<String>>,
@@ -1369,10 +1390,12 @@ pub struct TreeReader<'a> {
 }
 
 impl<'a> TreeReader<'a> {
-    /// A reader over `tracked`, rooted at `root`. Reads nothing until asked.
+    /// A reader over `tracked`, rooted at `root`, through the run's `files`.
+    /// Reads nothing until asked.
     #[must_use]
-    pub fn new(root: &'a Path, tracked: &'a [String]) -> Self {
+    pub fn new(files: &'a dyn Files, root: &'a Path, tracked: &'a [String]) -> Self {
         Self {
+            files,
             root,
             tracked,
             candidates: std::sync::OnceLock::new(),
@@ -1388,7 +1411,8 @@ impl<'a> TreeReader<'a> {
             self.tracked
                 .iter()
                 .filter(|path| {
-                    crate::shell_logic::shell_path(path) || hash_bang(&self.root.join(path))
+                    crate::shell_logic::shell_path(path)
+                        || hash_bang(self.files, &self.root.join(path))
                 })
                 .cloned()
                 .collect()
@@ -1404,8 +1428,7 @@ impl<'a> TreeReader<'a> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         read.entry(path.to_owned())
             .or_insert_with(|| {
-                crate::fsio::stream::byte_lines(self.root.join(path))
-                    .ok()?
+                crate::fsio::stream::byte_lines_of(self.files.open(&self.root.join(path)).ok()?)
                     .map(|line| line.map(|line| String::from_utf8_lossy(&line).into_owned()))
                     .collect::<std::io::Result<_>>()
                     .ok()
@@ -1415,10 +1438,10 @@ impl<'a> TreeReader<'a> {
 }
 
 /// Whether the file at `path` opens with `#!`.
-fn hash_bang(path: &Path) -> bool {
-    use std::io::Read as _;
+fn hash_bang(files: &dyn Files, path: &Path) -> bool {
     let mut first = [0_u8; 2];
-    std::fs::File::open(path)
+    files
+        .open(path)
         .and_then(|mut file| file.read_exact(&mut first))
         .is_ok_and(|()| &first == b"#!")
 }
@@ -1559,6 +1582,7 @@ pub fn tree_fact(
 /// `[census.shell]` — a census over nothing declared would report a zero it
 /// never measured — and whatever [`take`] refuses.
 pub fn run_shell(
+    files: &dyn Files,
     declared: Option<&ShellCensus>,
     root: &Path,
     json: bool,
@@ -1571,7 +1595,7 @@ pub fn run_shell(
         ))
     })?;
     let tracked = crate::git::tracked_paths(root)?;
-    let report = take(root, declared, &tracked)?;
+    let report = take(files, root, declared, &tracked)?;
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
@@ -1586,9 +1610,28 @@ pub fn run_shell(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Memory;
+    use std::path::PathBuf;
+
     #[cfg(test)]
     fn keys(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// A fresh in-memory tree holding `entries` under `/census`: each case
+    /// owns its own, and none touches the disk.
+    fn tree(entries: &[(&str, &str)]) -> (Memory, PathBuf) {
+        let files = Memory::new();
+        let root = PathBuf::from("/census");
+        files.create_dir_all(&root).unwrap();
+        for (path, text) in entries {
+            let at = root.join(path);
+            if let Some(parent) = at.parent() {
+                files.create_dir_all(parent).unwrap();
+            }
+            files.replace(&at, text.as_bytes()).unwrap();
+        }
+        (files, root)
     }
 
     /// Fails by: the reader's shell candidates answered empty or otherwise
@@ -1596,12 +1639,13 @@ mod tests {
     /// fact reads no script it was never handed.
     #[test]
     fn a_readers_candidates_are_its_shell_named_and_hash_bang_files() {
-        let root = crate::scratch::scratch("census-reader-candidates");
-        std::fs::write(root.join("run.sh"), "echo\n").unwrap();
-        std::fs::write(root.join("tool"), "#!/bin/sh\necho\n").unwrap();
-        std::fs::write(root.join("notes.txt"), "echo\n").unwrap();
+        let (files, root) = tree(&[
+            ("run.sh", "echo\n"),
+            ("tool", "#!/bin/sh\necho\n"),
+            ("notes.txt", "echo\n"),
+        ]);
         let tracked = keys(&["notes.txt", "run.sh", "tool"]);
-        let reader = TreeReader::new(&root, &tracked);
+        let reader = TreeReader::new(&files, &root, &tracked);
         assert_eq!(
             reader
                 .candidates()
@@ -1616,15 +1660,10 @@ mod tests {
     /// file is taken for a script.
     #[test]
     fn only_a_file_opening_with_hash_bang_is_one() {
-        let dir =
-            std::env::temp_dir().join(format!("batten-census-hash-bang-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("script"), "#!/bin/sh\necho\n").unwrap();
-        std::fs::write(dir.join("notes"), "# a heading\n").unwrap();
-        assert!(hash_bang(&dir.join("script")));
-        assert!(!hash_bang(&dir.join("notes")));
-        assert!(!hash_bang(&dir.join("absent")));
+        let (files, dir) = tree(&[("script", "#!/bin/sh\necho\n"), ("notes", "# a heading\n")]);
+        assert!(hash_bang(&files, &dir.join("script")));
+        assert!(!hash_bang(&files, &dir.join("notes")));
+        assert!(!hash_bang(&files, &dir.join("absent")));
     }
 
     /// Fails by: a macro body re-read past its closing delimiter, which no
@@ -1661,15 +1700,12 @@ mod tests {
     /// reports no spawn where a file holds one.
     #[test]
     fn a_tracked_engine_source_on_disk_is_read_for_spawns() {
-        let root = crate::scratch::scratch("census-spawns-on-disk");
-        std::fs::create_dir_all(root.join("src")).expect("mkdir");
-        std::fs::write(
-            root.join("src/a.rs"),
+        let (files, root) = tree(&[(
+            "src/a.rs",
             "fn f() {\n    let v = vec![\"sh\", \"-c\", \"x\"];\n}\n",
-        )
-        .expect("write");
+        )]);
         let tracked = BTreeSet::from([String::from("src/a.rs"), String::from("tests/t.rs")]);
-        let sites = spawns_on_disk(&root, &tracked);
+        let sites = spawns_on_disk(&files, &root, &tracked);
         assert_eq!(
             sites
                 .iter()
@@ -1992,19 +2028,15 @@ mod tests {
     /// its own line count, or an exempt workflow with no shell reported at zero.
     #[test]
     fn exempt_paths_are_measured_apart_at_their_own_count() {
-        let root = crate::scratch::scratch("census-exempt");
-        std::fs::write(root.join("m.toml"), "[tasks.a]\nrun = \"a | b\"\n").unwrap();
-        std::fs::write(
-            root.join("w.yml"),
-            "jobs:\n  a:\n    steps:\n      - run: a && b\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("quiet.yml"),
-            "jobs:\n  a:\n    steps:\n      - run: mise run verify\n",
-        )
-        .unwrap();
-        std::fs::write(root.join("x.sh"), "echo one\necho two\n").unwrap();
+        let (files, root) = tree(&[
+            ("m.toml", "[tasks.a]\nrun = \"a | b\"\n"),
+            ("w.yml", "jobs:\n  a:\n    steps:\n      - run: a && b\n"),
+            (
+                "quiet.yml",
+                "jobs:\n  a:\n    steps:\n      - run: mise run verify\n",
+            ),
+            ("x.sh", "echo one\necho two\n"),
+        ]);
         let declared = ShellCensus {
             manifests: vec![Manifest {
                 path: "m.toml".to_owned(),
@@ -2019,7 +2051,7 @@ mod tests {
         let tracked: BTreeSet<String> = ["m.toml", "w.yml", "quiet.yml", "x.sh"]
             .map(str::to_owned)
             .into();
-        let report = take(&root, &declared, &tracked).unwrap();
+        let report = take(&files, &root, &declared, &tracked).unwrap();
         let exempt: Vec<(&str, usize)> = report
             .exempt
             .iter()
@@ -2055,11 +2087,7 @@ mod tests {
     /// file read from anywhere but under the root.
     #[test]
     fn a_generated_entry_is_measured_on_the_tree() {
-        let root = crate::scratch::scratch("census-generated");
-        std::fs::create_dir_all(root.join("gen")).unwrap();
-        std::fs::create_dir_all(root.join("tests")).unwrap();
-        std::fs::write(root.join("gen/a.sh"), "echo a\n").unwrap();
-        std::fs::write(root.join("tests/g.rs"), "fn holds() {}\n").unwrap();
+        let (files, root) = tree(&[("gen/a.sh", "echo a\n"), ("tests/g.rs", "fn holds() {}\n")]);
         let declared = ShellCensus {
             generated: vec![crate::config_model::Generated {
                 path: "gen/*.sh".to_owned(),
@@ -2070,7 +2098,7 @@ mod tests {
         };
         let tracked: BTreeSet<String> = ["gen/a.sh", "tests/g.rs"].map(str::to_owned).into();
         assert_eq!(
-            generated_on_disk(&root, &declared, &tracked),
+            generated_on_disk(&files, &root, &declared, &tracked),
             [GeneratedEntry {
                 path: "gen/*.sh".to_owned(),
                 matches: 1,
