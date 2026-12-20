@@ -1,6 +1,5 @@
 crates/batten-ambient/src/lock_wait.rs 2
 crates/batten-ambient/src/stop.rs 4
-crates/batten-base/src/background.rs 8
 crates/batten-base/src/config_reads.rs 2
 crates/batten-base/src/forge.rs 4
 crates/batten-base/src/rest.rs 8

@@ -86,11 +86,16 @@ pub fn task_id(result: &batten_facts::json::Value) -> Option<&str> {
 /// # Errors
 ///
 /// The directory or file could not be written.
-pub fn defer(git_dir: &Path, id: &str, pending: &Pending) -> std::io::Result<()> {
+pub fn defer(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    id: &str,
+    pending: &Pending,
+) -> std::io::Result<()> {
     let dir = git_dir.join(DIR);
-    std::fs::create_dir_all(&dir)?;
+    files.create_dir_all(&dir)?;
     let body = batten_facts::json::to_vec(pending).map_err(std::io::Error::other)?;
-    crate::durable::replace(dir.join(format!("{id}.json")), body)
+    files.replace(&dir.join(format!("{id}.json")), &body)
 }
 
 /// How a task ended, as its notification says.
@@ -185,27 +190,29 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 /// task has ended, so waiting longer cannot change the answer. An unanswered one
 /// is kept until [`STALE_AFTER`].
 #[must_use]
-pub fn resolve(git_dir: &Path, transcript: Option<&Path>, now: u64) -> Vec<(Pending, String)> {
+pub fn resolve(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    transcript: Option<&Path>,
+    now: u64,
+) -> Vec<(Pending, String)> {
     let dir = git_dir.join(DIR);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Ok(names) = files.list(&dir) else {
         return Vec::new();
     };
     let mut waiting = HashMap::new();
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        let Some(id) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".json"))
-            .map(ToOwned::to_owned)
-        else {
+    for name in names {
+        let Some(id) = name.strip_suffix(".json").map(ToOwned::to_owned) else {
             continue;
         };
-        let Some(pending) = crate::fsio::stream::source_bytes(&path)
+        let path = dir.join(&name);
+        let Some(pending) = files
+            .open(&path)
+            .and_then(crate::fsio::stream::whole_bytes_of)
             .ok()
             .and_then(|bytes| batten_facts::json::from_slice::<Pending>(&bytes).ok())
         else {
-            let _ = std::fs::remove_file(&path);
+            let _ = files.remove_file(&path);
             continue;
         };
         waiting.insert(id, (path, pending));
@@ -215,21 +222,21 @@ pub fn resolve(git_dir: &Path, transcript: Option<&Path>, now: u64) -> Vec<(Pend
     }
     let wanted: HashSet<String> = waiting.keys().cloned().collect();
     let answered = transcript
-        .and_then(|path| crate::fsio::stream::source_text(path).ok())
+        .and_then(|path| files.source_text(path).ok())
         .map_or_default(|text| exits(&text, &wanted));
     let mut resolved = Vec::new();
     for (id, (path, pending)) in waiting {
         match answered.get(&id) {
             Some(exit) => {
-                let _ = std::fs::remove_file(&path);
+                let _ = files.remove_file(&path);
                 if exit.completed
-                    && let Ok(text) = crate::fsio::stream::source_text(&exit.output)
+                    && let Ok(text) = files.source_text(&exit.output)
                 {
                     resolved.push((pending, text));
                 }
             }
             None if now.saturating_sub(pending.at) > STALE_AFTER => {
-                let _ = std::fs::remove_file(&path);
+                let _ = files.remove_file(&path);
             }
             None => {}
         }
@@ -273,20 +280,53 @@ mod tests {
     /// Fails by: an unanswered entry dropped a second early or kept past a day.
     #[test]
     fn an_unanswered_entry_is_kept_for_a_day_and_dropped_after() {
-        let git_dir = crate::scratch::scratch("background-stale");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = PathBuf::from("/repo/.git");
         let now = 1_000_000;
-        let pending = |at| Pending {
+        defer(&files, &git_dir, "kept", &pending(now - 86_400)).expect("defer the kept entry");
+        defer(&files, &git_dir, "dropped", &pending(now - 86_401))
+            .expect("defer the dropped entry");
+        assert!(resolve(&files, &git_dir, None, now).is_empty());
+        let dir = git_dir.join(DIR);
+        assert!(files.exists(&dir.join("kept.json")));
+        assert!(!files.exists(&dir.join("dropped.json")));
+    }
+
+    fn pending(at: u64) -> Pending {
+        Pending {
             tool: String::from("Bash"),
             input: batten_facts::json::json!({}),
             at,
             head: None,
-        };
-        defer(&git_dir, "kept", &pending(now - 86_400)).expect("defer the kept entry");
-        defer(&git_dir, "dropped", &pending(now - 86_401)).expect("defer the dropped entry");
-        assert!(resolve(&git_dir, None, now).is_empty());
-        let dir = git_dir.join(DIR);
-        assert!(dir.join("kept.json").exists());
-        assert!(!dir.join("dropped.json").exists());
+        }
+    }
+
+    /// Fails by: the deferred entry, the transcript or the task's output read
+    /// from anywhere but the run's filesystem — all three exist only in
+    /// memory — or an answered entry left behind.
+    #[test]
+    fn an_answered_entry_resolves_to_its_output_and_is_removed() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = PathBuf::from("/repo/.git");
+        let now = 1_000_000;
+        defer(&files, &git_dir, "b1", &pending(now)).expect("defer");
+        let transcript = PathBuf::from("/host/session.jsonl");
+        files.create_dir_all(Path::new("/host")).expect("host dir");
+        files
+            .replace(
+                &transcript,
+                format!("{}\n", notification("b1", "/host/b1.output", "completed")).as_bytes(),
+            )
+            .expect("transcript");
+        files
+            .replace(Path::new("/host/b1.output"), b"the output\n")
+            .expect("output");
+        let resolved = resolve(&files, &git_dir, Some(&transcript), now);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].1, "the output\n");
+        assert!(!files.exists(&git_dir.join(DIR).join("b1.json")));
     }
 
     #[test]

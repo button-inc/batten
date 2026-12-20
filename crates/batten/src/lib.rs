@@ -35140,7 +35140,7 @@ fn resolve_backgrounded(
         return;
     };
     let transcript = envelope.transcript.as_deref().map(Path::new);
-    for (pending, stdout) in background::resolve(&git_dir, transcript, now_unix()) {
+    for (pending, stdout) in background::resolve(cache.files(), &git_dir, transcript, now_unix()) {
         let result = batten_facts::json::json!({"stdout": stdout, "stderr": ""});
         // The replayed call decoded as the hook decodes a live one: its command
         // resolved once to the connector call it mediates (CLOUD-2789).
@@ -35437,7 +35437,12 @@ fn defer_backgrounded(
                 .is_some_and(|(tool, context)| selects(row, tool, context))
     });
     if selected {
-        let _ = background::defer(&git_dir, id, &pending_for(root, raw_tool, input));
+        let _ = background::defer(
+            cache.files(),
+            &git_dir,
+            id,
+            &pending_for(root, raw_tool, input),
+        );
     }
 }
 
@@ -35880,7 +35885,7 @@ fn record_mints(
     // so a mint here would record a check that never ran. It is deferred to the
     // task's notification and replayed then, pinned to the HEAD it launched on.
     if let Some(task) = background::task_id(&result) {
-        defer_mints(&policy, &envelope.raw_tool, &envelope.input, task);
+        defer_mints(cache, &policy, &envelope.raw_tool, &envelope.input, task);
         return;
     }
     mint_with_policy(cache, &policy, &envelope.raw_tool, &envelope.input, &result);
@@ -35953,6 +35958,7 @@ fn mint_reads_grammar(declared: &[crate::config_model::MintDeclared], raw_tool: 
 /// Keep a backgrounded call for [`replay_mints`] when some declared mint
 /// selects it; nothing is minted at launch either way (CLOUD-2677).
 fn defer_mints(
+    cache: &config::ParseCache,
     policy: &hook::Policy,
     raw_tool: &str,
     input: &batten_facts::json::Value,
@@ -35965,7 +35971,12 @@ fn defer_mints(
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
-    let _ = background::defer(&git_dir, task, &pending_for(root, raw_tool, input));
+    let _ = background::defer(
+        cache.files(),
+        &git_dir,
+        task,
+        &pending_for(root, raw_tool, input),
+    );
 }
 
 /// Whether one declared mint selects this call by BOTH its tool and its input
