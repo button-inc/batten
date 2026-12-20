@@ -26038,7 +26038,7 @@ fn call_facts(
         state_repo: state_repo_for(fixture, policy, envelope),
         lap_held,
         commit_stamp: commit_stamp_for(cache, policy, envelope),
-        unread_history: unread_history(envelope),
+        unread_history: unread_history(cache.files(), envelope),
         dispatch: dispatch_facts(policy, envelope),
         owner_quote: owner_quote_facts(envelope),
         dispatch_row: dispatch_row_for(envelope),
@@ -26163,7 +26163,10 @@ fn first_line(path: &std::path::Path) -> facts::Look<String> {
 /// Resolved only for a write to the authority itself, so nearly every call
 /// opens nothing. Could-not-look on anything unreadable — no context, no HEAD,
 /// an edit span not found — and it ALLOWS, for `discards`' reason.
-fn unread_history(envelope: &hook::Envelope) -> facts::Look<Vec<String>> {
+fn unread_history(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+) -> facts::Look<Vec<String>> {
     if envelope.operation != hook::Operation::Write
         || envelope.writes.as_deref() != Some(crate::config_model::CONFIG_FILE)
     {
@@ -26188,7 +26191,7 @@ fn unread_history(envelope: &hook::Envelope) -> facts::Look<Vec<String>> {
         return facts::Look::CouldNotLook;
     };
     facts::Look::Is(history::unread(
-        &git_dir, &context, &head, &current, &ranges,
+        files, &git_dir, &context, &head, &current, &ranges,
     ))
 }
 
@@ -29325,7 +29328,7 @@ fn collect_batch_advice(
     // dropped before a repair can write one describing what it FIXED.
     expire_wiring_record(envelope);
     expire_sightings(cache, envelope);
-    expire_history_reads(envelope);
+    expire_history_reads(cache.files(), envelope);
     expire_session_reads(envelope);
     report_directives(Path::new("."), envelope, advice);
     Ok(())
@@ -29503,7 +29506,7 @@ fn expire_sightings(cache: &crate::config::ParseCache, envelope: &hook::Envelope
 /// compaction the context no longer holds what it read and owes the read again
 /// before changing the row. `resume` and `fork` carry the window over and keep
 /// the reads.
-fn expire_history_reads(envelope: &hook::Envelope) {
+fn expire_history_reads(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope) {
     let carried = matches!(envelope.start_source.as_deref(), Some("resume" | "fork"));
     if envelope.event != crate::config_model::Event::SessionStart || carried {
         return;
@@ -29516,7 +29519,7 @@ fn expire_history_reads(envelope: &hook::Envelope) {
     };
     // Best-effort: a store that cannot be listed leaves stale reads that the
     // digest still bounds, which is the safe direction for a cleanup to fail.
-    let _ = history::forget_context(&git_dir, &context);
+    let _ = history::forget_context(files, &git_dir, &context);
 }
 
 /// Whether a shell command runs the engine (CLOUD-2215): a pipeline segment
@@ -32098,7 +32101,7 @@ fn record_post_tool(
     // records is the only thing `config lint` accepts as admitting a weakening,
     // so it is keyed to a HOST fact rather than to a row a branch could edit.
     record_asked(envelope, harness);
-    record_history_reads(envelope);
+    record_history_reads(cache.files(), envelope);
     record_dispatch_goal(envelope);
     // CLOUD-1051's, on the same selector and after it. A mint renders a closed
     // template; a recorder may additionally run a declared program and record
@@ -32116,7 +32119,7 @@ fn record_post_tool(
 /// HEAD text, so a later commit to the row voids the read on its own. A failed
 /// call mints nothing, and neither does one that named a row this config does
 /// not declare.
-fn record_history_reads(envelope: &hook::Envelope) {
+fn record_history_reads(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope) {
     if envelope.event != crate::config_model::Event::PostTool || envelope.result.is_null() {
         return;
     }
@@ -32148,7 +32151,14 @@ fn record_history_reads(envelope: &hook::Envelope) {
             verdict::normalise_rule_id(&id)
         };
         if let Some(owned) = history::owned_text(&head, &id) {
-            let _ = history::record_read(&git_dir, &context, &id, &history::digest(&owned), now);
+            let _ = history::record_read(
+                files,
+                &git_dir,
+                &context,
+                &id,
+                &history::digest(&owned),
+                now,
+            );
         }
     }
 }

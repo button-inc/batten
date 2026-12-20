@@ -264,6 +264,7 @@ fn receipt_path(git_dir: &Path, id: &str, context: &str) -> PathBuf {
 ///
 /// When the receipt directory cannot be written.
 pub fn record_read(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     context: &str,
     id: &str,
@@ -272,15 +273,22 @@ pub fn record_read(
 ) -> std::io::Result<()> {
     let path = receipt_path(git_dir, id, context);
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        files.create_dir_all(dir)?;
     }
-    crate::durable::replace(path, format!("{id}\x1f{digest}\x1f{now}\n"))
+    files.replace(&path, format!("{id}\x1f{digest}\x1f{now}\n").as_bytes())
 }
 
 /// Whether `context` holds a read of `id`'s history at `digest`.
 #[must_use]
-pub fn admits(git_dir: &Path, context: &str, id: &str, digest: &str) -> bool {
-    crate::fsio::stream::source_text(receipt_path(git_dir, id, context))
+pub fn admits(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    context: &str,
+    id: &str,
+    digest: &str,
+) -> bool {
+    files
+        .source_text(&receipt_path(git_dir, id, context))
         .ok()
         .and_then(|body| body.split('\x1f').nth(1).map(str::to_owned))
         .is_some_and(|held| held == digest)
@@ -291,17 +299,19 @@ pub fn admits(git_dir: &Path, context: &str, id: &str, digest: &str) -> bool {
 /// # Errors
 ///
 /// When the receipt directory exists and cannot be listed.
-pub fn forget_context(git_dir: &Path, context: &str) -> std::io::Result<()> {
+pub fn forget_context(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    context: &str,
+) -> std::io::Result<()> {
     let dir = git_dir.join("batten-receipts");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Ok(names) = files.list(&dir) else {
         return Ok(());
     };
     let suffix = format!(".{}", &crate::digest::sha256_hex(context.as_bytes())[..16]);
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
+    for name in names {
         if name.starts_with("history-read.") && name.ends_with(&suffix) {
-            std::fs::remove_file(entry.path())?;
+            files.remove_file(&dir.join(name))?;
         }
     }
     Ok(())
@@ -314,6 +324,7 @@ pub fn forget_context(git_dir: &Path, context: &str) -> std::io::Result<()> {
 /// ranges index. An id absent at `HEAD` is a new row and owes nothing.
 #[must_use]
 pub fn unread(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     context: &str,
     head: &str,
@@ -324,7 +335,7 @@ pub fn unread(
     owner_of(current, ranges)
         .into_iter()
         .filter(|id| owned_text(head, id).is_some())
-        .filter(|id| !admits(git_dir, context, id, &digest(&owned_at_head(id))))
+        .filter(|id| !admits(files, git_dir, context, id, &digest(&owned_at_head(id))))
         .collect()
 }
 
@@ -614,14 +625,22 @@ id = \"b\"
         assert_eq!(changed_ranges("abc", Some("abc"), &[]), Some(Vec::new()));
     }
 
+    /// Fails by: a context's reads surviving its expiry, another context's
+    /// reads expired with it, or a read admitted at a digest it was not taken
+    /// at.
     #[test]
     fn forgetting_one_context_keeps_anothers_reads() {
-        let git_dir = crate::scratch::scratch("history-forget");
-        record_read(&git_dir, "one", "a", "d", 0).expect("recorded");
-        record_read(&git_dir, "two", "a", "d", 0).expect("recorded");
-        forget_context(&git_dir, "one").expect("forgotten");
-        assert!(!admits(&git_dir, "one", "a", "d"));
-        assert!(admits(&git_dir, "two", "a", "d"));
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/git");
+        record_read(&files, git_dir, "one", "a", "d", 0).expect("recorded");
+        record_read(&files, git_dir, "two", "a", "d", 0).expect("recorded");
+        assert!(
+            !admits(&files, git_dir, "two", "a", "other"),
+            "another digest"
+        );
+        forget_context(&files, git_dir, "one").expect("forgotten");
+        assert!(!admits(&files, git_dir, "one", "a", "d"));
+        assert!(admits(&files, git_dir, "two", "a", "d"));
     }
 
     /// A repository whose `batten.toml` went through `versions`, oldest first,
