@@ -1068,7 +1068,14 @@ pub fn run_closes(
 /// keeps the unpartitioned path for it, so a branch with no claim writes exactly
 /// where it always did.
 fn claim_of(git_dir: &Path, branch: &str) -> Option<String> {
-    crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch)
+    // THE REAL FILESYSTEM, WITH THE RECORDS IT PARTITIONS: this module's stores
+    // are still written through `durable`, so the claim is read from the same
+    // disk until `record.rs`'s slice moves both.
+    crate::claim::claimed_token(
+        &crate::fsio::files::Disk,
+        &git_dir.join("batten-receipts"),
+        branch,
+    )
 }
 
 /// The statuses a plan entry may carry.

@@ -1,0 +1,13 @@
+requires = "^1.9"
+summary = "`recorder::append_all` took the run's filesystem past clippy's limit of seven arguments (AU31): it pairs the filesystem with the git directory it writes under"
+edition = "2024"
+roots = ["crates/batten/src/recorder.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "append_all",
+    "crate::recorder::append_all",
+  ], pair = [
+    "files",
+    "git_dir",
+  ] },
+]

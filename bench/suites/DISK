@@ -17,7 +17,7 @@ crates/batten/src/artifact.rs 2
 crates/batten/src/attestation.rs 10
 crates/batten/src/build_lease.rs 11
 crates/batten/src/capture.rs 57
-crates/batten/src/claim.rs 17
+crates/batten/src/claim.rs 13
 crates/batten/src/collect.rs 53
 crates/batten/src/config.rs 1
 crates/batten/src/decision.rs 3
@@ -51,7 +51,7 @@ crates/batten/src/prune.rs 39
 crates/batten/src/receipt.rs 1
 crates/batten/src/reclaim.rs 1
 crates/batten/src/record.rs 26
-crates/batten/src/recorder.rs 5
+crates/batten/src/recorder.rs 1
 crates/batten/src/replay.rs 34
 crates/batten/src/rules.rs 16
 crates/batten/src/sbom.rs 27

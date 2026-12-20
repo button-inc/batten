@@ -41,8 +41,12 @@ fn branch(dir: &Path) -> String {
 fn record(dir: &Path, family: &str) -> PathBuf {
     let branch = branch(dir);
     let git_dir = dir.join(".git");
-    let claim = batten::claim::claimed_token(&git_dir.join("batten-receipts"), &branch)
-        .expect("the fixture is claimed");
+    let claim = batten::claim::claimed_token(
+        &batten::fsio::files::Disk,
+        &git_dir.join("batten-receipts"),
+        &branch,
+    )
+    .expect("the fixture is claimed");
     batten::recorder::record_path(&git_dir, family, &branch, Some(&claim))
 }
 

@@ -536,6 +536,62 @@ fn a_pair_folds_by_position_where_no_definition_is() {
     );
 }
 
+/// A production call deliberately pointed at the recipe's test argument (the
+/// real filesystem, where the run's is not yet carried) already has its
+/// argument: a second run leaves it, and a call missing it still gains it.
+#[test]
+fn a_production_call_passing_the_test_argument_is_already_threaded() {
+    const CALLER: &str = "fn w(cache: &C) { claim::token(&Disk, here); claim::token(&files, here); claim::token(here); }\n";
+    let thread = |source: &str| {
+        codemod::add_leading_argument(
+            source,
+            Edition::E2024,
+            "claim::token",
+            ("files: &dyn Files", "cache.files()", "&Disk"),
+        )
+        .expect("parses")
+    };
+    let threaded = thread(CALLER);
+    assert_eq!(
+        threaded,
+        "fn w(cache: &C) { claim::token(&Disk, here); claim::token(&files, here); claim::token(cache.files(), here); }\n",
+        "the calls passing the test argument or their own double are left; the bare one is threaded"
+    );
+    assert_eq!(
+        thread(&threaded),
+        threaded,
+        "and a second run rewrites nothing"
+    );
+}
+
+/// The same inside a macro's tokens, where the call is not parsed: a call
+/// passing the other spelling or its own double (`&files`) is left, a bare one
+/// gains the argument, and a second run rewrites nothing.
+#[test]
+fn a_call_in_a_macro_passing_its_own_double_is_already_threaded() {
+    const IN_MACRO: &str = "#[test]\nfn w() { assert!(claim::token(&files, here)); assert!(claim::token(cache.files(), here)); assert!(claim::token(here)); }\n";
+    let thread = |source: &str| {
+        codemod::add_leading_argument(
+            source,
+            Edition::E2024,
+            "claim::token",
+            ("files: &dyn Files", "cache.files()", "&Disk"),
+        )
+        .expect("parses")
+    };
+    let threaded = thread(IN_MACRO);
+    assert_eq!(
+        threaded,
+        "#[test]\nfn w() { assert!(claim::token(&files, here)); assert!(claim::token(cache.files(), here)); assert!(claim::token(&Disk, here)); }\n",
+        "the calls passing a double or the other spelling are left; the bare one gains the test argument"
+    );
+    assert_eq!(
+        thread(&threaded),
+        threaded,
+        "and a second run rewrites nothing"
+    );
+}
+
 /// A qualified call inside a macro's tokens (`matches!(batten::land::verify(..))`)
 /// is threaded by its whole path, once; another path's function of the same
 /// last name is not.

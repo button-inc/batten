@@ -77,12 +77,13 @@ use std::path::Path;
 /// reader here: the writer already refused a bad line, so anything unparseable at
 /// read time is a torn store and not an author's claim.
 pub(crate) fn recorder_blocked(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &std::path::Path,
     branch: &str,
 ) -> std::collections::BTreeMap<String, String> {
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
+    let claim = crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch);
     let path = crate::recorder::blocked_path(git_dir, branch, claim.as_deref());
-    let Ok(text) = crate::fsio::stream::lines(path) else {
+    let Ok(text) = files.open(&path).map(crate::fsio::stream::lines_of) else {
         return std::collections::BTreeMap::new();
     };
     text.map_while(Result::ok)
@@ -101,6 +102,7 @@ pub(crate) fn recorder_blocked(
 // ambient sweep this table exists to refuse — it passes the present case and
 // only a case asserting that an UNDECLARED family stays unprojected can see it.
 pub(crate) fn recorder_records(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &std::path::Path,
     branch: &str,
     recorders: &[crate::config_model::RecorderDeclared],
@@ -139,7 +141,7 @@ pub(crate) fn recorder_records(
     // changes rather than either one: the engine's own records are keyed by branch
     // exactly as a declared recorder's are, so leaving them unpartitioned would have
     // reopened the defect on the half that arrived later.
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
+    let claim = crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch);
     for name in names {
         if found.contains_key(name) {
             continue;
@@ -164,7 +166,7 @@ pub(crate) fn recorder_records(
         // surface rests on: an unreadable store leaves the key out of the map so
         // a module sees *does not hold*, where an empty file is a key whose value
         // is the empty list — "nothing was recorded" rather than "nothing looked".
-        let Ok(text) = crate::fsio::stream::lines(&path) else {
+        let Ok(text) = files.open(&path).map(crate::fsio::stream::lines_of) else {
             continue;
         };
         found.insert(name.to_owned(), text.map_while(Result::ok).collect());
@@ -179,6 +181,7 @@ pub(crate) fn recorder_records(
 /// on. The tree half reads both too: their exact contents are folded into its
 /// inputs digest by [`recorded_for_digest`] (CLOUD-2329).
 pub(crate) fn recorded_stores(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     recorders: &[crate::config_model::RecorderDeclared],
     families: &[crate::config_model::RecordDeclared],
@@ -192,13 +195,14 @@ pub(crate) fn recorded_stores(
     ) {
         (Ok(git_dir), Ok(branch)) => (
             recorder_records(
+                files,
                 &git_dir,
                 &branch,
                 recorders,
                 families,
                 crate::config_check::record::VERB_WRITTEN,
             ),
-            recorder_blocked(&git_dir, &branch),
+            recorder_blocked(files, &git_dir, &branch),
         ),
         _ => (
             std::collections::BTreeMap::new(),
@@ -216,9 +220,10 @@ pub(crate) fn recorded_for_digest(
     root: &Path,
 ) -> Option<String> {
     let config = crate::config::load(cache, &root.join(crate::config_model::CONFIG_FILE)).ok();
+    let files = cache.files();
     let (records, blocked) = match &config {
-        Some(config) => recorded_stores(root, config.recorders(), config.records()),
-        None => recorded_stores(root, &[], &[]),
+        Some(config) => recorded_stores(files, root, config.recorders(), config.records()),
+        None => recorded_stores(files, root, &[], &[]),
     };
     batten_facts::json::to_string(&(records, blocked)).ok()
 }
@@ -768,9 +773,9 @@ pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
 /// Every failure is silent per the module doc. The return value is for a caller
 /// that wants to count, never for a verdict — a recorder decides nothing.
 pub fn append_all(
+    (files, git_dir): (&dyn crate::fsio::files::Files, &Path),
     fixture: &crate::rest::Fixture,
     recorders: &[Declared],
-    git_dir: &Path,
     branch: &str,
     context: &Context<'_>,
     selects: impl Fn(&str, &str) -> bool,
@@ -781,7 +786,7 @@ pub fn append_all(
     // per row: every row on this call writes under the same attempt, and re-reading
     // the receipt per row would let a claim minted mid-loop split one call's lines
     // across two files.
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
+    let claim = crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch);
     // THE SNAPSHOT IS TAKEN ONCE, BEFORE ANY APPEND, and that is a correctness
     // property rather than an economy. Several rows write one record, so a row
     // evaluated later in this loop would otherwise read what an earlier row just
@@ -800,7 +805,7 @@ pub fn append_all(
         if !snapshots.contains_key(&recorder.record) {
             snapshots.insert(
                 recorder.record.clone(),
-                crate::fsio::stream::source_text(&path).unwrap_or_default(),
+                files.source_text(&path).unwrap_or_default(),
             );
         }
         if let Some(recorded) = &recorder.requires_recorded
@@ -819,6 +824,7 @@ pub fn append_all(
         // reads the record, and its absence looks exactly like a clean run.
         if let Outcome::Blocked(reason) = outcome(recorder, context) {
             append(
+                files,
                 &blocked_path(git_dir, branch, claim.as_deref()),
                 &format!("{} {reason}", recorder.name),
             );
@@ -827,7 +833,7 @@ pub fn append_all(
         let Some(line) = render(fixture, recorder, context) else {
             continue;
         };
-        if append(&path, &line).is_some() {
+        if append(files, &path, &line).is_some() {
             written += 1;
         }
     }
@@ -952,9 +958,9 @@ fn already_recorded(
 }
 
 /// Append one line, creating the store if it does not exist.
-fn append(path: &Path, line: &str) -> Option<()> {
-    std::fs::create_dir_all(path.parent()?).ok()?;
-    crate::durable::append(path, line).ok()
+fn append(files: &dyn crate::fsio::files::Files, path: &Path, line: &str) -> Option<()> {
+    files.create_dir_all(path.parent()?).ok()?;
+    files.append(path, line).ok()
 }
 
 // MOVED FROM `land` (modules-ratchet): `record` and `step` marking a wait
@@ -1010,7 +1016,14 @@ pub(crate) fn append_lap(root: &Path, branch: &str, lines: &[String]) -> anyhow:
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Ok(());
     };
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
+    // THE REAL FILESYSTEM, WITH THE WRITE BELOW: the lap record is appended
+    // unsynced through `durable`, which the seam does not offer yet, so its claim
+    // partition is read from the same disk until the lap-record slice moves both.
+    let claim = crate::claim::claimed_token(
+        &crate::fsio::files::Disk,
+        &git_dir.join("batten-receipts"),
+        branch,
+    );
     let path = record_path(
         &git_dir,
         crate::config_model::LAP_RECORD,
@@ -1575,8 +1588,11 @@ mod outcome_tests {
     /// that is not the number of lines written.
     #[test]
     fn append_all_writes_each_earned_line_against_the_snapshot_and_counts_them() {
+        use crate::fsio::files::Files as _;
         let cache = crate::config::ParseCache::off();
-        let git_dir = crate::scratch::scratch("recorder-append-all");
+        // THE RECORD IS THE CASE'S OWN, in memory (AU31).
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = std::path::PathBuf::from("/recorder-append-all/.git");
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
         let input = batten_facts::json::json!({});
@@ -1598,9 +1614,9 @@ mod outcome_tests {
         // `first` appended, so only `first` writes.
         assert_eq!(
             append_all(
+                (&files, &git_dir),
                 &crate::rest::Fixture::live(),
                 &rows,
-                &git_dir,
                 "main",
                 &context,
                 selects,
@@ -1608,17 +1624,14 @@ mod outcome_tests {
             ),
             1
         );
-        assert_eq!(
-            crate::fsio::stream::source_text(&path).expect("record"),
-            "one\n"
-        );
+        assert_eq!(files.source_text(&path).expect("record"), "one\n");
 
         // Now the snapshot carries `one`, so both earn a line.
         assert_eq!(
             append_all(
+                (&files, &git_dir),
                 &crate::rest::Fixture::live(),
                 &rows,
-                &git_dir,
                 "main",
                 &context,
                 selects,
@@ -1626,9 +1639,6 @@ mod outcome_tests {
             ),
             2
         );
-        assert_eq!(
-            crate::fsio::stream::source_text(&path).expect("record"),
-            "one\none\ntwo\n"
-        );
+        assert_eq!(files.source_text(&path).expect("record"), "one\none\ntwo\n");
     }
 }

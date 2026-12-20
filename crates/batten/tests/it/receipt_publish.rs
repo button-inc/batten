@@ -1198,7 +1198,7 @@ fn a_second_container_hits_the_step_the_first_ran() {
             batten::claim::Issue::parse(&batten_facts::json::json!({"id": id, "status": "Todo"}))
                 .unwrap();
         batten::claim::mint(
-            &claims,
+            (&batten::fsio::files::Disk, &claims),
             branch,
             &[issue],
             &batten::claim::Verdict::default(),
@@ -1271,7 +1271,7 @@ fn a_second_container_hits_the_step_the_first_ran() {
     assert!(!two.join("bin/ran.log").exists(), "B never ran the command");
     let carried = two.join(".git").join("batten-receipts");
     assert_eq!(
-        batten::claim::claimed_token(&carried, "work").as_deref(),
+        batten::claim::claimed_token(&batten::fsio::files::Disk, &carried, "work").as_deref(),
         Some("CLOUD-1"),
         "the branch's claim is honoured in B"
     );
@@ -1907,7 +1907,7 @@ fn a_claim_crosses_as_its_record_alone() {
     )
     .unwrap();
     batten::claim::mint(
-        &receipts_one,
+        (&batten::fsio::files::Disk, &receipts_one),
         "work",
         &[issue],
         &batten::claim::Verdict::default(),
@@ -1940,7 +1940,12 @@ fn a_claim_crosses_as_its_record_alone() {
     );
     drop(reader);
     assert_eq!(
-        batten::claim::claimed_token(&two.join(".git").join("batten-receipts"), "work").as_deref(),
+        batten::claim::claimed_token(
+            &batten::fsio::files::Disk,
+            &two.join(".git").join("batten-receipts"),
+            "work"
+        )
+        .as_deref(),
         Some("CLOUD-7"),
         "B reads the claim from its record"
     );
@@ -1968,7 +1973,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     )
     .unwrap();
     batten::claim::mint(
-        &receipts_one,
+        (&batten::fsio::files::Disk, &receipts_one),
         "work",
         &[issue],
         &batten::claim::Verdict::default(),
@@ -1988,27 +1993,30 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     };
     carry(&one, &two);
     assert_eq!(
-        batten::claim::claimed_token(&receipts_two, "work").as_deref(),
+        batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_two, "work").as_deref(),
         Some("CLOUD-7"),
         "B holds the claim before the release"
     );
 
     batten::claim::release(&receipts_one, "work").unwrap();
     assert_eq!(
-        batten::claim::claimed_token(&receipts_one, "work"),
+        batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_one, "work"),
         None,
         "A reads no claim once released, record included"
     );
     carry(&one, &two);
     assert_eq!(
-        batten::claim::claimed_token(&receipts_two, "work"),
+        batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_two, "work"),
         None,
         "B took the tombstone over the claim it held"
     );
 
     // A stale copy of the claim pulled again never revives it.
     carry(&two, &two);
-    assert_eq!(batten::claim::claimed_token(&receipts_two, "work"), None);
+    assert_eq!(
+        batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_two, "work"),
+        None
+    );
 }
 
 /// The X13 scenario in process (conformance X13): a store whose pre-receive

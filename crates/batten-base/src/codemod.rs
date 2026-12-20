@@ -368,19 +368,20 @@ pub fn add_leading_argument(
         }
         if let Some(args) = call.arg_list() {
             let empty = args.args().next().is_none();
-            let passed = if in_test_code(call.syntax()) {
-                test_arg
+            let (passed, other) = if in_test_code(call.syntax()) {
+                (test_arg, arg)
             } else {
-                arg
+                (arg, test_arg)
             };
             // IDEMPOTENT: a call that already passes it first is left too,
             // spelled as the argument or as the parameter's own name (a later
-            // `here-to-param` respells the one into the other).
-            if args
-                .args()
-                .next()
-                .is_some_and(|first| leads_with(&first, passed, param))
-            {
+            // `here-to-param` respells the one into the other) — or as the
+            // OTHER spelling: a production call deliberately pointed at the test
+            // argument (the real filesystem where the run's is not carried yet)
+            // already has it, and a second run must not add the run's beside it.
+            if args.args().next().is_some_and(|first| {
+                leads_with(&first, passed, param) || leads_with(&first, other, param)
+            }) {
                 continue;
             }
             if let Some(insert) = after_open(args.syntax(), passed, empty) {
@@ -388,7 +389,7 @@ pub fn add_leading_argument(
             }
         }
     }
-    inserts.extend(macro_calls(&root, function, (arg, test_arg)));
+    inserts.extend(macro_calls(&root, function, param, (arg, test_arg)));
     // Spliced from the end, so each offset still holds when it is used.
     inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     inserts.dedup();
@@ -406,6 +407,7 @@ pub fn add_leading_argument(
 fn macro_calls(
     root: &ra_ap_syntax::SyntaxNode,
     function: &str,
+    param: &str,
     (arg, test_arg): (&str, &str),
 ) -> Vec<(usize, String)> {
     use ra_ap_syntax::SyntaxKind;
@@ -451,18 +453,33 @@ fn macro_calls(
                 .filter(|inner| !trivia(inner.kind()))
                 .count()
                 == 2;
-            let passed = if in_test_code(args) { test_arg } else { arg };
-            // IDEMPOTENT, as a parsed call is: already passed first, skipped.
+            let (passed, other) = if in_test_code(args) {
+                (test_arg, arg)
+            } else {
+                (arg, test_arg)
+            };
+            // IDEMPOTENT, as a parsed call is ([`leads_with`]): a first argument
+            // spelled as either argument, the parameter's own name, or a borrow
+            // of a binding of that name, alone or leading a tuple, is skipped.
             let inside = spelled(&args.text().to_string());
             let inside = inside
                 .strip_prefix('(')
                 .and_then(|rest| rest.strip_suffix(')'))
                 .unwrap_or(&inside);
-            let wanted = spelled(passed);
-            if inside == wanted
-                || inside.starts_with(&format!("{wanted},"))
-                || inside.starts_with(&format!("({wanted},"))
-            {
+            let named = param.split(':').next().unwrap_or(param).trim();
+            let threaded = [
+                spelled(passed),
+                spelled(other),
+                named.to_owned(),
+                format!("&{named}"),
+            ]
+            .iter()
+            .any(|wanted| {
+                inside == wanted
+                    || inside.starts_with(&format!("{wanted},"))
+                    || inside.starts_with(&format!("({wanted},"))
+            });
+            if threaded {
                 continue;
             }
             let text = if empty {
@@ -4231,9 +4248,12 @@ fn bound_at(site: &ra_ap_syntax::SyntaxNode, owner: &ast::Fn, name: &str) -> boo
 /// with either, which is where [`pair_arguments`] folds it.
 fn leads_with(first: &ast::Expr, passed: &str, param: &str) -> bool {
     let named = param.split(':').next().unwrap_or(param).trim();
+    // The argument, the parameter's own name, or a borrow of a binding of that
+    // name: a case passing its own double (`&files`) already has it.
+    let borrowed = format!("&{named}");
     let threaded = |expr: &ast::Expr| {
         let spelt = spelled(&expr.syntax().to_string());
-        spelt == spelled(passed) || spelt == named
+        spelt == spelled(passed) || spelt == named || spelt == borrowed
     };
     threaded(first)
         || matches!(first, ast::Expr::TupleExpr(tuple)

@@ -3223,7 +3223,7 @@ mod tests {
             created_at: None,
         }];
         let minted = crate::claim::mint(
-            &receipts,
+            (&crate::fsio::files::Disk, &receipts),
             "user/cloud-444-slug",
             &issues,
             &crate::claim::Verdict::default(),
@@ -3588,7 +3588,7 @@ mod tests {
             created_at: None,
         }];
         let minted = crate::claim::mint(
-            &receipts,
+            (&crate::fsio::files::Disk, &receipts),
             "feature",
             &issues,
             &crate::claim::Verdict::default(),

@@ -11644,7 +11644,7 @@ fn claim_check_judged(
     if let (Some(receipts), Some(branch)) = (receipts.as_deref(), site.branch().ok().flatten()) {
         let base = site.base()?;
         claim::mint(
-            receipts,
+            (cache.files(), receipts),
             &branch,
             &issues,
             &verdict,
@@ -32536,7 +32536,9 @@ fn filed_rows_rung(
     let Some(branch) = git::current_branch(root).ok().flatten() else {
         return;
     };
-    let Some(claim) = claim::claimed_token(&git_dir.join("batten-receipts"), &branch) else {
+    let Some(claim) =
+        claim::claimed_token(cache.files(), &git_dir.join("batten-receipts"), &branch)
+    else {
         return;
     };
     let Some((_, filed)) = filed_here_rows(cache, overrides, root) else {
@@ -34181,7 +34183,14 @@ fn filed_records_digest(root: &Path, config: &resolve::Resolved) -> blake3::Hash
     let git_dir = crate::git::found_store_git_dir(root);
     let branch = git::current_branch(root).ok().flatten();
     if let (Some(git_dir), Some(branch)) = (git_dir, branch) {
-        let claim = claim::claimed_token(&git_dir.join("batten-receipts"), &branch);
+        // THE REAL FILESYSTEM, WITH THE RECORDS HASHED BELOW: the filed scan
+        // holds no run's cache yet, so the claim is read from the same disk as
+        // the records until the filed scan's slice moves both.
+        let claim = claim::claimed_token(
+            &crate::fsio::files::Disk,
+            &git_dir.join("batten-receipts"),
+            &branch,
+        );
         for name in [BOARD_RECORD, "pr-closes", "closing-key"] {
             let at = recorder::record_path(&git_dir, name, &branch, claim.as_deref());
             // An unreadable record contributes nothing, as before.
@@ -34417,7 +34426,7 @@ fn filed_here_rows(
     // EVERY ROW THIS ATTEMPT FILED — the checklist's whole question. The same
     // partition the writer used (CLOUD-1300): a previous attempt's rows on a
     // reused branch name are not this checklist's business.
-    let claim = claim::claimed_token(&git_dir.join("batten-receipts"), &branch);
+    let claim = claim::claimed_token(cache.files(), &git_dir.join("batten-receipts"), &branch);
     let record = recorder::record_path(&git_dir, BOARD_RECORD, &branch, claim.as_deref());
     let mut seen = std::collections::BTreeSet::new();
     let filed: Vec<String> = crate::fsio::stream::source_text(record).map_or_default(|text| {
@@ -35366,9 +35375,9 @@ fn write_records_for(
                 now,
             };
             crate::recorder::append_all(
+                (cache.files(), &git_dir),
                 fixture,
                 recorders,
-                &git_dir,
                 &branch,
                 &context,
                 crate::facts::selects_tool_name,
@@ -41249,7 +41258,7 @@ fn claimed_fork_point(
         .ok()?
         .join("batten-receipts");
     let branch = git::current_branch(here).ok()??;
-    claim::claimed_token(&receipts, &branch)?;
+    claim::claimed_token(cache.files(), &receipts, &branch)?;
     let config = resolve::resolve(cache, here, overrides).ok()?;
     let target = worktree::land_target(here, config.must_land_on.as_deref()).ok()??;
     git::merge_base(here, &target).ok()?

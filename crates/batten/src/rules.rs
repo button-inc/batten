@@ -2563,7 +2563,7 @@ fn run(
     // `record_key`, not `current_branch`: the key the producers wrote under, which
     // on a detached HEAD (every CI checkout) is the commit rather than nothing.
     let (records, records_blocked) =
-        crate::recorder::recorded_stores(root, recorders, vocabulary.records);
+        crate::recorder::recorded_stores(cache.files(), root, recorders, vocabulary.records);
 
     // The union the engine DECIDES against, built once for the run (CLOUD-1220).
     // `registry_for` is the one authority on it, and a vendored class replaces a
@@ -16872,12 +16872,19 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// or disjoined.
     #[test]
     fn a_blocked_recorder_line_needs_both_halves() {
-        let git_dir = temp_dir("rules-recorder-blocked");
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31).
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = std::path::PathBuf::from("/rules-recorder-blocked/.git");
         let path = crate::recorder::blocked_path(&git_dir, "feature/x", None);
-        fs::create_dir_all(path.parent().expect("a directory")).expect("mkdir");
-        fs::write(&path, "one first\nhalf \n alone\nbare\none second\n").expect("write");
+        files
+            .create_dir_all(path.parent().expect("a directory"))
+            .expect("mkdir");
+        files
+            .replace(&path, b"one first\nhalf \n alone\nbare\none second\n")
+            .expect("write");
         assert_eq!(
-            crate::recorder::recorder_blocked(&git_dir, "feature/x"),
+            crate::recorder::recorder_blocked(&files, &git_dir, "feature/x"),
             BTreeMap::from([(String::from("one"), String::from("second"))])
         );
     }
@@ -16888,15 +16895,26 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: any placeholder map, or the claim exception inverted.
     #[test]
     fn the_claim_record_is_read_unpartitioned_and_the_rest_under_the_claim() {
-        let git_dir = temp_dir("rules-recorder-records");
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31): the claim the
+        // partition is read from is in it too.
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = std::path::PathBuf::from("/rules-recorder-records/.git");
         let receipts = git_dir.join("batten-receipts");
-        fs::create_dir_all(&receipts).expect("mkdir");
-        fs::write(receipts.join("claim.b"), "CLOUD-1\n").expect("claim");
-        fs::write(receipts.join("plan.b.CLOUD-1"), "x\ny\n").expect("partitioned");
-        fs::write(receipts.join("plan.b"), "stale\n").expect("unpartitioned");
-        fs::write(receipts.join("claim.b.CLOUD-1"), "wrong\n").expect("decoy");
+        files.create_dir_all(&receipts).expect("mkdir");
+        for (name, body) in [
+            ("claim.b", "CLOUD-1\n"),
+            ("plan.b.CLOUD-1", "x\ny\n"),
+            ("plan.b", "stale\n"),
+            ("claim.b.CLOUD-1", "wrong\n"),
+        ] {
+            files
+                .replace(&receipts.join(name), body.as_bytes())
+                .expect("write");
+        }
         assert_eq!(
             crate::recorder::recorder_records(
+                &files,
                 &git_dir,
                 "b",
                 &[],

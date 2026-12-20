@@ -1,0 +1,12 @@
+requires = "^1.9"
+summary = "`claim::mint` took the run's filesystem past clippy's limit of seven arguments (AU31): it pairs the filesystem with the receipts directory it writes"
+edition = "2024"
+roots = ["crates/batten/src/claim.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "mint",
+  ], pair = [
+    "files",
+    "receipts",
+  ] },
+]

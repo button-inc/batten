@@ -1918,8 +1918,12 @@ fn filed_fixture(name: &str, brief: bool, board: &[String]) -> PathBuf {
 
 fn claimed_path(dir: &Path, family: &str) -> PathBuf {
     let git_dir = dir.join(".git");
-    let claim = batten::claim::claimed_token(&git_dir.join("batten-receipts"), "main")
-        .expect("the fixture is claimed");
+    let claim = batten::claim::claimed_token(
+        &batten::fsio::files::Disk,
+        &git_dir.join("batten-receipts"),
+        "main",
+    )
+    .expect("the fixture is claimed");
     batten::recorder::record_path(&git_dir, family, "main", Some(&claim))
 }
 
@@ -2370,7 +2374,8 @@ fn an_earlier_rungs_refusal_leaves_the_receipts_untouched() {
     let receipts = git_dir.join("batten-receipts");
     fs::create_dir_all(&receipts).expect("receipts dir");
     fs::write(receipts.join("claim.work"), "CLOUD-3003\n").expect("write claim");
-    let claim = batten::claim::claimed_token(&receipts, "work").expect("claimed");
+    let claim = batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts, "work")
+        .expect("claimed");
     let record =
         |family: &str| batten::recorder::record_path(&git_dir, family, "work", Some(&claim));
     fs::write(

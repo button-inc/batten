@@ -7892,7 +7892,11 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         super::record_line(&root, "work", "engine used x").unwrap();
         let git_dir = crate::git::git_dir(&root).unwrap();
-        let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), "work");
+        let claim = crate::claim::claimed_token(
+            &crate::fsio::files::Disk,
+            &git_dir.join("batten-receipts"),
+            "work",
+        );
         let path = crate::recorder::record_path(
             &git_dir,
             crate::config_model::LAP_RECORD,

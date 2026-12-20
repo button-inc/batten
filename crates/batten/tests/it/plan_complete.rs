@@ -90,7 +90,11 @@ fn write_record(root: &Path, record: &str, lines: &[&str]) {
     let claim = if record == "claim" {
         None
     } else {
-        batten::claim::claimed_token(&git_dir.join("batten-receipts"), "work")
+        batten::claim::claimed_token(
+            &batten::fsio::files::Disk,
+            &git_dir.join("batten-receipts"),
+            "work",
+        )
     };
     let path = batten::recorder::record_path(git_dir, record, "work", claim.as_deref());
     fs::create_dir_all(path.parent().unwrap()).expect("receipts dir");
@@ -365,7 +369,11 @@ fn record_plan(root: &Path, lines: &str, replace: bool) -> String {
 fn plan_store(root: &Path) -> String {
     let git_dir = common::git_in(root, &["rev-parse", "--absolute-git-dir"]);
     let git_dir = Path::new(git_dir.trim());
-    let claim = batten::claim::claimed_token(&git_dir.join("batten-receipts"), "work");
+    let claim = batten::claim::claimed_token(
+        &batten::fsio::files::Disk,
+        &git_dir.join("batten-receipts"),
+        "work",
+    );
     batten::fsio::stream::source_text(batten::recorder::record_path(
         git_dir,
         "plan",
@@ -457,7 +465,11 @@ fn branch_plan_store(dir: &Path) -> String {
     let git_dir = Path::new(git_dir.trim());
     let branch = common::git_in(dir, &["branch", "--show-current"]);
     let branch = branch.trim();
-    let claim = batten::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
+    let claim = batten::claim::claimed_token(
+        &batten::fsio::files::Disk,
+        &git_dir.join("batten-receipts"),
+        branch,
+    );
     batten::fsio::stream::source_text(batten::recorder::record_path(
         git_dir,
         "plan",
