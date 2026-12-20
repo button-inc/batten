@@ -94,9 +94,16 @@ fn load(root: &std::path::Path, checks: policy::ModuleChecks) -> policy::Bundle 
         root.file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     );
-    policy::load(root, &[row(&id, "cached.rego")], vocabulary, checks, None)
-        .expect("the fixture loads")
-        .remove(0)
+    policy::load(
+        &batten::fsio::files::Disk,
+        root,
+        &[row(&id, "cached.rego")],
+        vocabulary,
+        checks,
+        None,
+    )
+    .expect("the fixture loads")
+    .remove(0)
 }
 
 /// What a hook call reads off a bundle: its refusals, grants and rewrites.
@@ -131,9 +138,16 @@ fn load_as(root: &std::path::Path, id: &str, checks: policy::ModuleChecks) -> po
         verdicts,
         ..policy::Vocabulary::EMPTY
     };
-    policy::load(root, &[row(id, "cached.rego")], vocabulary, checks, None)
-        .expect("the fixture loads")
-        .remove(0)
+    policy::load(
+        &batten::fsio::files::Disk,
+        root,
+        &[row(id, "cached.rego")],
+        vocabulary,
+        checks,
+        None,
+    )
+    .expect("the fixture loads")
+    .remove(0)
 }
 
 /// THE ENTRY IS THE CONTENT'S, NOT THE ROW ID'S (CLOUD-2904). Two modules
@@ -500,7 +514,17 @@ fn mediated_row_answers_alike(slot: usize) {
         traversals: &resolved.traversals,
         records: &resolved.records,
     };
-    let load = |checks| policy::load(&repo, &rows, vocabulary, checks, None).expect("loads");
+    let load = |checks| {
+        policy::load(
+            &batten::fsio::files::Disk,
+            &repo,
+            &rows,
+            vocabulary,
+            checks,
+            None,
+        )
+        .expect("loads")
+    };
     // A checked load decides on bytecode too now (#1276); its interpreter,
     // kept for the checks, is what the bytecode is compared against.
     let interpreted: Vec<policy::Bundle> = load(policy::ModuleChecks::RunOverSelection)

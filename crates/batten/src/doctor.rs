@@ -3149,7 +3149,11 @@ pub fn has_session_start_reader(fact: crate::facts::Fact) -> bool {
 /// repository whose policy will not resolve has a louder problem, `doctor`'s
 /// `config` check is what says so, and reporting every rule as unminted over an
 /// unreadable config would bury that.
-fn unminted_facts(dir: &Path, resolved: Option<&resolve::Resolved>) -> Vec<Unminted> {
+fn unminted_facts(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    resolved: Option<&resolve::Resolved>,
+) -> Vec<Unminted> {
     let Some(resolved) = resolved else {
         return Vec::new();
     };
@@ -3167,6 +3171,7 @@ fn unminted_facts(dir: &Path, resolved: Option<&resolve::Resolved>) -> Vec<Unmin
         return Vec::new();
     }
     let Ok(bundles) = crate::policy::load(
+        files,
         dir,
         &mediated,
         crate::policy::Vocabulary {
@@ -3381,7 +3386,7 @@ pub fn diagnose_session(cache: &crate::config::ParseCache, dir: &Path) -> Sessio
     // computing this only on the readable path would hide it in exactly the
     // container it exists to report.
     let resolved = resolve::resolve(cache, dir, &crate::Overrides::default()).ok();
-    let unminted = unminted_facts(dir, resolved.as_ref());
+    let unminted = unminted_facts(cache.files(), dir, resolved.as_ref());
     let unreadable = SessionReport {
         version: config::VERSION,
         open: None,

@@ -44,7 +44,7 @@ crates/batten/src/mutate/trace.rs 7
 crates/batten/src/own_image.rs 1
 crates/batten/src/perf.rs 48
 crates/batten/src/pinned.rs 21
-crates/batten/src/policy.rs 11
+crates/batten/src/policy.rs 4
 crates/batten/src/preset.rs 2
 crates/batten/src/provision.rs 50
 crates/batten/src/prune.rs 39

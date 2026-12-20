@@ -709,10 +709,12 @@ pub fn smells(
 /// verb under the pinned release, cannot pass any module, added or modified,
 /// that release cannot load: the install gate calling the library, absent on main.
 fn loaded_from_tree(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     config: &crate::config_model::Config,
 ) -> Result<Vec<crate::policy::Bundle>> {
     let bundles = crate::policy::load_from(
+        files,
         dir,
         config.rules(),
         crate::policy::Vocabulary::from(config),
@@ -724,7 +726,7 @@ fn loaded_from_tree(
         .rules()
         .iter()
         .filter(|rule| rule.kind == crate::config_model::RuleKind::Policy)
-        .all(|rule| crate::policy::sources_in_tree(dir, rule));
+        .all(|rule| crate::policy::sources_in_tree(files, dir, rule));
     Ok(if whole { bundles } else { Vec::new() })
 }
 
@@ -808,7 +810,7 @@ pub fn run(
     // to load; `smells` refuses it below with its own message.
     let bundles = match config::parse(cache, &text, &path.display().to_string()) {
         Err(_) => Vec::new(),
-        Ok(config) => loaded_from_tree(dir, &config)?,
+        Ok(config) => loaded_from_tree(cache.files(), dir, &config)?,
     };
     let found = smells(
         cache,
@@ -2231,6 +2233,7 @@ mod tests {
                     text + &row(name)
                 });
             loaded_from_tree(
+                &crate::fsio::files::Disk,
                 &dir,
                 &config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap(),
             )
@@ -2248,6 +2251,7 @@ mod tests {
         let (dir, text) = bundle_tree("lint-bundle-waiver");
         let config = config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap();
         let bundles = crate::policy::load(
+            &crate::fsio::files::Disk,
             &dir,
             config.rules(),
             crate::policy::Vocabulary::from(&config),

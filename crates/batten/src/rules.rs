@@ -2060,7 +2060,7 @@ fn run_static_inner(
             ));
         }
     }
-    let bundles = crate::policy::load(root, rules, vocabulary, checks, None)?;
+    let bundles = crate::policy::load(cache.files(), root, rules, vocabulary, checks, None)?;
     run(cache, rules, &[], root, &bundles, vocabulary, opts)
 }
 
@@ -2139,7 +2139,7 @@ pub fn run_recorded(
         .iter()
         .partition(|rule| !rule.kind.carries_ambient_authority());
     let evaluable: Vec<Rule> = evaluable.into_iter().cloned().collect();
-    let bundles = crate::policy::load(root, &evaluable, vocabulary, checks, None)?;
+    let bundles = crate::policy::load(cache.files(), root, &evaluable, vocabulary, checks, None)?;
     let mut scan = run(
         cache,
         &evaluable,
@@ -2251,7 +2251,7 @@ fn run_all_inner(
             )));
         }
     }
-    let bundles = crate::policy::load(root, rules, vocabulary, checks, None)?;
+    let bundles = crate::policy::load(cache.files(), root, rules, vocabulary, checks, None)?;
     let Some(half) = opts.half else {
         return run(cache, rules, provisions, root, &bundles, vocabulary, opts);
     };

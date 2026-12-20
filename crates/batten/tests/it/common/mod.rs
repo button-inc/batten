@@ -5852,7 +5852,14 @@ pub(crate) fn policy_in_session(
 ) -> anyhow::Result<batten::hook::Policy> {
     use batten::hook::Policy;
     batten_ambient::host::with_env(session_env(), || {
-        Policy::from_resolved(resolved, harness, root, reference, answers)
+        Policy::from_resolved(
+            &batten::fsio::files::Disk,
+            resolved,
+            harness,
+            root,
+            reference,
+            answers,
+        )
     })
 }
 

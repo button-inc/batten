@@ -1,0 +1,10 @@
+requires = "^1.16"
+summary = "The hook's policy hands its load the filesystem it was built with; its cases pass the disk (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::policy::load",
+    "Policy::from_resolved",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

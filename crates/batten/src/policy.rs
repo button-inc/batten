@@ -1112,6 +1112,7 @@ fn source_key(rule: &Rule) -> Result<&str> {
 /// at the gate, which is the whole reason this function drives a query it throws
 /// away.
 pub fn load(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     rules: &[Rule],
     vocabulary: Vocabulary<'_>,
@@ -1119,6 +1120,7 @@ pub fn load(
     reference: Option<&str>,
 ) -> Result<Vec<Bundle>> {
     load_from(
+        files,
         root,
         rules,
         vocabulary,
@@ -1305,6 +1307,7 @@ fn load_checked(
 /// As [`load`]: a [`UsageError`] (exit `1`) for any module that will not read,
 /// compile or validate where it was read from.
 pub fn load_from(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     rules: &[Rule],
     vocabulary: Vocabulary<'_>,
@@ -1363,7 +1366,7 @@ pub fn load_from(
     for rule in rules.iter().filter(|r| r.kind == RuleKind::Policy) {
         let reference = match sourcing {
             Sourcing::AtReference => reference,
-            Sourcing::TreeWherePresent if sources_in_tree(root, rule) => None,
+            Sourcing::TreeWherePresent if sources_in_tree(files, root, rule) => None,
             Sourcing::TreeWherePresent => {
                 unloaded = true;
                 continue;
@@ -1447,8 +1450,8 @@ pub fn load_from(
             continue;
         }
 
-        let paths = rule_paths(root, rule, reference)?;
-        let sources = read_sources(root, &paths, reference, &rule.id, checks)?;
+        let paths = rule_paths(files, root, rule, reference)?;
+        let sources = read_sources(files, root, &paths, reference, &rule.id, checks)?;
         if checks != ModuleChecks::SkipOnHotPath {
             check_finding_ids(&sources, words, &tokens)?;
         }
@@ -1510,10 +1513,15 @@ fn claim_scope<'a>(
 /// The module paths a non-preset `rule` names: its one `module`, or every
 /// member of its `bundle` root at `reference`. Lifted out of [`load_from`] for
 /// `clippy::too_many_lines`.
-fn rule_paths(root: &Path, rule: &Rule, reference: Option<&str>) -> Result<Vec<String>> {
+fn rule_paths(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    rule: &Rule,
+    reference: Option<&str>,
+) -> Result<Vec<String>> {
     Ok(match (rule.module.as_deref(), rule.bundle.as_deref()) {
         (Some(module), _) => vec![module.to_owned()],
-        (None, Some(bundle)) => bundle_members(root, bundle, reference, &rule.id)?,
+        (None, Some(bundle)) => bundle_members(files, root, bundle, reference, &rule.id)?,
         (None, None) => Vec::new(),
     })
 }
@@ -1852,6 +1860,7 @@ fn ejected_originals(
 }
 
 fn read_sources(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     paths: &[String],
     reference: Option<&str>,
@@ -1866,7 +1875,7 @@ fn read_sources(
                     "rule `{rule_id}` registers `{path}`, which is absent at {reference}"
                 ))
             })?,
-            None => crate::fsio::stream::source_text(root.join(path)).map_err(|_| {
+            None => files.source_text(&root.join(path)).map_err(|_| {
                 UsageError::raise(format!(
                     "rule `{rule_id}` registers `{path}`, which cannot be read"
                 ))
@@ -4819,10 +4828,10 @@ pub fn deny_and_strings(
 /// gate that enables nothing is never read as a gap that stands the set checks
 /// down.
 #[must_use]
-pub fn sources_in_tree(root: &Path, rule: &Rule) -> bool {
+pub fn sources_in_tree(files: &dyn crate::fsio::files::Files, root: &Path, rule: &Rule) -> bool {
     match (rule.module.as_deref(), rule.bundle.as_deref()) {
-        (Some(module), _) => root.join(module).exists(),
-        (None, Some(bundle)) => root.join(bundle.trim_end_matches('/')).exists(),
+        (Some(module), _) => files.exists(&root.join(module)),
+        (None, Some(bundle)) => files.exists(&root.join(bundle.trim_end_matches('/'))),
         (None, None) => true,
     }
 }
@@ -4854,6 +4863,7 @@ pub fn sources_in_tree(root: &Path, rule: &Rule) -> bool {
 /// reading in the config as a configured gate, which is the shape house style §8
 /// refuses everywhere else.
 fn bundle_members(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     bundle: &str,
     reference: Option<&str>,
@@ -4873,20 +4883,19 @@ fn bundle_members(
         })?
     } else {
         let dir = root.join(prefix);
-        let entries = std::fs::read_dir(&dir).map_err(|_| {
+        let names = files.list(&dir).map_err(|_| {
             UsageError::raise(format!(
                 "rule `{rule_id}` enables `{prefix}`, which cannot be listed"
             ))
         })?;
-        entries
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.path().is_file())
-            .filter_map(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .map(|name| format!("{prefix}/{name}"))
+        names
+            .into_iter()
+            .filter(|name| {
+                files
+                    .meta(&dir.join(name))
+                    .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
             })
+            .map(|name| format!("{prefix}/{name}"))
             .collect()
     };
     // `Path::extension` rather than `ends_with(".rego")`, and clippy is right for
@@ -8925,7 +8934,11 @@ pub fn case(
     // The engine pin admits a tree's own build only when the running binary lives
     // inside the tree holding the `batten.toml`; a sweep's staged copy holds none,
     // so resolving there refused every own-case row before it was judged.
-    let overrides = if config_root.join("batten.toml").is_file() {
+    let overrides = if cache
+        .files()
+        .meta(&config_root.join("batten.toml"))
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+    {
         let Some(dir) = config_root.to_str() else {
             anyhow::bail!("{}: the config root is not UTF-8", config_root.display());
         };
@@ -8948,7 +8961,7 @@ pub fn case(
     // every other row compiles to, and the load below was all of a miss's
     // cost. A module that will not parse here goes on to the load, which
     // reports it as it always did.
-    if let Ok(text) = crate::fsio::stream::source_text(root.join(module)) {
+    if let Ok(text) = cache.files().source_text(&root.join(module)) {
         // A parse for the case's name, built for no bundle: no case reads it.
         let mut engine = new_engine(&AtomicUsize::new(0));
         let name = format!("test_{case}");
@@ -8969,6 +8982,7 @@ pub fn case(
     // collapse) to the unnarrowed run every `verify` makes: a case is a
     // question about one module, which those cannot change.
     let bundles = load(
+        cache.files(),
         root,
         std::slice::from_ref(rule),
         Vocabulary {
@@ -9072,6 +9086,7 @@ pub(crate) fn policy_rule_verdict(
     }
     let config = crate::resolve::resolve(cache, root, &crate::resolve::Overrides::default())?;
     let bundles = load(
+        cache.files(),
         root,
         &config.rules,
         Vocabulary {
@@ -9277,6 +9292,7 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
             .collect();
         paths.sort();
         read_sources(
+            &crate::fsio::files::Disk,
             &root,
             &paths,
             None,
@@ -10867,7 +10883,15 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         let text = "package p\n\ntest_one if {\n\ttrue\n}\n\nkept := 1\n";
         std::fs::write(root.join("policy/t.rego"), text).unwrap();
         let read = |path: &str, checks| {
-            read_sources(&root, &[path.to_owned()], None, "row", checks).map(|mut s| s.remove(0).1)
+            read_sources(
+                &crate::fsio::files::Disk,
+                &root,
+                &[path.to_owned()],
+                None,
+                "row",
+                checks,
+            )
+            .map(|mut s| s.remove(0).1)
         };
         assert_eq!(read("policy/t.rego", ModuleChecks::Run).unwrap(), text);
         assert_eq!(
@@ -10938,19 +10962,40 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
 
     #[test]
     fn a_bundle_enables_exactly_its_rego_files_in_sorted_order() {
-        let root = crate::scratch::scratch("policy-bundle-members");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::Path::new("/policy-held");
         let dir = root.join("set");
-        std::fs::create_dir_all(dir.join("nested.rego")).unwrap();
+        files.create_dir_all(&dir.join("nested.rego")).unwrap();
         for name in ["b.rego", "a.rego", ".rego", "notes.txt"] {
-            std::fs::write(dir.join(name), "package x\n").unwrap();
+            files.replace(&dir.join(name), b"package x\n").unwrap();
         }
         assert_eq!(
-            bundle_members(&root, "set/", None, "row").unwrap(),
+            bundle_members(&files, root, "set/", None, "row").unwrap(),
             vec!["set/a.rego".to_owned(), "set/b.rego".to_owned()]
         );
-        std::fs::create_dir_all(root.join("empty")).unwrap();
-        assert!(bundle_members(&root, "empty", None, "row").is_err());
-        assert!(bundle_members(&root, "absent", None, "row").is_err());
+        files.create_dir_all(&root.join("empty")).unwrap();
+        assert!(bundle_members(&files, root, "empty", None, "row").is_err());
+        assert!(bundle_members(&files, root, "absent", None, "row").is_err());
+    }
+
+    /// A bundle's members are read from the run's filesystem: a tree only the
+    /// in-memory store holds loads, and its module answers by its own text.
+    #[test]
+    fn a_bundle_held_only_by_the_runs_filesystem_loads_and_reads_its_modules() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::Path::new("/policy-held-sources");
+        files.create_dir_all(&root.join("set")).unwrap();
+        files
+            .replace(&root.join("set/held.rego"), b"package batten.held\n")
+            .unwrap();
+        let rule = policy_row("held", "mediated_call", "bundle = \"set/\"", "");
+        assert!(sources_in_tree(&files, root, &rule));
+        let paths = rule_paths(&files, root, &rule, None).unwrap();
+        assert_eq!(paths, vec!["set/held.rego".to_owned()]);
+        let sources = read_sources(&files, root, &paths, None, "held", ModuleChecks::Run).unwrap();
+        assert_eq!(sources[0].1, "package batten.held\n");
     }
 
     /// Two tree modules, one reading a provider's language, and one mediated.

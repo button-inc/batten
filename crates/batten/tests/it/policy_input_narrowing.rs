@@ -73,12 +73,18 @@ fn module_policy(dir: &Path) -> Policy {
         &batten::loader::resolve::Overrides::default(),
     )
     .expect("the config resolves");
-    Policy::from_resolved(&resolved, Harness::ExitCode, dir, None, &|server| {
-        resolved
-            .mcp
-            .as_ref()
-            .is_some_and(|mcp| batten::mcp::answers(&batten::fsio::files::Disk, mcp, dir, server))
-    })
+    Policy::from_resolved(
+        &batten::fsio::files::Disk,
+        &resolved,
+        Harness::ExitCode,
+        dir,
+        None,
+        &|server| {
+            resolved.mcp.as_ref().is_some_and(|mcp| {
+                batten::mcp::answers(&batten::fsio::files::Disk, mcp, dir, server)
+            })
+        },
+    )
     .expect("the policy assembles")
 }
 

@@ -44,6 +44,7 @@ fn module() -> &'static batten::policy::Bundle {
         }))
         .expect("the row the committed config declares");
         batten::policy::load(
+            &batten::fsio::files::Disk,
             &common::at_root("."),
             &[row],
             batten::policy::Vocabulary::EMPTY,

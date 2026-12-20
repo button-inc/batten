@@ -13670,6 +13670,7 @@ fn admission_anchor(
         // set that will not load leaves no honest way to ask who publishes the
         // predicate, and `head()` is never weaker than what shipped.
         let Ok(bundles) = policy::load(
+            cache.files(),
             root,
             &policy_rows,
             policy::Vocabulary::from(config),
@@ -14170,6 +14171,7 @@ fn run_policy_test(
 ) -> Result<ExitCode> {
     let config = resolve::resolve(cache, root, overrides)?;
     let bundles = policy::load(
+        cache.files(),
         root,
         &config.rules,
         policy::Vocabulary {
@@ -27910,7 +27912,7 @@ fn config_write_breaks(
         let mut moved = overrides.clone();
         moved.config_in = Some(scratch.to_string_lossy().into_owned());
         resolve::resolve(cache, root, &moved).and_then(|resolved| {
-            hook::Policy::from_resolved(&resolved, harness, root, None, &|server| {
+            hook::Policy::from_resolved(cache.files(), &resolved, harness, root, None, &|server| {
                 mcp_answers(cache.files(), &resolved, root, server)
             })
         })
@@ -34334,6 +34336,7 @@ fn filed_here_rows(
         .cloned()
         .collect();
     let bundles = policy::load(
+        cache.files(),
         root,
         &policy_rows,
         policy::Vocabulary::from(&config),
@@ -36788,6 +36791,7 @@ fn load_hook_config(
     }
     let resolved = HookLoads::resolve(loads, cache, here, overrides)?;
     let policy = hook::Policy::from_resolved(
+        cache.files(),
         &resolved,
         harness,
         here,
@@ -42697,9 +42701,10 @@ pub fn land_ready_owes(
         }
     }
     resolved.rules = kept.into();
-    let built = hook::Policy::from_resolved(&resolved, harness, root, None, &|server| {
-        mcp_answers(cache.files(), &resolved, root, server)
-    })?;
+    let built =
+        hook::Policy::from_resolved(cache.files(), &resolved, harness, root, None, &|server| {
+            mcp_answers(cache.files(), &resolved, root, server)
+        })?;
     let policy = &built;
     // BARE, so no branch name is ever spliced into a command line to be parsed.
     let raw = batten_facts::json::json!({

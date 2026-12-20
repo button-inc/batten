@@ -59,6 +59,7 @@ fn every_committed_module_decides_alike_over_the_lazy_document_over_the_tree() {
         "the committed config enables mediated modules"
     );
     let bundles = batten::policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &rows,
         batten::policy::Vocabulary::EMPTY,

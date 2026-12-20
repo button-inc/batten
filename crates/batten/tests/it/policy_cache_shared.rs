@@ -114,9 +114,16 @@ fn child_loads_the_module() {
             verdicts: &verdicts,
             ..policy::Vocabulary::EMPTY
         };
-        let bundle = policy::load(&root, &[row("shared probe")], vocabulary, checks, None)
-            .expect("the fixture loads")
-            .remove(0);
+        let bundle = policy::load(
+            &batten::fsio::files::Disk,
+            &root,
+            &[row("shared probe")],
+            vocabulary,
+            checks,
+            None,
+        )
+        .expect("the fixture loads")
+        .remove(0);
         assert!(bundle.is_bytecode(), "{checks:?} decides on bytecode");
         // The bundles this child built, summed: their own counts (AU26).
         engines += bundle.engines();

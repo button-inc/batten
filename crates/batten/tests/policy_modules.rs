@@ -290,6 +290,7 @@ fn a_load_describes_each_bundle_once() {
     let root = scratch("describe-once");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -310,6 +311,7 @@ fn a_module_denies_on_a_fact_and_is_silent_otherwise() {
     let root = scratch("denies");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -342,6 +344,7 @@ fn an_unparseable_input_is_could_not_look_and_never_an_empty_deny_set() {
     let root = scratch("couldnotlook");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -366,6 +369,7 @@ fn a_cyclic_module_is_refused_at_load() {
     let root = scratch("cyclic");
     let path = module_file(&root, "cyclic.rego", CYCLIC);
     let err = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-cyclic", &path)],
         fixtures(&root),
@@ -395,6 +399,7 @@ fn a_cyclic_module_is_refused_at_load() {
 fn a_module_that_cannot_be_read_is_refused_at_load() {
     let root = scratch("absent");
     let err = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-absent", "nowhere.rego")],
         fixtures(&root),
@@ -413,6 +418,7 @@ fn two_rows_registering_one_module_are_refused_at_load() {
     let root = scratch("duplicate");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let err = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("first", &path), row("second", &path)],
         fixtures(&root),
@@ -475,6 +481,7 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     let root = scratch("inline-regex");
     let inline = module_file(&root, "inline.rego", INLINE_REGEX);
     let err = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("keys", &inline)],
         fixtures(&root),
@@ -500,6 +507,7 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     // this asserts the deny, not merely the load.
     let declared = module_file(&root, "declared.rego", DECLARED_REGEX);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("keys", &declared)],
         fixtures_with(&root, Box::leak(Box::new([tracker_key()]))),
@@ -521,6 +529,7 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     // through; recursing into each parameter is what closes it.
     let smuggled = module_file(&root, "smuggled.rego", SMUGGLED_REGEX);
     let err = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("keys", &smuggled)],
         fixtures(&root),
@@ -542,6 +551,7 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
     let root = scratch("pointer");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -604,6 +614,7 @@ fn no_evaluator_feature_admits_io() {
     // The control first. If this does not deny, nothing below discriminates.
     let included = module_file(&root, "included.rego", REACHES_AN_INCLUDED_BUILTIN);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-included", &included)],
         fixtures(&root),
@@ -624,6 +635,7 @@ fn no_evaluator_feature_admits_io() {
     // over the outcome that matters.
     let network = module_file(&root, "network.rego", REACHES_THE_NETWORK);
     match policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-network", &network)],
         fixtures(&root),
@@ -654,6 +666,7 @@ fn no_evaluator_feature_admits_io() {
     // the pin held while half of it drifted.
     let schema = module_file(&root, "schema.rego", REACHES_JSONSCHEMA);
     match policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-schema", &schema)],
         fixtures(&root),
@@ -690,6 +703,7 @@ fn one_module_carries_two_predicates_that_deny_under_their_own_ids() {
     let root = scratch("two-predicates");
     let path = module_file(&root, "two.rego", TWO_PREDICATES);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-two", &path)],
         fixtures(&root),
@@ -750,6 +764,7 @@ fn a_bare_string_deny_still_reports_under_the_registering_row() {
     let root = scratch("bare-string");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -785,6 +800,7 @@ fn an_undeclared_violation_id_is_refused_at_load() {
     let root = scratch("undeclared");
     let path = module_file(&root, "undeclared.rego", UNDECLARED_ID);
     let err = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-undeclared", &path)],
         fixtures(&root),
@@ -821,6 +837,7 @@ fn two_modules_declaring_one_id_are_refused_at_load() {
     let first = module_file(&root, "collide-a.rego", DECLARES_SHARED_ID_A);
     let second = module_file(&root, "collide-b.rego", DECLARES_SHARED_ID_B);
     let err = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-a", &first), row("policy-b", &second)],
         fixtures(&root),
@@ -855,6 +872,7 @@ fn a_waiver_over_one_predicate_does_not_suppress_its_sibling() {
     let root = scratch("waiver-sibling");
     let path = module_file(&root, "two.rego", TWO_PREDICATES);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-two", &path)],
         fixtures(&root),
@@ -913,6 +931,7 @@ violation contains {"rule": "only-on-a-write", "verdict": "reached later probe"}
 "#;
     let path = module_file(&root, "late.rego", source);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-late", &path)],
         fixtures(&root),
@@ -951,6 +970,7 @@ fn a_predicate_severity_naming_an_unpublished_id_is_refused_at_load() {
             .collect(),
     );
     let err = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[rule],
         fixtures(&root),
@@ -981,6 +1001,7 @@ fn severity_resolves_per_predicate_and_falls_back_to_the_row() {
             .collect(),
     );
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[rule.clone()],
         fixtures(&root),
@@ -1043,6 +1064,7 @@ violation contains {"rule": "trunk push forced", "verdict": "trunk push forced"}
 "#;
     let path = module_file(&root, "git.rego", source);
     let bundles = policy::load(
+        &batten::fsio::files::Disk,
         &root,
         &[row("policy-git", &path)],
         fixtures(&root),

@@ -4452,6 +4452,7 @@ impl Policy {
     /// a layer `hook` may not reach (`module-layering.rego`); the caller above
     /// both passes `mcp::answers` over its own resolved config.
     pub fn from_resolved(
+        files: &dyn crate::fsio::files::Files,
         resolved: &Resolved,
         harness: Harness,
         root: &std::path::Path,
@@ -4584,6 +4585,7 @@ impl Policy {
             // decides; a config fault is reported where config faults are
             // reported.
             bundles: crate::policy::load(
+                files,
                 root,
                 &resolved
                     .rules
@@ -18273,6 +18275,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: crate::policy::load(
+                &crate::fsio::files::Disk,
                 &dir,
                 &[row],
                 crate::policy::Vocabulary {
@@ -19338,9 +19341,15 @@ deny contains "refused by themodule" if {
                 &crate::resolve::Overrides::default(),
             )
             .expect("the authority resolves");
-            let policy =
-                Policy::from_resolved(&resolved, Harness::ExitCode, &dir, None, &|_| false)
-                    .expect("policy loads");
+            let policy = Policy::from_resolved(
+                &crate::fsio::files::Disk,
+                &resolved,
+                Harness::ExitCode,
+                &dir,
+                None,
+                &|_| false,
+            )
+            .expect("policy loads");
             assert_eq!(
                 policy.protected.contains("guard.rego"),
                 protected,
@@ -24352,8 +24361,15 @@ deny contains "refused by themodule" if {
             &crate::resolve::Overrides::default(),
         )
         .expect("the authority resolves");
-        let policy = Policy::from_resolved(&resolved, Harness::ExitCode, &dir, None, &|_| false)
-            .expect("loads");
+        let policy = Policy::from_resolved(
+            &crate::fsio::files::Disk,
+            &resolved,
+            Harness::ExitCode,
+            &dir,
+            None,
+            &|_| false,
+        )
+        .expect("loads");
         let ids: Vec<&str> = policy.shapes.iter().map(|rule| rule.id.as_str()).collect();
         assert_eq!(ids, ["mediated-gate"]);
         assert_eq!(policy.bundles.len(), 1);
@@ -24390,8 +24406,15 @@ deny contains "refused by themodule" if {
             credential: None,
         });
         resolved.mcp = Some(mcp);
-        let policy = Policy::from_resolved(&resolved, Harness::ExitCode, &dir, None, &|_| false)
-            .expect("loads");
+        let policy = Policy::from_resolved(
+            &crate::fsio::files::Disk,
+            &resolved,
+            Harness::ExitCode,
+            &dir,
+            None,
+            &|_| false,
+        )
+        .expect("loads");
         assert_eq!(policy.redirects.len(), 1);
         assert_eq!(policy.redirects[0].read, None);
     }
@@ -25601,6 +25624,7 @@ deny contains "refused by themodule" if {
             );
         }
         let bundles = crate::policy::load(
+            &crate::fsio::files::Disk,
             &dir,
             &loaded,
             crate::policy::Vocabulary {

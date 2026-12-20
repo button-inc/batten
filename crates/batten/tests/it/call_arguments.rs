@@ -717,6 +717,7 @@ reason = "publishing needs a key"
     )
     .expect("the config resolves");
     let policy = batten::hook::Policy::from_resolved(
+        &batten::fsio::files::Disk,
         &resolved,
         batten::config_model::Harness::ExitCode,
         &dir,

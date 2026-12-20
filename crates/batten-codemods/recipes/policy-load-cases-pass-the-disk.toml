@@ -1,0 +1,12 @@
+requires = "^1.16"
+summary = "Integration cases that load policy bundles from a scratch tree pass the disk (AU31)"
+edition = "2024"
+roots = ["crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "policy::load",
+    "batten::policy::load",
+    "Policy::from_resolved",
+    "batten::hook::Policy::from_resolved",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+]

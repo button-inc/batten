@@ -384,6 +384,7 @@ fn an_uncounted_kept_raises_nothing_on_either_evaluator() {
         records: &[],
     };
     let bundles = batten::policy::load(
+        &batten::fsio::files::Disk,
         &repo,
         &[row],
         vocabulary,

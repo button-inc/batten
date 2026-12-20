@@ -1,0 +1,13 @@
+requires = "^1.16"
+summary = "A policy load reads its modules and lists its bundles through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/policy.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load_from",
+    "rule_paths",
+    "read_sources",
+    "bundle_members",
+    "sources_in_tree",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
