@@ -1,0 +1,43 @@
+requires = "^1.16"
+summary = "The reach's `cargo run` manifest walk (default-run, binaries, workspace members) reads every manifest through the run's filesystem the stage carries (AU31), never the disk behind the run's back"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "inner_argv",
+    "default_binary",
+    "manifest_binary",
+    "package_binaries",
+    "expand_member",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn default_binary(manifest: Option<&str>) -> Option<String> {
+    manifest_binary(Path::new(manifest.unwrap_or("Cargo.toml")))
+}
+fn reach_argv(stage: Stage<'_>) {
+    let files = stage.files;
+    let note = "default_binary(None)"; // a decoy in a string
+    let _ = default_binary(None);
+}
+#[test]
+fn a_case() {
+    let _ = default_binary(Some("x/Cargo.toml"));
+}
+"""
+after = """
+fn default_binary(files: &dyn crate::fsio::files::Files, manifest: Option<&str>) -> Option<String> {
+    manifest_binary(files, Path::new(manifest.unwrap_or("Cargo.toml")))
+}
+fn reach_argv(stage: Stage<'_>) {
+    let files = stage.files;
+    let note = "default_binary(None)"; // a decoy in a string
+    let _ = default_binary(files, None);
+}
+#[test]
+fn a_case() {
+    let _ = default_binary(&crate::fsio::files::Disk, Some("x/Cargo.toml"));
+}
+"""

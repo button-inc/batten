@@ -11958,7 +11958,7 @@ fn reach_argv(
             }
         }
     }
-    for (inner, how) in inner_argv(name, &arguments).into_iter().chain(
+    for (inner, how) in inner_argv(files, name, &arguments).into_iter().chain(
         find_execs(name, &arguments)
             .into_iter()
             .map(|inner| (inner, "exec")),
@@ -12706,7 +12706,11 @@ fn decide(language: Language, name: &str, args: &[Arg]) -> Option<Spawned> {
 /// after `--` in `batten step run` and `batten ci step`. `None` for anything
 /// else, and for a `cargo run` naming no binary — which one runs is then the
 /// manifest's answer, not the argv's.
-fn inner_argv(name: &str, arguments: &[&str]) -> Option<(Vec<String>, &'static str)> {
+fn inner_argv(
+    files: &dyn crate::fsio::files::Files,
+    name: &str,
+    arguments: &[&str],
+) -> Option<(Vec<String>, &'static str)> {
     let after_separator = |from: &[&str]| -> Vec<String> {
         from.iter()
             .position(|word| *word == "--")
@@ -12739,7 +12743,7 @@ fn inner_argv(name: &str, arguments: &[&str]) -> Option<(Vec<String>, &'static s
             let binary = named("--bin", None)
                 .or_else(|| named("--example", None))
                 .or_else(|| named("--package", Some("-p")))
-                .or_else(|| default_binary(named("--manifest-path", None).as_deref()))?;
+                .or_else(|| default_binary(files, named("--manifest-path", None).as_deref()))?;
             let mut inner = vec![binary];
             inner.extend(after_separator(rest));
             Some((inner, "cargo run"))
@@ -12799,13 +12803,13 @@ fn find_execs(name: &str, arguments: &[&str]) -> Vec<Vec<String>> {
 /// path as written answered a second in-process run from the first, though
 /// `Cargo.toml` named another directory's manifest or the file had changed.
 /// A hook process judges one call, so the memo saved nothing there.
-fn default_binary(manifest: Option<&str>) -> Option<String> {
-    manifest_binary(Path::new(manifest.unwrap_or("Cargo.toml")))
+fn default_binary(files: &dyn crate::fsio::files::Files, manifest: Option<&str>) -> Option<String> {
+    manifest_binary(files, Path::new(manifest.unwrap_or("Cargo.toml")))
 }
 
 /// [`default_binary`]'s reading of one manifest.
-fn manifest_binary(path: &Path) -> Option<String> {
-    let text = crate::fsio::stream::source_text(path).ok()?;
+fn manifest_binary(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<String> {
+    let text = files.source_text(path).ok()?;
     let doc: toml::Table = toml::from_str(&text).ok()?;
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
     let mut binaries: Vec<String> = Vec::new();
@@ -12813,15 +12817,15 @@ fn manifest_binary(path: &Path) -> Option<String> {
         if let Some(run) = package.get("default-run").and_then(toml::Value::as_str) {
             return Some(run.to_owned());
         }
-        binaries.extend(package_binaries(&doc, package, dir));
+        binaries.extend(package_binaries(files, &doc, package, dir));
     } else if let Some(workspace) = doc.get("workspace").and_then(toml::Value::as_table) {
         let members = workspace
             .get("default-members")
             .or_else(|| workspace.get("members"))
             .and_then(toml::Value::as_array)?;
         for member in members.iter().filter_map(toml::Value::as_str) {
-            for member_dir in expand_member(dir, member) {
-                if let Some(binary) = manifest_binary(&member_dir.join("Cargo.toml")) {
+            for member_dir in expand_member(files, dir, member) {
+                if let Some(binary) = manifest_binary(files, &member_dir.join("Cargo.toml")) {
                     binaries.push(binary);
                 }
             }
@@ -12837,7 +12841,12 @@ fn manifest_binary(path: &Path) -> Option<String> {
 
 /// A package's binaries: its `[[bin]]` names, else its own name when
 /// `src/main.rs` exists.
-fn package_binaries(doc: &toml::Table, package: &toml::Table, dir: &Path) -> Vec<String> {
+fn package_binaries(
+    files: &dyn crate::fsio::files::Files,
+    doc: &toml::Table,
+    package: &toml::Table,
+    dir: &Path,
+) -> Vec<String> {
     let declared: Vec<String> = doc
         .get("bin")
         .and_then(toml::Value::as_array)
@@ -12855,22 +12864,27 @@ fn package_binaries(doc: &toml::Table, package: &toml::Table, dir: &Path) -> Vec
     package
         .get("name")
         .and_then(toml::Value::as_str)
-        .filter(|_| dir.join("src").join("main.rs").is_file())
+        .filter(|_| files.is_file(&dir.join("src").join("main.rs")))
         .map_or_default(|name| vec![name.to_owned()])
 }
 
 /// A workspace member entry as directories: a literal path, or a trailing `*`
 /// expanded one level, which is the glob cargo manifests use in practice.
-fn expand_member(dir: &Path, member: &str) -> Vec<std::path::PathBuf> {
+fn expand_member(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    member: &str,
+) -> Vec<std::path::PathBuf> {
     let Some(parent) = member.strip_suffix("/*") else {
         return vec![dir.join(member)];
     };
-    std::fs::read_dir(dir.join(parent))
+    let parent = dir.join(parent);
+    files
+        .list(&parent)
         .into_iter()
         .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.join("Cargo.toml").is_file())
+        .map(|name| parent.join(name))
+        .filter(|path| files.is_file(&path.join("Cargo.toml")))
         .collect()
 }
 
@@ -24144,18 +24158,52 @@ deny contains "refused by themodule" if {
     /// Fails by: a per-process memo answering the second call with `first`.
     #[test]
     fn a_changed_manifest_names_its_new_binary() {
-        let root = scratch_root("default-binary");
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("hook-default-binary");
         let manifest = root.join("Cargo.toml");
         let named = |binary: &str| {
-            std::fs::write(
-                &manifest,
-                format!("[package]\nname = \"p\"\ndefault-run = \"{binary}\"\n"),
-            )
-            .expect("write the manifest");
-            default_binary(manifest.to_str())
+            files
+                .replace_at(
+                    &manifest,
+                    format!("[package]\nname = \"p\"\ndefault-run = \"{binary}\"\n"),
+                )
+                .expect("write the manifest");
+            default_binary(&files, manifest.to_str())
         };
         assert_eq!(named("first"), Some(String::from("first")));
         assert_eq!(named("second"), Some(String::from("second")));
+        assert!(!manifest.exists(), "the manifest lives in the store alone");
+    }
+
+    /// A workspace's one binary is found through its members as the run's
+    /// filesystem holds them: a `members = ["crates/*"]` glob expanded one level,
+    /// a member's binary from its `src/main.rs`, a library member contributing
+    /// none.
+    ///
+    /// Fails by: the member listing or the `src/main.rs` probe reading the disk,
+    /// which holds none of this tree.
+    #[test]
+    fn a_workspaces_one_binary_is_found_through_its_members() {
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("hook-workspace-binary");
+        let put = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            files
+                .create_dir_all_at(path.parent().expect("a parent"))
+                .expect("a parent directory");
+            files.replace_at(&path, text).expect("a fixture file");
+        };
+        put("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+        put("crates/app/Cargo.toml", "[package]\nname = \"app\"\n");
+        put("crates/app/src/main.rs", "fn main() {}\n");
+        put("crates/lib/Cargo.toml", "[package]\nname = \"lib\"\n");
+        put("crates/lib/src/lib.rs", "\n");
+        let manifest = root.join("Cargo.toml");
+        assert_eq!(
+            default_binary(&files, manifest.to_str()),
+            Some(String::from("app"))
+        );
+        assert!(!root.exists(), "the workspace lives in the store alone");
     }
 
     /// A target that does not exist yet is relativized through its deepest
@@ -27149,10 +27197,16 @@ deny contains "refused by themodule" if {
         let declared: toml::Table =
             toml::from_str("[package]\nname = \"pkg\"\n[[bin]]\nname = \"tool\"\n").unwrap();
         let package = declared["package"].as_table().unwrap().clone();
-        assert_eq!(package_binaries(&declared, &package, &dir), ["tool"]);
+        assert_eq!(
+            package_binaries(&crate::fsio::files::Disk, &declared, &package, &dir),
+            ["tool"]
+        );
         let plain: toml::Table = toml::from_str("[package]\nname = \"pkg\"\n").unwrap();
         let package = plain["package"].as_table().unwrap().clone();
-        assert_eq!(package_binaries(&plain, &package, &dir), ["pkg"]);
+        assert_eq!(
+            package_binaries(&crate::fsio::files::Disk, &plain, &package, &dir),
+            ["pkg"]
+        );
     }
 
     /// Fails by: the protected walk stopping a visit early, or never.
