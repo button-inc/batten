@@ -1,0 +1,60 @@
+requires = "^1.16"
+summary = "the unlanded Stop's step receipt and its spoken, refused and dispatched markers are read, written and cleared through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "unlanded_step",
+    "claim_step",
+    "unlanded_unknown_pointer",
+    "record_unlanded_step",
+    "rearm_unlanded",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "unlanded_step",
+    "claim_step",
+    "unlanded_unknown_pointer",
+    "record_unlanded_step",
+    "rearm_unlanded",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "unlanded_pointer",
+    "unlanded_stop_block",
+    "register_completion",
+    "boundary_prologue",
+  ] },
+]
+fixtures = [
+  { before = """
+fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<R> {
+    let s = "claim_step(a, b, c)";
+    let step = claim_step(git_dir, &branch, &key);
+    unlanded_unknown_pointer(root)
+}
+fn claim_step(git_dir: Option<&Path>, branch: &str, key: &str) -> Step {
+    unlanded_step(dir, branch)
+}
+fn unlanded_step(git_dir: &Path, branch: &str) -> Option<(String, Step)> {
+    None
+}
+fn unlanded_unknown_pointer(root: &Path) -> Option<R> {
+    unlanded_step(&git_dir, &branch)
+}
+""", after = """
+fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<R> {
+    let s = "claim_step(a, b, c)";
+    let step = claim_step(cache.files(), git_dir, &branch, &key);
+    unlanded_unknown_pointer(cache.files(), root)
+}
+fn claim_step(files: &dyn crate::fsio::files::Files, git_dir: Option<&Path>, branch: &str, key: &str) -> Step {
+    unlanded_step(files, dir, branch)
+}
+fn unlanded_step(files: &dyn crate::fsio::files::Files, git_dir: &Path, branch: &str) -> Option<(String, Step)> {
+    None
+}
+fn unlanded_unknown_pointer(files: &dyn crate::fsio::files::Files, root: &Path) -> Option<R> {
+    unlanded_step(files, &git_dir, &branch)
+}
+""" },
+]

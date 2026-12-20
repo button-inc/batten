@@ -32,7 +32,7 @@ crates/batten/src/land.rs 4
 crates/batten/src/land/receipts.rs 33
 crates/batten/src/lap_corpus.rs 1
 crates/batten/src/lap_tree.rs 7
-crates/batten/src/lib.rs 152
+crates/batten/src/lib.rs 141
 crates/batten/src/mcp.rs 1
 crates/batten/src/mutate.rs 72
 crates/batten/src/mutate/cover.rs 10

@@ -26686,7 +26686,7 @@ fn boundary_prologue(
         output::message(mode, Verbosity::Verbose, err, &note)?;
         return Ok(Some(HookDispatch::undenied(ExitCode::Success)));
     }
-    rearm_unlanded(Path::new("."), envelope);
+    rearm_unlanded(cache.files(), Path::new("."), envelope);
     record_directive(Path::new("."), &harness.capabilities(), envelope);
     subagent_report_boundary(cache, Path::new("."), harness, envelope, out, err)
 }
@@ -33173,7 +33173,7 @@ const fn drain_needed(uncommitted: Option<usize>) -> bool {
 fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::Refusal> {
     // No observed claim may still be a claim nobody could look at (CLOUD-2655).
     let Some(UnlandedClaim { branch, key, count }) = unlanded_claim(cache, root) else {
-        return unlanded_unknown_pointer(root);
+        return unlanded_unknown_pointer(cache.files(), root);
     };
 
     // ONCE PER CLAIM, AND THE KEY IS NOT ONE THE REMEDY CAN MINT (CLOUD-890).
@@ -33203,13 +33203,14 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
     let seen = git_dir
         .as_deref()
         .map(|dir| recorder::record_path(dir, "unlanded-nudged", &branch, None));
-    let marked = already_marked(cache.files(), seen.as_deref(), &key);
+    let files = cache.files();
+    let marked = already_marked(files, seen.as_deref(), &key);
     if !marked && let Some(path) = seen.as_deref() {
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = files.create_dir_all(parent);
         }
         // Best-effort: an unwritable receipt costs nothing the pointer needs.
-        let _ = crate::durable::append(path, &key);
+        let _ = files.append_whole_lines(path, &key);
     }
     // ONCE PER CLAIM UNTIL THE OPERATOR SPEAKS (CLOUD-2332), reversing the
     // every-Stop pointer CLOUD-2078 shipped, and the measurement is why. A Stop
@@ -33230,7 +33231,7 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
     // `turn mint ahead`'s "this claim was told" and must not be cleared.
     // Keyed on the claim AND its step (CLOUD-2656), so the push that turns
     // `push` into `merge-held` speaks once more.
-    let step = claim_step(git_dir.as_deref(), &branch, &key);
+    let step = claim_step(cache.files(), git_dir.as_deref(), &branch, &key);
     if matches!(step, Step::Land) && !stop_gate_on(cache, root, |gates| gates.unlanded) {
         return None;
     }
@@ -33238,11 +33239,11 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
     let spoken = git_dir
         .as_deref()
         .map(|dir| recorder::record_path(dir, UNLANDED_SPOKEN, &branch, None));
-    if already_marked(cache.files(), spoken.as_deref(), &key) {
+    if already_marked(files, spoken.as_deref(), &key) {
         return None;
     }
     if let Some(path) = spoken.as_deref() {
-        let _ = crate::durable::append(path, &key);
+        let _ = files.append_whole_lines(path, &key);
     }
     Some(step_refusal(step, count))
 }
@@ -33253,7 +33254,7 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
 /// re-arming on one is the loop this exists to end. Fail-silent like every
 /// Stop-path write: a marker that will not clear costs one pointer, never the
 /// prompt.
-fn rearm_unlanded(root: &Path, envelope: &hook::Envelope) {
+fn rearm_unlanded(files: &dyn crate::fsio::files::Files, root: &Path, envelope: &hook::Envelope) {
     if envelope.event == crate::config_model::Event::PostTool {
         note_land_dispatch(root, envelope);
         note_turn_wake(root, envelope);
@@ -33267,13 +33268,13 @@ fn rearm_unlanded(root: &Path, envelope: &hook::Envelope) {
     };
     if let Ok(git_dir) = crate::git::store_git_dir(root) {
         let marker = recorder::record_path(&git_dir, UNLANDED_SPOKEN, &branch, None);
-        let _ = std::fs::remove_file(marker);
+        let _ = files.remove_file(&marker);
         // The Stop refusal's bound re-arms with it (CLOUD-2441): one forced
         // continuation per claim per operator prompt.
         let refused = recorder::record_path(&git_dir, UNLANDED_REFUSED, &branch, None);
-        let _ = std::fs::remove_file(refused);
+        let _ = files.remove_file(&refused);
         let dispatched = recorder::record_path(&git_dir, LAND_DISPATCHED, &branch, None);
-        let _ = std::fs::remove_file(dispatched);
+        let _ = files.remove_file(&dispatched);
     }
 }
 
@@ -34190,17 +34191,18 @@ fn unlanded_stop_block(cache: &config::ParseCache, root: &Path) -> Option<refusa
     let branch = git::current_branch(root).ok().flatten()?;
     // The dispatch excuse is cleared whenever it is no longer about a land
     // waiting for its lock: no claim to excuse, or the land already holding it.
+    let files = cache.files();
     let dispatched = recorder::record_path(&git_dir, LAND_DISPATCHED, &branch, None);
     let Some(UnlandedClaim { key, count, .. }) = unlanded_claim(cache, root) else {
-        let _ = std::fs::remove_file(&dispatched);
+        let _ = files.remove_file(&dispatched);
         return None;
     };
     if task::singleton_holder(&git_dir, LAND_TASK).is_some() {
-        let _ = std::fs::remove_file(&dispatched);
+        let _ = files.remove_file(&dispatched);
         return None;
     }
     // A held merge and a shallow target are never refused (CLOUD-2656).
-    let step = claim_step(Some(&git_dir), &branch, &key);
+    let step = claim_step(cache.files(), Some(&git_dir), &branch, &key);
     if !step.refusable()
         || (matches!(step, Step::Land) && !stop_gate_on(cache, root, |gates| gates.unlanded))
     {
@@ -34209,19 +34211,17 @@ fn unlanded_stop_block(cache: &config::ParseCache, root: &Path) -> Option<refusa
     let key = format!("{key} {}", step.as_str());
     let spoken = recorder::record_path(&git_dir, UNLANDED_SPOKEN, &branch, None);
     let refused = recorder::record_path(&git_dir, UNLANDED_REFUSED, &branch, None);
-    if !already_marked(cache.files(), Some(&spoken), &key)
-        || already_marked(cache.files(), Some(&refused), &key)
-    {
+    if !already_marked(files, Some(&spoken), &key) || already_marked(files, Some(&refused), &key) {
         return None;
     }
     // Only now, where this Stop would be refused, does a land started since and
     // not yet locked excuse it, and the receipt goes with it.
-    if std::fs::remove_file(&dispatched).is_ok() {
+    if files.remove_file(&dispatched).is_ok() {
         return None;
     }
     // An unwritable receipt would refuse every Stop, which is CLOUD-889's loop:
     // a refusal that cannot record itself is not issued.
-    crate::durable::append(&refused, &key).ok()?;
+    files.append_whole_lines(&refused, &key).ok()?;
     Some(step_refusal(step, count))
 }
 
@@ -38710,7 +38710,13 @@ fn register_completion(
     } else {
         completion::assess(signal, landing.as_ref().map(|(landing, _)| landing))
     };
-    record_unlanded_step(repo, config, stream.session.as_deref(), &outcome);
+    record_unlanded_step(
+        cache.files(),
+        repo,
+        config,
+        stream.session.as_deref(),
+        &outcome,
+    );
 
     let Some(observation) = outcome.observation() else {
         // Not signalled: nothing to write. Reported on the top rung, because a
@@ -38801,6 +38807,7 @@ const UNLANDED_STEP: &str = "unlanded-step";
 /// could-not-look on an identity with no record. Fail-silent, like every
 /// Stop-path receipt.
 fn record_unlanded_step(
+    files: &dyn crate::fsio::files::Files,
     repo: &Path,
     config: &resolve::Resolved,
     session: Option<&str>,
@@ -38816,14 +38823,17 @@ fn record_unlanded_step(
     let Some(step) = owed_step(outcome, config.landed_by, || {
         push_state(repo, config.landed_by)
     }) else {
-        let _ = std::fs::remove_file(path);
+        let _ = files.remove_file(&path);
         return;
     };
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = files.create_dir_all(parent);
     }
     let fingerprint = completion::identity(session).fingerprint.to_hex();
-    let _ = crate::durable::replace(&path, format!("{fingerprint} {}\n", step.as_str()));
+    let _ = files.replace(
+        &path,
+        format!("{fingerprint} {}\n", step.as_str()).as_bytes(),
+    );
 }
 
 /// The step `outcome` owes, if any: a raised claim's next step, by who lands
@@ -38866,18 +38876,27 @@ fn push_state(repo: &Path, landed_by: crate::config_model::LandedBy) -> completi
 }
 
 /// This branch's recorded step and its claim fingerprint, if any.
-fn unlanded_step(git_dir: &Path, branch: &str) -> Option<(String, Step)> {
+fn unlanded_step(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    branch: &str,
+) -> Option<(String, Step)> {
     let path = recorder::record_path(git_dir, UNLANDED_STEP, branch, None);
-    let text = crate::fsio::stream::source_text(path).ok()?;
+    let text = files.source_text(&path).ok()?;
     let (key, step) = text.trim().split_once(' ')?;
     Some((key.to_owned(), Step::parse(step)?))
 }
 
 /// The step recorded for the claim `key`; an absent or mismatched receipt is
 /// `land`, today's behaviour.
-fn claim_step(git_dir: Option<&Path>, branch: &str, key: &str) -> Step {
+fn claim_step(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: Option<&Path>,
+    branch: &str,
+    key: &str,
+) -> Step {
     git_dir
-        .and_then(|dir| unlanded_step(dir, branch))
+        .and_then(|dir| unlanded_step(files, dir, branch))
         .filter(|(recorded, _)| recorded == key)
         .map_or(Step::Land, |(_, step)| step)
 }
@@ -38902,22 +38921,25 @@ fn step_refusal(step: Step, count: u64) -> refusal::Refusal {
 /// The Stop's could-not-look notice on a shallow clone (CLOUD-2655): said once
 /// per claim and step until the operator speaks, and never a refusal, because
 /// nothing was proven at risk.
-fn unlanded_unknown_pointer(root: &Path) -> Option<refusal::Refusal> {
+fn unlanded_unknown_pointer(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> Option<refusal::Refusal> {
     let branch = git::current_branch(root).ok().flatten()?;
     let git_dir = crate::git::store_git_dir(root).ok()?;
-    let step = unlanded_step(&git_dir, &branch);
+    let step = unlanded_step(files, &git_dir, &branch);
     let Some((key, Step::Shallow)) = step else {
         return None;
     };
     let key = format!("{key} {}", Step::Shallow.as_str());
     let spoken = recorder::record_path(&git_dir, UNLANDED_SPOKEN, &branch, None);
-    if already_marked(&crate::fsio::files::Disk, Some(&spoken), &key) {
+    if already_marked(files, Some(&spoken), &key) {
         return None;
     }
     if let Some(parent) = spoken.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = files.create_dir_all(parent);
     }
-    let _ = crate::durable::append(&spoken, &key);
+    let _ = files.append_whole_lines(&spoken, &key);
     Some(refusal::Refusal::engine(
         crate::error::Native::CommitShipUnknown,
         &[verdict::artifact(completion::RULE_ID)],
@@ -45637,6 +45659,33 @@ mod tests {
         );
         assert!(marker.exists(), "stopping a stalled lander is");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Fails by: the claim's step receipt read off the disk, so a receipt only
+    /// the run's filesystem holds reads as absent and every claim as `land`
+    /// (AU31).
+    #[test]
+    fn a_claims_step_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/repo/.git");
+        let path = recorder::record_path(git_dir, UNLANDED_STEP, "work", None);
+        files.create_dir_all(path.parent().unwrap()).unwrap();
+        files.replace(&path, b"claim push\n").unwrap();
+        assert_eq!(
+            claim_step(&files, Some(git_dir), "work", "claim"),
+            Step::Push
+        );
+        assert_eq!(
+            claim_step(&files, Some(git_dir), "work", "another"),
+            Step::Land,
+            "another claim's receipt is not this one's"
+        );
+        assert_eq!(
+            unlanded_step(&crate::fsio::files::Disk, git_dir, "work"),
+            None,
+            "the receipt is the run's filesystem's, not the disk's"
+        );
     }
 
     /// Each step speaks under its class, and the two push steps each name the
