@@ -116,11 +116,18 @@ fn validated(text: &str) -> Result<&str> {
 /// the directory is the producer's to make — which is also why an unwritable store
 /// is an internal error here rather than a usage one: the caller named a row
 /// correctly and the filesystem refused.
-fn store(root: &Path, path: &Path, body: &str) -> Result<()> {
+fn store(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    path: &Path,
+    body: &str,
+) -> Result<()> {
     let directory = path.parent().unwrap_or(root);
-    std::fs::create_dir_all(directory)
+    files
+        .create_dir_all(directory)
         .with_context(|| format!("create the record store {}", directory.display()))?;
-    crate::durable::replace(path, body)
+    files
+        .replace(path, body.as_bytes())
         .with_context(|| format!("write the record {}", path.display()))?;
     Ok(())
 }
@@ -300,6 +307,7 @@ pub(crate) fn store_tool(
     let key = tools::record_key(&row, &digested);
     let git_dir = crate::git::store_git_dir(Path::new("."))?;
     store(
+        cache.files(),
         Path::new("."),
         &tools::record_path(&git_dir, &key),
         validated(text)?,
@@ -391,9 +399,14 @@ pub fn run_validate(
     {
         return Err(error).context("remove a stale validate receipt");
     }
-    store(Path::new("."), &record, &format!("exit {code}\n"))?;
+    store(
+        cache.files(),
+        Path::new("."),
+        &record,
+        &format!("exit {code}\n"),
+    )?;
     if code == 0 {
-        store(Path::new("."), &receipt, &asked)?;
+        store(cache.files(), Path::new("."), &receipt, &asked)?;
     }
     Ok(ExitCode::Success)
 }
@@ -532,7 +545,7 @@ pub fn forge_body(
 /// written. A forge that could not be read is could-not-look: nothing is
 /// recorded and the answer is [`ExitCode::Internal`].
 pub fn run_forge(
-    fixture: &crate::rest::Fixture,
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     root: &Path,
     input: &mut crate::input::Input,
     reference: &str,
@@ -541,7 +554,7 @@ pub fn run_forge(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     if let Some(fetch) = fetch {
-        return run_forge_fetch(fixture, root, reference, fetch, err);
+        return run_forge_fetch(files, fixture, root, reference, fetch, err);
     }
     let text = verdict_lines(input)?;
     // RESOLVED, never taken literally, because the reader keys on a sha and a
@@ -554,7 +567,12 @@ pub fn run_forge(
     };
 
     let git_dir = crate::git::store_git_dir(root)?;
-    store(root, &forge::record_path(&git_dir, &sha), validated(&text)?)?;
+    store(
+        files,
+        root,
+        &forge::record_path(&git_dir, &sha),
+        validated(&text)?,
+    )?;
     Ok(ExitCode::Success)
 }
 
@@ -610,6 +628,7 @@ fn forge_fetch(
 /// `record forge --fetch`: read the commit's check-runs from the forge and
 /// record their answered conclusions, gated on the fan-in.
 fn run_forge_fetch(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     reference: &str,
@@ -696,7 +715,7 @@ fn run_forge_fetch(
         writeln!(err, "{note}")?;
     }
     let git_dir = crate::git::store_git_dir(root)?;
-    store(root, &forge::record_path(&git_dir, &sha), &body)?;
+    store(files, root, &forge::record_path(&git_dir, &sha), &body)?;
     Ok(ExitCode::Success)
 }
 
@@ -780,7 +799,7 @@ pub fn run_suites(
                 rows.len()
             )?;
         }
-        return flag_ratchet(root, &profile, write, err);
+        return flag_ratchet(files, root, &profile, write, err);
     }
     let (rows, text) = crate::suites::derive(files, root, &tracked)?;
     if !write {
@@ -791,7 +810,12 @@ pub fn run_suites(
     // other three leaves use: one place that creates the directory and reports
     // which write failed. The corpus lives in the tree rather than under
     // `$GIT_DIR`, and that is the only thing this leaf does differently.
-    store(Path::new("."), &crate::suites::corpus_path(root), &text)?;
+    store(
+        files,
+        Path::new("."),
+        &crate::suites::corpus_path(root),
+        &text,
+    )?;
     writeln!(
         err,
         "record suites: {} suite(s), written to {}",
@@ -809,7 +833,13 @@ pub fn run_suites(
 /// run flagging fewer is lowered into the file under `--write`. An absent file is
 /// no ratchet yet, and `--write` establishes it; `policy/nextest-slow.rego`
 /// refuses a tree that drops it once committed.
-fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) -> Result<ExitCode> {
+fn flag_ratchet(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    profile: &str,
+    write: bool,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     const CONFIG: &str = ".config/nextest.toml";
     let path = root.join(crate::suites::FLAGGED);
     let committed = crate::fsio::stream::whole_text(&path)
@@ -849,7 +879,7 @@ fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) ->
             Ok(ExitCode::Violation)
         }
         Some(bound) if write && now < bound => {
-            store(root, &path, &format!("{now}\n"))?;
+            store(files, root, &path, &format!("{now}\n"))?;
             writeln!(
                 err,
                 "record suites: flagged {bound} -> {now}, written to {}",
@@ -858,7 +888,7 @@ fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) ->
             Ok(ExitCode::Success)
         }
         None if write => {
-            store(root, &path, &format!("{now}\n"))?;
+            store(files, root, &path, &format!("{now}\n"))?;
             writeln!(
                 err,
                 "record suites: {now} flagged, ratchet established at {}",
@@ -905,7 +935,7 @@ pub fn run(
         } => {
             let fetch = forge_fetch(fetch, fanin, answered.as_deref())?;
             run_forge(
-                fixture,
+                (cache.files(), fixture),
                 Path::new("."),
                 input,
                 &reference,
@@ -915,7 +945,7 @@ pub fn run(
             )
         }
         crate::cli::RecordCommand::Plan { replace } => {
-            run_plan(Path::new("."), input, replace, out)
+            run_plan(cache.files(), Path::new("."), input, replace, out)
         }
         crate::cli::RecordCommand::Closes => run_closes(cache, Path::new("."), input, overrides),
         crate::cli::RecordCommand::Named { family } => run_named(input, &family),
@@ -923,7 +953,7 @@ pub fn run(
             run_derive(cache, input, &family, &inputs, overrides, out)
         }
         crate::cli::RecordCommand::Keyed { family, key } => {
-            run_keyed(Path::new("."), input, &family, &key)
+            run_keyed(cache.files(), Path::new("."), input, &family, &key)
         }
         crate::cli::RecordCommand::Journal { family } => {
             run_journal(cache, Path::new("."), input, &family)
@@ -1048,8 +1078,9 @@ pub fn run_closes(
     // would be the same staleness with an extra step — the reader would look
     // under the partitioned name, find nothing, and refuse where it used to
     // wrongly exempt.
-    let claim = claim_of(&git_dir, &branch);
+    let claim = claim_of(cache.files(), &git_dir, &branch);
     store(
+        cache.files(),
         root,
         &crate::recorder::record_path(&git_dir, "pr-closes", &branch, claim.as_deref()),
         &body,
@@ -1067,15 +1098,8 @@ pub fn run_closes(
 /// `None` is could-not-look — no receipt, or one naming no key — and the caller
 /// keeps the unpartitioned path for it, so a branch with no claim writes exactly
 /// where it always did.
-fn claim_of(git_dir: &Path, branch: &str) -> Option<String> {
-    // THE REAL FILESYSTEM, WITH THE RECORDS IT PARTITIONS: this module's stores
-    // are still written through `durable`, so the claim is read from the same
-    // disk until `record.rs`'s slice moves both.
-    crate::claim::claimed_token(
-        &crate::fsio::files::Disk,
-        &git_dir.join("batten-receipts"),
-        branch,
-    )
+fn claim_of(files: &dyn crate::fsio::files::Files, git_dir: &Path, branch: &str) -> Option<String> {
+    crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch)
 }
 
 /// The statuses a plan entry may carry.
@@ -1102,6 +1126,7 @@ const PLAN_STATUSES: [&str; 4] = ["pending", "in_progress", "completed", "delete
 /// has nothing to record against, exactly as the claim receipt has nothing to key
 /// on there. An internal error when the store cannot be written.
 pub fn run_plan(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     input: &mut crate::input::Input,
     replace: bool,
@@ -1120,7 +1145,7 @@ pub fn run_plan(
             "record plan: a detached HEAD has no branch to key the plan on".to_owned(),
         ));
     };
-    let claim = claim_of(&git_dir, &branch);
+    let claim = claim_of(files, &git_dir, &branch);
     let path = crate::recorder::record_path(&git_dir, "plan", &branch, claim.as_deref());
     let held = if replace {
         String::new()
@@ -1128,7 +1153,7 @@ pub fn run_plan(
         crate::fsio::stream::source_text(&path).unwrap_or_default()
     };
     let merged = plan_merged(&held, &raw);
-    store(root, &path, &merged.body)?;
+    store(files, root, &path, &merged.body)?;
     writeln!(
         out,
         "record plan: added {}, changed {}, kept {}",
@@ -1200,7 +1225,7 @@ fn plan_merged(held: &str, incoming: &str) -> PlanMerge {
 /// different file than the verb wrote.
 #[must_use]
 pub fn family_path(git_dir: &Path, branch: &str, family: &str) -> PathBuf {
-    let claim = claim_of(git_dir, branch);
+    let claim = claim_of(&crate::fsio::files::Disk, git_dir, branch);
     crate::recorder::record_path(git_dir, family, branch, claim.as_deref())
 }
 
@@ -1500,7 +1525,7 @@ pub fn plan_mechanisms(git_dir: &Path, branch: &str, rows: &[(&str, &str)]) -> R
     if incoming.is_empty() {
         return Ok(0);
     }
-    let claim = claim_of(git_dir, branch);
+    let claim = claim_of(&crate::fsio::files::Disk, git_dir, branch);
     let path = crate::recorder::record_path(git_dir, "plan", branch, claim.as_deref());
     let held = crate::fsio::stream::source_text(&path).unwrap_or_default();
     let held_ids: std::collections::BTreeSet<&str> = held
@@ -1520,7 +1545,12 @@ pub fn plan_mechanisms(git_dir: &Path, branch: &str, rows: &[(&str, &str)]) -> R
             text
         });
     let merged = plan_merged(&held, &fresh);
-    store(Path::new("."), &path, &merged.body)?;
+    store(
+        &crate::fsio::files::Disk,
+        Path::new("."),
+        &path,
+        &merged.body,
+    )?;
     Ok(merged.added)
 }
 
@@ -2380,7 +2410,7 @@ fn macos_link_reading(
 pub(crate) fn stored_derived(root: &Path, family: &str) -> Option<String> {
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let branch = crate::lap_tree::record_key(root).ok()?;
-    let claim = claim_of(&git_dir, &branch);
+    let claim = claim_of(&crate::fsio::files::Disk, &git_dir, &branch);
     crate::fsio::stream::source_text(crate::recorder::record_path(
         &git_dir,
         family,
@@ -2419,8 +2449,9 @@ fn store_derived(root: &Path, family: &str, derived: &str) -> Result<()> {
                 .to_owned(),
         ));
     };
-    let claim = claim_of(&git_dir, &branch);
+    let claim = claim_of(&crate::fsio::files::Disk, &git_dir, &branch);
     store(
+        &crate::fsio::files::Disk,
         root,
         &crate::recorder::record_path(&git_dir, family, &branch, claim.as_deref()),
         derived,
@@ -2508,7 +2539,7 @@ fn named_path(root: &Path, verb: &str, family: &str) -> Result<PathBuf> {
             "{verb}: HEAD resolves to no commit, so there is nothing to key the record on"
         )));
     };
-    let claim = claim_of(&git_dir, &branch);
+    let claim = claim_of(&crate::fsio::files::Disk, &git_dir, &branch);
     Ok(crate::recorder::record_path(
         &git_dir,
         family,
@@ -2527,6 +2558,7 @@ fn named_path(root: &Path, verb: &str, family: &str) -> Result<PathBuf> {
 /// As [`named_path`], and an internal error when the store cannot be written.
 pub(crate) fn store_named(verb: &str, family: &str, body: &str) -> Result<()> {
     store(
+        &crate::fsio::files::Disk,
         Path::new("."),
         &named_path(Path::new("."), verb, family)?,
         body,
@@ -2725,7 +2757,12 @@ pub(crate) fn keyed_read(git_dir: &Path, family: &str, key: &str) -> Option<Stri
 ///
 /// An internal error when the store cannot be written.
 pub(crate) fn keyed_write(git_dir: &Path, family: &str, key: &str, value: &str) -> Result<()> {
-    store(Path::new("."), &keyed_path(git_dir, family, key), value)
+    store(
+        &crate::fsio::files::Disk,
+        Path::new("."),
+        &keyed_path(git_dir, family, key),
+        value,
+    )
 }
 
 /// Remove one keyed record, where an absent one is already the answer.
@@ -2768,6 +2805,7 @@ pub(crate) fn keyed_group_write(
     value: &str,
 ) -> Result<()> {
     store(
+        &crate::fsio::files::Disk,
         Path::new("."),
         &keyed_group_path(git_dir, family, group, key),
         value,
@@ -2816,6 +2854,7 @@ pub(crate) fn keyed_group_remove(
 /// A [`UsageError`] when the family or key is not a single path component; an
 /// internal error when the store cannot be written.
 pub fn run_keyed(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     input: &mut crate::input::Input,
     family: &str,
@@ -2824,7 +2863,7 @@ pub fn run_keyed(
     let family = safe_component("family", family)?;
     let value = verdict_lines(input)?;
     let git_dir = crate::git::store_git_dir(root)?;
-    store(root, &keyed_path(&git_dir, &family, key), &value)?;
+    store(files, root, &keyed_path(&git_dir, &family, key), &value)?;
     Ok(ExitCode::Success)
 }
 
@@ -3187,19 +3226,40 @@ mod tests {
     /// Fails by: a branch's claim not partitioning the record it keys.
     #[test]
     fn a_claim_is_read_off_the_branch_receipt() {
-        let git_dir = crate::scratch::scratch("record-claim-of");
-        assert_eq!(claim_of(&git_dir, "work/a"), None);
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let git_dir = Path::new("/repo/.git");
+        assert_eq!(claim_of(&files, git_dir, "work/a"), None);
         let receipts = git_dir.join("batten-receipts");
-        std::fs::create_dir_all(&receipts).unwrap();
-        std::fs::write(
-            receipts.join(crate::claim::receipt_name("work/a")),
-            "CLOUD-2 CLOUD-1\n",
-        )
-        .unwrap();
+        files.create_dir_all(&receipts).unwrap();
+        files
+            .replace(
+                &receipts.join(crate::claim::receipt_name("work/a")),
+                b"CLOUD-2 CLOUD-1\n",
+            )
+            .unwrap();
         assert_eq!(
-            claim_of(&git_dir, "work/a"),
+            claim_of(&files, git_dir, "work/a"),
             Some("CLOUD-1-CLOUD-2".to_owned())
         );
+    }
+
+    /// A record verb writes through the run's filesystem: the value lands in
+    /// the store it is handed, and the disk under the same repository holds
+    /// nothing.
+    ///
+    /// Fails by: `store` writing the disk beside the filesystem it is handed.
+    #[test]
+    fn a_keyed_record_lands_only_in_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let root = crate::scratch::scratch("record-keyed-held");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let files = crate::fsio::files::Memory::default();
+        let mut input = crate::input::Input::new(Some("engine x\n".to_owned()), None, None);
+        run_keyed(&files, &root, &mut input, "fam", "k").unwrap();
+        let path = keyed_path(&crate::git::store_git_dir(&root).unwrap(), "fam", "k");
+        assert_eq!(files.source_text(&path).unwrap(), "engine x\n");
+        assert!(crate::fsio::files::Disk.source_text(&path).is_err());
     }
 
     /// Fails by: a stale record that will not remove reported as removed.

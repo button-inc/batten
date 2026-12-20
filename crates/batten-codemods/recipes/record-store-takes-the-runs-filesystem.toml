@@ -1,0 +1,55 @@
+requires = "^1.16"
+summary = "record's store and its claim partition take the run's filesystem; the record verbs hand it on from the run's parse cache, and the shared writers keep the disk until their own slice (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/record.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "store",
+    "claim_of",
+    "run_forge",
+    "run_forge_fetch",
+    "run_suites",
+    "flag_ratchet",
+    "run_plan",
+    "run_keyed",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "store",
+    "claim_of",
+    "run_forge",
+    "run_suites",
+    "run_plan",
+    "run_keyed",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run",
+    "store_tool",
+    "run_validate",
+    "run_closes",
+    "run_derive",
+    "run_probe",
+    "decide_record",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "store",
+    "claim_of",
+  ], from = [
+    "files",
+  ], to = "&crate::fsio::files::Disk", within = [
+    "family_path",
+    "named_path",
+    "plan_mechanisms",
+    "stored_derived",
+    "store_derived",
+    "store_named",
+    "keyed_write",
+    "keyed_group_write",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_forge",
+  ], pair = [
+    "files",
+    "fixture",
+  ] },
+]
