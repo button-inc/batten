@@ -805,9 +805,15 @@ impl SourcedStore {
     /// than the record's own `seen_at`, because [`older_than`] is already the
     /// one spelling of *how old is a receipt* and a second one is a second thing
     /// to drift.
-    pub(crate) fn expired(&self, check: &str, max_age: u64, now: std::time::SystemTime) -> bool {
+    pub(crate) fn expired(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        check: &str,
+        max_age: u64,
+        now: std::time::SystemTime,
+    ) -> bool {
         self.path(check)
-            .is_some_and(|path| older_than(&path, max_age, now))
+            .is_some_and(|path| older_than(files, &path, max_age, now))
     }
 }
 
@@ -1046,8 +1052,13 @@ fn receipt_file(
 /// exactly as the validity functions decided it. An age nobody could measure must
 /// not become a refusal — that would make a guard fail on a property of the
 /// environment rather than of the work.
-fn older_than(path: &Path, max_age: u64, now: std::time::SystemTime) -> bool {
-    let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
+fn older_than(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    max_age: u64,
+    now: std::time::SystemTime,
+) -> bool {
+    let Some(modified) = files.modified(path) else {
         return false;
     };
     now.duration_since(modified)
@@ -1191,7 +1202,7 @@ pub(crate) fn verdicts(
                         named.as_deref(),
                         delta_identity.as_deref(),
                     )
-                    .filter(|path| older_than(path, max_age, now))
+                    .filter(|path| older_than(files, path, max_age, now))
                     .map_or(Validity::Valid, |_| Validity::Expired),
                     (verdict, _) => verdict,
                 };
@@ -2698,7 +2709,9 @@ mod tests {
 
     #[test]
     fn a_store_finds_each_check_s_record_under_its_subject() {
-        let git_dir = crate::scratch::scratch("sourced");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = std::path::PathBuf::from("/repo/.git");
         let store = SourcedStore {
             git_dir: git_dir.clone(),
             subjects: BTreeMap::from([(String::from("open"), String::from("CLOUD-1"))]),
@@ -2707,26 +2720,25 @@ mod tests {
         assert_eq!(store.path("open"), Some(path.clone()));
         assert_eq!(store.path("other"), None);
         assert!(
-            store.record(&crate::fsio::files::Disk, "open").is_none(),
+            store.record(&files, "open").is_none(),
             "no record is could-not-look"
         );
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, sourced(3).render()).unwrap();
+        files.create_dir_all(path.parent().unwrap()).unwrap();
+        files
+            .replace(&path, sourced(3).render().as_bytes())
+            .unwrap();
         assert_eq!(
-            store
-                .record(&crate::fsio::files::Disk, "open")
-                .map(|record| record.rows),
+            store.record(&files, "open").map(|record| record.rows),
             Some(3)
         );
-        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let written = files.modified(&path).unwrap();
         let later = written + std::time::Duration::from_secs(60);
-        assert!(store.expired("open", 30, later));
-        assert!(!store.expired("open", 120, later));
+        assert!(store.expired(&files, "open", 30, later));
+        assert!(!store.expired(&files, "open", 120, later));
         assert!(
-            !store.expired("other", 0, later),
+            !store.expired(&files, "other", 0, later),
             "no record is never expired"
         );
-        let _ = std::fs::remove_dir_all(&git_dir);
     }
 
     /// The store and the writer resolve a subject the same way, from this
@@ -3820,21 +3832,22 @@ mod tests {
     /// and an age nobody could measure is never a refusal.
     #[test]
     fn a_receipt_is_older_than_its_bound_only_strictly_past_it() {
-        let dir = crate::scratch::scratch("older");
-        let path = dir.join("receipt");
-        std::fs::write(&path, "x").unwrap();
-        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let path = Path::new("/receipt");
+        files.replace(path, b"x").unwrap();
+        let written = files.modified(path).unwrap();
         let at = |seconds: u64| written + std::time::Duration::from_secs(seconds);
-        assert!(older_than(&path, 30, at(60)));
-        assert!(!older_than(&path, 60, at(60)));
-        assert!(!older_than(&path, 90, at(60)));
+        assert!(older_than(&files, path, 30, at(60)));
+        assert!(!older_than(&files, path, 60, at(60)));
+        assert!(!older_than(&files, path, 90, at(60)));
         assert!(!older_than(
-            &path,
+            &files,
+            path,
             0,
             written - std::time::Duration::from_secs(5)
         ));
-        assert!(!older_than(&dir.join("absent"), 0, at(60)));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!older_than(&files, Path::new("/absent"), 0, at(60)));
     }
 
     #[test]

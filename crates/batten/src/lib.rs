@@ -25823,7 +25823,7 @@ fn receipt_facts(
             // bound pays no `stat`.
             let verdict = match (verdict, max_ages.get(*check)) {
                 (receipt::Validity::Valid, Some(&max_age))
-                    if store.expired(check, max_age, now) =>
+                    if store.expired(cache.files(), check, max_age, now) =>
                 {
                     receipt::Validity::Expired
                 }
