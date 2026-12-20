@@ -2666,7 +2666,7 @@ fn distance_bounded(repository: &str, tag: &str) -> Option<Distance> {
 /// THE KEY IS READ RAW, by [`engine::top_level`], never through a load: a
 /// notice exists for a pin that is behind, and a config this engine cannot
 /// load must not silence it.
-fn notice_enabled(root: &Path, text: &str) -> bool {
+fn notice_enabled(files: &dyn crate::fsio::files::Files, root: &Path, text: &str) -> bool {
     let var = |name: &str| host::var(name).filter(|value| !value.is_empty());
     if var("CI").is_some() {
         return false;
@@ -2675,7 +2675,9 @@ fn notice_enabled(root: &Path, text: &str) -> bool {
         return false;
     }
     let key = |text: &str| engine::top_level(text, "update_notice")?.as_bool();
-    let local = crate::fsio::stream::source_text(root.join(resolve::LOCAL_CONFIG_FILE)).ok();
+    let local = files
+        .source_text_at(root.join(resolve::LOCAL_CONFIG_FILE))
+        .ok();
     local
         .as_deref()
         .and_then(key)
@@ -2691,8 +2693,8 @@ fn notice_enabled(root: &Path, text: &str) -> bool {
 /// `engine update`, a hand edit or a checkout — or when its window has passed:
 /// [`NOTICE_RETRY`] after a failed lookup, so an offline session pays at most
 /// once an hour, and [`NOTICE_TTL`] after one that answered.
-fn notice_due(stamp: &Path, now: u64, tag: &str) -> bool {
-    let text = crate::fsio::stream::source_text(stamp).unwrap_or_default();
+fn notice_due(files: &dyn crate::fsio::files::Files, stamp: &Path, now: u64, tag: &str) -> bool {
+    let text = files.source_text_at(stamp).unwrap_or_default();
     let mut fields = text.split('\t').map(str::trim);
     let last = fields
         .next()
@@ -2792,10 +2794,10 @@ fn notice_once(
     let now = now_unix();
     let branch = git::current_branch(&root)?;
     let stamp = notice_stamp(&root, branch.as_deref())?;
-    if !notice_due(&stamp, now, &tag) {
+    if !notice_due(files, &stamp, now, &tag) {
         return Ok(());
     }
-    let speak = notice_enabled(&root, &text);
+    let speak = notice_enabled(files, &root, &text);
     if !speak && ask.record.is_none() {
         return Ok(());
     }
@@ -3568,10 +3570,10 @@ fn run_engine(
             ..
         } => return engine_pin_source_only(&root, out),
         cli::EngineCommand::Pin { value, check, .. } => {
-            return engine_pin(&root, value.as_deref(), check, out);
+            return engine_pin(cache.files(), &root, value.as_deref(), check, out);
         }
         cli::EngineCommand::Gate { lanes, landing } => {
-            return engine_gate(answering, &root, &lanes, landing, out);
+            return engine_gate(cache.files(), answering, &root, &lanes, landing, out);
         }
         cli::EngineCommand::Install => {
             return engine_install(
@@ -3686,13 +3688,14 @@ fn run_outdated(
 /// engine's own release, which is how the release pull request moves the pin
 /// with the version it bumps.
 fn engine_pin(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     value: Option<&str>,
     check: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let path = root.join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::stream::source_text(&path)?;
+    let text = files.source_text_at(&path)?;
     let source = || -> Result<crate::config_model::Pin> {
         Ok(crate::config_model::Pin {
             release: None,
@@ -3771,7 +3774,7 @@ fn engine_pin(
              `batten engine stamp` with that build, then `engine pin source` with it"
         )));
     }
-    durable::replace(&path, rewritten)?;
+    files.replace_at(&path, rewritten)?;
     writeln!(out, "{}", path.display())?;
     if let Some(digest) = source {
         return install_source(root, &digest, out);
@@ -3823,6 +3826,7 @@ fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> 
 ///
 /// Every finding is a pointer: the file, the token, the pin.
 fn engine_gate(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     root: &Path,
     lanes: &[String],
@@ -3830,7 +3834,7 @@ fn engine_gate(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let config_path = root.join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::stream::source_text(&config_path)?;
+    let text = files.source_text_at(&config_path)?;
     let tag = match engine::declared(&text).map(crate::config_model::Pin::kind) {
         Some(engine::PinKind::Release(tag)) => tag,
         // A SOURCE PIN NEVER LANDS, AND LAPS STILL RUN ON IT (8 Dec, G3), as
@@ -3912,12 +3916,7 @@ fn engine_gate(
     };
     let lanes = lanes
         .iter()
-        .map(|lane| {
-            Ok((
-                lane.clone(),
-                crate::fsio::stream::source_text(root.join(lane))?,
-            ))
-        })
+        .map(|lane| Ok((lane.clone(), files.source_text_at(root.join(lane))?)))
         .collect::<Result<Vec<_>>>()?;
     engine_gate_judged(&config_path, &text, tag, &lanes, &runs, out)
 }
@@ -5403,8 +5402,8 @@ fn declared_ledger(
 
 /// Read and parse the declared ledger. An absent file is an empty ledger — the
 /// ordinary state before the first record.
-fn read_ledger(path: &Path) -> Result<Vec<defects::Record>> {
-    defects::parse(&crate::fsio::stream::source_text(path).unwrap_or_default())
+fn read_ledger(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<Vec<defects::Record>> {
+    defects::parse(&files.source_text_at(path).unwrap_or_default())
 }
 
 /// List recorded defects, as pointers (CLOUD-52).
@@ -5418,7 +5417,7 @@ fn run_defects_query(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let (declared, path) = declared_ledger(cache, Path::new("."), overrides)?;
-    let records = read_ledger(&path)?;
+    let records = read_ledger(cache.files(), &path)?;
 
     // One filter, not a conjunction: the flags are alternative ways to name a
     // subset, and combining them would need a precedence nobody asked for.
@@ -5498,7 +5497,7 @@ fn run_defects_add(
         )));
     }
 
-    let existing = read_ledger(&path)?;
+    let existing = read_ledger(cache.files(), &path)?;
     let (summary, fresh) = defects::plan(&existing, &incoming)?;
 
     if dry_run {
@@ -9659,6 +9658,7 @@ fn bot_lane(
 /// gets no row. The alternative is a tracker row asserting a bump nobody
 /// proposed.
 fn derive_row(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     lane: &crate::config_model::BotLane,
@@ -9683,13 +9683,13 @@ fn derive_row(
             pull.login
         ))]));
     }
-    let files = bot::forge::files(fixture, &lane.repo, number)?;
-    let owned = bot::owned(&files, &lane.owned_manifests)?;
+    let changed = bot::forge::files(fixture, &lane.repo, number)?;
+    let owned = bot::owned(&changed, &lane.owned_manifests)?;
     if owned.is_empty() {
         // Pointer-only: the paths, never their contents.
         let mut why = vec![verdict::artifact("no owned manifest among")];
         why.extend(
-            files
+            changed
                 .iter()
                 .map(|path| verdict::Subject::Path { path: path.clone() }),
         );
@@ -9704,8 +9704,9 @@ fn derive_row(
         )]));
     };
     let repo_root = git::repo_root(root)?;
-    let template =
-        crate::fsio::stream::source_text(repo_root.join(&lane.body_template)).map_err(|err| {
+    let template = files
+        .source_text_at(repo_root.join(&lane.body_template))
+        .map_err(|err| {
             UsageError::raise(format!(
                 "bot lane: cannot read body_template {}: {err}",
                 lane.body_template
@@ -9748,7 +9749,7 @@ fn run_pr_derive(
     // the verdict code — so the refusal path is not caught here. Catching it would
     // put a forge that could not be reached and a pull request the lane declines
     // to file on the same exit code, and those are different claims.
-    let (_, title, body) = derive_row(fixture, Path::new("."), &lane, number)?;
+    let (_, title, body) = derive_row(cache.files(), fixture, Path::new("."), &lane, number)?;
     let payload = batten_facts::json::json!({
         "id": "CLOUD-NEW",
         "status": "Todo",
@@ -9782,7 +9783,7 @@ fn run_pr_file(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let lane = bot_lane(cache, Path::new("."), overrides)?;
-    let (_, title, body) = derive_row(fixture, Path::new("."), &lane, number)?;
+    let (_, title, body) = derive_row(cache.files(), fixture, Path::new("."), &lane, number)?;
     let issue = file_mirror(fixture, &lane, number, &title, &body)?;
     output::message(
         mode,
@@ -9900,7 +9901,7 @@ fn run_pr_ensure(
         // `derive_row` refuses a pull request that is not this lane's before
         // anything is written, which is what keeps a refusal from leaving a
         // half-filed row.
-        let (_, title, body) = derive_row(fixture, Path::new("."), &lane, number)?;
+        let (_, title, body) = derive_row(cache.files(), fixture, Path::new("."), &lane, number)?;
         let filed = file_mirror(fixture, &lane, number, &title, &body)?;
         output::message(
             mode,
@@ -10367,7 +10368,7 @@ fn run_claim_bot(
     // The same derivation `pr derive` performs, for its refusals rather than its
     // payload: the receipt asserts the diff touches only manifests the lane owns,
     // and that is the check that decides it.
-    derive_row(fixture, Path::new("."), &lane, &number)?;
+    derive_row(cache.files(), fixture, Path::new("."), &lane, &number)?;
     let Some(key) = bot::named_key(&pull.body, &lane.key_prefix) else {
         return refuse_claim_bot(
             err,
@@ -15826,13 +15827,13 @@ fn run_land_singleton(
     crate::recorder::record_wait_entry(cache.files(), root, "singleton");
     match task::singleton_acquire(&git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
         task::Claim::Taken => {
-            forget_dispatch(root, &git_dir);
+            forget_dispatch(cache.files(), root, &git_dir);
             // THE LAP COMES FIRST (CLOUD-2842): a reach seed running now is
             // ended and left owed until this lap releases the lock.
             let _ = mutate::resume::preempt(root);
         }
         task::Claim::Reclaimed(corpse) => {
-            forget_dispatch(root, &git_dir);
+            forget_dispatch(cache.files(), root, &git_dir);
             let _ = mutate::resume::preempt(root);
             writeln!(
                 out,
@@ -15841,7 +15842,7 @@ fn run_land_singleton(
         }
         task::Claim::Held { holder, phase } => {
             // The dispatch is answered too: refused, so it is no land on its way.
-            forget_dispatch(root, &git_dir);
+            forget_dispatch(cache.files(), root, &git_dir);
             let doing = phase.unwrap_or_else(|| String::from("unknown"));
             writeln!(
                 err,
@@ -19696,14 +19697,19 @@ fn lap_published(
         ),
         (lap_corpus::RATES_ENV.to_owned(), rates.line()),
     ];
-    if let Some(share) = last.and_then(|last| change_share(root, last, head)) {
+    if let Some(share) = last.and_then(|last| change_share(files, root, last, head)) {
         published.push((lap_corpus::CHANGE_ENV.to_owned(), share));
     }
     published
 }
 
 /// `changed/tracked` lines between `last` and `head` (CLOUD-3123 M7).
-fn change_share(root: &Path, last: &str, head: &str) -> Option<String> {
+fn change_share(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    last: &str,
+    head: &str,
+) -> Option<String> {
     let changed: u64 = git::paths_changed_between(root, last, head)
         .ok()?
         .iter()
@@ -19719,7 +19725,7 @@ fn change_share(root: &Path, last: &str, head: &str) -> Option<String> {
     let tracked: u64 = git::tracked_paths(root)
         .ok()?
         .iter()
-        .filter_map(|path| crate::fsio::stream::source_text(root.join(path)).ok())
+        .filter_map(|path| files.source_text_at(root.join(path)).ok())
         .map(|text| u64::try_from(text.lines().count()).unwrap_or(u64::MAX))
         .sum();
     Some(format!("{changed}/{tracked}"))
@@ -24100,7 +24106,7 @@ fn disk_admits(
         crate::recorder::record_wait_entry(cache.files(), root, "disk");
         let waited = if collect::await_collectors(&held) {
             "a collector".to_owned()
-        } else if let Some(task) = foreign_singleton(root)
+        } else if let Some(task) = foreign_singleton(cache.files(), root)
             && collect::await_builds(&held)
         {
             task
@@ -24148,13 +24154,13 @@ const fn waited_and_gained(freed_bytes: u64, free_after_mb: u64, before_mb: u64)
 /// A batten singleton held by a live process other than this one, by task
 /// name: the background build a below-floor step may wait for. This process's
 /// own lock (`land`'s, taken under its pid) is never one.
-fn foreign_singleton(root: &Path) -> Option<String> {
+fn foreign_singleton(files: &dyn crate::fsio::files::Files, root: &Path) -> Option<String> {
     let git_dir = crate::git::found_store_git_dir(root)?;
     let own = std::process::id().to_string();
-    std::fs::read_dir(git_dir.join(task::SINGLETON_DIR))
+    files
+        .list(&git_dir.join(task::SINGLETON_DIR))
         .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
+        .into_iter()
         .find(|task| task::singleton_holder(&git_dir, task).is_some_and(|holder| holder != own))
 }
 
@@ -26697,7 +26703,12 @@ fn boundary_prologue(
         return Ok(Some(HookDispatch::undenied(ExitCode::Success)));
     }
     rearm_unlanded(cache.files(), Path::new("."), envelope);
-    record_directive(Path::new("."), &harness.capabilities(), envelope);
+    record_directive(
+        cache.files(),
+        Path::new("."),
+        &harness.capabilities(),
+        envelope,
+    );
     subagent_report_boundary(cache, Path::new("."), harness, envelope, out, err)
 }
 
@@ -28925,22 +28936,29 @@ fn snapshot_protected(
 /// The `paths` whose working-tree bytes equal their blob at the CURRENT `HEAD`,
 /// a path absent from both included (CLOUD-2923). Empty when `HEAD` cannot be
 /// read, which excuses nothing and prescribes `git restore` for every path.
-fn paths_at_head(root: &Path, paths: &[String]) -> std::collections::BTreeSet<String> {
+fn paths_at_head(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    paths: &[String],
+) -> std::collections::BTreeSet<String> {
     let names: Vec<&str> = paths.iter().map(String::as_str).collect();
     let Some(committed) = git::head_blob_ids(root, &names) else {
         return std::collections::BTreeSet::new();
     };
     paths
         .iter()
-        .filter(
-            |path| match crate::fsio::stream::source_bytes(root.join(path.as_str())) {
+        .filter(|path| {
+            match files
+                .open(&root.join(path.as_str()))
+                .and_then(crate::fsio::stream::whole_bytes_of)
+            {
                 Ok(bytes) => git::blob_id_of(&bytes).as_ref() == committed.get(path.as_str()),
                 Err(error) => {
                     error.kind() == std::io::ErrorKind::NotFound
                         && !committed.contains_key(path.as_str())
                 }
-            },
-        )
+            }
+        })
         .cloned()
         .collect()
 }
@@ -29071,7 +29089,7 @@ fn protected_escape(
     // EXCUSED ONLY WHERE HISTORY BROUGHT IT (CLOUD-2923): a path the pushed
     // move changed, left at `HEAD`'s bytes. `HEAD` unmoved, or a path the move
     // left alone, is the call's own write however it equals `HEAD`.
-    let at_head = paths_at_head(&root, &unnamed);
+    let at_head = paths_at_head(cache.files(), &root, &unnamed);
     let moved_in = moved_in_by_history(&root, &snapshot, &unnamed);
     unnamed.retain(|path| !(at_head.contains(path) && moved_in.contains(path)));
     let Some(first) = unnamed.first() else {
@@ -32651,7 +32669,7 @@ fn ladder_rungs(
     let mut rungs = Vec::new();
     // READ BEFORE THE UNLANDED REFUSAL, which consumes the dispatch receipt to
     // excuse its own Stop: the watchdog below must see the same land in flight.
-    let landing = land_under_way(Path::new("."));
+    let landing = land_under_way(cache.files(), Path::new("."));
     // AFTER `record_state`, so it judges this Stop's verdict, and BEFORE the
     // pointer, which writes this Stop's spoken receipt: the refusal is for a
     // pointer an EARLIER Stop spoke (CLOUD-2441).
@@ -32674,7 +32692,7 @@ fn ladder_rungs(
     // A REPORT OF AN UNREAD SESSION (CLOUD-2967), the fourth native Stop
     // refusal, once more only where the three above decided nothing.
     if block.is_none() {
-        *block = unread_session_block(policy, envelope, root);
+        *block = unread_session_block(cache.files(), policy, envelope, root);
     }
     // A LAP BEHIND THE PUSHED TIP (CLOUD-2904), ahead of the idle check: a
     // turn the operator opened is no reason to leave a stale lap running.
@@ -32764,7 +32782,7 @@ fn filed_rows_rung(
     if envelope.event != crate::config_model::Event::Stop
         || block.is_some()
         || !envelope.writes_available()
-        || land_under_way(Path::new(".")).held
+        || land_under_way(cache.files(), Path::new(".")).held
     {
         return;
     }
@@ -33309,7 +33327,12 @@ const CORRECTIONS: &str = "corrections";
 /// operator. One JSON line per message, so a prompt spanning lines stays one
 /// entry. Fail-silent like every hook-path write: a journal that will not take
 /// an entry must never cost the prompt.
-fn record_directive(root: &Path, capabilities: &hook::Capabilities, envelope: &hook::Envelope) {
+fn record_directive(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    capabilities: &hook::Capabilities,
+    envelope: &hook::Envelope,
+) {
     if envelope.event != crate::config_model::Event::UserPromptSubmit {
         return;
     }
@@ -33330,10 +33353,10 @@ fn record_directive(root: &Path, capabilities: &hook::Capabilities, envelope: &h
     };
     let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
     if let Some(parent) = journal.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = files.create_dir_all_at(parent);
     }
     let line = batten_facts::json::json!({ "text": prompt }).to_string();
-    let _ = crate::durable::append(&journal, &line);
+    let _ = files.append(&journal, &line);
 }
 
 /// Point a compacted context at the branch's directives journal (CLOUD-2811).
@@ -33685,7 +33708,7 @@ fn idle_under_lap_block(
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
-    if !stop_gate_on(cache, root, |gates| gates.idle) || !land_under_way(root).held {
+    if !stop_gate_on(cache, root, |gates| gates.idle) || !land_under_way(cache.files(), root).held {
         return None;
     }
     let source = envelope.transcript.as_deref()?;
@@ -33758,7 +33781,8 @@ fn stale_lap_block(
     root: &Path,
 ) -> Option<refusal::Refusal> {
     // OPT-IN (CLOUD-3104, raise-only), as every Stop gate is.
-    if !land_under_way(root).held || !stop_gate_on(cache, root, |gates| gates.stale) {
+    if !land_under_way(cache.files(), root).held || !stop_gate_on(cache, root, |gates| gates.stale)
+    {
         return None;
     }
     let lap = crate::lap_tree::of(root).ok()?;
@@ -33881,6 +33905,7 @@ const SESSION_ID_PATTERN: &str = "session-id";
 /// records; each is recorded before the refusal is issued, so a second Stop
 /// over the same id passes (CLOUD-889). An unwritable receipt refuses nothing.
 fn unread_session_block(
+    files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     root: &Path,
@@ -33920,12 +33945,12 @@ fn unread_session_block(
         return None;
     }
     if let Some(parent) = receipt.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = files.create_dir_all_at(parent);
     }
     // An unwritable receipt would refuse every Stop: a refusal that cannot
     // record itself is not issued.
     for id in &unread {
-        crate::durable::append(&receipt, &format!("{session} {id}")).ok()?;
+        files.append(&receipt, &format!("{session} {id}")).ok()?;
     }
     let subjects: Vec<verdict::Subject> = unread.iter().map(|id| verdict::artifact(id)).collect();
     Some(refusal::Refusal::engine(
@@ -34281,7 +34306,7 @@ struct LandMotion {
 
 /// Read [`LandMotion`] without consuming anything, so it is asked BEFORE the
 /// unlanded refusal spends the dispatch receipt to excuse its own Stop.
-fn land_under_way(root: &Path) -> LandMotion {
+fn land_under_way(files: &dyn crate::fsio::files::Files, root: &Path) -> LandMotion {
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return LandMotion::default();
     };
@@ -34289,12 +34314,10 @@ fn land_under_way(root: &Path) -> LandMotion {
         .ok()
         .flatten()
         .and_then(|branch| {
+            // The receipt is written once, so its change time is its write.
             let receipt = recorder::record_path(&git_dir, LAND_DISPATCHED, &branch, None);
-            std::fs::metadata(receipt)
-                .and_then(|meta| meta.modified())
-                .ok()
+            files.identity(&receipt).map(|(_, changed)| changed)
         })
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|at| at.as_secs());
     LandMotion {
         held: task::singleton_holder(&git_dir, LAND_TASK).is_some(),
@@ -34420,9 +34443,9 @@ fn watchdog_stop(
 /// Drop the `land-dispatched` receipt once the land it recorded holds the lock,
 /// or is refused it (CLOUD-2370): it meant "started, not yet locked", and left
 /// behind it would excuse this land's own later crash at the Stop watchdog.
-fn forget_dispatch(root: &Path, git_dir: &Path) {
+fn forget_dispatch(files: &dyn crate::fsio::files::Files, root: &Path, git_dir: &Path) {
     if let Some(branch) = git::current_branch(root).ok().flatten() {
-        let _ = std::fs::remove_file(recorder::record_path(
+        let _ = files.remove_file_at(recorder::record_path(
             git_dir,
             LAND_DISPATCHED,
             &branch,
@@ -35792,10 +35815,13 @@ fn defer_backgrounded(
 ///
 /// Every failure is silent and returns `None`, matching the mint boundary's own
 /// documented posture: the gate that reads the receipt simply denies again.
-fn recover_spilled(result: &batten_facts::json::Value) -> Option<batten_facts::json::Value> {
+fn recover_spilled(
+    files: &dyn crate::fsio::files::Files,
+    result: &batten_facts::json::Value,
+) -> Option<batten_facts::json::Value> {
     let text = result.as_str()?;
     let path = facts::spilled_path(text)?;
-    let bytes = crate::fsio::stream::source_text(path).ok()?;
+    let bytes = files.source_text_at(path).ok()?;
     facts::payload_in(&batten_facts::json::from_str(&bytes).ok()?)
 }
 
@@ -36032,7 +36058,7 @@ fn mint_receipts(
             crate::config_model::MintMode::Append => {
                 cache.files().append_whole_lines_at(&path, &record)
             }
-            crate::config_model::MintMode::Clear => clear_minted(&path),
+            crate::config_model::MintMode::Clear => clear_minted(cache.files(), &path),
         };
         if written.is_ok() {
             written_now.insert(filename);
@@ -36042,7 +36068,7 @@ fn mint_receipts(
         // failed write, a review that really finished would leave no record.
         if let Some((claimed, original)) = claim {
             let _ = if written.is_ok() {
-                clear_minted(&claimed)
+                clear_minted(cache.files(), &claimed)
             } else {
                 std::fs::rename(&claimed, &original)
             };
@@ -36052,8 +36078,8 @@ fn mint_receipts(
 
 /// Remove a minted record (CLOUD-2083). A record already gone is the state the
 /// row asks for, so it is not an error.
-fn clear_minted(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
+fn clear_minted(files: &dyn crate::fsio::files::Files, path: &Path) -> std::io::Result<()> {
+    match files.remove_file_at(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -36177,7 +36203,7 @@ fn record_mints(
     // over a path still records its could-not-look token. What changes is only
     // that a row reading none of it is no longer stopped on the way.
     let result = facts::payload_in(&envelope.result)
-        .or_else(|| recover_spilled(&envelope.result))
+        .or_else(|| recover_spilled(cache.files(), &envelope.result))
         .unwrap_or(batten_facts::json::Value::Null);
     let Ok(policy) = load_policy_tables(cache, loads, overrides) else {
         return;
@@ -38006,6 +38032,7 @@ enum Surface {
 /// [`UsageError`] (→ exit `1`) for a judge row with no resolvable command, a
 /// program absent from `PATH`, or a payload the boundary refuses.
 fn run_judges(
+    files: &dyn crate::fsio::files::Files,
     err: &mut dyn Write,
     mode: Mode,
     config: &resolve::Resolved,
@@ -38025,7 +38052,7 @@ fn run_judges(
         config.judge.as_ref().and_then(|j| j.max_payload_bytes),
         None,
     );
-    let files = crate::git::tree_files(root)?;
+    let tree = crate::git::tree_files(root)?;
 
     let mut raised = Vec::new();
     for rule in rows {
@@ -38034,7 +38061,7 @@ fn run_judges(
             continue;
         };
         let criteria = rule.criteria.clone().unwrap_or_default();
-        let matched: Vec<&String> = files
+        let matched: Vec<&String> = tree
             .iter()
             .filter(|path| crate::selector::glob_match(glob, path))
             .collect();
@@ -38051,7 +38078,10 @@ fn run_judges(
                 path: Some((*path).clone()),
                 line: None,
                 class: crate::config_model::PayloadClass::FileText,
-                bytes: crate::fsio::stream::source_bytes(root.join(path)).unwrap_or_default(),
+                bytes: files
+                    .open(&root.join(path))
+                    .and_then(crate::fsio::stream::whole_bytes_of)
+                    .unwrap_or_default(),
             });
         }
         let rule_text = judge::RuleText {
@@ -40769,7 +40799,7 @@ fn run_rules(
     // orphan (CLOUD-311).
     let mut custody_orphaned = false;
     if live && surface == Surface::Spawning {
-        let raised = run_judges(err, mode, &config, &root)?;
+        let raised = run_judges(cache.files(), err, mode, &config, &root)?;
         register_advisories(cache, Path::new("."), &raised, err)?;
         // The enforce surface's own findings, journalled from where they already
         // run (CLOUD-529). Gated on the surface and not on the kind: `check` must
@@ -41234,9 +41264,12 @@ pub const LATEST_RELEASE: &str = "latest";
 /// Could-not-look (exit `3`), never a usage refusal and never a pass, when the
 /// clone is shallow (naming `--unshallow`), when no commit in the first-parent
 /// history records the tag, or, with no lock, when no tag exists at all.
-fn release_baseline(root: &Path) -> Result<(String, String)> {
+fn release_baseline(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> Result<(String, String)> {
     let lock = crate::install::LOCK_FILE;
-    if let Ok(text) = crate::fsio::stream::source_text(root.join(lock)) {
+    if let Ok(text) = files.source_text_at(root.join(lock)) {
         let tag = crate::install::Lock::parse(&text)?.tag;
         let changes = git::path_changes(root, lock).map_err(|_| {
             anyhow::anyhow!(
@@ -41330,7 +41363,7 @@ fn run_config_deprecations(
     // at its bake commit, never at a tag a clone may lack.
     let resolved;
     let (against, revision) = if against == LATEST_RELEASE {
-        resolved = release_baseline(root)?;
+        resolved = release_baseline(cache.files(), root)?;
         (resolved.0.as_str(), resolved.1.as_str())
     } else {
         (against, against)
@@ -42053,7 +42086,7 @@ fn run_ci_suites(
 ) -> Result<ExitCode> {
     let root = git::repo_root(root)?;
     let root = Path::new(&root);
-    let suites = bats_suites(root);
+    let suites = bats_suites(cache.files(), root);
     // The consumer's own shared inputs (rule 1). An unresolvable config is
     // could-not-look like every other failure in this verb, and could-not-look
     // widens.
@@ -42109,15 +42142,20 @@ fn run_ci_suites(
 /// Present rather than merely tracked, and for `select`'s reason: every path
 /// this emits is one the consumer hands to bats, and a file bats cannot open is
 /// not a suite to run -- which is exactly the state a retirement passes through.
-fn bats_suites(root: &Path) -> std::collections::BTreeSet<String> {
+fn bats_suites(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> std::collections::BTreeSet<String> {
     let mut found = std::collections::BTreeSet::new();
-    if let Ok(entries) = std::fs::read_dir(root.join("tests")) {
-        for entry in entries.filter_map(std::result::Result::ok) {
-            let name = entry.file_name().to_string_lossy().into_owned();
+    let tests = root.join("tests");
+    if let Ok(names) = files.list(&tests) {
+        for name in names {
             if Path::new(&name)
                 .extension()
                 .is_some_and(|ext| ext == "bats")
-                && root.join("tests").join(&name).is_file()
+                && files
+                    .meta(&tests.join(&name))
+                    .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
             {
                 found.insert(format!("tests/{name}"));
             }
@@ -43920,7 +43958,7 @@ mod tests {
             String::from("never"),
         ];
         assert_eq!(
-            super::paths_at_head(&root, &paths),
+            super::paths_at_head(&crate::fsio::files::Disk, &root, &paths),
             std::collections::BTreeSet::from([String::from("kept"), String::from("never")])
         );
     }
@@ -45785,6 +45823,28 @@ mod tests {
             .unwrap();
         assert_eq!(read_capped(&files, &dir.join("at")).unwrap().len(), 1 << 20);
         assert!(read_capped(&files, &dir.join("over")).is_err());
+    }
+
+    /// Fails by: the suite listing read from the disk instead of the run's
+    /// filesystem (a store-only `.bats` goes unlisted), or a directory or a
+    /// non-`.bats` file listed as a suite.
+    #[test]
+    fn the_bats_suites_are_listed_from_the_runs_filesystem() {
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("bats-suites");
+        files
+            .create_dir_all_at(root.join("tests/held.bats"))
+            .unwrap();
+        files
+            .replace_at(root.join("tests/a.bats"), "@test \"a\" { true; }\n")
+            .unwrap();
+        files
+            .replace_at(root.join("tests/notes.md"), "x\n")
+            .unwrap();
+        assert_eq!(
+            bats_suites(&files, &root),
+            std::collections::BTreeSet::from([String::from("tests/a.bats")])
+        );
     }
 
     /// A set is judged at the call only with every entry literal, none
