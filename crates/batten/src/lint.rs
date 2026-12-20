@@ -518,7 +518,7 @@ pub fn smells(
     // requires: discharging or restating the deferral is an edit to this file,
     // where a refusal only a board action could clear would block every landing
     // on a change that cannot affect it.
-    found.extend(deferral_smells(&config, source));
+    found.extend(deferral_smells(cache.files(), &config, source));
 
     // THE LOCATED VIEW IS PRUNED TO MATCH, and this is not tidying (CLOUD-1428).
     // `Located` deserializes the raw text, which still carries every row; the
@@ -752,7 +752,7 @@ pub fn run(
             })
         })
         .transpose()?;
-    let text = match crate::fsio::stream::source_text(&path) {
+    let text = match cache.files().source_text(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             // THE MAXIMAL WEAKENING IS A VERDICT, NOT A USAGE ERROR. Deleting
@@ -938,9 +938,12 @@ pub fn host_drift(
     let payload = if source == "-" {
         input.read_to_string()?
     } else {
-        crate::fsio::stream::source_text(source).map_err(|err| {
-            crate::UsageError::raise(format!("cannot read host rules from {source}: {err}"))
-        })?
+        cache
+            .files()
+            .source_text(Path::new(source))
+            .map_err(|err| {
+                crate::UsageError::raise(format!("cannot read host rules from {source}: {err}"))
+            })?
     };
     let resolved = crate::resolve::resolve(cache, dir, overrides)?;
 
@@ -1011,7 +1014,11 @@ pub fn host_drift(
 /// A manifest this cannot read reports NOTHING, which is the could-not-look
 /// direction for a gate that adds refusals: a deferral is raised only when the
 /// tree can show its condition holds.
-fn deferral_smells(config: &Config, source: &str) -> Vec<Smell> {
+fn deferral_smells(
+    files: &dyn crate::fsio::files::Files,
+    config: &Config,
+    source: &str,
+) -> Vec<Smell> {
     if config.deferrals().is_empty() {
         return Vec::new();
     }
@@ -1019,7 +1026,7 @@ fn deferral_smells(config: &Config, source: &str) -> Vec<Smell> {
     // lint` is routinely pointed at another tree, and reading `./Cargo.toml`
     // there would compare a declared deferral against whatever manifest the
     // caller happened to be standing in.
-    let Some(pin) = workspace_rust_version(source) else {
+    let Some(pin) = workspace_rust_version(files, source) else {
         return Vec::new();
     };
     config
@@ -1040,12 +1047,12 @@ fn deferral_smells(config: &Config, source: &str) -> Vec<Smell> {
 }
 
 /// The workspace `rust-version`, or `None` when the manifest cannot be read.
-fn workspace_rust_version(source: &str) -> Option<String> {
+fn workspace_rust_version(files: &dyn crate::fsio::files::Files, source: &str) -> Option<String> {
     let beside = std::path::Path::new(source)
         .parent()
         .unwrap_or(std::path::Path::new("."))
         .join("Cargo.toml");
-    let manifest = crate::fsio::stream::source_text(beside).ok()?;
+    let manifest = files.source_text(&beside).ok()?;
     // `toml::from_str`, never `str::parse`: the `FromStr` impl reads a single
     // VALUE and rejects a document at its first table header, so parsing a
     // manifest that way silently yields `None` and the gate reports nothing.
@@ -2127,22 +2134,30 @@ mod tests {
         assert!(!format!("{err:#}").contains("no config found"), "{err:#}");
     }
 
+    /// Fails by: the manifest read anywhere but beside the config, or through
+    /// anything but the run's filesystem.
     #[test]
     fn the_workspace_rust_version_is_read_beside_the_config() {
-        let dir = crate::scratch::scratch("lint-rust-version");
-        std::fs::write(
-            dir.join("Cargo.toml"),
-            "[workspace]\nmembers = []\n\n[workspace.package]\nrust-version = \"1.80\"\n",
-        )
-        .unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = Path::new("/repo");
+        files.create_dir_all(dir).unwrap();
+        files
+            .replace(
+                &dir.join("Cargo.toml"),
+                b"[workspace]\nmembers = []\n\n[workspace.package]\nrust-version = \"1.80\"\n",
+            )
+            .unwrap();
         let source = dir.join(crate::config_model::CONFIG_FILE);
         assert_eq!(
-            workspace_rust_version(&source.to_string_lossy()).as_deref(),
+            workspace_rust_version(&files, &source.to_string_lossy()).as_deref(),
             Some("1.80")
         );
-        let elsewhere = crate::scratch::scratch("lint-rust-version-absent");
-        let source = elsewhere.join(crate::config_model::CONFIG_FILE);
-        assert_eq!(workspace_rust_version(&source.to_string_lossy()), None);
+        let source = Path::new("/elsewhere").join(crate::config_model::CONFIG_FILE);
+        assert_eq!(
+            workspace_rust_version(&files, &source.to_string_lossy()),
+            None
+        );
     }
 
     /// Fails by: the located RULES left unpruned, so a dropped row's columns

@@ -194,44 +194,41 @@ fn the_signal_ban_is_declared_and_coupled_to_the_bound_that_holds_today() {
              above are configured in clippy.toml and neither carries a level of its own."
         );
     }
-    // THE COUPLING MOVED WITH THE BOUND, and this is the half that has to be
-    // re-pointed rather than deleted. It used to read `tokio` out of
-    // `tests/ambient_authority.rs`'s ambient-crate list, because absence from the
-    // closure was what made the rows unreachable. `tokio` is in the closure now,
-    // so that list no longer answers the question and the FEATURE SET does: the
-    // rows stay unreachable exactly while `signal` and `rt-multi-thread` are off.
-    // Widening that list is therefore the event this case exists to catch — it is
-    // the moment the two `allow-invalid = true` rows go live and must lose it.
-    let features = manifest.at("workspace.dependencies.tokio.features");
-    let Look::Is(Node::List(features)) = features else {
-        panic!(
-            "[workspace.dependencies] must declare tokio with an explicit feature list; \
-                found {features:?}"
-        )
+    // THE COUPLING MOVED WITH THE BOUND. tokio is no workspace dependency of
+    // ours: it arrives as library code under hyper and h2, so no manifest here
+    // carries its feature list. What keeps the two rows unreachable is the
+    // shipped-closure gate: `deny-shipped.toml` refuses tokio's `signal` and
+    // `rt-multi-thread` over the resolved graph (step `deny-shipped`). Dropping
+    // either from that list is the event this case exists to catch — the moment
+    // the two `allow-invalid = true` rows could go live and must lose it.
+    let shipped = batten::fsio::stream::source_text(at_root("deny-shipped.toml"))
+        .expect("deny-shipped.toml is committed");
+    let Look::Is(shipped) = Format::Toml.read(&shipped) else {
+        panic!("deny-shipped.toml did not parse")
     };
-    let enabled: Vec<&str> = features
+    let Look::Is(Node::List(rows)) = shipped.at("bans.features") else {
+        panic!("deny-shipped.toml must carry a `[bans] features` list")
+    };
+    let tokio = Node::Text("tokio".to_owned());
+    let denied: Vec<&str> = rows
         .iter()
+        .filter(|row| row.at("crate") == Look::Is(&tokio))
+        .filter_map(|row| match row.at("deny") {
+            Look::Is(Node::List(features)) => Some(features),
+            _ => None,
+        })
+        .flatten()
         .filter_map(|node| match node {
             Node::Text(text) => Some(text.as_str()),
             _ => None,
         })
         .collect();
-    let defaults = manifest.at("workspace.dependencies.tokio.default-features");
-    let off = Node::Bool(false);
-    assert_eq!(
-        defaults,
-        Look::Is(&off),
-        "tokio must take `default-features = false`; found {defaults:?}. The default set carries \
-         neither banned feature today, but relying on that is relying on tokio's own defaults not \
-         to move, which is not a bound this repository holds."
-    );
     for feature in ["signal", "rt-multi-thread"] {
         assert!(
-            !enabled.contains(&feature),
-            "tokio now enables `{feature}`, so clippy.toml's matching row RESOLVES again and is \
-             the live bound rather than an unreachable one. Drop `allow-invalid = true` from that \
-             row, show the ban fires, and rewrite the comment above — a stronger guarantee was \
-             recorded there, and it has just been traded for a weaker one."
+            denied.contains(&feature),
+            "deny-shipped.toml no longer refuses tokio's `{feature}`, so clippy.toml's matching \
+             row can RESOLVE again and be the live bound rather than an unreachable one. Refuse \
+             it again, or drop `allow-invalid = true` from that row and show the ban fires."
         );
     }
     for row in [
