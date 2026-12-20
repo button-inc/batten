@@ -236,6 +236,7 @@ fn prefix(window: Window, unreadable: &mut u64) -> Read {
 /// An exact count for one conclusion, off the endpoint's own `total_count` with
 /// one row asked for: no pagination, so no cap to be truncated by.
 fn count_runs(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     path: &str,
     created: &str,
@@ -243,6 +244,7 @@ fn count_runs(
     fetch: Transport<'_>,
 ) -> Option<usize> {
     match forge::window_over(
+        files,
         git_dir,
         path,
         &[("created", created), ("status", status), ("per_page", "1")],
@@ -338,6 +340,7 @@ fn cancellations(runs: &[Run], records: &mut Vec<String>) -> Vec<i64> {
 /// cannot be read is counted, never dropped — dropping it would report a p90
 /// over the legs that happened to answer.
 fn job_queue(
+    files: &dyn crate::fsio::files::Files,
     spec: &Divergence,
     slug: &str,
     git_dir: &Path,
@@ -352,6 +355,7 @@ fn job_queue(
     {
         let jobs_path = format!("repos/{slug}/actions/runs/{}/jobs", run.id);
         match forge::window_over(
+            files,
             git_dir,
             &jobs_path,
             &[("per_page", PAGE)],
@@ -418,7 +422,13 @@ fn peak_concurrency(runs: &[Run]) -> i64 {
 // fixture forge so the mutation has to survive the whole path: flags, the walk,
 // the join, the store. Each row restores a failure the retired suite caught.
 #[must_use]
-pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transport<'_>) -> Produced {
+pub fn divergence(
+    files: &dyn crate::fsio::files::Files,
+    spec: &Divergence,
+    slug: &str,
+    git_dir: &Path,
+    fetch: Transport<'_>,
+) -> Produced {
     let mut unreadable = 0_u64;
     let created = format!(">={}", spec.since);
     let created = crate::forge_query::encode(&created);
@@ -428,6 +438,7 @@ pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transpor
     let ci_path = runs_of(&spec.ci_workflow);
     let runs: Vec<Run> = match prefix(
         forge::window_over(
+            files,
             git_dir,
             &ci_path,
             &[("created", &created), ("per_page", PAGE)],
@@ -449,7 +460,7 @@ pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transpor
     // bot's command. So the two conclusions are counted, never the whole list.
     let land_path = runs_of(&spec.land_workflow);
     let mut counted = |status: &str| {
-        count_runs(git_dir, &land_path, &created, status, fetch).unwrap_or_else(|| {
+        count_runs(files, git_dir, &land_path, &created, status, fetch).unwrap_or_else(|| {
             unreadable += 1;
             0
         })
@@ -468,7 +479,7 @@ pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transpor
     let stop = move |row: &Value| updated_before(row, since_at);
     let pulls_path = format!("repos/{slug}/pulls");
     let pulls = forge::window_until(
-        git_dir,
+        (files, git_dir),
         &pulls_path,
         &[
             ("state", "closed"),
@@ -516,7 +527,7 @@ pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transpor
         .collect();
     let queue_p90 = floor_rank(queue, 90);
 
-    let (job_lat, unread_jobs) = job_queue(spec, slug, git_dir, &runs, fetch, &mut records);
+    let (job_lat, unread_jobs) = job_queue(files, spec, slug, git_dir, &runs, fetch, &mut records);
     unreadable += unread_jobs;
     let queue_job_p90 = floor_rank(job_lat, 90);
     let peak = peak_concurrency(&runs);
@@ -594,12 +605,19 @@ fn classify(job: &Value, verdict_steps: &[String]) -> (&'static str, String) {
 // below select by case name, but a survivor the sweep measures over the scope
 // alone stays live while the suite that kills it is left undeclared.
 #[must_use]
-pub fn nonverdict(spec: &Nonverdict, slug: &str, git_dir: &Path, fetch: Transport<'_>) -> Produced {
+pub fn nonverdict(
+    files: &dyn crate::fsio::files::Files,
+    spec: &Nonverdict,
+    slug: &str,
+    git_dir: &Path,
+    fetch: Transport<'_>,
+) -> Produced {
     let per_page = spec.window.to_string();
     let runs_path = format!("repos/{slug}/actions/runs");
     // ONE PAGE, BY DESIGN: the window IS the most recent `window` failed runs, so
     // a collection larger than it is the expected case, never a truncation.
     let rows = match forge::window_over(
+        files,
         git_dir,
         &runs_path,
         &[("status", "failure"), ("per_page", &per_page)],
@@ -630,6 +648,7 @@ pub fn nonverdict(spec: &Nonverdict, slug: &str, git_dir: &Path, fetch: Transpor
         // A RUN WHOSE JOBS CANNOT BE READ IS COUNTED, never an empty run
         // silently dropped from the window.
         let Window::Whole(jobs) = forge::window_over(
+            files,
             git_dir,
             &jobs_path,
             &[("per_page", PAGE)],
@@ -786,7 +805,7 @@ fn locate() -> Result<(Option<String>, std::path::PathBuf)> {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run_divergence(
-    fixture: &crate::rest::Fixture,
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     ci_workflow: Option<&str>,
     land_workflow: Option<&str>,
     since: Option<&str>,
@@ -835,7 +854,7 @@ pub fn run_divergence(
     };
     let (slug, git_dir) = locate()?;
     let produced = match slug {
-        Some(slug) => divergence(&spec, &slug, &git_dir, &|path, etag| {
+        Some(slug) => divergence(files, &spec, &slug, &git_dir, &|path, etag| {
             crate::rest::get(fixture, path, etag)
         }),
         None => Produced::CouldNotLook(String::from(
@@ -856,7 +875,7 @@ pub fn run_divergence(
 /// written. Could-not-look is [`ExitCode::Internal`], as for
 /// [`run_divergence`].
 pub fn run_nonverdict(
-    fixture: &crate::rest::Fixture,
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     window: Option<&str>,
     required: &[String],
     excluded: &[String],
@@ -892,7 +911,7 @@ pub fn run_nonverdict(
     };
     let (slug, git_dir) = locate()?;
     let produced = match slug {
-        Some(slug) => nonverdict(&spec, &slug, &git_dir, &|path, etag| {
+        Some(slug) => nonverdict(files, &spec, &slug, &git_dir, &|path, etag| {
             crate::rest::get(fixture, path, etag)
         }),
         None => Produced::CouldNotLook(String::from(
@@ -1143,7 +1162,13 @@ mod tests {
             since_at: epoch("2026-08-12T00:00:00Z").unwrap(),
             max_pages: 10,
         };
-        let body = recorded(divergence(&spec, "acme/widgets", &dir, &fetch));
+        let body = recorded(divergence(
+            &crate::fsio::files::Disk,
+            &spec,
+            "acme/widgets",
+            &dir,
+            &fetch,
+        ));
         assert_eq!(
             body,
             "window\tsince=2026-08-12T00:00:00Z\tlandings=0\tgraded=0\tgreen=0\tred=0\t\
@@ -1171,6 +1196,7 @@ mod tests {
             max_pages: 10,
         };
         let body = recorded(divergence(
+            &crate::fsio::files::Disk,
             &spec,
             "acme/widgets",
             &scratch("divergence-unread"),

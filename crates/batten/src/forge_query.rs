@@ -444,7 +444,7 @@ fn walk(
     inputs: &BTreeMap<String, String>,
     slug: Option<&str>,
     now: u64,
-    git_dir: &Path,
+    (files, git_dir): (&dyn crate::fsio::files::Files, &Path),
     fetch: Transport<'_>,
     tag: Option<(&str, &batten_facts::json::Value)>,
 ) -> Result<Walked> {
@@ -506,7 +506,7 @@ fn walk(
         stop_at.is_some_and(|(path, cutoff)| dated(row, path).is_some_and(|at| at < cutoff))
     };
     let window = forge::window_until(
-        git_dir,
+        (files, git_dir),
         &request.path,
         &params,
         shape,
@@ -539,6 +539,7 @@ fn walk(
 /// A [`UsageError`] when the invocation cannot run as written: an input the row
 /// names no placeholder for, a reserved one, or a placeholder nothing bound.
 pub fn produce(
+    files: &dyn crate::fsio::files::Files,
     query: &Query,
     inputs: &BTreeMap<String, String>,
     slug: Option<&str>,
@@ -547,7 +548,7 @@ pub fn produce(
     fetch: Transport<'_>,
 ) -> Result<Produced> {
     Ok(
-        match walk(query, inputs, slug, now, git_dir, fetch, None)? {
+        match walk(query, inputs, slug, now, (files, git_dir), fetch, None)? {
             Ok((composed, since)) => Produced::Recorded(closed(&composed, since.as_deref())),
             Err(why) => Produced::CouldNotLook(why),
         },
@@ -584,7 +585,7 @@ fn bound_text(value: &batten_facts::json::Value) -> String {
 /// As [`produce`], and a [`UsageError`] when an `--input` names the placeholder
 /// the fan-out binds per member.
 pub fn produce_each(
-    query: &Query,
+    (files, query): (&dyn crate::fsio::files::Files, &Query),
     inputs: &BTreeMap<String, String>,
     members: &[batten_facts::json::Value],
     slug: Option<&str>,
@@ -593,7 +594,7 @@ pub fn produce_each(
     fetch: Transport<'_>,
 ) -> Result<Produced> {
     let Some(each) = &query.each else {
-        return produce(query, inputs, slug, now, git_dir, fetch);
+        return produce(files, query, inputs, slug, now, git_dir, fetch);
     };
     if inputs.contains_key(&each.input) {
         return Err(UsageError::raise(format!(
@@ -608,7 +609,7 @@ pub fn produce_each(
         let mut bound = inputs.clone();
         bound.insert(each.input.clone(), bound_text(member));
         let tag = Some((each.input.as_str(), member));
-        match walk(query, &bound, slug, now, git_dir, fetch, tag)? {
+        match walk(query, &bound, slug, now, (files, git_dir), fetch, tag)? {
             Ok((composed, cutoff)) => {
                 lines.push_str(&composed.lines);
                 read += composed.read;
@@ -716,10 +717,12 @@ pub fn run(
     let inputs = crate::record::inputs_of(VERB, inputs)?;
     let root = Path::new(".");
     let git_dir = crate::git::store_git_dir(root)?;
+    let files = cache.files();
     let slug = crate::race::repo_slug(root);
     let transport = |path: &str, etag: Option<&str>| crate::rest::get(fixture, path, etag);
     let produced = match &query.each {
         None => produce(
+            files,
             query,
             &inputs,
             slug.as_deref(),
@@ -738,7 +741,7 @@ pub fn run(
             Some(body) => match members_of(&body, &each.field) {
                 Err(why) => Produced::CouldNotLook(why),
                 Ok(members) => produce_each(
-                    query,
+                    (files, query),
                     &inputs,
                     &members,
                     slug.as_deref(),
@@ -819,7 +822,7 @@ mod tests {
         let members = [batten_facts::json::json!(7), batten_facts::json::json!(9)];
         let body = recorded(
             produce_each(
-                &jobs(),
+                (&crate::fsio::files::Disk, &jobs()),
                 &BTreeMap::new(),
                 &members,
                 Some("o/r"),
@@ -846,7 +849,7 @@ mod tests {
         let supplied = BTreeMap::from([(String::from("run"), String::from("1"))]);
         assert!(
             produce_each(
-                &jobs(),
+                (&crate::fsio::files::Disk, &jobs()),
                 &supplied,
                 &members,
                 Some("o/r"),
@@ -1151,6 +1154,7 @@ mod tests {
         ];
         let body = recorded(
             produce(
+                &crate::fsio::files::Disk,
                 &query("repos/{owner}/{repo}/actions/runs"),
                 &BTreeMap::new(),
                 Some("o/r"),
@@ -1187,6 +1191,7 @@ mod tests {
         let pages = [r#"{"total_count": 9, "workflow_runs": [{"id": 1}, {"id": 2}]}"#];
         let body = recorded(
             produce(
+                &crate::fsio::files::Disk,
                 &Query {
                     max_pages: 1,
                     ..query("repos/x/runs")
@@ -1232,6 +1237,7 @@ mod tests {
         };
         let body = recorded(
             produce(
+                &crate::fsio::files::Disk,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1262,6 +1268,7 @@ mod tests {
         };
         let body = recorded(
             produce(
+                &crate::fsio::files::Disk,
                 &unordered,
                 &BTreeMap::new(),
                 None,
@@ -1297,6 +1304,7 @@ mod tests {
         };
         let body = recorded(
             produce(
+                &crate::fsio::files::Disk,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1332,6 +1340,7 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let body = recorded(
             produce(
+                &crate::fsio::files::Disk,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1350,6 +1359,7 @@ mod tests {
         let missing = [r#"{"workflow_runs": [{"id": 1, "created": "2026-08-29T10:39:30Z"}]}"#];
         let asked = std::cell::RefCell::new(Vec::new());
         let absent = produce(
+            &crate::fsio::files::Disk,
             &row,
             &BTreeMap::new(),
             None,
@@ -1376,6 +1386,7 @@ mod tests {
             ..query("repos/x/runs")
         };
         let produced = produce(
+            &crate::fsio::files::Disk,
             &row,
             &BTreeMap::new(),
             None,
@@ -1393,6 +1404,7 @@ mod tests {
         let dated = [r#"{"workflow_runs": [{"id": 1, "created_at": "2026-08-29T10:39:30Z"}]}"#];
         assert!(matches!(
             produce(
+                &crate::fsio::files::Disk,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1425,6 +1437,7 @@ mod tests {
         };
         recorded(
             produce(
+                &crate::fsio::files::Disk,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1449,7 +1462,7 @@ mod tests {
         };
         let body = recorded(
             produce_each(
-                &row,
+                (&crate::fsio::files::Disk, &row),
                 &BTreeMap::new(),
                 &[batten_facts::json::json!(7)],
                 Some("o/r"),
@@ -1501,6 +1514,7 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let body = recorded(
             produce(
+                &crate::fsio::files::Disk,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1514,6 +1528,7 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         assert!(matches!(
             produce(
+                &crate::fsio::files::Disk,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1539,6 +1554,7 @@ mod tests {
             })
         };
         let produced = produce(
+            &crate::fsio::files::Disk,
             &query("repos/x/runs"),
             &BTreeMap::new(),
             None,

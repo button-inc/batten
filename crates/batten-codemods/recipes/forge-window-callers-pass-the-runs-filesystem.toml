@@ -1,0 +1,16 @@
+requires = "^1.16"
+summary = "The record verb and the hook's forge readers hand the forge window their parse cache's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/record.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::ci_signal::run_divergence",
+    "crate::ci_signal::run_nonverdict",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "remote_branches",
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "&config::ParseCache::off()" },
+  { primitive = "add-leading-argument", functions = [
+    "forge::window",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

@@ -7833,7 +7833,7 @@ fn gather_evidence(
         }
     }
     if ask.refs.is_none() {
-        match remote_branches(fixture, root) {
+        match remote_branches(cache, fixture, root) {
             Ok(names) => gathered.refs = Some(names),
             Err(why) => {
                 return Ok(Err(format!(
@@ -7863,6 +7863,7 @@ fn gather_evidence(
 /// `--refs <file>` still takes the names, and an arm the caller names a file for
 /// is never gathered.
 fn remote_branches(
+    cache: &config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> std::result::Result<std::collections::BTreeSet<String>, String> {
@@ -7871,6 +7872,7 @@ fn remote_branches(
     };
     let git_dir = crate::git::store_git_dir(root).map_err(|failure| failure.to_string())?;
     let rows = match forge::window(
+        cache.files(),
         fixture,
         &git_dir,
         &format!("repos/{slug}/branches"),
@@ -10175,6 +10177,7 @@ fn merged_pr_lines(
     let per_page = 100_usize;
     let pages = u32::try_from(limit.div_ceil(per_page)).unwrap_or(u32::MAX);
     let rows = match forge::window(
+        cache.files(),
         fixture,
         &git_dir,
         &format!("repos/{slug}/pulls"),

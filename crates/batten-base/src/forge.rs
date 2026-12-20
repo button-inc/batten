@@ -513,16 +513,20 @@ mod tests {
     /// served for a `304`, on behalf of another.
     #[test]
     fn a_validator_one_git_directory_stored_never_answers_for_another() {
-        let first = crate::scratch::scratch("forge-validator-first");
-        let second = crate::scratch::scratch("forge-validator-second");
+        // ONE in-memory store holding both git directories: the validator and
+        // body exist only there, so a read or write that bypassed the run's
+        // filesystem finds nothing and the own-store `304` answers nothing.
+        let files = crate::fsio::files::Memory::new();
+        let first = PathBuf::from("/first/.git");
+        let second = PathBuf::from("/second/.git");
         let url = "repos/o/r/check-runs?page=1";
-        let stored = conditional_get(&first, url, &|_, _| {
+        let stored = conditional_get(&files, &first, url, &|_, _| {
             Some(reading(200, Some("W/\"v1\""), "[1]"))
         });
         assert_eq!(stored, Some((200, String::from("[1]"))));
 
         let sent = std::cell::RefCell::new(Vec::new());
-        let other = conditional_get(&second, url, &|_, etag| {
+        let other = conditional_get(&files, &second, url, &|_, etag| {
             sent.borrow_mut().push(etag.map(str::to_owned));
             Some(reading(304, None, ""))
         });
@@ -530,7 +534,7 @@ mod tests {
         assert_eq!(other, None, "a 304 with nothing cached is could-not-look");
 
         sent.borrow_mut().clear();
-        let own = conditional_get(&first, url, &|_, etag| {
+        let own = conditional_get(&files, &first, url, &|_, etag| {
             sent.borrow_mut().push(etag.map(str::to_owned));
             Some(reading(304, None, ""))
         });
@@ -685,13 +689,18 @@ fn validator_path(git_dir: &Path, url: &str) -> PathBuf {
 /// and reading that as an empty page would end the walk one page early and
 /// report the prefix as whole. `land-divergence`'s own `conditional_get`
 /// returned failure here for the same reason.
-fn conditional_get(git_dir: &Path, path: &str, fetch: Transport<'_>) -> Option<(u16, String)> {
+fn conditional_get(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    path: &str,
+    fetch: Transport<'_>,
+) -> Option<(u16, String)> {
     let stored = validator_path(git_dir, path);
-    let etag = crate::fsio::stream::whole_text(stored.join("etag")).ok();
+    let etag = files.source_text(&stored.join("etag")).ok();
     let answer = fetch(path, etag.as_deref().map(str::trim))?;
 
     if answer.status == 304 {
-        let cached = crate::fsio::stream::source_text(stored.join("body")).ok()?;
+        let cached = files.source_text(&stored.join("body")).ok()?;
         return Some((200, cached));
     }
     if !answer.is_reading() {
@@ -708,11 +717,14 @@ fn conditional_get(git_dir: &Path, path: &str, fetch: Transport<'_>) -> Option<(
     // validator that vouches for it — any interruption leaves no validator, which
     // costs one unconditional GET and nothing else.
     if let Some(validator) = answer.etag.as_deref()
-        && std::fs::create_dir_all(&stored).is_ok()
+        && files.create_dir_all(&stored).is_ok()
     {
-        let _ = std::fs::remove_file(stored.join("etag"));
-        if crate::durable::replace(stored.join("body"), &answer.body).is_ok() {
-            let _ = crate::durable::replace(stored.join("etag"), validator);
+        let _ = files.remove_file(&stored.join("etag"));
+        if files
+            .replace(&stored.join("body"), answer.body.as_bytes())
+            .is_ok()
+        {
+            let _ = files.replace(&stored.join("etag"), validator.as_bytes());
         }
     }
     Some((answer.status, answer.body))
@@ -740,6 +752,7 @@ fn conditional_get(git_dir: &Path, path: &str, fetch: Transport<'_>) -> Option<(
 /// that pattern-matches only `Whole` gets a compile error rather than a prefix.
 #[must_use]
 pub fn window(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     git_dir: &Path,
     path: &str,
@@ -747,9 +760,15 @@ pub fn window(
     shape: Shape,
     max_pages: u32,
 ) -> Window {
-    window_over(git_dir, path, params, shape, max_pages, &|path, etag| {
-        crate::rest::get(fixture, path, etag)
-    })
+    window_over(
+        files,
+        git_dir,
+        path,
+        params,
+        shape,
+        max_pages,
+        &|path, etag| crate::rest::get(fixture, path, etag),
+    )
 }
 
 /// [`window`], over a caller-supplied [`Transport`].
@@ -758,6 +777,7 @@ pub fn window(
 /// the seam is an argument.
 #[must_use]
 pub fn window_over(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     path: &str,
     params: &[(&str, &str)],
@@ -765,7 +785,15 @@ pub fn window_over(
     max_pages: u32,
     fetch: Transport<'_>,
 ) -> Window {
-    window_until(git_dir, path, params, shape, max_pages, None, fetch)
+    window_until(
+        (files, git_dir),
+        path,
+        params,
+        shape,
+        max_pages,
+        None,
+        fetch,
+    )
 }
 
 /// [`window_over`], ending early where the caller says its ordered collection
@@ -785,7 +813,7 @@ pub fn window_over(
 // truncated arm now carries, which a count-only assertion cannot see.
 #[must_use]
 pub fn window_until(
-    git_dir: &Path,
+    (files, git_dir): (&dyn crate::fsio::files::Files, &Path),
     path: &str,
     params: &[(&str, &str)],
     shape: Shape,
@@ -824,7 +852,7 @@ pub fn window_until(
     while pages < max_pages {
         let page = pages + 1;
         let url = format!("{path}?page={page}{query}");
-        let Some((status, body)) = conditional_get(git_dir, &url, fetch) else {
+        let Some((status, body)) = conditional_get(files, git_dir, &url, fetch) else {
             return Window::CouldNotLook {
                 endpoint: path.to_owned(),
                 status: None,

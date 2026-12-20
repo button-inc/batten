@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "The forge window's integration cases hand it the disk until they move to memory (AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/forge_window.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::forge::window_over",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+]

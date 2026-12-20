@@ -1,0 +1,17 @@
+requires = "^1.16"
+summary = "The CI signal readers walk the forge window through the run's filesystem; the record verb hands them its parse cache's (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/ci_signal.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "forge::window_over",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "count_runs",
+    "job_queue",
+    "divergence",
+    "nonverdict",
+    "run_divergence",
+    "run_nonverdict",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

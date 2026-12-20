@@ -954,7 +954,7 @@ pub fn run(
             since,
             max_pages,
         } => crate::ci_signal::run_divergence(
-            fixture,
+            (cache.files(), fixture),
             ci_workflow.as_deref(),
             land_workflow.as_deref(),
             since.as_deref(),
@@ -968,7 +968,7 @@ pub fn run(
             exclude_jobs,
             verdict_steps,
         } => crate::ci_signal::run_nonverdict(
-            fixture,
+            (cache.files(), fixture),
             window.as_deref(),
             &required_checks,
             &exclude_jobs,

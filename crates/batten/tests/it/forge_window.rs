@@ -76,6 +76,7 @@ fn scratch(name: &str) -> PathBuf {
 /// Run one walk over canned pages.
 fn windowed(git_dir: &Path, canned: &Canned, path: &str, shape: Shape, max_pages: u32) -> Window {
     batten::forge::window_over(
+        &batten::fsio::files::Disk,
         git_dir,
         path,
         &[("per_page", "2")],
@@ -310,7 +311,7 @@ fn stopping(
     stop: Option<batten::forge::Stop<'_>>,
 ) -> Window {
     batten::forge::window_until(
-        store,
+        (&batten::fsio::files::Disk, store),
         "repos/o/r/actions/runs",
         &[("per_page", "2")],
         Shape::Wrapped("workflow_runs"),
