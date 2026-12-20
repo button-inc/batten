@@ -247,7 +247,10 @@ pub fn gate(
     repo: &Path,
     declared: &Defects,
 ) -> Result<Vec<Finding>> {
-    let working = crate::fsio::stream::source_text(repo.join(&declared.path)).unwrap_or_default();
+    let working = cache
+        .files()
+        .source_text(&repo.join(&declared.path))
+        .unwrap_or_default();
 
     let mut problems = match parse_lines(&working) {
         Ok(records) => validate_records(&records, &declared.classes),

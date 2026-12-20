@@ -42,6 +42,7 @@ use regex::Regex;
 
 use crate::Result;
 use crate::error::UsageError;
+use crate::fsio::files::Files;
 
 /// A pointer at something wrong with the block: a line and a rule id.
 ///
@@ -1227,8 +1228,8 @@ fn first_line(pattern: &Rule, lines: &[&str]) -> Option<usize> {
 /// [`UsageError`] when it cannot be read: a gate that cannot establish its own
 /// regime must not guess, because guessing either way manufactures a violation
 /// or launders one.
-pub fn workspace_version(root: &Path) -> Result<String> {
-    let manifest = crate::fsio::stream::source_text(root.join("Cargo.toml")).map_err(|_| {
+pub fn workspace_version(files: &dyn Files, root: &Path) -> Result<String> {
+    let manifest = files.source_text(&root.join("Cargo.toml")).map_err(|_| {
         UsageError::raise(format!(
             "ready: cannot read the workspace version from {}/Cargo.toml — §6 needs it to know \
              which SemVer arrows fire",
@@ -1387,7 +1388,14 @@ pub fn lint(
     // present rather than run alongside it: two readings of one claim can
     // disagree, and a row that disagrees with itself is the shape no reviewer
     // can adjudicate.
-    let structured = check_claims(grammar, payload, root, &block, ready_start, &mut report)?;
+    let structured = check_claims(
+        (cache.files(), grammar),
+        payload,
+        root,
+        &block,
+        ready_start,
+        &mut report,
+    )?;
 
     // THE DIALECT, AS A FACT. Named so a caller can find the blocks still to
     // convert without re-reading any body — and it is the sensor the ratchet
@@ -1468,7 +1476,13 @@ pub fn lint(
     }
 
     if !structured {
-        check_bump(grammar, root, &block_lines, &line_of, &mut report)?;
+        check_bump(
+            (cache.files(), grammar),
+            root,
+            &block_lines,
+            &line_of,
+            &mut report,
+        )?;
     }
     check_replay(grammar, &block, &line_of, &mut report);
     if !structured {
@@ -1488,7 +1502,7 @@ pub fn lint(
 /// §6: the commit type and the bump must agree, and a break denial must name a
 /// surface.
 fn check_bump(
-    grammar: &Grammar,
+    (files, grammar): (&dyn Files, &Grammar),
     root: &Path,
     block_lines: &[&str],
     line_of: &dyn Fn(&Rule) -> usize,
@@ -1500,7 +1514,7 @@ fn check_bump(
     };
     // Read lazily, INSIDE the clause: an issue with no §6 needs no version, and
     // demanding one would break linting a payload from outside a checkout.
-    let version = workspace_version(root)?;
+    let version = workspace_version(files, root)?;
 
     // THE TYPE IS WHAT PRECEDES THE ANSWER (CLOUD-2128). A type token after the
     // bump token is the row's prose about it: CLOUD-1055 and CLOUD-368 answer
@@ -1680,7 +1694,7 @@ fn check_replay(
 /// checked against — is not expressible here at all. That is the difference
 /// between checking a claim and removing the chance to make a wrong one.
 fn check_claims(
-    grammar: &Grammar,
+    (files, grammar): (&dyn Files, &Grammar),
     payload: &Payload,
     root: &Path,
     block: &str,
@@ -1786,7 +1800,7 @@ fn check_claims(
     ));
 
     check_claimed_gate(&claims, block_line, report);
-    check_claimed_type(&claims, root, block_line, report)?;
+    check_claimed_type((files, &claims), root, block_line, report)?;
     check_claimed_blockers(grammar, payload, &claims, block_line, report);
     check_claimed_tests(&claims, block_line, report);
     check_claimed_prior_art(&claims, block_line, report);
@@ -2086,7 +2100,7 @@ fn check_claimed_gate(claims: &batten_facts::json::Value, line: usize, report: &
 
 /// `commit_type` — a type the arrow table knows, with the bump derived from it.
 fn check_claimed_type(
-    claims: &batten_facts::json::Value,
+    (files, claims): (&dyn Files, &batten_facts::json::Value),
     root: &Path,
     line: usize,
     report: &mut Report,
@@ -2133,7 +2147,7 @@ fn check_claimed_type(
     // patch whatever the type says. `NO_RELEASE` does not collapse, for the
     // reason the prose path's arm gives — folding it into patch would demand a
     // bump the tool never produces.
-    let version = workspace_version(root)?;
+    let version = workspace_version(files, root)?;
     if below_minor_one(&version) && bump != NO_RELEASE {
         bump = "patch";
     }
@@ -2777,6 +2791,7 @@ mod lint_tests {
         Grammar, Payload, Report, adjudicate, below_minor_one, body_text, filled, lint,
         named_paths, owed_from, tokens_in, verdict_token, workspace_version,
     };
+    use crate::fsio::files::Files as _;
     #[cfg(test)]
     use batten_facts::json::{Value, json};
     use std::collections::BTreeMap;
@@ -2954,8 +2969,17 @@ mod lint_tests {
 
     #[test]
     fn the_workspace_version_is_read_from_the_package_table_alone() {
-        let root = versioned("ready-version", "1.2.3");
-        assert_eq!(workspace_version(&root).expect("read"), "1.2.3");
+        let files = crate::fsio::files::Memory::new();
+        let root = Path::new("/repo");
+        files.create_dir_all(root).expect("the root");
+        files
+            .replace(
+                &root.join("Cargo.toml"),
+                b"[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"1.2.3\"\n\n\
+                  [workspace.dependencies]\nversion = \"9.9.9\"\n",
+            )
+            .expect("the manifest");
+        assert_eq!(workspace_version(&files, root).expect("read"), "1.2.3");
     }
 
     #[test]
