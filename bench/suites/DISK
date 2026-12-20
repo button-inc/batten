@@ -35,7 +35,7 @@ crates/batten/src/hook.rs 26
 crates/batten/src/install.rs 1
 crates/batten/src/land.rs 13
 crates/batten/src/land/receipts.rs 41
-crates/batten/src/lap_corpus.rs 7
+crates/batten/src/lap_corpus.rs 1
 crates/batten/src/lap_tree.rs 7
 crates/batten/src/lib.rs 161
 crates/batten/src/mcp.rs 1

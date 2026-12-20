@@ -14990,7 +14990,7 @@ fn run_land(
             against: against.as_deref(),
             runner,
         };
-        return lap_corpus::run(root, &ask, out);
+        return lap_corpus::run(cache.files(), root, &ask, out);
     }
     let Some(branch) = land_branch(root, err) else {
         writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;

@@ -29,7 +29,15 @@ fn corpus_over(
     fixtures: Option<corpus::Fixtures<'_>>,
 ) -> (i32, String) {
     let mut out = Vec::new();
-    let code = corpus::run_lap(root, ask, lap, fixtures, &mut out).expect("land corpus answers");
+    let code = corpus::run_lap(
+        &batten::fsio::files::Disk,
+        root,
+        ask,
+        lap,
+        fixtures,
+        &mut out,
+    )
+    .expect("land corpus answers");
     (code as i32, String::from_utf8(out).expect("utf-8"))
 }
 
@@ -661,28 +669,28 @@ fn ratcheted_repo(name: &str, stage: &str, committed: &str, working: &str) -> st
     root
 }
 
-/// THE TREE'S RATCHETS ARE READ OFF DISK, one per stage file, by file name.
-/// No repository: the read is a directory listing. Fails by: the tree read as
-/// holding no ratchet (every reference ratchet would read as dropped), or as
-/// one it does not hold.
+/// THE TREE'S RATCHETS ARE READ THROUGH THE RUN'S FILESYSTEM, one per stage
+/// file, by file name. No repository: the read is a directory listing, over an
+/// in-memory store the disk does not hold. Fails by: the tree read as holding
+/// no ratchet (every reference ratchet would read as dropped), as one it does
+/// not hold, or off the disk instead of the run's filesystem.
 #[test]
-fn the_trees_ratchets_are_each_stage_files() {
-    let root = common::scratch("corpus-held");
-    ratchet(&root, "t", "m2 100\n");
-    ratchet(&root, "u", "m1 900\n");
-    let name = |stage: &str| {
-        corpus::ratchet_path(Path::new(""), stage)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("a file name")
-            .to_owned()
-    };
+fn the_trees_ratchets_are_each_stage_files() -> std::io::Result<()> {
+    use batten::fsio::files::Files as _;
+    let files = batten::fsio::files::Memory::new();
+    let root = Path::new("/corpus-held");
+    for (stage, text) in [("t", "m2 100\n"), ("u", "m1 900\n")] {
+        let path = corpus::ratchet_path(root, stage);
+        files.create_dir_all(&root.join(corpus::DIR))?;
+        files.replace(&path, text.as_bytes())?;
+    }
     let expected: BTreeMap<String, corpus::Ratchet> = [
-        (name("t"), corpus::parse_ratchet("m2 100\n")),
-        (name("u"), corpus::parse_ratchet("m1 900\n")),
+        (stage_file("t"), corpus::parse_ratchet("m2 100\n")),
+        (stage_file("u"), corpus::parse_ratchet("m1 900\n")),
     ]
     .into();
-    assert_eq!(corpus::held_ratchets(&root), expected);
+    assert_eq!(corpus::held_ratchets(&files, root), expected);
+    Ok(())
 }
 
 /// `t`'s ratchet file name, as both sides key it.
@@ -722,8 +730,15 @@ fn a_ratchet_loosened_in_the_tree_is_refused_unless_its_cases_changed() {
             changed.iter().map(|path| (*path).to_owned()).collect();
         let range = move || Ok(changed.clone());
         let mut out = Vec::new();
-        let code =
-            corpus::refused_loosening(&reference, root, cases, &range, &mut out).expect("answers");
+        let code = corpus::refused_loosening(
+            &batten::fsio::files::Disk,
+            &reference,
+            root,
+            cases,
+            &range,
+            &mut out,
+        )
+        .expect("answers");
         (
             code.map_or(0, |code| code as i32),
             String::from_utf8(out).expect("utf-8"),

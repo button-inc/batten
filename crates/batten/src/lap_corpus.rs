@@ -481,14 +481,17 @@ pub struct Ask<'a> {
 /// Every stage's ratchet the tree holds, by stage file name.
 #[doc(hidden)]
 #[must_use]
-pub fn held_ratchets(root: &Path) -> BTreeMap<String, Ratchet> {
-    std::fs::read_dir(root.join(DIR))
+pub fn held_ratchets(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> BTreeMap<String, Ratchet> {
+    let dir = root.join(DIR);
+    files
+        .list(&dir)
         .into_iter()
         .flatten()
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let name = entry.file_name().to_str()?.to_owned();
-            let text = crate::fsio::stream::whole_text(entry.path()).ok()?;
+        .filter_map(|name| {
+            let text = files.source_text(&dir.join(&name)).ok()?;
             Some((name, parse_ratchet(&text)))
         })
         .collect()
@@ -559,13 +562,14 @@ pub type Changed<'a> = &'a dyn Fn() -> anyhow::Result<std::collections::BTreeSet
 /// The range cannot be read, or output cannot be written.
 #[doc(hidden)]
 pub fn refused_loosening(
+    files: &dyn crate::fsio::files::Files,
     reference: &BTreeMap<String, Ratchet>,
     root: &Path,
     cases: Option<&str>,
     changed: Changed<'_>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Option<crate::ExitCode>> {
-    let found = loosenings(reference, &held_ratchets(root));
+    let found = loosenings(reference, &held_ratchets(files, root));
     if found.is_empty() {
         return Ok(None);
     }
@@ -633,12 +637,13 @@ pub type Fixtures<'a> = &'a dyn Fn(&[String]) -> Option<String>;
 ///
 /// Output cannot be written.
 pub fn run(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     ask: &Ask<'_>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
     let lap = Lap::from_vars(root, &|name| batten_ambient::host::var(name));
-    run_from(root, ask, &lap, out)
+    run_from(files, root, ask, &lap, out)
 }
 
 /// [`run`] over a handed-in lap: the loosening refusal against
@@ -649,6 +654,7 @@ pub fn run(
 ///
 /// Output cannot be written, or the reference cannot be read.
 pub fn run_from(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     ask: &Ask<'_>,
     lap: &Lap,
@@ -660,13 +666,13 @@ pub fn run_from(
             crate::git::paths_changed_between(root, against, &head)
         };
         let reference = reference_ratchets(root, against);
-        if let Some(code) = refused_loosening(&reference, root, ask.cases, &changed, out)? {
+        if let Some(code) = refused_loosening(files, &reference, root, ask.cases, &changed, out)? {
             return Ok(code);
         }
     }
     let spawned = |ids: &[String]| spawn_runner(root, ask.runner, ids);
     let fixtures: Option<Fixtures<'_>> = runs_fixtures(ask.runner).then_some(&spawned);
-    run_lap(root, ask, lap, fixtures, out)
+    run_lap(files, root, ask, lap, fixtures, out)
 }
 
 /// Whether a lap has fixtures to run: a declared runner, never an empty one.
@@ -682,6 +688,7 @@ pub fn runs_fixtures(runner: &[String]) -> bool {
 ///
 /// Output cannot be written, or a ratchet cannot be.
 pub fn run_lap(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     ask: &Ask<'_>,
     lap: &Lap,
@@ -696,20 +703,22 @@ pub fn run_lap(
     if ask.write {
         for (stage, seen) in &observed {
             let path = ratchet_path(root, stage);
-            let held = crate::fsio::stream::whole_text(&path)
+            let held = files
+                .source_text(&path)
                 .ok()
                 .map(|text| parse_ratchet(&text));
             if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
+                files.create_dir_all(dir)?;
             }
-            crate::durable::replace(&path, ratchet_text(&tightened(held.as_ref(), seen)))?;
+            let text = ratchet_text(&tightened(held.as_ref(), seen));
+            files.replace(&path, text.as_bytes())?;
         }
         writeln!(out, "lap corpus wrote {} stage(s)", observed.len())?;
         return Ok(crate::ExitCode::Success);
     }
     let mut regressions = Vec::new();
     for (stage, seen) in &observed {
-        let Ok(text) = crate::fsio::stream::whole_text(ratchet_path(root, stage)) else {
+        let Ok(text) = files.source_text(&ratchet_path(root, stage)) else {
             continue;
         };
         for (metric, held, now) in regressed(&parse_ratchet(&text), seen) {
@@ -730,7 +739,7 @@ pub fn run_lap(
         .probes
         .values()
         .any(|stage| stage.get("killed").copied().unwrap_or(0) > 0);
-    let verdict = triggered(root, ask, lap, killed, fixtures);
+    let verdict = triggered(files, root, ask, lap, killed, fixtures);
     writeln!(out, "{}", verdict.line(&lap.scenario, killed))?;
     Ok(verdict.exit())
 }
@@ -765,6 +774,7 @@ pub fn said(ran: &anyhow::Result<crate::ExitCode>, file: &Path) -> Option<String
 
 /// A triggered lap's verdict: unread inputs first, then the fixtures.
 fn triggered(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     ask: &Ask<'_>,
     lap: &Lap,
@@ -785,7 +795,7 @@ fn triggered(
     }
     let Some(text) = ask
         .cases
-        .and_then(|cases| crate::fsio::stream::source_text(root.join(cases)).ok())
+        .and_then(|cases| files.source_text(&root.join(cases)).ok())
     else {
         return Verdict::Unread(String::from("cases"));
     };
