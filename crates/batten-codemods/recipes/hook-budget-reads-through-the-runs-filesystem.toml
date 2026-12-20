@@ -1,0 +1,89 @@
+requires = "^1.16"
+summary = "The hook's budget and frontmatter facts read through the run's filesystem (AU31): `read_capped`, `set_members`, `projected_write`, `budgeted_for` and `frontmatter_facts` take it, `call_facts` hands them its parse cache's, and the read cap's whole-text read goes through it"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read_capped",
+    "set_members",
+    "projected_write",
+    "budgeted_for",
+    "frontmatter_facts",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "budgeted_for",
+    "frontmatter_facts",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "call_facts",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text", within = [
+    "read_capped",
+  ] },
+]
+fixtures = [
+  { before = """
+fn call_facts(cache: &crate::config::ParseCache, policy: &hook::Policy) -> CallFacts {
+    CallFacts {
+        budgeted: budgeted_for(policy),
+        frontmatter: frontmatter_facts(policy, root()),
+    }
+}
+fn budgeted_for(policy: &hook::Policy) -> hook::BudgetFacts {
+    let members = set_members(root(), policy);
+    projected_write(root(), "t")
+}
+fn set_members(root: &Path, policy: &hook::Policy) -> Option<String> {
+    read_capped(&root.join("a")).ok()
+}
+fn projected_write(root: &Path, target: &str) -> Option<String> {
+    read_capped(&root.join(target)).ok()
+}
+fn frontmatter_facts(policy: &hook::Policy, root: &Path) -> Look {
+    Look::CouldNotLook
+}
+fn read_capped(path: &Path) -> std::io::Result<String> {
+    crate::fsio::stream::source_text(path)
+}
+fn first_line(path: &Path) -> std::io::Result<String> {
+    crate::fsio::stream::source_text(path)
+}
+#[test]
+fn a_read_is_refused_only_past_one_mib() {
+    assert!(read_capped(Path::new("over")).is_err());
+}
+""", after = """
+fn call_facts(cache: &crate::config::ParseCache, policy: &hook::Policy) -> CallFacts {
+    CallFacts {
+        budgeted: budgeted_for(cache.files(), policy),
+        frontmatter: frontmatter_facts(cache.files(), policy, root()),
+    }
+}
+fn budgeted_for(files: &dyn crate::fsio::files::Files, policy: &hook::Policy) -> hook::BudgetFacts {
+    let members = set_members(files, root(), policy);
+    projected_write(files, root(), "t")
+}
+fn set_members(files: &dyn crate::fsio::files::Files, root: &Path, policy: &hook::Policy) -> Option<String> {
+    read_capped(files, &root.join("a")).ok()
+}
+fn projected_write(files: &dyn crate::fsio::files::Files, root: &Path, target: &str) -> Option<String> {
+    read_capped(files, &root.join(target)).ok()
+}
+fn frontmatter_facts(files: &dyn crate::fsio::files::Files, policy: &hook::Policy, root: &Path) -> Look {
+    Look::CouldNotLook
+}
+fn read_capped(files: &dyn crate::fsio::files::Files, path: &Path) -> std::io::Result<String> {
+    files.source_text(path)
+}
+fn first_line(path: &Path) -> std::io::Result<String> {
+    crate::fsio::stream::source_text(path)
+}
+#[test]
+fn a_read_is_refused_only_past_one_mib() {
+    assert!(read_capped(&crate::fsio::files::Disk, Path::new("over")).is_err());
+}
+""" },
+]

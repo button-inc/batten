@@ -26294,9 +26294,9 @@ fn call_facts(
             hook_authority_root(),
         ),
         prospective: prospective_for(cache.files(), policy, envelope),
-        budgeted: budgeted_for(policy, envelope),
+        budgeted: budgeted_for(cache.files(), policy, envelope),
         ratcheted: ratcheted_for(cache.files(), policy, envelope),
-        frontmatter: frontmatter_facts(policy, envelope, hook_authority_root()),
+        frontmatter: frontmatter_facts(cache.files(), policy, envelope, hook_authority_root()),
     }
 }
 
@@ -31282,6 +31282,7 @@ fn session_facts(
 /// read, so it can never decide anything. No row naming any document is
 /// could-not-look, the same as an undeclared extractor.
 fn frontmatter_facts(
+    files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     root: &Path,
@@ -31293,7 +31294,7 @@ fn frontmatter_facts(
     let blocks = named
         .into_iter()
         .map(|path| {
-            let block = leading_frontmatter(&root.join(&path));
+            let block = frontmatter_through(files, &root.join(&path));
             (path, block)
         })
         .collect();
@@ -31303,14 +31304,9 @@ fn frontmatter_facts(
 /// How far into a named document [`frontmatter_facts`] reads for its block.
 const FRONTMATTER_CAP: u64 = 16 * 1024;
 
-/// `path`'s leading frontmatter block, parsed, read no further than
-/// [`FRONTMATTER_CAP`] bytes; `None` where there is no closed, parsing block
-/// inside that prefix.
-fn leading_frontmatter(path: &Path) -> Option<batten_facts::json::Value> {
-    frontmatter_from(crate::fsio::stream::open(path).ok()?)
-}
-
-/// [`leading_frontmatter`] read through `files`, the run's filesystem.
+/// `path`'s leading frontmatter block read through `files`, the run's
+/// filesystem, and parsed, read no further than [`FRONTMATTER_CAP`] bytes;
+/// `None` where there is no closed, parsing block inside that prefix.
 pub(crate) fn frontmatter_through(
     files: &dyn fsio::files::Files,
     path: &Path,
@@ -31459,11 +31455,12 @@ fn manifest_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::Manif
 /// the current text. `None` is could-not-look. The one reading the budget and
 /// the ratchet gates share, so they cannot disagree about what a write lands.
 fn projected_write(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     target: &str,
     envelope: &hook::Envelope,
 ) -> Option<(Option<String>, String)> {
-    let current = match read_capped(&root.join(target)) {
+    let current = match read_capped(files, &root.join(target)) {
         Ok(text) => Some(text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return None,
@@ -31500,7 +31497,7 @@ fn ratcheted_for(
         return facts::Look::CouldNotLook;
     }
     let root = hook_authority_root();
-    let Some((current, projected)) = projected_write(root, target, envelope) else {
+    let Some((current, projected)) = projected_write(files, root, target, envelope) else {
         return facts::Look::CouldNotLook;
     };
     let cache = state::state_root()
@@ -31541,7 +31538,11 @@ fn ratcheted_for(
     }
 }
 
-fn budgeted_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::BudgetFacts {
+fn budgeted_for(
+    files: &dyn crate::fsio::files::Files,
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> hook::BudgetFacts {
     let names = policy.budget_sets_for(envelope);
     let (Some(budget), Some(target)) = (&policy.budget, envelope.writes.as_deref()) else {
         return facts::Look::CouldNotLook;
@@ -31550,7 +31551,7 @@ fn budgeted_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::Budge
         return facts::Look::CouldNotLook;
     }
     let root = hook_authority_root();
-    let Some((current, projected)) = projected_write(root, target, envelope) else {
+    let Some((current, projected)) = projected_write(files, root, target, envelope) else {
         return facts::Look::CouldNotLook;
     };
     let mut measures = Vec::new();
@@ -31558,7 +31559,7 @@ fn budgeted_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::Budge
         let Some(set) = budget.0.get(name) else {
             continue;
         };
-        let members = set_members(root, set, target, current.is_some());
+        let members = set_members(files, root, set, target, current.is_some());
         measures.push(budget::project(
             name,
             set,
@@ -31574,6 +31575,7 @@ fn budgeted_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::Budge
 /// `files` entries literal, no `embedded` entry, each member readable, and an
 /// absent target counted only where a literal entry names it exactly.
 fn set_members(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     set: &crate::config_model::BudgetSet,
     target: &str,
@@ -31587,17 +31589,17 @@ fn set_members(
     }
     let mut members = std::collections::BTreeMap::new();
     for entry in set.files.iter().filter(|entry| entry.as_str() != target) {
-        members.insert(entry.clone(), read_capped(&root.join(entry)).ok()?);
+        members.insert(entry.clone(), read_capped(files, &root.join(entry)).ok()?);
     }
     Some(members)
 }
 
 /// A file's text, refused past the prospective read's 1 MiB cap.
-fn read_capped(path: &Path) -> std::io::Result<String> {
-    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > 1 << 20) {
+fn read_capped(files: &dyn crate::fsio::files::Files, path: &Path) -> std::io::Result<String> {
+    if files.meta(path).is_ok_and(|meta| meta.len > 1 << 20) {
         return Err(std::io::Error::other("over the read cap"));
     }
-    crate::fsio::stream::source_text(path)
+    files.source_text(path)
 }
 
 fn prospective_for(
@@ -44913,6 +44915,7 @@ mod tests {
         );
     }
     use super::*;
+    use crate::fsio::files::Files as _;
 
     /// A write's projection reads the file it replaces: a missing file is a
     /// creation (no current text), while any OTHER read failure is
@@ -44978,9 +44981,10 @@ mod tests {
 
     #[test]
     fn a_projection_treats_only_a_missing_file_as_a_creation() {
+        let files = crate::fsio::files::Memory::new();
         let root = std::env::temp_dir().join(format!("batten-projected-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("dir")).unwrap();
+        let _ = files.remove_dir_all(&root);
+        files.create_dir_all_at(root.join("dir")).unwrap();
         let raw = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Write",
@@ -44989,16 +44993,16 @@ mod tests {
         let envelope =
             hook::decode(crate::config_model::Harness::ClaudeCode, &raw.to_string()).unwrap();
         assert_eq!(
-            projected_write(&root, "new.txt", &envelope),
+            projected_write(&files, &root, "new.txt", &envelope),
             Some((None, "written\n".to_owned())),
             "a missing file is created from nothing"
         );
         assert_eq!(
-            projected_write(&root, "dir", &envelope),
+            projected_write(&files, &root, "dir", &envelope),
             None,
             "a target that cannot be read is not a creation"
         );
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = files.remove_dir_all(&root);
     }
 
     /// The Ready grammar is built only for a selected mint whose body renders an
@@ -45771,20 +45775,26 @@ mod tests {
 
     #[test]
     fn a_read_is_refused_only_past_one_mib() {
-        let dir = crate::scratch::scratch("read-capped");
-        std::fs::write(dir.join("at"), vec![b'a'; 1 << 20]).unwrap();
-        std::fs::write(dir.join("over"), vec![b'a'; (1 << 20) + 1]).unwrap();
-        assert_eq!(read_capped(&dir.join("at")).unwrap().len(), 1 << 20);
-        assert!(read_capped(&dir.join("over")).is_err());
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("read-capped");
+        files
+            .replace_at(dir.join("at"), vec![b'a'; 1 << 20])
+            .unwrap();
+        files
+            .replace_at(dir.join("over"), vec![b'a'; (1 << 20) + 1])
+            .unwrap();
+        assert_eq!(read_capped(&files, &dir.join("at")).unwrap().len(), 1 << 20);
+        assert!(read_capped(&files, &dir.join("over")).is_err());
     }
 
     /// A set is judged at the call only with every entry literal, none
     /// embedded, every other member readable, and an absent target named.
     #[test]
     fn a_set_is_judged_at_the_call_only_when_literal_and_readable() {
-        let root = crate::scratch::scratch("set-members");
-        std::fs::write(root.join("a.md"), "a").unwrap();
-        std::fs::write(root.join("b.md"), "b").unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("set-members");
+        files.replace_at(root.join("a.md"), "a").unwrap();
+        files.replace_at(root.join("b.md"), "b").unwrap();
         let set = |files: &[&str], embedded: bool| crate::config_model::BudgetSet {
             files: files.iter().map(|file| (*file).to_owned()).collect(),
             max_tokens: 1,
@@ -45799,19 +45809,19 @@ mod tests {
         };
         let b = Some([(String::from("b.md"), String::from("b"))].into());
         assert_eq!(
-            set_members(&root, &set(&["a.md", "b.md"], false), "a.md", true),
+            set_members(&files, &root, &set(&["a.md", "b.md"], false), "a.md", true),
             b
         );
         assert_eq!(
-            set_members(&root, &set(&["a.md", "b.md"], true), "a.md", true),
+            set_members(&files, &root, &set(&["a.md", "b.md"], true), "a.md", true),
             None
         );
         assert_eq!(
-            set_members(&root, &set(&["*.md"], false), "a.md", true),
+            set_members(&files, &root, &set(&["*.md"], false), "a.md", true),
             None
         );
         assert_eq!(
-            set_members(&root, &set(&["a.md", "b.md"], false), "c.md", false),
+            set_members(&files, &root, &set(&["a.md", "b.md"], false), "c.md", false),
             None,
             "an absent target no entry names"
         );
@@ -45823,12 +45833,24 @@ mod tests {
             .into(),
         );
         assert_eq!(
-            set_members(&root, &set(&["a.md", "b.md", "c.md"], false), "c.md", false),
+            set_members(
+                &files,
+                &root,
+                &set(&["a.md", "b.md", "c.md"], false),
+                "c.md",
+                false
+            ),
             both,
             "an absent target named exactly"
         );
         assert_eq!(
-            set_members(&root, &set(&["a.md", "gone.md"], false), "a.md", true),
+            set_members(
+                &files,
+                &root,
+                &set(&["a.md", "gone.md"], false),
+                "a.md",
+                true
+            ),
             None,
             "an unreadable member"
         );
