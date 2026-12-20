@@ -690,16 +690,22 @@ mod tests {
     /// keeping more than its last [`SEEN_RING_KEYS`].
     #[test]
     fn a_remembered_key_is_seen_and_the_ring_keeps_only_its_last() {
+        use crate::fsio::files::Files as _;
         let files = crate::fsio::files::Memory::new();
         let ring = ring_path(std::path::Path::new("/common"));
         assert!(unseen(&files, &ring, "first").unwrap());
         remember(&files, &ring, "first").unwrap();
         assert!(!unseen(&files, &ring, "first").unwrap());
-        for at in 0..SEEN_RING_KEYS {
-            remember(&files, &ring, &format!("later-{at}")).unwrap();
-        }
+        // A full ring, seeded in one write: `first` then the keys after it.
+        let full: String = std::iter::once("first".to_owned())
+            .chain((1..SEEN_RING_KEYS).map(|at| format!("later-{at}")))
+            .map(|key| key + "\n")
+            .collect();
+        files.replace(&ring, full.as_bytes()).unwrap();
+        remember(&files, &ring, "newest").unwrap();
         assert!(unseen(&files, &ring, "first").unwrap());
-        assert!(!unseen(&files, &ring, "later-0").unwrap());
+        assert!(!unseen(&files, &ring, "later-1").unwrap());
+        assert!(!unseen(&files, &ring, "newest").unwrap());
     }
 
     /// Fails by: a cursor written anywhere but the filesystem it is handed, or

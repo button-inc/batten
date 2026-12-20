@@ -304,14 +304,21 @@ pub fn parametric(first: (&str, &str), second: (&str, &str)) -> bool {
 /// "is a binary committed here", and a path it cannot open is not evidence that
 /// one is.
 #[must_use]
-pub fn committed_binaries(root: &Path, tracked: &BTreeSet<String>) -> Vec<String> {
+pub fn committed_binaries(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    tracked: &BTreeSet<String>,
+) -> Vec<String> {
     tracked
         .iter()
         .filter(|path| {
             // THE HEAD ALONE (S1): a magic number is the first bytes, and no
             // magic holds a newline, so the first line up to the longest one
             // answers without reading a committed binary of any size.
-            let Ok(head) = crate::fsio::stream::first_line(root.join(path), 8) else {
+            let Ok(head) = files
+                .open(&root.join(path))
+                .and_then(|source| crate::fsio::stream::first_line_of(source, 8))
+            else {
                 return false;
             };
             is_executable(&head)
@@ -440,10 +447,9 @@ impl Lock {
     /// # Errors
     ///
     /// A file that will not open or read, or one [`Lock::parse`] refuses.
-    pub fn read(root: &Path) -> Result<Self> {
-        use std::io::BufRead as _;
-        let file = std::fs::File::open(root.join(LOCK_FILE))?;
-        Self::from_lines(std::io::BufReader::new(file).lines())
+    pub fn read(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<Self> {
+        let source = files.open(&root.join(LOCK_FILE))?;
+        Self::from_lines(crate::fsio::stream::lines_of(source))
     }
 
     /// [`Lock::parse`] over a stream of lines.
@@ -547,15 +553,16 @@ impl Lock {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_render(
+    files: &dyn crate::fsio::files::Files,
     here: &Path,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> Result<crate::ExitCode> {
     let written = crate::git::worktree_root(here).and_then(|root| {
-        let lock = Lock::read(&root)?;
+        let lock = Lock::read(files, &root)?;
         let script = render_bootstrap(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_REPOSITORY"), &lock);
         let path = root.join(BOOTSTRAP_FILE);
-        batten_facts::durable::replace(&path, &script)?;
+        files.replace(&path, script.as_bytes())?;
         batten_facts::durable::make_executable(&path)?;
         Ok(())
     });
@@ -933,15 +940,20 @@ mod tests {
 
     #[test]
     fn a_committed_binary_is_found_by_its_magic() {
-        let root = crate::scratch::scratch("install-binaries");
-        std::fs::write(root.join("tool"), [0x7f, 0x45, 0x4c, 0x46, 0]).unwrap();
-        std::fs::write(root.join("notes.md"), "text").unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = Path::new("/repo");
+        files.create_dir_all(root).unwrap();
+        files
+            .replace(&root.join("tool"), &[0x7f, 0x45, 0x4c, 0x46, 0])
+            .unwrap();
+        files.replace(&root.join("notes.md"), b"text").unwrap();
         let tracked = BTreeSet::from([
             String::from("tool"),
             String::from("notes.md"),
             String::from("gone"),
         ]);
-        assert_eq!(committed_binaries(&root, &tracked), ["tool"]);
+        assert_eq!(committed_binaries(&files, root, &tracked), ["tool"]);
     }
 
     #[test]

@@ -4451,7 +4451,7 @@ fn run_release(
     }
 
     let tracked = git::tracked_paths(root)?;
-    for path in install::committed_binaries(root, &tracked) {
+    for path in install::committed_binaries(cache.files(), root, &tracked) {
         found.push(install::Disagreement::CommittedBinary(path));
     }
 

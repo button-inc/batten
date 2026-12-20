@@ -123,7 +123,15 @@ pub fn holds(path: impl AsRef<Path>, expected: &[u8]) -> bool {
 ///
 /// The file cannot be opened or read.
 pub fn first_line(path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<u8>> {
-    let mut stream = open(path)?;
+    first_line_of(open(path)?, limit)
+}
+
+/// [`first_line`] over any reader: one the run's filesystem opened.
+///
+/// # Errors
+///
+/// The reader fails.
+pub fn first_line_of(mut stream: impl io::Read, limit: usize) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut chunk = vec![0_u8; CHUNK.min(limit.max(1))];
     while out.len() < limit {
@@ -632,6 +640,11 @@ mod tests {
         assert_eq!(first_line(&path, 4).expect("read"), b"#!/b");
         let bare = scratch("first-bare", b"no newline");
         assert_eq!(first_line(&bare, 4096).expect("read"), b"no newline");
+        assert_eq!(
+            first_line_of(&text[..], 4096).expect("read"),
+            b"#!/bin/sh provision-exec"
+        );
+        assert_eq!(first_line_of(&text[..], 4).expect("read"), b"#!/b");
     }
 
     /// Fails by: a prefix check that passes a shorter file or a differing

@@ -1038,7 +1038,9 @@ pub fn run(
         crate::cli::ReleaseCommand::Previous { tag, pattern } => {
             run_previous(root, &tag, &pattern, out, err)
         }
-        crate::cli::ReleaseCommand::Render => crate::install::run_render(root, out, err),
+        crate::cli::ReleaseCommand::Render => {
+            crate::install::run_render(cache.files(), root, out, err)
+        }
         crate::cli::ReleaseCommand::Install
         | crate::cli::ReleaseCommand::Verify { .. }
         | crate::cli::ReleaseCommand::Path { .. } => Err(anyhow::anyhow!(
