@@ -108,10 +108,14 @@ pub fn record_path(git_dir: &Path, sha: &str) -> PathBuf {
 /// torn record is not evidence about the others, and a whole family refused for
 /// one bad line would take a gate offline for a producer's transient failure.
 #[must_use]
-pub fn verdicts(git_dir: &Path, declared: &[String]) -> BTreeMap<String, BTreeMap<String, String>> {
+pub fn verdicts(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    declared: &[String],
+) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
     for sha in declared {
-        let Ok(text) = crate::fsio::stream::whole_text(record_path(git_dir, sha)) else {
+        let Ok(text) = files.source_text(&record_path(git_dir, sha)) else {
             // ABSENT, not empty. This is the arm the whole family turns on.
             continue;
         };
@@ -320,44 +324,65 @@ impl Conclusion {
 mod tests {
     use super::*;
 
+    /// Write `text` at `path` in the case's store, its directory made first.
+    fn put(
+        files: &dyn crate::fsio::files::Files,
+        path: impl AsRef<Path>,
+        text: &str,
+    ) -> std::io::Result<()> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            files.create_dir_all(parent)?;
+        }
+        files.replace(path, text.as_bytes())
+    }
+
+    /// Make `path` and its parents in the case's store.
+    fn mkdir(files: &dyn crate::fsio::files::Files, path: impl AsRef<Path>) -> std::io::Result<()> {
+        files.create_dir_all(path.as_ref())
+    }
+
     #[test]
     fn a_record_for_another_sha_does_not_answer() {
+        let files = crate::fsio::files::Memory::new();
         // THE ANTI-FORGERY CASE, and the property the whole family rests on: a
         // verdict taken against a different commit is not evidence about this
         // one. Without the per-sha key a gate could inherit a green reading from
         // a commit nobody asked about — a judgement that was never made,
         // reported as one that was.
         let dir = std::env::temp_dir().join("batten-forge-keying");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(DIRECTORY)).unwrap();
-        std::fs::write(record_path(&dir, "aaaa"), "final success\n").unwrap();
+        mkdir(&files, dir.join(DIRECTORY)).unwrap();
+        put(&files, record_path(&dir, "aaaa"), "final success\n").unwrap();
 
-        let asked = verdicts(&dir, &[String::from("bbbb")]);
+        let asked = verdicts(&files, &dir, &[String::from("bbbb")]);
         assert!(
             !asked.contains_key("bbbb"),
             "a record keyed to another sha must not answer: {asked:?}"
         );
 
-        let own = verdicts(&dir, &[String::from("aaaa")]);
+        let own = verdicts(&files, &dir, &[String::from("aaaa")]);
         assert_eq!(
             own.get("aaaa").and_then(|checks| checks.get("final")),
             Some(&String::from("success")),
             "the sha's own record must answer"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_absent_record_is_not_an_empty_one() {
+        let files = crate::fsio::files::Memory::new();
         // The two answers a landing gate must never confuse. `verdicts` leaves a
         // sha with no record ABSENT; a record that exists and holds no checks is
         // present and empty.
         let dir = std::env::temp_dir().join("batten-forge-absent");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(DIRECTORY)).unwrap();
-        std::fs::write(record_path(&dir, "empty"), "").unwrap();
+        mkdir(&files, dir.join(DIRECTORY)).unwrap();
+        put(&files, record_path(&dir, "empty"), "").unwrap();
 
-        let found = verdicts(&dir, &[String::from("empty"), String::from("missing")]);
+        let found = verdicts(
+            &files,
+            &dir,
+            &[String::from("empty"), String::from("missing")],
+        );
         assert_eq!(
             found.get("empty").map(BTreeMap::len),
             Some(0),
@@ -367,7 +392,6 @@ mod tests {
             !found.contains_key("missing"),
             "a sha with no record is absent, never an empty map"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

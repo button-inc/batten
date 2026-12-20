@@ -1,0 +1,14 @@
+requires = "^1.16"
+summary = "The rule run hands the forge and tool verdict readers the parse cache's filesystem (AU31): `forge_facts` and `tool_facts` take it; their cases keep a real repository and pass the disk"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::forge::verdicts",
+    "crate::tools::verdicts",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "forge_facts",
+    "tool_facts",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

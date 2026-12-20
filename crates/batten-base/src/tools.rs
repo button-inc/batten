@@ -140,18 +140,22 @@ pub fn record_path(git_dir: &Path, key: &str) -> PathBuf {
 /// ignorance. Same for a key with no record.
 #[must_use]
 pub fn verdicts(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     root: &Path,
     declared: &[ToolQuery],
 ) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
     for row in declared {
-        let Ok(digested) = crate::tools::digest_file(root.join(&row.input)) else {
+        let Ok(digested) = files
+            .open(&root.join(&row.input))
+            .and_then(crate::tools::digest_of)
+        else {
             // COULD NOT LOOK at the subject, so no key can be composed for it.
             continue;
         };
         let key = record_key(row, &digested);
-        let Ok(text) = crate::fsio::stream::source_text(record_path(git_dir, &key)) else {
+        let Ok(text) = files.source_text(&record_path(git_dir, &key)) else {
             // ABSENT, not empty. This is the arm the whole family turns on: a
             // record under a DIFFERENT key — another version, another revision of
             // the input — is not read here, it is not seen at all.
@@ -166,6 +170,24 @@ pub fn verdicts(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Write `text` at `path` in the case's store, its directory made first.
+    fn put(
+        files: &dyn crate::fsio::files::Files,
+        path: impl AsRef<Path>,
+        text: &str,
+    ) -> std::io::Result<()> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            files.create_dir_all(parent)?;
+        }
+        files.replace(path, text.as_bytes())
+    }
+
+    /// Make `path` and its parents in the case's store.
+    fn mkdir(files: &dyn crate::fsio::files::Files, path: impl AsRef<Path>) -> std::io::Result<()> {
+        files.create_dir_all(path.as_ref())
+    }
 
     fn row(version: &str, input: &str) -> ToolQuery {
         ToolQuery {
@@ -186,73 +208,72 @@ mod tests {
 
     #[test]
     fn a_record_from_another_version_does_not_answer() {
+        let files = crate::fsio::files::Memory::new();
         // THE ANTI-STALENESS CASE the row's acceptance names. The record exists,
         // is readable, and says the tree is clean — it was simply taken by a
         // differently-pinned tool, whose answer is not this one's. Mechanical
         // rather than compared: the key differs, so the file is never opened.
         let dir = std::env::temp_dir().join("batten-tools-version");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(DIRECTORY)).unwrap();
-        std::fs::write(dir.join("subject.txt"), "bytes\n").unwrap();
+        mkdir(&files, dir.join(DIRECTORY)).unwrap();
+        put(&files, dir.join("subject.txt"), "bytes\n").unwrap();
         let old = row("1.1.0", "subject.txt");
-        std::fs::write(
+        put(
+            &files,
             record_path(&dir, &record_key(&old, &digest(b"bytes\n"))),
             "status clean\n",
         )
         .unwrap();
 
         assert!(
-            !verdicts(&dir, &dir, &[row("1.2.0", "subject.txt")]).contains_key("probe"),
+            !verdicts(&files, &dir, &dir, &[row("1.2.0", "subject.txt")]).contains_key("probe"),
             "a record from another version must not answer"
         );
         assert!(
-            verdicts(&dir, &dir, &[old]).contains_key("probe"),
+            verdicts(&files, &dir, &dir, &[old]).contains_key("probe"),
             "the row's own version must answer"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_record_over_other_bytes_does_not_answer() {
+        let files = crate::fsio::files::Memory::new();
         // THE DIGEST HALF, and the one a version key alone cannot give: the tool
         // and the pin are identical, and only the subject moved. Without it a
         // verdict outlives the file it was taken over — clean forever, over bytes
         // nobody validated.
         let dir = std::env::temp_dir().join("batten-tools-digest");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(DIRECTORY)).unwrap();
-        std::fs::write(dir.join("subject.txt"), "before\n").unwrap();
+        mkdir(&files, dir.join(DIRECTORY)).unwrap();
+        put(&files, dir.join("subject.txt"), "before\n").unwrap();
         let only = row("1.1.0", "subject.txt");
-        std::fs::write(
+        put(
+            &files,
             record_path(&dir, &record_key(&only, &digest(b"before\n"))),
             "status clean\n",
         )
         .unwrap();
         assert!(
-            verdicts(&dir, &dir, std::slice::from_ref(&only)).contains_key("probe"),
+            verdicts(&files, &dir, &dir, std::slice::from_ref(&only)).contains_key("probe"),
             "the record must answer over the bytes it was taken on"
         );
 
-        std::fs::write(dir.join("subject.txt"), "after\n").unwrap();
+        put(&files, dir.join("subject.txt"), "after\n").unwrap();
         assert!(
-            !verdicts(&dir, &dir, &[only]).contains_key("probe"),
+            !verdicts(&files, &dir, &dir, &[only]).contains_key("probe"),
             "a verdict must not survive the bytes it was taken over"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_unreadable_input_is_not_an_empty_verdict() {
+        let files = crate::fsio::files::Memory::new();
         // COULD NOT LOOK at the subject. Reporting it as a verdict would let a
         // gate pass because the file it judges is missing, which is the failure
         // direction that matters.
         let dir = std::env::temp_dir().join("batten-tools-absent");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(DIRECTORY)).unwrap();
+        mkdir(&files, dir.join(DIRECTORY)).unwrap();
         assert!(
-            verdicts(&dir, &dir, &[row("1.1.0", "nothing-here.txt")]).is_empty(),
+            verdicts(&files, &dir, &dir, &[row("1.1.0", "nothing-here.txt")]).is_empty(),
             "an unreadable input must leave the id absent"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

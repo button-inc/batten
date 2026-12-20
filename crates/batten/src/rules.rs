@@ -2516,10 +2516,10 @@ fn run(
     };
     // THE FORGE RECORDS (CLOUD-1154) — see `forge_facts`, extracted because
     // `run` is at its line ceiling and the fact model keeps growing families.
-    let forge = forge_facts(rules, root);
+    let forge = forge_facts(cache.files(), rules, root);
     // THE TOOL VERDICTS (CLOUD-1171) — `forge_facts`' mechanism with a different
     // key, extracted for the same reason.
-    let tool_verdicts = tool_facts(rules, root);
+    let tool_verdicts = tool_facts(cache.files(), rules, root);
     let plan = plan_facts(rules, root);
     let minted = minted_facts(cache.files(), rules, root, now);
     // THE CAPTURED REDUCTIONS (CLOUD-1188) — guarded on the declaration for
@@ -5118,7 +5118,11 @@ fn project_external(
 /// git directory is resolvable — and the projection writes `null`. An empty MAP
 /// would be a third claim ("records were read and none exist"), which a landing
 /// gate must not infer from a directory nobody opened.
-fn forge_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
+fn forge_facts(
+    files: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    root: &Path,
+) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
     let declared: Vec<String> = {
         let mut shas: BTreeSet<String> = BTreeSet::new();
         for rule in rules {
@@ -5144,7 +5148,7 @@ fn forge_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<
     let mut found = BTreeMap::new();
     for token in &declared {
         let sha = resolved.get(token).unwrap_or(token);
-        let mut one = crate::forge::verdicts(&git_dir, std::slice::from_ref(sha));
+        let mut one = crate::forge::verdicts(files, &git_dir, std::slice::from_ref(sha));
         if let Some(checks) = one.remove(sha) {
             found.insert(token.clone(), checks);
         }
@@ -5215,7 +5219,11 @@ fn plan_facts_from(
     Some(acquired)
 }
 
-fn tool_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
+fn tool_facts(
+    files: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    root: &Path,
+) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
     let declared: Vec<crate::facts::ToolQuery> = rules
         .iter()
         .flat_map(|rule| rule.tools.iter().cloned())
@@ -5224,7 +5232,7 @@ fn tool_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<S
         return None;
     }
     let git_dir = crate::git::store_git_dir(root).ok()?;
-    Some(crate::tools::verdicts(&git_dir, root, &declared))
+    Some(crate::tools::verdicts(files, &git_dir, root, &declared))
 }
 
 /// Read one declared field of each already-minted receipt (CLOUD-1310).
@@ -16471,13 +16479,20 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            forge_facts(&[row], &dir),
+            forge_facts(&crate::fsio::files::Disk, &[row], &dir),
             Some(BTreeMap::from([(
                 String::from("HEAD"),
                 checks(&[("ci", "success")])
             )]))
         );
-        assert_eq!(forge_facts(&[blank("p", RuleKind::Policy)], &dir), None);
+        assert_eq!(
+            forge_facts(
+                &crate::fsio::files::Disk,
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
+            None
+        );
     }
 
     /// A declared tool row is answered from the record keyed on its input's
@@ -16499,13 +16514,20 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            tool_facts(&[row], &dir),
+            tool_facts(&crate::fsio::files::Disk, &[row], &dir),
             Some(BTreeMap::from([(
                 String::from("probe"),
                 checks(&[("lint", "pass")])
             )]))
         );
-        assert_eq!(tool_facts(&[blank("p", RuleKind::Policy)], &dir), None);
+        assert_eq!(
+            tool_facts(
+                &crate::fsio::files::Disk,
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
+            None
+        );
     }
 
     /// A declared minted row is answered from its mint's receipts at the
