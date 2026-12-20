@@ -1,0 +1,20 @@
+requires = "^1.16"
+summary = "MCP posture walks the log tree and reads the spawn ledger through the run's filesystem (AU31): the walk's functions take it, `run` passes the one its inputs carry, and each case owns a fresh in-memory filesystem"
+edition = "2024"
+roots = ["crates/batten/src/mcp_posture.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "run",
+  ], statement = "let files = inputs.files;" },
+  { primitive = "bind-at-entry", within = [
+    "a_launch_counts_only_inside_the_attempts_window",
+    "an_empty_server_name_enables_nothing",
+    "an_exec_failure_names_its_line_and_only_inside_the_window",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "add-leading-argument", functions = [
+    "ledger",
+    "newest_log",
+    "spawn_verdict",
+    "unattached",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+]
