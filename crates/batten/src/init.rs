@@ -111,19 +111,22 @@ pub enum Outcome {
 ///
 /// Propagates the write failure. An I/O error here is Batten's own failure to
 /// complete (exit `3`), never a verdict: the caller asked for something
-/// well-formed and the filesystem refused.
-pub fn apply(dir: &Path, dry_run: bool) -> Result<Outcome> {
+/// well-formed and the filesystem refused. Read and written through `files`,
+/// the run's filesystem.
+pub fn apply(files: &dyn crate::fsio::files::Files, dir: &Path, dry_run: bool) -> Result<Outcome> {
     let path = dir.join(crate::config_model::CONFIG_FILE);
-    // `try_exists` rather than `exists`: a path that cannot be interrogated is an
-    // I/O error, and reading that as "absent" would overwrite on exactly the
+    // Only NOT-FOUND is absent: a path that cannot be interrogated is an I/O
+    // error, and reading that as "absent" would overwrite on exactly the
     // filesystem least able to say what is there.
-    if path.try_exists()? {
-        return Ok(Outcome::Exists);
+    match files.meta(&path) {
+        Ok(_) => return Ok(Outcome::Exists),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
     if dry_run {
         return Ok(Outcome::WouldCreate);
     }
-    crate::durable::replace(&path, STARTER)?;
+    files.replace(&path, STARTER.as_bytes())?;
     Ok(Outcome::Created)
 }
 
@@ -131,7 +134,39 @@ pub fn apply(dir: &Path, dry_run: bool) -> Result<Outcome> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    #[cfg(test)]
+
+    /// Fails by: a dry run that writes, an existing config overwritten, or the
+    /// write going anywhere but the run's filesystem. An in-memory tree the case
+    /// owns.
+    #[test]
+    fn init_writes_the_starter_once_and_a_dry_run_writes_nothing() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = Path::new("/repo");
+        files.create_dir_all(dir).unwrap();
+        let config = dir.join(crate::config_model::CONFIG_FILE);
+
+        assert!(matches!(
+            apply(&files, dir, true).unwrap(),
+            Outcome::WouldCreate
+        ));
+        assert!(!files.exists(&config), "a dry run wrote");
+
+        assert!(matches!(
+            apply(&files, dir, false).unwrap(),
+            Outcome::Created
+        ));
+        assert_eq!(files.source_text(&config).unwrap(), STARTER);
+
+        files.replace(&config, b"version = 1\n").unwrap();
+        assert!(matches!(
+            apply(&files, dir, false).unwrap(),
+            Outcome::Exists
+        ));
+        assert!(matches!(apply(&files, dir, true).unwrap(), Outcome::Exists));
+        assert_eq!(files.source_text(&config).unwrap(), "version = 1\n");
+    }
+
     /// The template has to survive the loader it is written for. A starter that
     /// does not parse is the one defect that makes every other property moot.
     #[test]

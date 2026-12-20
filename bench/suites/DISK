@@ -49,7 +49,6 @@ crates/batten/src/handler.rs 2
 crates/batten/src/history.rs 4
 crates/batten/src/hk.rs 3
 crates/batten/src/hook.rs 26
-crates/batten/src/init.rs 1
 crates/batten/src/install.rs 3
 crates/batten/src/journal.rs 3
 crates/batten/src/land.rs 13

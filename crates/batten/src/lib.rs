@@ -4889,7 +4889,7 @@ fn run_init(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    match init::apply(root, dry_run)? {
+    match init::apply(cache.files(), root, dry_run)? {
         init::Outcome::Created => {
             writeln!(out, "{}", crate::config_model::CONFIG_FILE)?;
             // THE STARTER IS WRITTEN PINNED (CLOUD-2595 §2c): the same key the
