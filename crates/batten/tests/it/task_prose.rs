@@ -32,8 +32,9 @@ use crate::common;
 
 use common::at_root;
 
-/// The rules file carrying the workshop's task descriptions.
-const RULES: &str = "rules/toolchain.md";
+/// The rules part carrying the workshop's task descriptions: `rules/toolchain.md`
+/// is an index of parts, and this one describes the gate's tasks.
+const RULES: &str = "rules/toolchain/gate.md";
 
 /// The one authority for what a task runs.
 const TASKS: &str = "mise.toml";

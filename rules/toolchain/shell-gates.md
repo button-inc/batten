@@ -18,9 +18,9 @@ other sensor sees (`bash-surface-not-growing` counts programs,
 2. **Leave the file alone.**
 
 `shell edit refused` declares one route, `rule read first`, with no override and
-no `bypass_env`, by design. A plan whose row "edits `foo.sh`" is a row in the
-wrong shape: re-scope it to a retirement or leave the file alone; the ratchet
-does not need changing.
+no `bypass_env`, by design. A plan whose row "edits `foo.sh`" has not found a
+blocked row; it has found a row in the wrong shape. Re-scope it to a retirement
+or leave the file alone. Do not conclude the ratchet needs changing.
 
 **"Governed" is asymmetric.** For an edit the module reads the file and
 classifies by content (`governed_at_head`: a `mise-tasks/` path with a shebang
