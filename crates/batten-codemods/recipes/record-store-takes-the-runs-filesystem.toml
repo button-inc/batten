@@ -39,8 +39,6 @@ steps = [
   ], to = "&crate::fsio::files::Disk", within = [
     "family_path",
     "plan_mechanisms",
-    "keyed_write",
-    "keyed_group_write",
   ] },
   { primitive = "pair-arguments", functions = [
     "run_forge",

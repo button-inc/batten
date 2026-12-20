@@ -2916,7 +2916,12 @@ fn record_as(
         .as_deref()
         .zip(material.as_deref())
         .and_then(|(git_dir, material)| {
-            crate::record::keyed_read(git_dir, OBSERVED, &key_of(fixed_part(material)))
+            crate::record::keyed_read(
+                cache.files(),
+                git_dir,
+                OBSERVED,
+                &key_of(fixed_part(material)),
+            )
         })
         .map_or_else(
             || String::from("reads declared\n"),
@@ -2982,7 +2987,12 @@ fn record_as(
     if let Some(git_dir) = git_dir.as_deref() {
         // Housekeeping after the receipt is durable, so its failure costs disk,
         // never the receipt just written.
-        let _ = crate::record::keyed_remove(git_dir, SUPERSEDED_RECEIPTS, step);
+        let _ = crate::record::keyed_remove(
+            &crate::fsio::files::Disk,
+            git_dir,
+            SUPERSEDED_RECEIPTS,
+            step,
+        );
     }
     let what = if failed.is_some() { "failure " } else { "" };
     writeln!(
@@ -3669,6 +3679,7 @@ fn keep_config_reads(root: &Path, step: &str, command: &[String]) {
     };
     let body: Vec<String> = parts.into_iter().collect();
     let _ = crate::record::keyed_write(
+        &crate::fsio::files::Disk,
         &git_dir,
         CONFIG_READS_FAMILY,
         &config_reads_key(step, command),
@@ -3692,6 +3703,7 @@ fn observed_config_said(
 ) -> Option<String> {
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let body = crate::record::keyed_read(
+        &crate::fsio::files::Disk,
         &git_dir,
         CONFIG_READS_FAMILY,
         &config_reads_key(step, command),
@@ -5274,19 +5286,25 @@ fn red_to_supervisor(root: &Path, step: &str) {
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
-    let _ = crate::record::keyed_write(&git_dir, RED, pid.trim(), &format!("{step}\n"));
+    let _ = crate::record::keyed_write(
+        &crate::fsio::files::Disk,
+        &git_dir,
+        RED,
+        pid.trim(),
+        &format!("{step}\n"),
+    );
 }
 
 /// The step a receipt-answered failure filed under task `pid`, if any.
 pub(crate) fn red_under(git_dir: &Path, pid: u32) -> Option<String> {
-    crate::record::keyed_read(git_dir, RED, &pid.to_string())
+    crate::record::keyed_read(&crate::fsio::files::Disk, git_dir, RED, &pid.to_string())
         .map(|step| step.trim().to_owned())
         .filter(|step| !step.is_empty())
 }
 
 /// Clear what [`red_under`] reads, before a gate starts under `pid`.
 pub(crate) fn clear_red(git_dir: &Path, pid: u32) {
-    let _ = crate::record::keyed_remove(git_dir, RED, &pid.to_string());
+    let _ = crate::record::keyed_remove(&crate::fsio::files::Disk, git_dir, RED, &pid.to_string());
 }
 
 /// A failure's pointer lines: the code and the stored log's handles, then the
@@ -6027,8 +6045,13 @@ fn observed_still(body: &str, material: &str, root: &Path) -> bool {
 /// Whether the read set stored for `material`'s fixed part still holds over
 /// the worktree at `root`.
 fn observed_holds(git_dir: &Path, tree: &crate::git::WorktreeRoot, material: &str) -> bool {
-    crate::record::keyed_read(git_dir, OBSERVED, &key_of(fixed_part(material)))
-        .is_some_and(|body| observed_still(&body, material, tree.path()))
+    crate::record::keyed_read(
+        &crate::fsio::files::Disk,
+        git_dir,
+        OBSERVED,
+        &key_of(fixed_part(material)),
+    )
+    .is_some_and(|body| observed_still(&body, material, tree.path()))
 }
 
 /// Where a step's observed read set is kept and what it is keyed over: the
@@ -6084,7 +6107,13 @@ fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate
         })
     };
     if let Some(body) = observed_set(material, root, accessed, &mut ignored) {
-        let _ = crate::record::keyed_write(git_dir, OBSERVED, &key_of(fixed_part(material)), &body);
+        let _ = crate::record::keyed_write(
+            &crate::fsio::files::Disk,
+            git_dir,
+            OBSERVED,
+            &key_of(fixed_part(material)),
+            &body,
+        );
         // THE SAME READS BY THE PASS'S OWN KEY, paths only: the base a later
         // commit is compared with names this key, and is answered before any
         // key is formed, so it can read these and nothing keyed on material.
@@ -6094,6 +6123,7 @@ fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate
                 .filter_map(|line| line.split('\t').nth(1))
                 .collect();
             let _ = crate::record::keyed_write(
+                &crate::fsio::files::Disk,
                 git_dir,
                 OBSERVED_PATHS,
                 &key_of(material),
@@ -6120,7 +6150,7 @@ fn read_by(root: &Path, record: &StepRecord, inputs: &[String]) -> Vec<String> {
 /// traced pass kept them ([`keep_observed`]); `None` otherwise.
 fn observed_paths(root: &Path, key: &str) -> Option<Vec<String>> {
     let git_dir = crate::git::store_git_dir(root).ok()?;
-    let body = crate::record::keyed_read(&git_dir, OBSERVED_PATHS, key)?;
+    let body = crate::record::keyed_read(&crate::fsio::files::Disk, &git_dir, OBSERVED_PATHS, key)?;
     let paths: Vec<String> = body
         .lines()
         .filter(|line| !line.is_empty())
@@ -8252,7 +8282,14 @@ mod tests {
     #[test]
     fn a_cleared_red_is_no_longer_read() {
         let git_dir = crate::scratch::scratch("step-red-clear");
-        crate::record::keyed_write(&git_dir, RED, "42", "lint:clippy\n").unwrap();
+        crate::record::keyed_write(
+            &crate::fsio::files::Disk,
+            &git_dir,
+            RED,
+            "42",
+            "lint:clippy\n",
+        )
+        .unwrap();
         assert_eq!(red_under(&git_dir, 42).as_deref(), Some("lint:clippy"));
         clear_red(&git_dir, 42);
         assert_eq!(red_under(&git_dir, 42), None);
@@ -8429,8 +8466,8 @@ mod tests {
     #[test]
     fn clearing_a_red_step_leaves_nothing_under_its_pid() {
         let dir = crate::scratch::scratch("step-red-clear");
-        crate::record::keyed_write(&dir, RED, "41", "lint\n").unwrap();
-        crate::record::keyed_write(&dir, RED, "42", "test\n").unwrap();
+        crate::record::keyed_write(&crate::fsio::files::Disk, &dir, RED, "41", "lint\n").unwrap();
+        crate::record::keyed_write(&crate::fsio::files::Disk, &dir, RED, "42", "test\n").unwrap();
         assert_eq!(red_under(&dir, 41).as_deref(), Some("lint"));
         clear_red(&dir, 41);
         assert_eq!(red_under(&dir, 41), None);

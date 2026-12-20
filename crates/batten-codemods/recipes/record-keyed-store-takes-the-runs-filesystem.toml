@@ -1,0 +1,41 @@
+requires = "^1.16"
+summary = "record's keyed store takes the run's filesystem: a keyed or grouped record is written, read, listed and removed through the run's own; `record show` hands it on from the run's parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/record.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "keyed_read",
+    "keyed_write",
+    "keyed_remove",
+    "keyed_group_write",
+    "keyed_group_entries",
+    "keyed_group_remove",
+    "run_keyed_show",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "run_keyed_show",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run",
+  ] },
+]
+fixtures = [
+  { before = """
+pub(crate) fn keyed_read(git_dir: &Path, family: &str, key: &str) -> Option<String> {
+    None
+}
+pub fn run(cache: &C) {
+    run_keyed_show(Path::new("."), &family, &key, out);
+    let s = "keyed_read(git_dir, f, k)";
+}
+""", after = """
+pub(crate) fn keyed_read(files: &dyn crate::fsio::files::Files, git_dir: &Path, family: &str, key: &str) -> Option<String> {
+    None
+}
+pub fn run(cache: &C) {
+    run_keyed_show(cache.files(), Path::new("."), &family, &key, out);
+    let s = "keyed_read(git_dir, f, k)";
+}
+""" },
+]

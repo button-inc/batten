@@ -959,7 +959,7 @@ pub fn run(
             run_journal(cache, Path::new("."), input, &family)
         }
         crate::cli::RecordCommand::Show { family, key } => {
-            run_keyed_show(Path::new("."), &family, &key, out)
+            run_keyed_show(cache.files(), Path::new("."), &family, &key, out)
         }
         crate::cli::RecordCommand::Fold { family } => {
             run_journal_show(cache, Path::new("."), &family, out)
@@ -2784,8 +2784,13 @@ fn keyed_path(git_dir: &Path, family: &str, key: &str) -> PathBuf {
 /// argv** (CLOUD-843). `batten step` keys its receipts here, and composing the
 /// path a second time beside [`keyed_path`] would be a second spelling of the key
 /// the two verbs share. `family` must already be a single path component.
-pub(crate) fn keyed_read(git_dir: &Path, family: &str, key: &str) -> Option<String> {
-    crate::fsio::stream::whole_text(keyed_path(git_dir, family, key)).ok()
+pub(crate) fn keyed_read(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    family: &str,
+    key: &str,
+) -> Option<String> {
+    files.source_text(&keyed_path(git_dir, family, key)).ok()
 }
 
 /// Write one keyed record's value whole, through the same store as
@@ -2794,9 +2799,15 @@ pub(crate) fn keyed_read(git_dir: &Path, family: &str, key: &str) -> Option<Stri
 /// # Errors
 ///
 /// An internal error when the store cannot be written.
-pub(crate) fn keyed_write(git_dir: &Path, family: &str, key: &str, value: &str) -> Result<()> {
+pub(crate) fn keyed_write(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    family: &str,
+    key: &str,
+    value: &str,
+) -> Result<()> {
     store(
-        &crate::fsio::files::Disk,
+        files,
         Path::new("."),
         &keyed_path(git_dir, family, key),
         value,
@@ -2808,8 +2819,13 @@ pub(crate) fn keyed_write(git_dir: &Path, family: &str, key: &str, value: &str) 
 /// # Errors
 ///
 /// An internal error when a present record cannot be removed.
-pub(crate) fn keyed_remove(git_dir: &Path, family: &str, key: &str) -> Result<()> {
-    remove_stale(&crate::fsio::files::Disk, &keyed_path(git_dir, family, key))
+pub(crate) fn keyed_remove(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    family: &str,
+    key: &str,
+) -> Result<()> {
+    remove_stale(files, &keyed_path(git_dir, family, key))
 }
 
 /// The directory one group of a grouped family occupies.
@@ -2836,6 +2852,7 @@ pub(crate) fn keyed_group_path(git_dir: &Path, family: &str, group: &str, key: &
 ///
 /// An internal error when the store cannot be written.
 pub(crate) fn keyed_group_write(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     family: &str,
     group: &str,
@@ -2843,7 +2860,7 @@ pub(crate) fn keyed_group_write(
     value: &str,
 ) -> Result<()> {
     store(
-        &crate::fsio::files::Disk,
+        files,
         Path::new("."),
         &keyed_group_path(git_dir, family, group, key),
         value,
@@ -2853,18 +2870,19 @@ pub(crate) fn keyed_group_write(
 /// Every record of one group, as (file name, value) pairs. An unreadable entry
 /// is left out: it is no receipt, and eviction ranks only what it can read.
 pub(crate) fn keyed_group_entries(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     family: &str,
     group: &str,
 ) -> Vec<(String, String)> {
-    let Ok(entries) = std::fs::read_dir(keyed_group_dir(git_dir, family, group)) else {
+    let dir = keyed_group_dir(git_dir, family, group);
+    let Ok(names) = files.list(&dir) else {
         return Vec::new();
     };
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_owned();
-            let value = crate::fsio::stream::whole_text(entry.path()).ok()?;
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let value = files.source_text(&dir.join(&name)).ok()?;
             Some((name, value))
         })
         .collect()
@@ -2877,15 +2895,13 @@ pub(crate) fn keyed_group_entries(
 ///
 /// An internal error when a present record cannot be removed.
 pub(crate) fn keyed_group_remove(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     family: &str,
     group: &str,
     name: &str,
 ) -> Result<()> {
-    remove_stale(
-        &crate::fsio::files::Disk,
-        &keyed_group_dir(git_dir, family, group).join(name),
-    )
+    remove_stale(files, &keyed_group_dir(git_dir, family, group).join(name))
 }
 
 /// Put one value into the keyed family, read from stdin.
@@ -2964,6 +2980,7 @@ pub fn run_journal(
 /// A [`UsageError`] when the family or key is not a single path component; an
 /// internal error when the git directory cannot be resolved.
 pub fn run_keyed_show(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     family: &str,
     key: &str,
@@ -2971,7 +2988,7 @@ pub fn run_keyed_show(
 ) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
     let git_dir = crate::git::store_git_dir(root)?;
-    match crate::fsio::stream::whole_text(keyed_path(&git_dir, &family, key)) {
+    match files.source_text(&keyed_path(&git_dir, &family, key)) {
         Ok(value) => {
             writeln!(out, "hit")?;
             write!(out, "{value}")?;
@@ -3258,10 +3275,19 @@ mod tests {
     #[test]
     fn a_keyed_value_round_trips_and_an_absent_one_is_none() {
         let git_dir = crate::scratch::scratch("record-keyed-roundtrip");
-        assert_eq!(keyed_read(&git_dir, "fam", "k"), None);
-        keyed_write(&git_dir, "fam", "k", "value\n").unwrap();
-        assert_eq!(keyed_read(&git_dir, "fam", "k"), Some("value\n".to_owned()));
-        assert_eq!(keyed_read(&git_dir, "fam", "other"), None);
+        assert_eq!(
+            keyed_read(&crate::fsio::files::Disk, &git_dir, "fam", "k"),
+            None
+        );
+        keyed_write(&crate::fsio::files::Disk, &git_dir, "fam", "k", "value\n").unwrap();
+        assert_eq!(
+            keyed_read(&crate::fsio::files::Disk, &git_dir, "fam", "k"),
+            Some("value\n".to_owned())
+        );
+        assert_eq!(
+            keyed_read(&crate::fsio::files::Disk, &git_dir, "fam", "other"),
+            None
+        );
     }
 
     /// Fails by: a branch's claim not partitioning the record it keys.
@@ -3339,6 +3365,40 @@ mod tests {
             .create_dir_all(&named_path(&files, Path::new("."), "v", "hollow").unwrap())
             .unwrap();
         assert!(load_named(&files, "v", "hollow").is_err());
+    }
+
+    /// Fails by: a keyed or grouped record written, listed, read or removed off
+    /// the disk instead of the filesystem it was handed.
+    #[test]
+    fn a_keyed_record_lives_in_the_filesystem_it_is_handed() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::default();
+        let git_dir = Path::new("/repo/.git");
+        assert_eq!(keyed_read(&files, git_dir, "fam", "k"), None);
+        keyed_write(&files, git_dir, "fam", "k", "v1\n").unwrap();
+        assert_eq!(
+            keyed_read(&files, git_dir, "fam", "k"),
+            Some("v1\n".to_owned())
+        );
+        assert!(
+            crate::fsio::files::Disk
+                .source_text(&keyed_path(git_dir, "fam", "k"))
+                .is_err(),
+            "the record is the run's filesystem's alone"
+        );
+        keyed_remove(&files, git_dir, "fam", "k").unwrap();
+        assert_eq!(keyed_read(&files, git_dir, "fam", "k"), None);
+        keyed_group_write(&files, git_dir, "lap", "41", "a", "one\n").unwrap();
+        keyed_group_write(&files, git_dir, "lap", "41", "b", "two\n").unwrap();
+        let mut entries = keyed_group_entries(&files, git_dir, "lap", "41");
+        entries.sort();
+        let values: Vec<&str> = entries.iter().map(|(_, value)| value.as_str()).collect();
+        assert_eq!(values.len(), 2);
+        assert!(values.contains(&"one\n") && values.contains(&"two\n"));
+        for (name, _) in &entries {
+            keyed_group_remove(&files, git_dir, "lap", "41", name).unwrap();
+        }
+        assert!(keyed_group_entries(&files, git_dir, "lap", "41").is_empty());
     }
 
     /// Fails by: an unknown family let into the tracker arm, which resolves the
@@ -3647,10 +3707,18 @@ mod tests {
     #[test]
     fn a_groups_records_are_listed_by_the_name_that_removes_them() {
         let git_dir = crate::scratch::scratch("record-keyed-group");
-        keyed_group_write(&git_dir, "fam", "g", "k1", "one").unwrap();
-        keyed_group_write(&git_dir, "fam", "g", "k2", "two").unwrap();
-        keyed_group_write(&git_dir, "fam", "other", "k3", "three").unwrap();
-        let mut listed = keyed_group_entries(&git_dir, "fam", "g");
+        keyed_group_write(&crate::fsio::files::Disk, &git_dir, "fam", "g", "k1", "one").unwrap();
+        keyed_group_write(&crate::fsio::files::Disk, &git_dir, "fam", "g", "k2", "two").unwrap();
+        keyed_group_write(
+            &crate::fsio::files::Disk,
+            &git_dir,
+            "fam",
+            "other",
+            "k3",
+            "three",
+        )
+        .unwrap();
+        let mut listed = keyed_group_entries(&crate::fsio::files::Disk, &git_dir, "fam", "g");
         listed.sort();
         let mut expected = vec![
             (crate::tools::digest(b"k1"), String::from("one")),
@@ -3658,8 +3726,18 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(listed, expected);
-        keyed_group_remove(&git_dir, "fam", "g", &crate::tools::digest(b"k1")).unwrap();
-        assert_eq!(keyed_group_entries(&git_dir, "fam", "g").len(), 1);
+        keyed_group_remove(
+            &crate::fsio::files::Disk,
+            &git_dir,
+            "fam",
+            "g",
+            &crate::tools::digest(b"k1"),
+        )
+        .unwrap();
+        assert_eq!(
+            keyed_group_entries(&crate::fsio::files::Disk, &git_dir, "fam", "g").len(),
+            1
+        );
     }
 
     /// Fails by: a `--config-in` authority ignored because the working

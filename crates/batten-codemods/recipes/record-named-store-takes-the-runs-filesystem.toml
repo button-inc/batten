@@ -31,14 +31,6 @@ steps = [
     "run_probe",
   ] },
   { primitive = "respell-leading-argument", functions = [
-    "remove_stale",
-  ], from = [
-    "files",
-  ], to = "&crate::fsio::files::Disk", within = [
-    "keyed_remove",
-    "keyed_group_remove",
-  ] },
-  { primitive = "respell-leading-argument", functions = [
     "store",
     "claim_of",
   ], from = [

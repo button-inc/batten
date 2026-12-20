@@ -609,6 +609,7 @@ impl Lap {
                 .zip(crate::git::found_store_git_dir(root))
                 .map_or_else(Default::default, |(pid, git_dir)| {
                     let entries = crate::record::keyed_group_entries(
+                        &crate::fsio::files::Disk,
                         &git_dir,
                         batten_facts::lap_probe::FAMILY,
                         pid.trim(),

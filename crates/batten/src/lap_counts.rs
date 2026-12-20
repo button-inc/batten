@@ -347,14 +347,20 @@ pub fn read_probes(
     git_dir: &Path,
     pid: &str,
 ) -> std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, u64>> {
-    let entries = crate::record::keyed_group_entries(git_dir, FAMILY, pid.trim());
+    let entries =
+        crate::record::keyed_group_entries(&crate::fsio::files::Disk, git_dir, FAMILY, pid.trim());
     probes(entries.iter().map(|(_, value)| value.as_str()))
 }
 
 /// Every stage's row under task `pid`.
 #[must_use]
 pub fn read_ledger(git_dir: &Path, pid: u32) -> std::collections::BTreeMap<String, Stage> {
-    let entries = crate::record::keyed_group_entries(git_dir, FAMILY, &pid.to_string());
+    let entries = crate::record::keyed_group_entries(
+        &crate::fsio::files::Disk,
+        git_dir,
+        FAMILY,
+        &pid.to_string(),
+    );
     ledger(entries.iter().map(|(_, value)| value.as_str()))
 }
 
@@ -389,7 +395,14 @@ pub fn write(git_dir: &Path, pid: &str, step: &str, shard: &str, field: Field, n
     // stores; `keyed_group_write` keys it at the path `layout` names.
     let (_, body) = layout(git_dir, pid, step, shard, field, n);
     let key = entry(step, shard, field);
-    let _ = crate::record::keyed_group_write(git_dir, FAMILY, pid.trim(), &key, &body);
+    let _ = crate::record::keyed_group_write(
+        &crate::fsio::files::Disk,
+        git_dir,
+        FAMILY,
+        pid.trim(),
+        &key,
+        &body,
+    );
 }
 
 /// Record `n` for one field to the supervising lap, if a lap supervises this
@@ -427,15 +440,28 @@ pub fn to_supervisor(step: Option<&str>, field: Field, n: u64) {
 /// The summed counts under task `pid`, or `None` where they could not be read.
 #[must_use]
 pub fn read(git_dir: &Path, pid: u32) -> Option<Counts> {
-    let entries = crate::record::keyed_group_entries(git_dir, FAMILY, &pid.to_string());
+    let entries = crate::record::keyed_group_entries(
+        &crate::fsio::files::Disk,
+        git_dir,
+        FAMILY,
+        &pid.to_string(),
+    );
     Counts::sum(entries.iter().map(|(_, value)| value.as_str()))
 }
 
 /// Remove every count under task `pid`, before its gate runs.
 pub fn clear(git_dir: &Path, pid: u32) {
     let group = pid.to_string();
-    for (name, _) in crate::record::keyed_group_entries(git_dir, FAMILY, &group) {
-        let _ = crate::record::keyed_group_remove(git_dir, FAMILY, &group, &name);
+    for (name, _) in
+        crate::record::keyed_group_entries(&crate::fsio::files::Disk, git_dir, FAMILY, &group)
+    {
+        let _ = crate::record::keyed_group_remove(
+            &crate::fsio::files::Disk,
+            git_dir,
+            FAMILY,
+            &group,
+            &name,
+        );
     }
 }
 

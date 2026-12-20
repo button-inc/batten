@@ -1,0 +1,44 @@
+requires = "^1.16"
+summary = "the keyed store's callers hand it a filesystem: a step's derived reading the run's, the lap counts, red markers, observed paths and corpus the disk until their own slices (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/step.rs",
+  "crates/batten/src/lap_counts.rs",
+  "crates/batten/src/lap_corpus.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::record::keyed_read",
+    "crate::record::keyed_write",
+    "crate::record::keyed_remove",
+    "crate::record::keyed_group_write",
+    "crate::record::keyed_group_entries",
+    "crate::record::keyed_group_remove",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "&crate::fsio::files::Disk", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::keyed_read",
+  ], from = [
+    "&crate::fsio::files::Disk",
+  ], to = "cache.files()", within = [
+    "record_as",
+  ] },
+]
+fixtures = [
+  { before = """
+fn record_as(cache: &C) {
+    crate::record::keyed_read(git_dir, OBSERVED, &key);
+}
+fn clear_red(git_dir: &Path) {
+    let _ = crate::record::keyed_remove(git_dir, RED, &pid);
+    let _ = other::keyed_remove(git_dir, RED, &pid);
+}
+""", after = """
+fn record_as(cache: &C) {
+    crate::record::keyed_read(cache.files(), git_dir, OBSERVED, &key);
+}
+fn clear_red(git_dir: &Path) {
+    let _ = crate::record::keyed_remove(&crate::fsio::files::Disk, git_dir, RED, &pid);
+    let _ = other::keyed_remove(git_dir, RED, &pid);
+}
+""" },
+]
