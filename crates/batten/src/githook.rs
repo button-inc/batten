@@ -99,7 +99,7 @@ fn run(
         // engine it is replacing, and `reference-transaction` refusing there
         // aborted every ref update, the abort included. Only a declared name
         // carries the refusal.
-        Err(_) if declared_raw(&root, name) == Some(false) => {
+        Err(_) if declared_raw(cache.files(), &root, name) == Some(false) => {
             return Hooked::Exit(ExitCode::Success);
         }
         Err(error) => {
@@ -182,9 +182,10 @@ fn run(
 /// read as TOML alone, with no schema, pin or validator: what a hook can still
 /// answer when the config will not resolve. `None` where the file cannot be
 /// read or is not TOML, which keeps the refusal.
-fn declared_raw(root: &Path, name: &str) -> Option<bool> {
-    let text =
-        crate::fsio::stream::source_text(root.join(crate::config_model::CONFIG_FILE)).ok()?;
+fn declared_raw(files: &dyn crate::fsio::files::Files, root: &Path, name: &str) -> Option<bool> {
+    let text = files
+        .source_text(&root.join(crate::config_model::CONFIG_FILE))
+        .ok()?;
     let table: toml::Table = toml::from_str(&text).ok()?;
     let git = table
         .get("hook")
@@ -196,3 +197,36 @@ fn declared_raw(root: &Path, name: &str) -> Option<bool> {
 
 /// The re-entry marker a git hook publishes to the command it runs.
 const GATE_PID: &str = "BATTEN_GATE_PID";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::fsio::files::{Files as _, Memory};
+
+    /// Fails by: the raw read reaching the process's disk instead of the run's
+    /// filesystem (every answer then `None`), or an undeclared name read as
+    /// declared — a rebase across a pin bump then aborts its ref updates.
+    #[test]
+    fn a_raw_read_answers_declared_undeclared_or_could_not_look() {
+        let files = Memory::new();
+        let root = Path::new("/repo");
+        files.create_dir_all(root).unwrap();
+        assert_eq!(declared_raw(&files, root, "pre-push"), None, "no config");
+        files
+            .replace(
+                &root.join(crate::config_model::CONFIG_FILE),
+                b"version = 1\n[hook.git.pre-push]\nrun = [\"batten\", \"check\"]\n",
+            )
+            .unwrap();
+        assert_eq!(declared_raw(&files, root, "pre-push"), Some(true));
+        assert_eq!(
+            declared_raw(&files, root, "reference-transaction"),
+            Some(false)
+        );
+        files
+            .replace(&root.join(crate::config_model::CONFIG_FILE), b"not = [toml")
+            .unwrap();
+        assert_eq!(declared_raw(&files, root, "pre-push"), None, "not TOML");
+    }
+}

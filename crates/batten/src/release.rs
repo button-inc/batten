@@ -577,7 +577,7 @@ pub fn produce_sums(
 /// is [`ExitCode::Internal`] with a pointer on `err`, and one with nothing to
 /// hash is the same code with nothing written.
 pub fn run_sums(
-    (fixture, root): (&crate::rest::Fixture, &Path),
+    (files, fixture, root): (&dyn crate::fsio::files::Files, &crate::rest::Fixture, &Path),
     tag: Option<&str>,
     manifest: &str,
     out_dir: Option<&str>,
@@ -618,9 +618,9 @@ pub fn run_sums(
     // and renames, so a failed run never leaves a truncated manifest for the
     // upload step to publish.
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
-    crate::durable::replace(&path, sums.text.as_bytes())?;
+    files.replace(&path, sums.text.as_bytes())?;
     writeln!(
         err,
         "{SUMS_VERB}: {} — {} asset(s) hashed",
@@ -955,7 +955,7 @@ pub fn run(
             out_dir,
             names,
         } => run_sums(
-            (fixture, root),
+            (cache.files(), fixture, root),
             tag.as_deref(),
             &manifest,
             out_dir.as_deref(),
