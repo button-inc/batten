@@ -1211,7 +1211,9 @@ pub fn run(
         ),
         // The task registry (CLOUD-425). No config chain: the store is the git
         // dir's, and no key could layer over "what is running right now".
-        Some(Command::Task { command }) => run_task(Path::new("."), command, out, err),
+        Some(Command::Task { command }) => {
+            run_task(cache.files(), Path::new("."), command, out, err)
+        }
         // One task per clone (CLOUD-428), on the same store and for the same
         // reason: the lock is the git dir's, and no config key could layer over
         // "is a second one of these already running here".
@@ -7707,8 +7709,12 @@ fn board_root(root: &Path) -> PathBuf {
 /// Unreadable is [`UsageError`], never an empty set. A caller who named a file
 /// this cannot open has not supplied empty evidence, they have supplied evidence
 /// nobody read.
-fn evidence_file(path: &str, what: &str) -> Result<Vec<(String, Option<String>)>> {
-    let raw = crate::fsio::stream::source_text(path).map_err(|_| {
+fn evidence_file(
+    files: &dyn crate::fsio::files::Files,
+    path: &str,
+    what: &str,
+) -> Result<Vec<(String, Option<String>)>> {
+    let raw = files.source_text(Path::new(path)).map_err(|_| {
         UsageError::raise(format!(
             "landed: {what} names a file that cannot be read: {path}. That is a caller problem, not a clean board."
         ))
@@ -7990,6 +7996,7 @@ fn run_landed_check(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let files = cache.files();
     // ABSENT EVIDENCE IS COULD-NOT-LOOK, NEVER A SHORT SWEEP. Half the landed
     // disjunction is what merged pull requests closed, and without it the gate
     // would decide on commit trailers alone — which this repository has measured
@@ -8025,7 +8032,7 @@ fn run_landed_check(
     // `claimed-keys --closing-only` rather than from a reading here, because
     // that program is this repository's one authority on claim-versus-mention.
     if let Some(path) = claimed {
-        for (key, _) in evidence_file(path, "--claimed")? {
+        for (key, _) in evidence_file(files, path, "--claimed")? {
             evidence.claimed.insert(key);
         }
     } else {
@@ -8045,18 +8052,18 @@ fn run_landed_check(
              three arms.",
         )?;
     }
-    for (key, _) in evidence_file(merged_prs, "--merged-prs")? {
+    for (key, _) in evidence_file(files, merged_prs, "--merged-prs")? {
         evidence.merged.insert(key);
     }
     if let Some(path) = landed_by {
-        for (key, reference) in evidence_file(path, "--landed-by")? {
+        for (key, reference) in evidence_file(files, path, "--landed-by")? {
             evidence
                 .asserted
                 .insert(key, reference.unwrap_or_else(|| "no ref given".to_owned()));
         }
     }
     if let Some(path) = declined {
-        for (key, _) in evidence_file(path, "--declined")? {
+        for (key, _) in evidence_file(files, path, "--declined")? {
             evidence.declined.insert(key);
         }
     }
@@ -8153,6 +8160,7 @@ fn run_landed_check(
 ///
 /// [`UsageError`] when a named evidence file cannot be read.
 fn abandon_evidence(
+    files: &dyn crate::fsio::files::Files,
     ask: &AbandonAsk<'_>,
     gathered: &Gathered,
     mode: Mode,
@@ -8160,7 +8168,7 @@ fn abandon_evidence(
 ) -> Result<(landed::Evidence, std::collections::BTreeSet<String>)> {
     let mut evidence = landed::Evidence::default();
     if let Some(path) = ask.claimed {
-        for (key, _) in evidence_file(path, "--claimed")? {
+        for (key, _) in evidence_file(files, path, "--claimed")? {
             evidence.claimed.insert(key);
         }
     } else if let Some(keys) = &gathered.claimed {
@@ -8186,14 +8194,14 @@ fn abandon_evidence(
         )?;
     }
     if let Some(path) = ask.merged_prs {
-        for (key, _) in evidence_file(path, "--merged-prs")? {
+        for (key, _) in evidence_file(files, path, "--merged-prs")? {
             evidence.merged.insert(key);
         }
     } else if let Some(keys) = &gathered.merged {
         evidence.merged.extend(keys.iter().cloned());
     }
     if let Some(path) = ask.landed_by {
-        for (key, reference) in evidence_file(path, "--landed-by")? {
+        for (key, reference) in evidence_file(files, path, "--landed-by")? {
             evidence
                 .asserted
                 .insert(key, reference.unwrap_or_else(|| "no ref given".to_owned()));
@@ -8201,7 +8209,7 @@ fn abandon_evidence(
     }
     let mut refs = std::collections::BTreeSet::new();
     if let Some(path) = ask.refs {
-        for (name, _) in evidence_file(path, "--refs")? {
+        for (name, _) in evidence_file(files, path, "--refs")? {
             refs.insert(name);
         }
     } else if let Some(names) = &gathered.refs {
@@ -8226,6 +8234,7 @@ fn run_landed_abandoned(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let files = cache.files();
     // REQUIRED IN EFFECT, and for a sharper reason than on the sibling arm.
     // Without merged-PR evidence more rows read as unlanded, so more read as
     // ABANDONED — the sweep over-reports, and an over-reporting drain is the one
@@ -8293,7 +8302,7 @@ fn run_landed_abandoned(
         Gathered::default()
     };
 
-    let (evidence, refs) = abandon_evidence(ask, &gathered, mode, err)?;
+    let (evidence, refs) = abandon_evidence(files, ask, &gathered, mode, err)?;
 
     // THE COLUMN THE DRAIN SELECTS ON, demanded for `run_landed_check`'s reason
     // and with a sharper edge here: every candidate is chosen BY this column, so
@@ -9128,7 +9137,7 @@ const WAKE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 /// current-thread runtime and exit. Backgrounded as a turn's last call, its
 /// exit notice starts the next turn, and the call's description names the
 /// plan's next step.
-fn task_wake() -> Result<ExitCode> {
+fn task_wake(files: &dyn crate::fsio::files::Files) -> Result<ExitCode> {
     let runtime =
         anyhow::Context::context(batten_ambient::runtime::shared(), "task wake: no runtime")?;
     // THE DELAY IS THE VERB (operator ruling, 8 Dec): `WAKE_AFTER` bounds it,
@@ -9138,10 +9147,7 @@ fn task_wake() -> Result<ExitCode> {
     // THE REMINDER IS THE PLAN'S, NOT THE CALLER'S (operator, 8 Dec: "remind
     // you of the next step in your plan"): the first `[open]` step of the plan
     // `BATTEN_PLAN` names, printed where the woken turn reads it.
-    let step = host::var(WAKE_PLAN)
-        .map(std::ffi::OsString::from)
-        .and_then(|plan| crate::fsio::stream::source_text(plan).ok())
-        .and_then(|text| plan_next_step(&text));
+    let step = wake_step(files, host::var(WAKE_PLAN).as_deref());
     let _ = writeln!(
         crate::exec::stdout(),
         "next plan step: {}",
@@ -9153,6 +9159,13 @@ fn task_wake() -> Result<ExitCode> {
 
 /// The variable a wake names its plan with, on its own command line.
 const WAKE_PLAN: &str = "BATTEN_PLAN";
+
+/// The next step of the plan at `plan`, read through the run's filesystem; no
+/// plan named, or one that cannot be read, names none.
+fn wake_step(files: &dyn crate::fsio::files::Files, plan: Option<&str>) -> Option<String> {
+    let text = files.source_text(Path::new(plan?)).ok()?;
+    plan_next_step(&text)
+}
 
 /// The plan's next step in order: its first `### ` heading whose STATUS, its
 /// first bracketed mark, is `[open]`, up to and including the mark. A heading
@@ -9183,10 +9196,7 @@ fn wake_state(files: &dyn crate::fsio::files::Files, root: &Path, plan: Option<&
         exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &[])
             .map_or_default(|(_, out)| out)
     };
-    let step = plan
-        .and_then(|plan| files.source_text(Path::new(plan)).ok())
-        .and_then(|text| plan_next_step(&text))
-        .unwrap_or_default();
+    let step = wake_step(files, plan).unwrap_or_default();
     let head = git(&["rev-parse", "HEAD"]);
     let tree = blake3::hash(
         format!(
@@ -9207,13 +9217,14 @@ fn wake_state(files: &dyn crate::fsio::files::Files, root: &Path, plan: Option<&
 /// policy verdict everywhere, and a caller branching on the code alone must not
 /// read "I could not tell" as an answer about what is running.
 fn run_task(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     command: TaskCommand,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     if matches!(command, TaskCommand::Wake) {
-        return task_wake();
+        return task_wake(files);
     }
     // Could-not-look, and never "nothing runs": those are different answers and
     // conflating them is the defect CLOUD-425 exists to fix.
@@ -9289,7 +9300,7 @@ fn run_task(
         // registrant recorded, so there is no program root to resolve and no
         // could-not-look for its absence. `--program-root` stays accepted and
         // unread until CLOUD-2463 retires it.
-        TaskCommand::Wake => task_wake(),
+        TaskCommand::Wake => task_wake(files),
         TaskCommand::Alive { instant, .. } => {
             let reading = task::alive(
                 &git_dir,
@@ -35567,11 +35578,14 @@ fn resolve_backgrounded(
 /// limit to `persistedOutputPath` and handed the hook a preview, the file is the
 /// stream and the preview is not (8 Dec: #1276's 30,531-byte body recorded as
 /// one closing key of 75). A file that cannot be read leaves the result as is.
-fn whole_stdout(mut result: batten_facts::json::Value) -> batten_facts::json::Value {
+fn whole_stdout(
+    files: &dyn crate::fsio::files::Files,
+    mut result: batten_facts::json::Value,
+) -> batten_facts::json::Value {
     let whole = result
         .get("persistedOutputPath")
         .and_then(batten_facts::json::Value::as_str)
-        .and_then(|path| crate::fsio::stream::source_text(path).ok());
+        .and_then(|path| files.source_text(std::path::Path::new(path)).ok());
     if let (Some(whole), Some(object)) = (whole, result.as_object_mut()) {
         object.insert(
             String::from("stdout"),
@@ -35646,7 +35660,7 @@ fn write_records_for(
     // row's `requires` reads as could-not-look. Resolved by the caller, once,
     // as `Envelope::mediated`.
     let selected_tool = mediated.map_or(raw_tool, |(tool, _)| tool.as_str());
-    let Some(result) = facts::payload_in(raw).map(whole_stdout) else {
+    let Some(result) = facts::payload_in(raw).map(|raw| whole_stdout(cache.files(), raw)) else {
         return;
     };
     let Ok(policy) = load_policy_tables(cache, loads, overrides) else {
@@ -43834,19 +43848,44 @@ mod tests {
     /// Fails by: a recorder reading the preview of a persisted output.
     #[test]
     fn a_persisted_output_is_read_whole() {
-        let dir = crate::scratch::scratch("whole-stdout");
-        let file = dir.join("out.txt");
-        std::fs::write(&file, "Closes CLOUD-1\nCloses CLOUD-3056\n").unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let file = files.scratch("whole-stdout").join("out.txt");
+        files
+            .replace_at(&file, "Closes CLOUD-1\nCloses CLOUD-3056\n")
+            .unwrap();
         let cut = batten_facts::json::json!({
             "stdout": "Closes CLOUD-1\n…",
             "persistedOutputPath": file.display().to_string(),
         });
         assert_eq!(
-            super::whole_stdout(cut),
+            super::whole_stdout(&files, cut),
             batten_facts::json::json!({"stdout": "Closes CLOUD-1\nCloses CLOUD-3056\n"})
         );
+        assert!(!file.exists(), "the persisted output reached the disk");
         let plain = batten_facts::json::json!({"stdout": "x"});
-        assert_eq!(super::whole_stdout(plain.clone()), plain);
+        assert_eq!(super::whole_stdout(&files, plain.clone()), plain);
+    }
+
+    /// THE WAKE READS ITS PLAN THROUGH THE RUN'S FILESYSTEM (CLOUD-2904 AU31):
+    /// a plan only an in-memory store holds names its first open step; no plan
+    /// named, or one the store lacks, names none.
+    ///
+    /// Fails by: the plan read from the disk past the run's filesystem.
+    #[test]
+    fn the_wakes_plan_is_read_through_the_runs_filesystem() {
+        let files = crate::fsio::files::Memory::new();
+        let plan = files.scratch("wake").join("plan.md");
+        files
+            .replace_at(&plan, "### 1. done [done]\n### 2. next [open]\n")
+            .unwrap();
+        let named = plan.display().to_string();
+        assert_eq!(
+            super::wake_step(&files, Some(&named)).as_deref(),
+            Some("2. next [open]")
+        );
+        assert!(!plan.exists(), "the plan reached the disk");
+        assert_eq!(super::wake_step(&files, None), None);
+        assert_eq!(super::wake_step(&files, Some("/wake/absent.md")), None);
     }
 
     #[test]

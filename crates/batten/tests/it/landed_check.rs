@@ -218,6 +218,65 @@ fn a_row_closed_in_the_body_and_merged_is_left_alone() {
     );
 }
 
+/// THE EVIDENCE IS READ THROUGH THE RUN'S FILESYSTEM (CLOUD-2904 AU31): files
+/// only the run's in-memory store holds decide the sweep through the public
+/// entry, and the disk under the same paths holds none of them.
+///
+/// Fails by: an evidence file read from the disk past the run's filesystem,
+/// which here cannot be opened and refuses the run as a caller problem.
+#[test]
+fn evidence_held_only_by_the_runs_filesystem_decides_the_sweep() {
+    use batten::fsio::files::FilesAt as _;
+
+    let dir = scratch("landed-in-memory");
+    let files = batten::fsio::files::Memory::new();
+    files
+        .create_dir_all_at(&dir)
+        .expect("the fixture directory is in the store");
+    let config =
+        batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the fixture config");
+    // The run reads its authority at the relative `./batten.toml` (task 58:
+    // the root is not yet a value), which the store holds under its root.
+    for at in [
+        dir.join("batten.toml"),
+        std::path::PathBuf::from("batten.toml"),
+    ] {
+        files
+            .replace_at(at, &config)
+            .expect("the config is in the store");
+    }
+    let merged = dir.join("held-merged.tsv");
+    let declined = dir.join("held-declined.tsv");
+    files
+        .replace_at(&merged, tsv(&[("CLOUD-1119", "726")]))
+        .expect("merged evidence is in the store");
+    files
+        .replace_at(&declined, "CLOUD-1110\n")
+        .expect("declined evidence is in the store");
+    let ran = common::run_in_entry(
+        &dir,
+        &[
+            "landed",
+            "check",
+            "--merged-prs",
+            merged.to_str().expect("a UTF-8 path"),
+            "--declined",
+            declined.to_str().expect("a UTF-8 path"),
+        ],
+        batten::Entry::in_process()
+            .with_stdin(&board(&[("CLOUD-1110", "In Review")]))
+            .with_files(std::sync::Arc::new(files.clone())),
+    );
+
+    assert!(
+        !merged.exists() && !declined.exists(),
+        "nothing reached the disk"
+    );
+    assert_eq!(Some(ran.code), Some(2), "{}", ran.err);
+    assert!(ran.err.contains("CLOUD-1110"), "{}", ran.err);
+    assert!(ran.err.contains("declined-but-advanced"), "{}", ran.err);
+}
+
 /// The other direction, unchanged from CLOUD-186: a row In Progress whose work
 /// a merged pull request closed is behind git.
 #[test]
