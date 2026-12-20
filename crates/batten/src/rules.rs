@@ -3261,7 +3261,15 @@ fn run_rule_counted(
     // deletion this kind exists to catch. Skipping there would make the gate
     // silent in exactly its worst case.
     if rule.kind == RuleKind::Ratchet {
-        ratchet_rule(rule, root, glob, inputs.files, &matched, (findings, reads))?;
+        ratchet_rule(
+            inputs.fs,
+            rule,
+            root,
+            glob,
+            inputs.files,
+            &matched,
+            (findings, reads),
+        )?;
         return Ok(None);
     }
 
@@ -3274,7 +3282,9 @@ fn run_rule_counted(
         return Ok(Some(NotObserved::RuleSkipped));
     }
     match rule.kind {
-        RuleKind::Forbid => forbid_in_files_counted(rule, root, &matched, (findings, reads))?,
+        RuleKind::Forbid => {
+            forbid_in_files_counted(inputs.fs, rule, root, &matched, (findings, reads))?;
+        }
         RuleKind::Command => command_rule(rule, root, &matched, findings)?,
         RuleKind::Document => {
             for path in matched {
@@ -7134,6 +7144,7 @@ fn changed_set(
 /// resolve — never a pass. A ratchet that cannot see its own baseline has not
 /// established that the count held.
 fn ratchet_rule(
+    fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
     glob: &str,
@@ -7224,7 +7235,7 @@ fn ratchet_rule(
     let admits_with = rule.admits_with.as_deref();
     let mut working_declared: BTreeSet<&str> = BTreeSet::new();
     for path in matched {
-        let text = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
+        let text = fs.source_text(&root.join(path)).unwrap_or_default();
         reads.count(text.len());
         let count = tally(&text);
         working_count += count;
@@ -7273,7 +7284,7 @@ fn ratchet_rule(
 
     let fully_mapped = conserve_case_names(
         rule,
-        root,
+        (fs, root),
         files,
         &base_counts,
         &base_text,
@@ -7821,6 +7832,7 @@ struct Mapping<'a> {
 /// names, and a mapping that could not be read reports through the unmapped
 /// cases it fails to claim — which is the refusing direction.
 fn claimed_cases_counted(
+    fs: &dyn crate::fsio::files::Files,
     root: &Path,
     conserves: &Conserves,
     (files, reads): (&[String], &Reads),
@@ -7846,7 +7858,7 @@ fn claimed_cases_counted(
     }
     let mut claimed = ClaimedCases::default();
     for path in files.iter().filter(|path| selector.matches(path)) {
-        let Ok(text) = crate::fsio::stream::source_text(root.join(path)) else {
+        let Ok(text) = fs.source_text(&root.join(path)) else {
             continue;
         };
         reads.count(text.len());
@@ -8228,7 +8240,9 @@ fn ported_subject_finding(
 /// named.
 fn conserve_case_names(
     rule: &Rule,
-    root: &Path,
+    // The tree is read through the run's filesystem, paired with its root
+    // under clippy's argument limit.
+    (fs, root): (&dyn crate::fsio::files::Files, &Path),
     files: &[String],
     base_counts: &BTreeMap<String, usize>,
     base_text: &BTreeMap<String, String>,
@@ -8248,12 +8262,12 @@ fn conserve_case_names(
         };
         let claimed = match arms.as_ref() {
             Some(claimed) => claimed,
-            None => arms.insert(claimed_cases_counted(root, conserves, (files, reads))),
+            None => arms.insert(claimed_cases_counted(fs, root, conserves, (files, reads))),
         };
         // The head copy, if the file survived. A PARTIAL deletion owes a mapping
         // for the cases it dropped and nothing for the ones still standing, so
         // the surviving names have to be read rather than assumed absent.
-        let survivors = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
+        let survivors = fs.source_text(&root.join(path)).unwrap_or_default();
         reads.count(survivors.len());
         let mapping = Mapping {
             conserves,
@@ -9511,6 +9525,7 @@ impl Matcher {
 /// about the cost and stopped one loop short; the expression is a property of the
 /// ROW, so it is compiled where the row is.
 fn forbid_in_files_counted(
+    fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
     paths: &[&String],
@@ -9528,7 +9543,10 @@ fn forbid_in_files_counted(
     let mode = span_mode(rule);
     for rel_path in paths {
         let rel_path = rel_path.as_str();
-        let contents = match crate::fsio::stream::source_bytes(root.join(rel_path)) {
+        let contents = match fs
+            .open(&root.join(rel_path))
+            .and_then(crate::fsio::stream::whole_bytes_of)
+        {
             Ok(bytes) => bytes,
             // A path the walk listed and the read cannot find is a tree that
             // moved under us, not a finding — the same silence as before, per
@@ -10378,18 +10396,24 @@ fn run_rule(
 }
 
 #[cfg(test)]
-fn claimed_cases(root: &Path, conserves: &Conserves, files: &[String]) -> ClaimedCases {
-    claimed_cases_counted(root, conserves, (files, &Reads::default()))
+fn claimed_cases(
+    fs: &dyn crate::fsio::files::Files,
+    root: &Path,
+    conserves: &Conserves,
+    files: &[String],
+) -> ClaimedCases {
+    claimed_cases_counted(fs, root, conserves, (files, &Reads::default()))
 }
 
 #[cfg(test)]
 fn forbid_in_files(
+    fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
     paths: &[&String],
     findings: &mut Vec<Finding>,
 ) -> anyhow::Result<()> {
-    forbid_in_files_counted(rule, root, paths, (findings, &Reads::default()))
+    forbid_in_files_counted(fs, rule, root, paths, (findings, &Reads::default()))
 }
 
 #[cfg(test)]
@@ -10781,7 +10805,7 @@ mod tests {
             "// carried: \"two.bats::the shared title\" ledger.rs\n",
         );
         let files = vec!["ledger.rs".to_owned()];
-        let claimed = claimed_cases(&root, &conserves, &files);
+        let claimed = claimed_cases(&crate::fsio::files::Disk, &root, &conserves, &files);
         let mapping = Mapping {
             conserves: &conserves,
             claimed: &claimed,
@@ -10869,7 +10893,7 @@ mod tests {
             declared_in: "crates/batten/tests/**/*.rs".to_owned(),
         };
         let files = crate_paths();
-        let claimed = claimed_cases(root, &conserves, &files);
+        let claimed = claimed_cases(&crate::fsio::files::Disk, root, &conserves, &files);
 
         for case in RETIRED_CONTRACT_DRIFT_CASES {
             let claims = claimed.claims.get(case).map_or(&[][..], Vec::as_slice);
@@ -18198,7 +18222,12 @@ violation contains {
         let dir = temp_dir("rules-claimed-cases");
         write(&dir, "ledger.rs", "\n// carried: \"one\" kept.rs\n");
         let conserves = ledger_vocabulary();
-        let claimed = claimed_cases(&dir, &conserves, &[String::from("ledger.rs")]);
+        let claimed = claimed_cases(
+            &crate::fsio::files::Disk,
+            &dir,
+            &conserves,
+            &[String::from("ledger.rs")],
+        );
         let lines: Vec<usize> = claimed.claims["one"]
             .iter()
             .map(|claim| claim.line)
@@ -18461,9 +18490,52 @@ violation contains {
         let dir = temp_dir("rules-forbid-vanished");
         let absent = String::from("absent.rs");
         let mut findings = Vec::new();
-        forbid_in_files(&forbid("f", "*.rs", "x"), &dir, &[&absent], &mut findings)
-            .expect("a vanished path is not an error");
+        forbid_in_files(
+            &crate::fsio::files::Disk,
+            &forbid("f", "*.rs", "x"),
+            &dir,
+            &[&absent],
+            &mut findings,
+        )
+        .expect("a vanished path is not an error");
         assert!(findings.is_empty());
+    }
+
+    /// A forbid row reads each matched file through the run's filesystem.
+    ///
+    /// Fails by: the read reaching the disk instead of the seam (the file
+    /// exists only in memory, so the disk finds no forbidden text).
+    #[test]
+    fn forbid_reads_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        // THE TREE IS THE CASE'S OWN, in memory (AU31).
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/rules-forbid-memory");
+        files.create_dir_all(&root).expect("mkdir");
+        files
+            .replace(&root.join("a.rs"), b"let x = 1;\n")
+            .expect("write");
+        let path = String::from("a.rs");
+        let mut found = Vec::new();
+        forbid_in_files(
+            &files,
+            &forbid("f", "*.rs", "x"),
+            &root,
+            &[&path],
+            &mut found,
+        )
+        .expect("the in-memory file is read");
+        assert_eq!(found.len(), 1, "the forbidden text in memory is found");
+        let mut on_disk = Vec::new();
+        forbid_in_files(
+            &crate::fsio::files::Disk,
+            &forbid("f", "*.rs", "x"),
+            &root,
+            &[&path],
+            &mut on_disk,
+        )
+        .expect("a path the disk lacks is skipped");
+        assert!(on_disk.is_empty());
     }
 
     /// A document row passes a node holding its literal and refuses one that

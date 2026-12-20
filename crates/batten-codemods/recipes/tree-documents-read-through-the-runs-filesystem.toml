@@ -46,6 +46,30 @@ steps = [
     "gather_citations",
     "build_register",
   ] },
+  { primitive = "add-leading-argument", functions = [
+    "ratchet_rule",
+    "claimed_cases_counted",
+    "claimed_cases",
+    "forbid_in_files_counted",
+    "forbid_in_files",
+  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "ratchet_rule",
+    "forbid_in_files_counted",
+  ], from = [
+    "fs",
+  ], to = "inputs.fs", within = [
+    "run_rule_counted",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "claimed_cases_counted",
+    "forbid_in_files_counted",
+  ], from = [
+    "&crate::fsio::files::Disk",
+  ], to = "fs", within = [
+    "claimed_cases",
+    "forbid_in_files",
+  ] },
   { primitive = "add-struct-field", ty = "RunInputs", after = "files", field = "fs", value = "&crate::fsio::files::Disk" },
   { primitive = "add-struct-field", ty = "RegisterInputs", after = "files", field = "fs", value = "&crate::fsio::files::Disk" },
 ]
