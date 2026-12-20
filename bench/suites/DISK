@@ -109,7 +109,6 @@ crates/batten/src/startup.rs 1
 crates/batten/src/step.rs 31
 crates/batten/src/step_state.rs 4
 crates/batten/src/store.rs 9
-crates/batten/src/subagent_report.rs 3
 crates/batten/src/taskset.rs 6
 crates/batten/src/tokens.rs 9
 crates/batten/src/transcript.rs 7

@@ -421,24 +421,29 @@ impl SubagentReport for FiledRowReport<'_> {
     }
 }
 
-/// The two receipts of one claim.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Store {
+/// The two receipts of one claim, read and written through the run's
+/// filesystem (CLOUD-2904 AU31).
+#[derive(Clone, Debug)]
+pub struct Store<'a> {
+    /// The run's filesystem the receipts live on.
+    files: &'a dyn crate::fsio::files::Files,
     /// The [`ASKED`] record's path.
     pub asked: PathBuf,
     /// The [`REVIEW`] record's path.
     pub review: PathBuf,
 }
 
-impl Store {
+impl<'a> Store<'a> {
     /// The claim's two receipts, resolved from `dir` as
-    /// [`crate::recorder::record_path`] does. `None` with no branch or no claim.
+    /// [`crate::recorder::record_path`] does, on the filesystem of the run's
+    /// `cache`. `None` with no branch or no claim.
     #[must_use]
-    pub fn for_checkout(dir: &Path) -> Option<Self> {
+    pub fn for_checkout(cache: &'a crate::config::ParseCache, dir: &Path) -> Option<Self> {
         let branch = crate::git::current_branch(dir).ok().flatten()?;
         let git_dir = crate::git::git_dir(dir).ok()?;
         let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), &branch)?;
         Some(Self {
+            files: cache.files(),
             asked: crate::recorder::record_path(&git_dir, ASKED, &branch, Some(&claim)),
             review: crate::recorder::record_path(&git_dir, REVIEW, &branch, Some(&claim)),
         })
@@ -447,13 +452,13 @@ impl Store {
     /// The asked record; absent reads empty.
     #[must_use]
     pub fn asked(&self) -> AskedRecord {
-        AskedRecord::parse(&crate::fsio::stream::source_text(&self.asked).unwrap_or_default())
+        AskedRecord::parse(&self.files.source_text(&self.asked).unwrap_or_default())
     }
 
     /// The review record; absent reads empty.
     #[must_use]
     pub fn review(&self) -> Vec<Verdict> {
-        parse_review(&crate::fsio::stream::source_text(&self.review).unwrap_or_default())
+        parse_review(&self.files.source_text(&self.review).unwrap_or_default())
     }
 
     /// Append one line to the asked record.
@@ -462,7 +467,7 @@ impl Store {
     ///
     /// The append's own I/O error.
     pub fn note(&self, line: &str) -> std::io::Result<()> {
-        append(&self.asked, line)
+        append(self.files, &self.asked, line)
     }
 
     /// Write a verdict for each pair with no counting line yet, in the source
@@ -488,6 +493,7 @@ impl Store {
             };
             let source = source.unwrap_or(ask.delivery);
             append(
+                self.files,
                 &self.review,
                 &format!("{key} {updated} {} {}", label.word(), source.word()),
             )?;
@@ -520,11 +526,11 @@ impl Store {
     }
 }
 
-fn append(path: &Path, line: &str) -> std::io::Result<()> {
+fn append(files: &dyn crate::fsio::files::Files, path: &Path, line: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
-    crate::durable::append(path, line)
+    files.append(path, line)
 }
 
 /// What a subagent event's text did to the receipts.
@@ -803,6 +809,7 @@ pub fn decide_stop(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -850,6 +857,41 @@ mod tests {
         );
         assert_eq!(pointer("no marker here"), None);
         assert_eq!(pointer(r#"{"rows":[]}"#), None);
+    }
+
+    /// The store reads and writes ONLY through the run's filesystem: a case
+    /// over a fresh in-memory one sees its own asks and verdicts, and the
+    /// receipts' directory is made on the way, never on disk.
+    #[test]
+    fn the_receipts_round_trip_through_the_runs_filesystem() {
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::Path::new("/repo/.git/batten-receipts");
+        let store = Store {
+            files: &files,
+            asked: root.join("asked"),
+            review: root.join("review"),
+        };
+        store
+            .note("ask t1 CLOUD-1 2026-01-01T00:00:00Z native")
+            .expect("the asked record is appended");
+        assert_eq!(store.asked().asks.len(), 1, "the ask reads back");
+
+        let punted = store.punt_token("t1").expect("the punt is written");
+        assert_eq!(punted, 1);
+        assert_eq!(
+            store.review(),
+            vec![Verdict {
+                key: "CLOUD-1".to_owned(),
+                updated: "2026-01-01T00:00:00Z".to_owned(),
+                label: Label::Punt,
+                source: Source::Native,
+            }]
+        );
+        assert_eq!(
+            store.punt_token("t1").expect("a second punt is a no-op"),
+            0,
+            "a pair with a counting verdict is not written twice"
+        );
     }
 
     #[test]

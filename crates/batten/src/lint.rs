@@ -569,9 +569,14 @@ pub fn smells(
         // it cannot carry the column at all — so it is not "configured off", it is
         // a kind with no on/off axis. Reporting it here would name every judge row
         // in the file as a disabled gate.
+        // LOCATED BY THE ROW'S ID, NEVER ITS LINE: an admission names the pair
+        // a reader saw, and a line moves with every edit above the row, so a
+        // line-keyed answer lapsed silently and the gate refused a weakening
+        // the owner had admitted (CLOUD-2904).
+        let row = Where::Key(format!("rule[{}]", rule.id.get_ref()));
         if rule.severity == Some(RuleSeverity::Allow) {
             found.push(Smell {
-                at: Where::Line(line_of(text, rule.id.span().start)),
+                at: row.clone(),
                 id: SmellId::RuleDisabled,
             });
         }
@@ -592,10 +597,7 @@ pub fn smells(
             _ => None,
         };
         if let Some(id) = remedy {
-            found.push(Smell {
-                at: Where::Line(line_of(text, rule.id.span().start)),
-                id,
-            });
+            found.push(Smell { at: row, id });
         }
     }
 
@@ -1704,6 +1706,32 @@ mod tests {
         assert_eq!(ids(text), vec![RULE_DISABLED]);
     }
 
+    /// A ROW MOVED BY AN EDIT ABOVE IT KEEPS ITS ADMISSION: the smell is
+    /// located by the row's id, so the pair an owner admitted still names it.
+    /// Keyed by line, the same answer lapsed and the gate refused it.
+    #[test]
+    fn a_disabled_row_keeps_its_admission_when_an_edit_moves_it() {
+        let row = "[[rule]]\nid = \"r\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"x\"\nseverity = \"allow\"\nno_fix_reason = \"class 3 (x): y\"\n";
+        let ledger = answered("rule-disabled rule[r]", "Admit");
+        for text in [
+            format!("version = 1\n\n{row}"),
+            format!("version = 1\n\n# a comment added above\n# and another\n\n{row}"),
+        ] {
+            let found =
+                smells(&crate::config::ParseCache::off(), &text, "test", None, &[]).unwrap();
+            assert_eq!(
+                found.iter().map(Smell::line_text).collect::<Vec<_>>(),
+                vec!["batten.toml:rule[r] rule-disabled".to_owned()]
+            );
+            assert!(
+                admissions(&found, &ledger)
+                    .iter()
+                    .all(|(_, admission)| !admission.is_refused()),
+                "the admission names the row, wherever it sits"
+            );
+        }
+    }
+
     #[test]
     fn a_smell_carries_the_line_its_key_sits_on() {
         let text = "version = 1\n\nprotected = []\n";
@@ -2129,8 +2157,8 @@ mod tests {
         let found = smells(&crate::config::ParseCache::off(), text, "test", None, &[]).unwrap();
         let lines: Vec<String> = found.iter().map(Smell::line_text).collect();
         assert!(
-            lines.contains(&"batten.toml:13 remedy-undeclared".to_owned()),
-            "the kept row owes its remedy at its own line: {lines:?}"
+            lines.contains(&"batten.toml:rule[kept] remedy-undeclared".to_owned()),
+            "the kept row owes its remedy under its own id: {lines:?}"
         );
     }
 

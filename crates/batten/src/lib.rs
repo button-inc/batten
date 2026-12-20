@@ -1138,7 +1138,7 @@ pub fn run(
         // "is a second one of these already running here".
         Some(Command::Singleton { command }) => run_singleton(Path::new("."), command, out, err),
         Some(Command::Review { command }) => {
-            run_review(Path::new("."), &mut input, command, out, err)
+            run_review(cache, Path::new("."), &mut input, command, out, err)
         }
         // The ledger is a committed file the consumer declares; the §8 config
         // chain supplies its path and taxonomy and nothing else layers.
@@ -9088,6 +9088,7 @@ fn run_task(
 /// flags. `0` recorded; `2` refused with its pointer, writing nothing; `1` no
 /// claim to record it under.
 fn run_review(
+    cache: &crate::config::ParseCache,
     root: &Path,
     input: &mut input::Input,
     command: crate::cli::ReviewCommand,
@@ -9095,7 +9096,7 @@ fn run_review(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let crate::cli::ReviewCommand::Submit = command;
-    let Some(store) = subagent_report::Store::for_checkout(root) else {
+    let Some(store) = subagent_report::Store::for_checkout(cache, root) else {
         writeln!(
             err,
             "batten: review submit: no claim on this branch, so there is no request to answer"
@@ -26308,6 +26309,7 @@ fn mcp_answers(resolved: &resolve::Resolved, root: &Path, server: &str) -> bool 
 /// effects run, re-arming an unlanded claim and recording an operator
 /// directive (CLOUD-2811), before anything touches config.
 fn boundary_prologue(
+    cache: &config::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     mode: Mode,
@@ -26320,7 +26322,7 @@ fn boundary_prologue(
     }
     rearm_unlanded(Path::new("."), envelope);
     record_directive(Path::new("."), &harness.capabilities(), envelope);
-    subagent_report_boundary(Path::new("."), harness, envelope, out, err)
+    subagent_report_boundary(cache, Path::new("."), harness, envelope, out, err)
 }
 
 /// The filed-row report's compiled writer (CLOUD-3003): observe the main
@@ -26333,6 +26335,7 @@ fn boundary_prologue(
 /// value. Every receipt append a refusal depends on precedes it, and a refusal
 /// whose `refused` line could not be written is not issued.
 fn subagent_report_boundary(
+    cache: &crate::config::ParseCache,
     root: &Path,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -26342,8 +26345,8 @@ fn subagent_report_boundary(
     use crate::config_model::Event;
     let capabilities = harness.capabilities();
     let Some(store) = envelope.cwd.as_deref().map_or_else(
-        || subagent_report::Store::for_checkout(root),
-        subagent_report::Store::for_checkout,
+        || subagent_report::Store::for_checkout(cache, root),
+        |cwd| subagent_report::Store::for_checkout(cache, cwd),
     ) else {
         return Ok(None);
     };
@@ -26451,7 +26454,7 @@ fn dispatch_envelope(
     //
     // The note rides the ladder above `normal`, because on the hosts where this
     // is reachable it is the ordinary state rather than news.
-    if let Some(done) = boundary_prologue(harness, &envelope, mode, out, err)? {
+    if let Some(done) = boundary_prologue(cache, harness, &envelope, mode, out, err)? {
         return Ok(done);
     }
     // The advisory drain rides the BATCH boundary (CLOUD-79), and which event
@@ -32312,7 +32315,7 @@ fn filed_rows_rung(
         return;
     };
     let (Some(store), Ok(git_dir)) = (
-        subagent_report::Store::for_checkout(root),
+        subagent_report::Store::for_checkout(cache, root),
         crate::git::store_git_dir(root),
     ) else {
         return;
