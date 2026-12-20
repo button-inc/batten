@@ -45,7 +45,7 @@ pub(crate) struct Closure<'a> {
 /// The module graph of the source root `src`, as `module_graph::read` reads it.
 #[must_use]
 pub(crate) fn module_graph(src: &Path) -> ModuleGraph {
-    batten::module_graph::read(src)
+    batten::module_graph::read(&batten::fsio::files::Disk, src)
         .expect("the library parses")
         .edges
 }

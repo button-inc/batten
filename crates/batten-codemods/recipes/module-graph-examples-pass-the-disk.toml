@@ -1,0 +1,12 @@
+requires = "^1.16"
+summary = "The codemod driver and the tree gates read the module graph off the disk, the process boundary they run at (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten-codemods/examples/codemod.rs",
+  "crates/batten/examples/tree_gates/checks.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::module_graph::read",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+]

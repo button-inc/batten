@@ -21392,7 +21392,11 @@ mod tests {
         let probed = render(b, &[], &BTreeSet::new(), Some(1)).text;
         assert!(probed.contains("crate::__batten_fn(1)"), "{probed}");
         std::fs::write(rendered.join("b.rs"), probed).unwrap();
-        let read = |root: &std::path::Path| crate::module_graph::read(root).unwrap().edges;
+        let read = |root: &std::path::Path| {
+            crate::module_graph::read(&crate::fsio::files::Disk, root)
+                .unwrap()
+                .edges
+        };
         assert_eq!(read(&rendered), read(&original));
     }
 

@@ -1,0 +1,11 @@
+requires = "^1.16"
+summary = "The module-graph verbs and the mutation sweep's graph case hand it the run's filesystem; the codemod and tree-gate examples the disk (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::module_graph::run_metrics",
+    "crate::module_graph::run_ratchet",
+    "crate::module_graph::read",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

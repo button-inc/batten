@@ -4,7 +4,6 @@ crates/batten-base/src/background.rs 8
 crates/batten-base/src/config_reads.rs 2
 crates/batten-base/src/crate_cut.rs 5
 crates/batten-base/src/forge.rs 4
-crates/batten-base/src/module_graph.rs 8
 crates/batten-base/src/rest.rs 8
 crates/batten-base/src/task.rs 22
 crates/batten-base/src/tools.rs 1

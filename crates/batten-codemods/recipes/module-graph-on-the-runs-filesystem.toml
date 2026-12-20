@@ -1,0 +1,17 @@
+requires = "^1.16"
+summary = "The module graph reads a crate's sources and its metrics record through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten-base/src/module_graph.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read",
+    "sources",
+    "impl_census",
+    "shim_census",
+    "metrics",
+    "run_metrics",
+    "run_ratchet",
+    "parsed_sources",
+    "rust_files",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

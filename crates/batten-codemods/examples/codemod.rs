@@ -86,7 +86,7 @@ fn run_graph(
     let src = args
         .next()
         .unwrap_or_else(|| String::from("crates/batten/src"));
-    let graph = batten::module_graph::read(std::path::Path::new(&src))
+    let graph = batten::module_graph::read(&batten::fsio::files::Disk, std::path::Path::new(&src))
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     if asked == "levels" {
         let levels = graph.levels();

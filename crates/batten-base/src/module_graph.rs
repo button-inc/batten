@@ -284,17 +284,17 @@ impl Tarjan {
 ///
 /// A directory or file cannot be read, or a file does not parse
 /// ([`CouldNotLook`], which names nothing: the caller names the file).
-pub fn read(root: &Path) -> anyhow::Result<Graph> {
-    let (modules, files) = sources(root)?;
-    let lib_source = crate::fsio::stream::source_text(root.join("lib.rs")).unwrap_or_default();
+pub fn read(files: &dyn crate::fsio::files::Files, root: &Path) -> anyhow::Result<Graph> {
+    let (modules, found) = sources(files, root)?;
+    let lib_source = files.source_text(&root.join("lib.rs")).unwrap_or_default();
     let lib_items = lib_items(&lib_source)?;
     let mut graph = Graph::default();
     graph.edges.insert(LIB.to_owned(), BTreeSet::new());
     for module in &modules {
         graph.edges.insert(module.clone(), BTreeSet::new());
     }
-    for (node, module, file) in files {
-        let source = crate::fsio::stream::source_text(&file)?;
+    for (node, module, file) in found {
+        let source = files.source_text(&file)?;
         for name in
             root_names(&source, &module).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?
         {
@@ -328,32 +328,32 @@ type Sources = (
     Vec<(String, Vec<String>, std::path::PathBuf)>,
 );
 
-fn sources(root: &Path) -> anyhow::Result<Sources> {
+fn sources(files: &dyn crate::fsio::files::Files, root: &Path) -> anyhow::Result<Sources> {
     let mut modules: BTreeSet<String> = BTreeSet::new();
-    let mut files: Vec<(String, Vec<String>, std::path::PathBuf)> = Vec::new();
-    for entry in std::fs::read_dir(root)? {
-        let path = entry?.path();
+    let mut found: Vec<(String, Vec<String>, std::path::PathBuf)> = Vec::new();
+    for name in files.list(root)? {
+        let path = root.join(name);
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
             continue;
         };
-        if path.is_dir() {
+        if is_dir(files, &path) {
             modules.insert(stem.clone());
-            for file in rust_files(&path)? {
+            for file in rust_files(files, &path)? {
                 let below = file.strip_prefix(&path).unwrap_or(&file);
                 let mut module = vec![stem.clone()];
                 module.extend(module_path(below));
-                files.push((stem.clone(), module, file));
+                found.push((stem.clone(), module, file));
             }
         } else if path.extension().is_some_and(|e| e == "rs") {
             if stem == "lib" {
-                files.push((LIB.to_owned(), Vec::new(), path));
+                found.push((LIB.to_owned(), Vec::new(), path));
             } else if stem != "main" {
                 modules.insert(stem.clone());
-                files.push((stem.clone(), vec![stem], path));
+                found.push((stem.clone(), vec![stem], path));
             }
         }
     }
-    Ok((modules, files))
+    Ok((modules, found))
 }
 
 /// How many inherent impls sit away from their type (CLOUD-2792).
@@ -386,8 +386,11 @@ pub struct ImplCensus {
 /// # Errors
 ///
 /// The root cannot be read, or a file does not parse.
-pub fn impl_census(root: &Path) -> anyhow::Result<ImplCensus> {
-    let parsed = parsed_sources(root)?;
+pub fn impl_census(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> anyhow::Result<ImplCensus> {
+    let parsed = parsed_sources(files, root)?;
     let mut census = ImplCensus::default();
     for site in impl_sites(&parsed).sites {
         match site.home {
@@ -1422,9 +1425,12 @@ pub struct ShimCensus {
 /// # Errors
 ///
 /// The root cannot be read, or a file does not parse.
-pub fn shim_census(root: &Path) -> anyhow::Result<ShimCensus> {
+pub fn shim_census(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> anyhow::Result<ShimCensus> {
     let mut census = ShimCensus::default();
-    for (node, _, tree) in parsed_sources(root)? {
+    for (node, _, tree) in parsed_sources(files, root)? {
         if node == LIB {
             continue;
         }
@@ -1524,14 +1530,14 @@ impl Metrics {
 /// # Errors
 ///
 /// The root cannot be read, or a file does not parse.
-pub fn metrics(root: &Path) -> anyhow::Result<Metrics> {
-    let graph = read(root)?;
-    let impls = impl_census(root)?;
+pub fn metrics(files: &dyn crate::fsio::files::Files, root: &Path) -> anyhow::Result<Metrics> {
+    let graph = read(files, root)?;
+    let impls = impl_census(files, root)?;
     Ok(Metrics {
         cycle: graph.largest_component(),
         propagation: graph.propagation_points(),
         impls: impls.outside + impls.ambiguous,
-        shims: shim_census(root)?.reexports,
+        shims: shim_census(files, root)?.reexports,
         reach: Some(graph.reached_pairs()),
     })
 }
@@ -1542,11 +1548,12 @@ pub fn metrics(root: &Path) -> anyhow::Result<Metrics> {
 ///
 /// `out` or `err` cannot be written.
 pub fn run_metrics(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::exit::ExitCode> {
-    match metrics(root) {
+    match metrics(files, root) {
         Ok(measured) => {
             writeln!(out, "{} {}", root.display(), measured.line())?;
             Ok(crate::exit::ExitCode::Success)
@@ -1620,13 +1627,14 @@ pub fn judge(recorded: &Metrics, measured: &Metrics) -> Judged {
 ///
 /// `out` or `err` cannot be written.
 pub fn run_ratchet(
+    files: &dyn crate::fsio::files::Files,
     record: &Path,
     check: bool,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::exit::ExitCode> {
     use crate::exit::ExitCode;
-    let text = match crate::fsio::stream::source_text(record) {
+    let text = match files.source_text(record) {
         Ok(text) => text,
         Err(reason) => {
             writeln!(
@@ -1666,7 +1674,7 @@ pub fn run_ratchet(
     let mut tightened = false;
     let mut measured_rows: BTreeMap<&str, Metrics> = BTreeMap::new();
     for (root, recorded) in &rows {
-        let measured = match metrics(&base.join(root)) {
+        let measured = match metrics(files, &base.join(root)) {
             Ok(measured) => measured,
             Err(reason) => {
                 writeln!(
@@ -1734,12 +1742,15 @@ fn tightened_record(text: &str, measured_rows: &BTreeMap<&str, Metrics>) -> Stri
 }
 
 /// Every library source under `root`, parsed, with its graph node.
-fn parsed_sources(root: &Path) -> anyhow::Result<Vec<(String, Vec<String>, SourceFile)>> {
-    let (_, files) = sources(root)?;
-    files
+fn parsed_sources(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> anyhow::Result<Vec<(String, Vec<String>, SourceFile)>> {
+    let (_, found) = sources(files, root)?;
+    found
         .into_iter()
         .map(|(node, module, file)| {
-            let source = crate::fsio::stream::source_text(&file)?;
+            let source = files.source_text(&file)?;
             let tree = parse(&source).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
             Ok((node, module, tree))
         })
@@ -1809,13 +1820,16 @@ pub fn use_leaves(tree: &ast::UseTree) -> Vec<UseLeaf> {
 }
 
 /// Every `.rs` file under `dir`, sorted.
-fn rust_files(dir: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+fn rust_files(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut out = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(at) = pending.pop() {
-        for entry in std::fs::read_dir(&at)? {
-            let path = entry?.path();
-            if path.is_dir() {
+        for name in files.list(&at)? {
+            let path = at.join(name);
+            if is_dir(files, &path) {
                 pending.push(path);
             } else if path.extension().is_some_and(|e| e == "rs") {
                 out.push(path);
@@ -1824,6 +1838,14 @@ fn rust_files(dir: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// Whether `path` is a directory on the run's filesystem; a path it cannot
+/// stat is not one.
+fn is_dir(files: &dyn crate::fsio::files::Files, path: &Path) -> bool {
+    files
+        .meta(path)
+        .is_ok_and(|m| m.kind == crate::fsio::files::Kind::Dir)
 }
 
 /// The module path a file below its top-level directory stands for:
@@ -2475,10 +2497,28 @@ mod tests {
             "fn x() { crate::helper(); crate::fsio::read(); }\n",
         )
         .unwrap();
-        let g = read(&dir).unwrap();
+        let g = read(&crate::fsio::files::Disk, &dir).unwrap();
         assert_eq!(g.edges["git"], BTreeSet::from([LIB.to_owned()]));
         assert_eq!(g.edges[LIB], BTreeSet::from([String::from("git")]));
         assert_eq!(g.largest_component(), 2);
+    }
+
+    /// Fails by: a read of the crate's sources that bypasses the run's
+    /// filesystem — this crate exists only in memory, so the disk holds none
+    /// of its files and the graph comes back empty or an error.
+    #[test]
+    fn the_graph_is_read_through_the_runs_filesystem() -> std::io::Result<()> {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = Path::new("/graph-held/src");
+        files.create_dir_all(&root.join("m"))?;
+        files.replace(&root.join("lib.rs"), b"mod m;\nmod git;\n")?;
+        files.replace(&root.join("git.rs"), b"fn x() { crate::m::y(); }\n")?;
+        files.replace(&root.join("m/mod.rs"), b"pub fn y() {}\n")?;
+        let g = read(&files, root).map_err(std::io::Error::other)?;
+        assert_eq!(g.edges["git"], BTreeSet::from([String::from("m")]));
+        assert_eq!(g.edges["m"], BTreeSet::new());
+        Ok(())
     }
 
     /// A directory module's files roll up into it.
@@ -2494,7 +2534,7 @@ mod tests {
             "fn y() { super::super::git::x(); }\n",
         )
         .unwrap();
-        let g = read(&dir).unwrap();
+        let g = read(&crate::fsio::files::Disk, &dir).unwrap();
         assert_eq!(g.edges["m"], BTreeSet::from([String::from("git")]));
         assert_eq!(g.largest_component(), 2);
     }
@@ -2509,11 +2549,11 @@ mod tests {
     }
 
     fn impls(files: &[(&str, &str)], name: &str) -> ImplCensus {
-        impl_census(&crate_root(name, files)).unwrap()
+        impl_census(&crate::fsio::files::Disk, &crate_root(name, files)).unwrap()
     }
 
     fn shims(files: &[(&str, &str)], name: &str) -> ShimCensus {
-        shim_census(&crate_root(name, files)).unwrap()
+        shim_census(&crate::fsio::files::Disk, &crate_root(name, files)).unwrap()
     }
 
     /// Fails by: an impl beside its own type counted as split.
@@ -2646,7 +2686,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            impl_census(&root).unwrap(),
+            impl_census(&crate::fsio::files::Disk, &root).unwrap(),
             ImplCensus {
                 outside: 0,
                 ambiguous: 1
@@ -2674,14 +2714,14 @@ mod tests {
             ],
         );
         assert_eq!(
-            impl_census(&root).unwrap(),
+            impl_census(&crate::fsio::files::Disk, &root).unwrap(),
             ImplCensus {
                 outside: 0,
                 ambiguous: 1
             }
         );
         assert_eq!(
-            metrics(&root).unwrap().impls,
+            metrics(&crate::fsio::files::Disk, &root).unwrap().impls,
             1,
             "the ambiguous impl is gated"
         );

@@ -1523,7 +1523,7 @@ pub fn run(
         },
         Some(Command::Modules {
             command: cli::ModulesCommand::Metrics { root },
-        }) => crate::module_graph::run_metrics(Path::new(&root), out, err),
+        }) => crate::module_graph::run_metrics(cache.files(), Path::new(&root), out, err),
         Some(Command::Modules {
             command:
                 cli::ModulesCommand::Cut {
@@ -1543,7 +1543,7 @@ pub fn run(
         }
         Some(Command::Modules {
             command: cli::ModulesCommand::Ratchet { record, check },
-        }) => crate::module_graph::run_ratchet(Path::new(&record), check, out, err),
+        }) => crate::module_graph::run_ratchet(cache.files(), Path::new(&record), check, out, err),
         // The §8 chain supplies the `[sbom]` declarations from the committed
         // authority alone; the tree is the repository root's.
         Some(Command::Sbom(request)) => {
