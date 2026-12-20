@@ -1044,36 +1044,37 @@ pub struct Orphan {
 /// [`UsageError`] when this branch already carries a receipt, when nothing is
 /// adoptable, or when more than one candidate is and `from` did not pick one.
 pub fn adopt(
+    files: &dyn crate::fsio::files::Files,
     receipts: &Path,
     branch: &str,
     from: Option<&str>,
     lives: &dyn Fn(&str) -> bool,
 ) -> Result<Orphan> {
     let dest = receipts.join(receipt_name(branch));
-    if dest.exists() {
+    if files.exists(&dest) {
         return Err(UsageError::raise(format!(
             "claim: branch {branch} already carries a claim receipt; adopting over it would \
              discard the claim it records"
         )));
     }
     let mut candidates: Vec<Orphan> = Vec::new();
-    let Ok(entries) = std::fs::read_dir(receipts) else {
+    let Ok(names) = files.list(receipts) else {
         return Err(UsageError::raise(
             "claim: no receipt store to adopt from".to_owned(),
         ));
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
+    for name in names {
         if !name.starts_with("claim.") {
             continue;
         }
-        let Ok(text) = crate::fsio::stream::source_text(&path) else {
+        let path = receipts.join(&name);
+        if !files
+            .meta(&path)
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+        {
+            continue;
+        }
+        let Ok(text) = files.source_text(&path) else {
             continue;
         };
         // Read by KEY, never by line number: line 1 is the id list every existing
@@ -1122,7 +1123,7 @@ pub fn adopt(
     // bypass wearing a better name — the same reason the takeover names the
     // refusals it overrode. `branch` is rewritten so the receipt keeps describing
     // where it lives, and `adopted-from` keeps where it came from.
-    let Ok(text) = crate::fsio::stream::lines(&orphan.path) else {
+    let Ok(text) = files.open(&orphan.path).map(crate::fsio::stream::lines_of) else {
         return Err(UsageError::raise(
             "claim: the orphaned receipt could not be re-read to adopt it".to_owned(),
         ));
@@ -1136,8 +1137,9 @@ pub fn adopt(
     }
     writeln!(body, "branch {branch}")?;
     writeln!(body, "adopted-from {}", orphan.recorded)?;
-    crate::durable::replace(&dest, body)
-        .and_then(|()| std::fs::remove_file(&orphan.path))
+    files
+        .replace(&dest, body.as_bytes())
+        .and_then(|()| files.remove_file(&orphan.path))
         .map_err(|_| {
             UsageError::raise(
                 "claim: could not move the orphaned receipt onto this branch".to_owned(),
@@ -1932,23 +1934,31 @@ pub(crate) mod tests {
     /// line carried onto the new receipt.
     #[test]
     fn adoption_moves_exactly_the_named_orphan_onto_this_branch() {
-        let receipts = scratch("adopt");
-        std::fs::write(receipts.join(receipt_name("old")), "CLOUD-1\nbranch old\n").unwrap();
-        std::fs::write(
-            receipts.join(receipt_name("older")),
-            "CLOUD-2\nbranch older\n",
-        )
-        .unwrap();
-        std::fs::write(receipts.join(receipt_name("blank")), "CLOUD-3\nbranch \n").unwrap();
-        std::fs::write(receipts.join("notes.txt"), "branch stray\n").unwrap();
-        std::fs::create_dir_all(receipts.join("claim.dir")).unwrap();
-        let orphan = adopt(&receipts, "new", Some("old"), &|_| false).unwrap();
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31): the disk holds none of
+        // these receipts, so an adoption that reached it would find no orphan.
+        let files = crate::fsio::files::Memory::new();
+        let receipts = std::path::PathBuf::from("/claim-adopt/.git/batten-receipts");
+        files.create_dir_all(&receipts.join("claim.dir")).unwrap();
+        for (name, body) in [
+            (receipt_name("old"), "CLOUD-1\nbranch old\n"),
+            (receipt_name("older"), "CLOUD-2\nbranch older\n"),
+            (receipt_name("blank"), "CLOUD-3\nbranch \n"),
+            (String::from("notes.txt"), "branch stray\n"),
+        ] {
+            files
+                .replace(&receipts.join(name), body.as_bytes())
+                .unwrap();
+        }
+        let orphan = adopt(&files, &receipts, "new", Some("old"), &|_| false).unwrap();
         assert_eq!(orphan.recorded, "old");
         assert_eq!(
-            crate::fsio::stream::source_text(receipts.join(receipt_name("new"))).unwrap(),
+            files
+                .source_text(&receipts.join(receipt_name("new")))
+                .unwrap(),
             "CLOUD-1\nbranch new\nadopted-from old\n"
         );
-        assert!(!receipts.join(receipt_name("old")).exists());
+        assert!(!files.exists(&receipts.join(receipt_name("old"))));
     }
 
     #[test]

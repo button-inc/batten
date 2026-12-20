@@ -11573,7 +11573,7 @@ pub fn claim_check_on(
         // No payload is read: adoption re-keys a claim that was already checked
         // when it was minted, and asking for stdin here would invite a caller to
         // re-assert a verdict this verb is not re-taking.
-        return run_claim_adopt(site, how.adopt_from, mode, out);
+        return run_claim_adopt(cache.files(), site, how.adopt_from, mode, out);
     }
     let issues = payloads()?;
     claim_check_judged(
@@ -11888,6 +11888,7 @@ fn run_claim_carry(
 
 /// Re-key a stranded claim receipt onto this branch.
 fn run_claim_adopt(
+    files: &dyn crate::fsio::files::Files,
     site: &dyn ClaimSite,
     from: Option<&str>,
     mode: Mode,
@@ -11906,7 +11907,7 @@ fn run_claim_adopt(
         ));
     };
     let lives = |name: &str| site.branch_exists(name);
-    let orphan = claim::adopt(&receipts, &branch, from, &lives)?;
+    let orphan = claim::adopt(files, &receipts, &branch, from, &lives)?;
     output::message(
         mode,
         Verbosity::Normal,
