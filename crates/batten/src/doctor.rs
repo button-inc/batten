@@ -3215,8 +3215,12 @@ fn unminted_facts(
 /// machine with only the per-session leaf missing, which is what a session with
 /// no declared work looks like on a host that creates the store lazily. The
 /// caller has already read the link and established the target is absent.
-fn store_is_merely_unwritten(target: &Path) -> bool {
-    target.parent().is_some_and(Path::is_dir)
+fn store_is_merely_unwritten(files: &dyn crate::fsio::files::Files, target: &Path) -> bool {
+    target.parent().is_some_and(|parent| {
+        files
+            .meta(parent)
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::Dir)
+    })
 }
 
 /// What the session's own transcript says about task declarations (CLOUD-1820).
@@ -3261,6 +3265,7 @@ enum TaskEvidence {
 /// **A TEMPLATE WITHOUT `{session}` CANNOT BE MATCHED** to a session, so it
 /// answers [`TaskEvidence::Unknown`].
 fn transcript_evidence(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     transcript: &crate::config_model::TranscriptConfig,
     target: &Path,
@@ -3286,7 +3291,10 @@ fn transcript_evidence(
     // BYTES FIRST, THEN TEXT: a write paused inside a multibyte character leaves
     // a tail that is not UTF-8, and decoding the whole file first would read
     // that torn tail as an unreadable transcript rather than as `Torn`.
-    let Ok(bytes) = crate::fsio::stream::source_bytes(dir.join(path)) else {
+    let Ok(bytes) = files
+        .open(&dir.join(path))
+        .and_then(crate::fsio::stream::whole_bytes_of)
+    else {
         return TaskEvidence::Unknown;
     };
     // The last newline opens the tail rather than closing the body: the trim
@@ -3343,29 +3351,36 @@ fn transcript_evidence(
 /// and a link that will not read is no pointer at all, which is not the same
 /// fact as a pointer at nothing.
 fn absent_store_is_zero(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     transcript: &crate::config_model::TranscriptConfig,
     link: &Path,
 ) -> bool {
-    let Ok(target) = std::fs::read_link(link) else {
+    let Ok(target) = files.read_link(link) else {
         return false;
     };
-    // A relative target is relative to the LINK, as `read_dir(link)` follows it,
-    // never to this process's cwd. The transcript compares the target as parked.
+    // A relative target is relative to the LINK, as listing the link follows
+    // it, never to this process's cwd. The transcript compares the target as
+    // parked.
     let resolved = link.parent().unwrap_or(Path::new("")).join(&target);
-    // `try_exists`, not `exists`: a target whose existence cannot be checked is
+    // Absent only on `NotFound`: a target whose existence cannot be checked is
     // not known to be absent.
-    if resolved.try_exists().unwrap_or(true) {
+    let maybe_present = || {
+        files
+            .meta(&resolved)
+            .map_or_else(|why| why.kind() != std::io::ErrorKind::NotFound, |_| true)
+    };
+    if maybe_present() {
         return false;
     }
-    match transcript_evidence(dir, transcript, &target) {
+    match transcript_evidence(files, dir, transcript, &target) {
         // RE-CHECKED AFTER THE READ: a task call racing this verb can create the
         // store before its line reaches the transcript, so a store present now
         // was written while we looked. Timing the suite cannot pin; the arm stays
         // `false`-safe either way.
-        TaskEvidence::NoTaskCall => !resolved.try_exists().unwrap_or(true),
+        TaskEvidence::NoTaskCall => !maybe_present(),
         TaskEvidence::TaskCalled | TaskEvidence::Torn => false,
-        TaskEvidence::Unknown => store_is_merely_unwritten(&resolved),
+        TaskEvidence::Unknown => store_is_merely_unwritten(files, &resolved),
     }
 }
 
@@ -3424,9 +3439,10 @@ pub fn diagnose_session(cache: &crate::config::ParseCache, dir: &Path) -> Sessio
     // the substituted template's parent existing says the declaration describes
     // THIS machine. Anything weaker stays could-not-look, so a template that does
     // not describe the host never reads as the false clean CLOUD-1376 refuses.
-    let entries = match std::fs::read_dir(&link) {
-        Ok(entries) => entries,
-        Err(_) if absent_store_is_zero(dir, transcript, &link) => {
+    let files = cache.files();
+    let names = match files.list(&link) {
+        Ok(names) => names,
+        Err(_) if absent_store_is_zero(files, dir, transcript, &link) => {
             return SessionReport {
                 version: config::VERSION,
                 open: Some(0),
@@ -3440,12 +3456,12 @@ pub fn diagnose_session(cache: &crate::config::ParseCache, dir: &Path) -> Sessio
     };
     let mut total = 0usize;
     let mut ids = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for name in names {
+        let path = link.join(name);
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let Ok(bytes) = crate::fsio::stream::source_text(&path) else {
+        let Ok(bytes) = files.source_text(&path) else {
             // ONE unreadable member poisons the whole reading. A partial count
             // is a number that looks measured and is not, and this verb's only
             // failure mode that matters is under-reporting.
@@ -3487,6 +3503,53 @@ pub fn diagnose_session(cache: &crate::config::ParseCache, dir: &Path) -> Sessio
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// The session's task store is listed and read through the run's
+    /// filesystem: a store only an in-memory tree holds is counted, open ids
+    /// sorted, and the disk (which holds no such store) is could-not-look.
+    ///
+    /// Fails by: the listing or a task read opening the disk.
+    #[test]
+    fn the_task_store_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let root = std::path::Path::new("/batten-memory-session");
+        let store = root.join(".claude/.tasks");
+        files.create_dir_all(&store).expect("an in-memory store");
+        files
+            .replace(
+                &root.join("batten.toml"),
+                b"version = 1\n\n[transcript]\npath = \".claude/.transcript.jsonl\"\nharness = \"claude-code\"\ntasks = \"/nonexistent/{session}\"\n",
+            )
+            .expect("an in-memory config");
+        files
+            .replace(
+                &store.join("2.json"),
+                br#"{"id": "2", "status": "pending"}"#,
+            )
+            .expect("an open task");
+        files
+            .replace(
+                &store.join("1.json"),
+                br#"{"id": "1", "status": "completed"}"#,
+            )
+            .expect("a finished task");
+        files
+            .replace(&store.join("note.txt"), b"not a task")
+            .expect("a stray file");
+        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let report = super::diagnose_session(&cache, root);
+        assert_eq!(report.open, Some(1), "{report:?}");
+        assert_eq!(report.total, Some(2), "{report:?}");
+        assert_eq!(report.ids, ["2"]);
+        let on_disk = crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Disk));
+        assert_eq!(
+            super::diagnose_session(&on_disk, root).open,
+            None,
+            "the disk holds no such store"
+        );
+    }
 
     #[cfg(test)]
     /// A rustlib directory with the residue the case names present.
