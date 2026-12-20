@@ -634,43 +634,6 @@ impl From<&str> for Payload {
     }
 }
 
-impl Payload {
-    /// Copy the bytes to `sink`, streaming a spooled payload.
-    ///
-    /// # Errors
-    ///
-    /// The write's, or a spool that cannot be opened.
-    pub fn write_to(&self, sink: &mut dyn std::io::Write) -> std::io::Result<()> {
-        crate::stream::pump(self.reader()?, &mut [sink])
-    }
-
-    /// The bytes as a stream: the text itself, or the spool file opened for
-    /// reading. Never read whole, so a spooled payload stays bounded.
-    ///
-    /// # Errors
-    ///
-    /// The spool file cannot be opened.
-    pub fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-        Ok(match self {
-            Payload::Text(text) => Box::new(std::io::Cursor::new(text.clone().into_bytes())),
-            Payload::Spooled(path) => Box::new(std::fs::File::open(path)?),
-        })
-    }
-
-    /// The bytes as text, for a reader that needs the whole document (the Stop
-    /// ladder's, whose payloads carry no tool result). A spool that cannot be
-    /// read is empty, the could-not-look every reader of it already handles.
-    #[must_use]
-    pub fn text(&self) -> std::borrow::Cow<'_, str> {
-        match self {
-            Payload::Text(text) => std::borrow::Cow::Borrowed(text),
-            Payload::Spooled(path) => {
-                std::borrow::Cow::Owned(crate::fsio::stream::source_text(path).unwrap_or_default())
-            }
-        }
-    }
-}
-
 /// Run one handler and read its answer.
 ///
 /// A bound that fires is RECORDED — the outcome is `TimedOut` and the advisory
@@ -1725,20 +1688,45 @@ mod tests {
         assert!(validate(&[a.clone(), a]).is_err());
     }
 
-    /// Fails by: a payload's bytes not reaching the handler's stdin, held in
-    /// memory or spooled.
+    /// What a `cat` handler answers when handed `payload`: its advice IS its
+    /// stdin, fed by the same route production hands the child.
+    fn catted(root: &Path, payload: &Payload) -> Option<Outcome> {
+        let row = handler("c", Event::PreTool.as_str(), &["cat"]);
+        dispatch(
+            root,
+            std::slice::from_ref(&row),
+            Event::PreTool,
+            "mcp__x__y",
+            None,
+            payload,
+        )
+        .ran
+        .first()
+        .map(|ran| ran.outcome.clone())
+    }
+
+    /// Fails by: a payload held in memory not reaching the handler's stdin.
     #[test]
-    fn a_payload_writes_its_bytes_from_memory_or_its_spool() {
-        let mut sink = Vec::new();
-        Payload::from("in memory")
-            .write_to(&mut sink)
-            .expect("write");
-        assert_eq!(sink, b"in memory");
-        let spool = crate::scratch::scratch("handler-spool").join("payload");
+    fn a_payload_in_memory_reaches_the_handlers_stdin() {
+        let root = crate::scratch::scratch("handler-text");
+        assert_eq!(
+            catted(&root, &Payload::from("in memory")),
+            Some(Outcome::Advise("in memory".to_owned()))
+        );
+    }
+
+    /// Fails by: a spooled payload not reaching the handler's stdin. The spool
+    /// is a real file because the child's stdin is fed from it, a spawned
+    /// child's boundary.
+    #[test]
+    fn a_spooled_payload_reaches_the_handlers_stdin() {
+        let root = crate::scratch::scratch("handler-spool");
+        let spool = root.join("payload");
         std::fs::write(&spool, "spooled").expect("spool");
-        let mut sink = Vec::new();
-        Payload::Spooled(spool).write_to(&mut sink).expect("write");
-        assert_eq!(sink, b"spooled");
+        assert_eq!(
+            catted(&root, &Payload::Spooled(spool)),
+            Some(Outcome::Advise("spooled".to_owned()))
+        );
     }
 
     /// Fails by: an owner admitted as a key with an empty or non-alphabetic
