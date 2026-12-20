@@ -1,0 +1,114 @@
+requires = "^1.16"
+summary = "The lease receipt, its renewal and clearing, and the landing's bail reason go through the run's filesystem (AU31): `run_lease` and `run_on_stop` hand their parse cache's, a lap's step hands its `Asked`'s, and a landing's entry and finish hand their own"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "lease_receipt",
+    "lease_receipt_clear",
+    "lease_bail_reason",
+    "lease_renewed",
+    "run_lease_acquire",
+    "run_lease_renew",
+    "run_lease_hold",
+    "run_lease_release",
+    "lease_hand_back",
+    "lease_hold_bail",
+    "hand_back_the_lease",
+    "run_land_lease",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "run_lease_acquire",
+    "run_lease_renew",
+    "run_lease_hold",
+    "run_lease_release",
+    "lease_hand_back",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run_lease",
+    "run_on_stop",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "run_land_lease",
+  ], from = [
+    "files",
+  ], to = "asked.cache.files()", within = [
+    "run_the_step",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "lease_receipt",
+    "lease_bail_reason",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "lease_receipt",
+    "lease_bail_reason",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "lease_receipt_clear",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_lease_acquire",
+    "lease_hold_bail",
+  ], pair = [
+    "files",
+    "fixture",
+  ] },
+]
+fixtures = [
+  { before = """
+fn run_lease(cache: &crate::config::ParseCache, root: &Path) -> Result<ExitCode> {
+    run_lease_release(root, "b")
+}
+fn run_the_step(asked: Asked<'_>, root: &Path) -> Result<ExitCode> {
+    run_land_lease(root, "b")
+}
+fn run_land_lease(root: &Path, branch: &str) -> Result<ExitCode> {
+    run_lease_release(root, branch)
+}
+fn run_lease_release(root: &Path, branch: &str) -> Result<ExitCode> {
+    lease_receipt_clear(root, branch);
+    Ok(ExitCode::Success)
+}
+fn lease_receipt_clear(root: &Path, branch: &str) {
+    let _ = std::fs::remove_file(root.join(branch));
+}
+fn lease_receipt(root: &Path, branch: &str, expires: i64) {
+    let _ = std::fs::create_dir_all(root);
+    let _ = crate::durable::replace(root.join(branch), format!("{expires}\\n"));
+}
+fn other(root: &Path) {
+    let _ = std::fs::remove_file(root);
+}
+""", after = """
+fn run_lease(cache: &crate::config::ParseCache, root: &Path) -> Result<ExitCode> {
+    run_lease_release(cache.files(), root, "b")
+}
+fn run_the_step(asked: Asked<'_>, root: &Path) -> Result<ExitCode> {
+    run_land_lease(asked.cache.files(), root, "b")
+}
+fn run_land_lease(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) -> Result<ExitCode> {
+    run_lease_release(files, root, branch)
+}
+fn run_lease_release(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) -> Result<ExitCode> {
+    lease_receipt_clear(files, root, branch);
+    Ok(ExitCode::Success)
+}
+fn lease_receipt_clear(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) {
+    let _ = files.remove_file_at(root.join(branch));
+}
+fn lease_receipt(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str, expires: i64) {
+    let _ = files.create_dir_all_at(root);
+    let _ = files.replace_at(root.join(branch), format!("{expires}\\n"));
+}
+fn other(root: &Path) {
+    let _ = std::fs::remove_file(root);
+}
+""" },
+]

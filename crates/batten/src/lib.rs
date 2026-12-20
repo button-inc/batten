@@ -14874,12 +14874,20 @@ fn run_lease(
         }
         cli::LeaseCommand::Peek { field } => run_lease_peek(fixture, &terms, &field, now, out, err),
         cli::LeaseCommand::Held => run_lease_held(fixture, root, &terms, now, out, err),
-        cli::LeaseCommand::Acquire { branch } => {
-            run_lease_acquire(fixture, root, &terms, &branch, now, out, err)
+        cli::LeaseCommand::Acquire { branch } => run_lease_acquire(
+            (cache.files(), fixture),
+            root,
+            &terms,
+            &branch,
+            now,
+            out,
+            err,
+        ),
+        cli::LeaseCommand::Renew => run_lease_renew(cache.files(), fixture, root, &terms, now, err),
+        cli::LeaseCommand::Hold => run_lease_hold(cache.files(), fixture, root, &terms, out, err),
+        cli::LeaseCommand::Release => {
+            run_lease_release(cache.files(), fixture, root, &terms, now, out, err)
         }
-        cli::LeaseCommand::Renew => run_lease_renew(fixture, root, &terms, now, err),
-        cli::LeaseCommand::Hold => run_lease_hold(fixture, root, &terms, out, err),
-        cli::LeaseCommand::Release => run_lease_release(fixture, root, &terms, now, out, err),
         cli::LeaseCommand::Reserve { branch } => {
             run_lease_reserve(fixture, &terms, &branch, now, out, err)
         }
@@ -16547,7 +16555,7 @@ fn record_a_landing_at_entry(
         "land: entry — the trunk already holds {}; recording the landing a lap did not",
         short(&head)
     )?;
-    hand_back_the_lease(fixture, root, branch, out);
+    hand_back_the_lease(files, fixture, root, branch, out);
     retire_the_branch(files, fixture, root, url, reference, branch, out)?;
     Ok(Some(ExitCode::Success))
 }
@@ -17385,7 +17393,7 @@ fn run_on_stop(
             }
             land::StopAct::HandBackLease => match (&holder, lease::terms(root)) {
                 (Some(holder), Ok(terms)) => {
-                    lease_hand_back(fixture, root, &terms, holder, now);
+                    lease_hand_back(cache.files(), fixture, root, &terms, holder, now);
                     writeln!(out, "land: the landing lease is handed back")?;
                 }
                 // Not an error: a lap that never took the lease owes nothing.
@@ -17714,7 +17722,9 @@ fn run_the_step(
             let (code, stalled) = run_land_verify_seen(cache, fixture, run_suite, &gate, out, err)?;
             return Ok((code, None, None, stalled));
         }
-        pipeline::Step::Lease => run_land_lease(fixture, root, branch, out, err)?,
+        pipeline::Step::Lease => {
+            run_land_lease(asked.cache.files(), fixture, root, branch, out, err)?
+        }
         pipeline::Step::Ready => {
             run_land_ready((cache, fixture), root, branch, bet, ledger, out, err)?
         }
@@ -18310,6 +18320,7 @@ fn drop_the_bet(root: &Path, bet: &mut speculation::Bet) {
 /// Only for a stream that will not accept output; a lease that cannot be
 /// resolved is a code rather than an error, for the reason above.
 fn run_land_lease(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -18332,7 +18343,7 @@ fn run_land_lease(
         }
     };
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    run_lease_acquire(fixture, root, &terms, branch, now, out, err)
+    run_lease_acquire((files, fixture), root, &terms, branch, now, out, err)
 }
 
 /// What the merge confirmation decided, and the third arm is why it is a type.
@@ -18404,7 +18415,7 @@ fn landed_for_real(
             // Before the retirement rather than after: a hand-back that fails is
             // best-effort either way, and doing it first means a slow remote
             // delete cannot widen the window another branch waits through.
-            hand_back_the_lease(fixture, root, branch, out);
+            hand_back_the_lease(files, fixture, root, branch, out);
             // THE BRANCH HAS DONE ITS WHOLE JOB (CLOUD-349, CLOUD-1471). Only
             // here, never on a stop: an abandoned branch is evidence and has to
             // survive, while a landed one left behind is how a short-lived branch
@@ -21049,6 +21060,7 @@ fn run_land_entry_gates(
 /// makes a good outcome look broken. A lease this clone does not hold is not an
 /// error either — `lease_hand_back` already decides that.
 fn hand_back_the_lease(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -21061,7 +21073,7 @@ fn hand_back_the_lease(
         return;
     };
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    lease_hand_back(fixture, root, &terms, &holder, now);
+    lease_hand_back(files, fixture, root, &terms, &holder, now);
     let _ = writeln!(out, "land: handed the landing lease back after {branch}");
 }
 
@@ -22256,7 +22268,7 @@ fn run_lease_held(
 /// part a rival can get wrong; what is dropped is a sleep, which is the part the
 /// caller owns.
 fn run_lease_acquire(
-    fixture: &crate::rest::Fixture,
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     root: &Path,
     terms: &lease::Terms,
     branch: &str,
@@ -22383,7 +22395,7 @@ fn run_lease_acquire(
             let body = lease::claim(terms, &holder, branch, &head, now);
             match lease::cas(fixture, terms, &observed, &body, now) {
                 Ok(lease::Outcome::Applied) => {
-                    lease_receipt(root, branch, now + terms.ttl);
+                    lease_receipt(files, root, branch, now + terms.ttl);
                     writeln!(out, "lease: {why}")?;
                     Ok(ExitCode::Success)
                 }
@@ -22479,6 +22491,7 @@ fn still_cooling(
 
 /// `lease renew`: extend this clone's lease by one term.
 fn run_lease_renew(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -22511,7 +22524,7 @@ fn run_lease_renew(
     let renewed = lease::renewal(terms, body, None, now);
     match lease::cas(fixture, terms, &observed, &renewed, now) {
         Ok(lease::Outcome::Applied) => {
-            lease_receipt(root, &body.branch, now + terms.ttl);
+            lease_receipt(files, root, &body.branch, now + terms.ttl);
             Ok(ExitCode::Success)
         }
         Ok(lease::Outcome::Rejected { .. }) => Ok(ExitCode::Violation),
@@ -22533,6 +22546,7 @@ fn run_lease_renew(
 /// because past that the remaining TTL is about to run out anyway and continuing
 /// to believe we hold it is the one thing this must never do.
 fn run_lease_hold(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -22557,7 +22571,8 @@ fn run_lease_hold(
     // `lease_renewed` and `lease_hold_bail`.
     let beat_note = host::var("LEASE_BEAT_NOTE").unwrap_or_default();
     let stop_note = host::var("LEASE_STOP_NOTE").unwrap_or_default();
-    let bail = |now, end| lease_hold_bail(fixture, root, terms, &holder, now, end, &stop_note);
+    let bail =
+        |now, end| lease_hold_bail((files, fixture), root, terms, &holder, now, end, &stop_note);
     let mut misses = 0_u32;
     loop {
         // The interval is the lease's own `beat`, and the loop's exit condition is
@@ -22607,7 +22622,7 @@ fn run_lease_hold(
                  holding the fleet"
             )?;
             bail(now, HoldEnd::Stalled);
-            lease_bail_reason(&git_dir, &why);
+            lease_bail_reason(files, &git_dir, &why);
             // Re-corroborated immediately before the signal, never inferred from
             // the probe at the top of this beat: pids recycle inside twenty
             // minutes on this container, and the stall bound is longer than that.
@@ -22648,7 +22663,7 @@ fn run_lease_hold(
         let token = progress.map(lease::Progress::token);
         let renewed = lease::renewal(terms, body, token.as_deref(), now);
         if let Ok(lease::Outcome::Applied) = lease::cas(fixture, terms, &observed, &renewed, now) {
-            lease_renewed(root, &body.branch, now + terms.ttl, &beat_note);
+            lease_renewed(files, root, &body.branch, now + terms.ttl, &beat_note);
             misses = 0;
         } else {
             // A REJECTED SWAP AND A FAILED PUSH ARE ONE ARM HERE, deliberately.
@@ -22684,6 +22699,7 @@ fn run_lease_hold(
 /// [`lease_hold_bail`]'s, on the one bail it chose; `lease release`'s is
 /// [`note_release`]'s.
 fn lease_hand_back(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -22700,7 +22716,7 @@ fn lease_hand_back(
         return;
     }
     if lease::cas(fixture, terms, &observed, &lease::tombstone(body), now).is_ok() {
-        lease_receipt_clear(root, &body.branch);
+        lease_receipt_clear(files, root, &body.branch);
     }
 }
 
@@ -22723,7 +22739,7 @@ enum HoldEnd {
 /// way, and gating the note on the swap would leave that landing's last beat
 /// reading as a container death.
 fn lease_hold_bail(
-    fixture: &crate::rest::Fixture,
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     root: &Path,
     terms: &lease::Terms,
     holder: &str,
@@ -22731,7 +22747,7 @@ fn lease_hold_bail(
     end: HoldEnd,
     stop_note: &str,
 ) {
-    lease_hand_back(fixture, root, terms, holder, now);
+    lease_hand_back(files, fixture, root, terms, holder, now);
     if end == HoldEnd::Stalled {
         note_declared(root, stop_note);
     }
@@ -22744,10 +22760,10 @@ fn lease_hold_bail(
 /// landing loop's to print and remove; this only writes it, and swallows every
 /// failure because a reason that cannot be written must not become a second
 /// failure on top of the first.
-fn lease_bail_reason(git_dir: &Path, why: &str) {
+fn lease_bail_reason(files: &dyn crate::fsio::files::Files, git_dir: &Path, why: &str) {
     let dir = git_dir.join("batten-land-lock");
-    if std::fs::create_dir_all(&dir).is_ok() {
-        let _ = crate::durable::replace(
+    if files.create_dir_all_at(&dir).is_ok() {
+        let _ = files.replace_at(
             dir.join("bail-reason"),
             format!(
                 "the landing {why}, so its lease was released and it was stopped. Nothing is \
@@ -22809,8 +22825,14 @@ fn note_declared(root: &Path, declared: &str) {
 /// stop are one census, and only the consumer knows it keeps one. The hold's stop
 /// is [`lease_hold_bail`]'s, and only on the bail it chose — never on an exit
 /// path (CLOUD-491).
-fn lease_renewed(root: &Path, branch: &str, expires: i64, beat_note: &str) {
-    lease_receipt(root, branch, expires);
+fn lease_renewed(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    expires: i64,
+    beat_note: &str,
+) {
+    lease_receipt(files, root, branch, expires);
     note_declared(root, beat_note);
 }
 
@@ -22820,6 +22842,7 @@ fn lease_renewed(root: &Path, branch: &str, expires: i64, beat_note: &str) {
 /// this fires on every exit path, including ones that never acquired, and exiting
 /// non-zero there would turn an orderly cleanup into a reported failure.
 fn run_lease_release(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -22863,7 +22886,7 @@ fn run_lease_release(
             // The receipt GOES rather than ageing out: a release is a declaration
             // that this clone no longer holds it, and leaving one would let the
             // offline reader honour a lease its holder had already handed on.
-            lease_receipt_clear(root, &body.branch);
+            lease_receipt_clear(files, root, &body.branch);
             note_release(root);
             writeln!(out, "lease: released")?;
             Ok(ExitCode::Success)
@@ -22962,19 +22985,19 @@ fn run_lease_reserve(
 /// Never fatal, in either direction. The lease is taken the moment the swap
 /// returns; a clone that cannot write to its own `.git` has a problem, but it is
 /// not this one, and failing here would report a held lease as unheld.
-fn lease_receipt(root: &Path, branch: &str, expires: i64) {
+fn lease_receipt(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str, expires: i64) {
     if let Some(path) = lease_receipt_path(root, branch) {
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = files.create_dir_all_at(dir);
         }
-        let _ = crate::durable::replace(path, format!("{expires}\n"));
+        let _ = files.replace_at(path, format!("{expires}\n"));
     }
 }
 
 /// Remove the receipt a release invalidates. See [`lease_receipt`].
-fn lease_receipt_clear(root: &Path, branch: &str) {
+fn lease_receipt_clear(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) {
     if let Some(path) = lease_receipt_path(root, branch) {
-        let _ = std::fs::remove_file(path);
+        let _ = files.remove_file_at(path);
     }
 }
 
@@ -45647,16 +45670,26 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         crate::gitwrite::init_on_main(&root).unwrap();
         let beat = root.join("beat");
-        lease_renewed(&root, "claude/x", 42, &format!("touch {}", beat.display()));
+        // THE RECEIPT IS THE RUN'S FILESYSTEM'S (AU31); the beat is the declared
+        // child's, which writes the disk.
+        let files = crate::fsio::files::Memory::new();
+        lease_renewed(
+            &files,
+            &root,
+            "claude/x",
+            42,
+            &format!("touch {}", beat.display()),
+        );
         assert!(
             beat.exists(),
             "the declared beat ran on the applied renewal"
         );
         let receipt = lease_receipt_path(&root, "claude/x").unwrap();
-        assert_eq!(crate::fsio::stream::source_text(receipt).unwrap(), "42\n");
+        assert_eq!(files.source_text_at(&receipt).unwrap(), "42\n");
+        assert!(!receipt.exists(), "the receipt never reached the disk");
         // And a consumer that declares no beat gets nothing spawned.
         let _ = std::fs::remove_file(&beat);
-        lease_renewed(&root, "claude/x", 43, "");
+        lease_renewed(&files, &root, "claude/x", 43, "");
         assert!(!beat.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -45744,7 +45777,7 @@ mod tests {
         };
         let note = format!("touch {}", marker.display());
         lease_hold_bail(
-            &crate::rest::Fixture::live(),
+            (&crate::fsio::files::Disk, &crate::rest::Fixture::live()),
             &root,
             &terms,
             "someone",
@@ -45754,7 +45787,7 @@ mod tests {
         );
         assert!(!marker.exists(), "a dead lander is not a chosen stop");
         lease_hold_bail(
-            &crate::rest::Fixture::live(),
+            (&crate::fsio::files::Disk, &crate::rest::Fixture::live()),
             &root,
             &terms,
             "someone",
