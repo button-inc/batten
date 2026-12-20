@@ -56,7 +56,7 @@ crates/batten/src/rules.rs 10
 crates/batten/src/sbom.rs 10
 crates/batten/src/secrets.rs 12
 crates/batten/src/semver.rs 9
-crates/batten/src/session_setup.rs 23
+crates/batten/src/session_setup.rs 2
 crates/batten/src/step.rs 31
 crates/batten/src/step_state.rs 4
 crates/batten/src/taskset.rs 6

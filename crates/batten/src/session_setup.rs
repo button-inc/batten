@@ -186,8 +186,8 @@ pub fn git_dir_of(root: &Path) -> Option<PathBuf> {
 /// reader with nothing to read opens no registry. Prepared is not dispatched:
 /// [`state`] answers that.
 #[must_use]
-pub fn started(git_dir: &Path) -> bool {
-    dir(git_dir).exists()
+pub fn started(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
+    files.exists(&dir(git_dir))
 }
 
 /// Whether [`DISPATCH`], run now for the repository at `git_dir`, is this
@@ -201,8 +201,8 @@ pub fn started(git_dir: &Path) -> bool {
 /// `startup --repair` is the plain repair it always was, and so is every one
 /// after the task says `ok`.
 #[must_use]
-pub fn owes_task(git_dir: &Path) -> bool {
-    started(git_dir) && !matches!(state(git_dir), State::Ok(_) | State::Running(_))
+pub fn owes_task(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
+    started(files, git_dir) && !matches!(state(files, git_dir), State::Ok(_) | State::Running(_))
 }
 
 /// The spooled payload the task's handlers read.
@@ -282,14 +282,22 @@ pub fn is_dispatch_at(command: &str, root: &Path) -> bool {
 /// crashed task owes a re-dispatch. Silent on failure, as every side effect at
 /// this boundary is.
 #[must_use]
-pub fn prepare(git_dir: &Path, raw: &str, session: &str) -> bool {
+pub fn prepare(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    raw: &str,
+    session: &str,
+) -> bool {
     let here = dir(git_dir);
-    if std::fs::create_dir_all(&here).is_err() {
+    if files.create_dir_all(&here).is_err() {
         return false;
     }
-    let _ = crate::durable::replace(here.join(PAYLOAD), raw);
-    let _ = crate::durable::replace(here.join(SESSION), session);
-    matches!(state(git_dir), State::Undispatched | State::Crashed(_))
+    let _ = files.replace(&here.join(PAYLOAD), raw.as_bytes());
+    let _ = files.replace(&here.join(SESSION), session.as_bytes());
+    matches!(
+        state(files, git_dir),
+        State::Undispatched | State::Crashed(_)
+    )
 }
 
 /// Where this session's setup stands, as the install gate reads it.
@@ -333,8 +341,12 @@ impl State {
 }
 
 /// One tab-separated record file under the setup directory, split.
-fn fields(git_dir: &Path, name: &str) -> Option<Vec<String>> {
-    let body = crate::fsio::stream::whole_text(dir(git_dir).join(name)).ok()?;
+fn fields(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    name: &str,
+) -> Option<Vec<String>> {
+    let body = files.source_text(&dir(git_dir).join(name)).ok()?;
     Some(
         body.trim_end_matches('\n')
             .split('\t')
@@ -346,8 +358,10 @@ fn fields(git_dir: &Path, name: &str) -> Option<Vec<String>> {
 /// This session's setup state: a running task first (whichever session
 /// dispatched it), then this session's finished or begun task, else none.
 #[must_use]
-pub fn state(git_dir: &Path) -> State {
-    let session = crate::fsio::stream::whole_text(dir(git_dir).join(SESSION)).unwrap_or_default();
+pub fn state(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> State {
+    let session = files
+        .source_text(&dir(git_dir).join(SESSION))
+        .unwrap_or_default();
     let (running, _) = task::partition(git_dir);
     if let Some(live) = running
         .into_iter()
@@ -355,7 +369,7 @@ pub fn state(git_dir: &Path) -> State {
     {
         return State::Running(live.pid);
     }
-    if let Some([ran_for, phase, pid]) = fields(git_dir, DONE).as_deref()
+    if let Some([ran_for, phase, pid]) = fields(files, git_dir, DONE).as_deref()
         && *ran_for == session
     {
         return if phase == task::OK {
@@ -364,7 +378,7 @@ pub fn state(git_dir: &Path) -> State {
             State::Failed(pid.clone())
         };
     }
-    if let Some([ran_for, pid]) = fields(git_dir, BEGAN).as_deref()
+    if let Some([ran_for, pid]) = fields(files, git_dir, BEGAN).as_deref()
         && *ran_for == session
     {
         return State::Crashed(pid.clone());
@@ -375,10 +389,12 @@ pub fn state(git_dir: &Path) -> State {
 /// Whether this session's setup task finished its INSTALL phase `ok`, whatever
 /// came after it: the one reading the install gate's hold keys on.
 #[must_use]
-pub fn installed(git_dir: &Path) -> bool {
-    let session = crate::fsio::stream::whole_text(dir(git_dir).join(SESSION)).unwrap_or_default();
+pub fn installed(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
+    let session = files
+        .source_text(&dir(git_dir).join(SESSION))
+        .unwrap_or_default();
     matches!(
-        fields(git_dir, INSTALLED).as_deref(),
+        fields(files, git_dir, INSTALLED).as_deref(),
         Some([ran_for, outcome]) if *ran_for == session && outcome == task::OK
     )
 }
@@ -415,18 +431,18 @@ pub trait Steps {
 /// Read this session's parent ([`Steps::read_parent`]) and record it
 /// (CLOUD-2888). Silent on every failure: no record is the `unverified`
 /// verdict, the safe direction. [`record_parent`] is the part a case drives.
-fn read_parent(git_dir: &Path, steps: &mut dyn Steps) {
-    let Some(session) = spooled_session(git_dir) else {
+fn read_parent(files: &dyn crate::fsio::files::Files, git_dir: &Path, steps: &mut dyn Steps) {
+    let Some(session) = spooled_session(files, git_dir) else {
         return;
     };
     if let Some(payload) = steps.read_parent() {
-        let _ = record_parent(git_dir, &session, &payload);
+        let _ = record_parent(files, git_dir, &session, &payload);
     }
 }
 
 /// The `session_id` of the `SessionStart` payload the hook spooled.
-fn spooled_session(git_dir: &Path) -> Option<String> {
-    let raw = crate::fsio::stream::open(payload_path(git_dir)).ok()?;
+fn spooled_session(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Option<String> {
+    let raw = files.open(&payload_path(git_dir)).ok()?;
     let payload: batten_facts::json::Value =
         batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
     payload
@@ -440,7 +456,12 @@ fn spooled_session(git_dir: &Path) -> Option<String> {
 /// for a session with no parent. A payload that is no session record writes
 /// nothing, and that is the return: whether a record was written.
 #[must_use]
-pub fn record_parent(git_dir: &Path, session: &str, payload: &batten_facts::json::Value) -> bool {
+pub fn record_parent(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    session: &str,
+    payload: &batten_facts::json::Value,
+) -> bool {
     let ccr = match batten_facts::dispatch::parent_of(payload) {
         batten_facts::dispatch::Parent::Unread => return false,
         batten_facts::dispatch::Parent::Orphan => batten_facts::json::json!({}),
@@ -450,16 +471,22 @@ pub fn record_parent(git_dir: &Path, session: &str, payload: &batten_facts::json
     };
     let record = batten_facts::json::json!({ "session": session, "ccr": ccr });
     let here = dir(git_dir);
-    std::fs::create_dir_all(&here).is_ok()
-        && crate::durable::replace(here.join(PARENT), record.to_string()).is_ok()
+    files.create_dir_all(&here).is_ok()
+        && files
+            .replace(&here.join(PARENT), record.to_string().as_bytes())
+            .is_ok()
 }
 
 /// The parent record, only when `session` wrote it (CLOUD-2888): a record
 /// another session left in the same checkout never answers, so a stale record
 /// can never yield a `parent` verdict.
 #[must_use]
-pub fn parent_record(git_dir: &Path, session: &str) -> Option<batten_facts::json::Value> {
-    let raw = crate::fsio::stream::open(dir(git_dir).join(PARENT)).ok()?;
+pub fn parent_record(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    session: &str,
+) -> Option<batten_facts::json::Value> {
+    let raw = files.open(&dir(git_dir).join(PARENT)).ok()?;
     let record: batten_facts::json::Value =
         batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
     (record
@@ -494,7 +521,12 @@ pub enum Finding {
 ///
 /// Returns whether every step passed — the phase the task leaves behind.
 #[must_use]
-pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dyn Steps) -> bool {
+pub fn run(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    rows: &[crate::config_model::Startup],
+    steps: &mut dyn Steps,
+) -> bool {
     let pid = std::process::id().to_string();
     // THE SINGLETON BEFORE THE RECORD: a second dispatch while one runs leaves
     // no record of its own, so the gate reads the one task that is installing.
@@ -504,16 +536,17 @@ pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dy
     ) {
         return true;
     }
-    let _ = std::fs::create_dir_all(dir(git_dir));
+    let here = dir(git_dir);
+    let _ = files.create_dir_all(&here);
     // A NEW RUN'S OUTCOME REPLACES THE LAST ONE'S, surfaced or not.
-    let _ = std::fs::remove_file(dir(git_dir).join(OUTCOME));
-    let _ = std::fs::remove_file(dir(git_dir).join(SURFACED));
+    let _ = files.remove_file(&here.join(OUTCOME));
+    let _ = files.remove_file(&here.join(SURFACED));
     task::register(git_dir, TASK, &pid, "start", crate::clock::now_unix());
     // THE SESSION THIS TASK RUNS FOR: the one `SessionStart` last prepared.
-    let session = crate::fsio::stream::whole_text(dir(git_dir).join(SESSION)).unwrap_or_default();
-    let _ = std::fs::remove_file(dir(git_dir).join(DONE));
-    let _ = std::fs::remove_file(dir(git_dir).join(INSTALLED));
-    let _ = crate::durable::replace(dir(git_dir).join(BEGAN), format!("{session}\t{pid}"));
+    let session = files.source_text(&here.join(SESSION)).unwrap_or_default();
+    let _ = files.remove_file(&here.join(DONE));
+    let _ = files.remove_file(&here.join(INSTALLED));
+    let _ = files.replace(&here.join(BEGAN), format!("{session}\t{pid}").as_bytes());
     let mut findings = Vec::new();
 
     // THIS SESSION'S PARENT FIRST (CLOUD-2888): one `get_session` read, off
@@ -527,7 +560,7 @@ pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dy
         PARENT_PHASE,
         crate::clock::now_unix(),
     );
-    read_parent(git_dir, steps);
+    read_parent(files, git_dir, steps);
 
     // THE ENVIRONMENT MANAGER'S INSTALL FIRST (CLOUD-2840). A `[[startup]]` row
     // naming a `preset` runs that preset's declared install, and every later
@@ -542,7 +575,7 @@ pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dy
         "install",
         crate::clock::now_unix(),
     );
-    install(git_dir, &installs, &session, steps);
+    install(files, git_dir, &installs, &session, steps);
 
     task::push(
         git_dir,
@@ -580,10 +613,13 @@ pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dy
         .filter_map(|finding| batten_facts::json::to_string(finding).ok())
         .map(|line| line + "\n")
         .collect();
-    let _ = crate::durable::replace(dir(git_dir).join(OUTCOME), body);
+    let _ = files.replace(&here.join(OUTCOME), body.as_bytes());
     let passed = handlers_passed && rows_passed;
     let last = if passed { task::OK } else { task::FAILED };
-    let _ = crate::durable::replace(dir(git_dir).join(DONE), format!("{session}\t{last}\t{pid}"));
+    let _ = files.replace(
+        &here.join(DONE),
+        format!("{session}\t{last}\t{pid}").as_bytes(),
+    );
     task::push(
         git_dir,
         &pid,
@@ -598,6 +634,7 @@ pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dy
 /// Run the install rows and record how the install phase ended for `session`
 /// ([`INSTALLED`]): the one outcome the install gate's hold keys on.
 fn install(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     installs: &[crate::config_model::Startup],
     session: &str,
@@ -608,9 +645,9 @@ fn install(
     } else {
         task::FAILED
     };
-    let _ = crate::durable::replace(
-        dir(git_dir).join(INSTALLED),
-        format!("{session}\t{outcome}"),
+    let _ = files.replace(
+        &dir(git_dir).join(INSTALLED),
+        format!("{session}\t{outcome}").as_bytes(),
     );
 }
 
@@ -621,27 +658,27 @@ fn install(
 /// been surfaced, and where nothing was recorded. A task that died without
 /// recording is itself a finding, said once too.
 #[must_use]
-pub fn surface(git_dir: &Path) -> Vec<Finding> {
+pub fn surface(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Vec<Finding> {
     let here = dir(git_dir);
     let outcome = here.join(OUTCOME);
     let surfaced = here.join(SURFACED);
     // THE STEADY STATE, AND IT IS EVERY CALL OF A SESSION BUT ONE: already said,
     // or never started. Two stats, before the registry is read at all.
-    if !outcome.exists() && (surfaced.exists() || !here.exists()) {
+    if !files.exists(&outcome) && (files.exists(&surfaced) || !files.exists(&here)) {
         return Vec::new();
     }
     // THIS SESSION'S STATE, the gate's own reading: a record `land`'s reap
     // removed cannot hide an outcome nobody has said yet.
-    let crashed = match state(git_dir) {
+    let crashed = match state(files, git_dir) {
         State::Ok(_) | State::Failed(_) => false,
         State::Crashed(_) => true,
         // Running, or never dispatched: nothing is a state yet.
         State::Undispatched | State::Running(_) => return Vec::new(),
     };
-    if crashed && !outcome.exists() {
+    if crashed && !files.exists(&outcome) {
         // A CRASH IS A STATE (task.rs's header): a task gone with no outcome and
         // no terminal phase is said once, keyed by the surfaced marker.
-        if !surfaced.exists() && crate::durable::replace(&surfaced, "").is_ok() {
+        if !files.exists(&surfaced) && files.replace(&surfaced, b"").is_ok() {
             return vec![Finding::Workspace {
                 name: TASK.to_owned(),
                 reason: "crashed".to_owned(),
@@ -651,10 +688,12 @@ pub fn surface(git_dir: &Path) -> Vec<Finding> {
         return Vec::new();
     }
     // THE RENAME IS THE ONCE: two calls racing here, one wins it.
-    if std::fs::rename(&outcome, &surfaced).is_err() {
+    if files.rename(&outcome, &surfaced).is_err() {
         return Vec::new();
     }
-    crate::fsio::stream::lines(&surfaced)
+    files
+        .open(&surfaced)
+        .map(crate::fsio::stream::lines_of)
         .into_iter()
         .flatten()
         .map_while(Result::ok)
@@ -824,13 +863,25 @@ mod tests {
     fn the_install_outcome_is_this_sessions() {
         let git_dir = crate::scratch::scratch("session-setup-installed");
         left(&git_dir, "s1", "1", Some("failed"));
-        assert!(!installed(&git_dir), "no install recorded");
+        assert!(
+            !installed(&crate::fsio::files::Disk, &git_dir),
+            "no install recorded"
+        );
         std::fs::write(dir(&git_dir).join(INSTALLED), "s1\tok").unwrap_or_default();
-        assert!(installed(&git_dir), "this session's install ended ok");
+        assert!(
+            installed(&crate::fsio::files::Disk, &git_dir),
+            "this session's install ended ok"
+        );
         std::fs::write(dir(&git_dir).join(SESSION), "s2").unwrap_or_default();
-        assert!(!installed(&git_dir), "another session's install");
+        assert!(
+            !installed(&crate::fsio::files::Disk, &git_dir),
+            "another session's install"
+        );
         std::fs::write(dir(&git_dir).join(INSTALLED), "s2\tfailed").unwrap_or_default();
-        assert!(!installed(&git_dir), "a failed install");
+        assert!(
+            !installed(&crate::fsio::files::Disk, &git_dir),
+            "a failed install"
+        );
     }
 
     /// Fails by: a finished task read from the registry alone, so `land`'s reap
@@ -841,18 +892,33 @@ mod tests {
     #[test]
     fn the_state_is_this_sessions_and_survives_the_reap() {
         let git_dir = crate::scratch::scratch("session-setup-state");
-        assert_eq!(state(&git_dir), State::Undispatched);
+        assert_eq!(
+            state(&crate::fsio::files::Disk, &git_dir),
+            State::Undispatched
+        );
         // FINISHED, AND NO REGISTRY RECORD AT ALL: what a reap leaves.
         left(&git_dir, "s1", "4194305", Some(task::OK));
-        assert_eq!(state(&git_dir), State::Ok("4194305".to_owned()));
+        assert_eq!(
+            state(&crate::fsio::files::Disk, &git_dir),
+            State::Ok("4194305".to_owned())
+        );
         left(&git_dir, "s1", "4194305", Some(task::FAILED));
-        assert_eq!(state(&git_dir), State::Failed("4194305".to_owned()));
+        assert_eq!(
+            state(&crate::fsio::files::Disk, &git_dir),
+            State::Failed("4194305".to_owned())
+        );
         left(&git_dir, "s1", "4194305", None);
-        assert_eq!(state(&git_dir), State::Crashed("4194305".to_owned()));
+        assert_eq!(
+            state(&crate::fsio::files::Disk, &git_dir),
+            State::Crashed("4194305".to_owned())
+        );
         // A NEW SESSION IN THE SAME CLONE owes its own dispatch.
         left(&git_dir, "s1", "4194305", Some(task::OK));
         std::fs::write(dir(&git_dir).join(SESSION), "s2").unwrap_or_default();
-        assert_eq!(state(&git_dir), State::Undispatched);
+        assert_eq!(
+            state(&crate::fsio::files::Disk, &git_dir),
+            State::Undispatched
+        );
         assert_eq!(State::Undispatched.pid(), None);
         assert_eq!(State::Ok("7".to_owned()).pid(), Some("7"));
     }
@@ -867,18 +933,33 @@ mod tests {
     #[test]
     fn the_repair_is_the_task_only_where_one_is_owed() {
         let git_dir = crate::scratch::scratch("session-setup-owes");
-        assert!(!owes_task(&git_dir), "nothing was prepared here");
-        assert!(prepare(&git_dir, "{}", "s1"));
-        assert!(owes_task(&git_dir), "prepared and undispatched");
+        assert!(
+            !owes_task(&crate::fsio::files::Disk, &git_dir),
+            "nothing was prepared here"
+        );
+        assert!(prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s1"));
+        assert!(
+            owes_task(&crate::fsio::files::Disk, &git_dir),
+            "prepared and undispatched"
+        );
         left(&git_dir, "s1", "4194305", None);
-        assert!(owes_task(&git_dir), "a crashed task owes a re-dispatch");
+        assert!(
+            owes_task(&crate::fsio::files::Disk, &git_dir),
+            "a crashed task owes a re-dispatch"
+        );
         left(&git_dir, "s1", "4194305", Some(task::FAILED));
-        assert!(owes_task(&git_dir), "a failed task owes a re-dispatch");
+        assert!(
+            owes_task(&crate::fsio::files::Disk, &git_dir),
+            "a failed task owes a re-dispatch"
+        );
         left(&git_dir, "s1", "4194305", Some(task::OK));
-        assert!(!owes_task(&git_dir), "a finished task owes nothing");
+        assert!(
+            !owes_task(&crate::fsio::files::Disk, &git_dir),
+            "a finished task owes nothing"
+        );
         if cfg!(unix) {
             let live = crate::scratch::scratch("session-setup-owes-live");
-            assert!(prepare(&live, "{}", "s1"));
+            assert!(prepare(&crate::fsio::files::Disk, &live, "{}", "s1"));
             task::register(
                 &live,
                 TASK,
@@ -886,7 +967,10 @@ mod tests {
                 "handlers",
                 100,
             );
-            assert!(!owes_task(&live), "a running task is not owed again");
+            assert!(
+                !owes_task(&crate::fsio::files::Disk, &live),
+                "a running task is not owed again"
+            );
         }
     }
 
@@ -898,7 +982,10 @@ mod tests {
         let own = std::process::id().to_string();
         task::register(&git_dir, TASK, &own, "handlers", 100);
         if cfg!(unix) {
-            assert_eq!(state(&git_dir), State::Running(own));
+            assert_eq!(
+                state(&crate::fsio::files::Disk, &git_dir),
+                State::Running(own)
+            );
         }
         let other = crate::scratch::scratch("session-setup-live-other");
         task::register(
@@ -909,7 +996,7 @@ mod tests {
             100,
         );
         assert_eq!(
-            state(&other),
+            state(&crate::fsio::files::Disk, &other),
             State::Undispatched,
             "another task is not setup"
         );
@@ -973,9 +1060,9 @@ mod tests {
     #[test]
     fn a_task_is_started_only_once_its_directory_exists() -> std::io::Result<()> {
         let git_dir = crate::scratch::scratch("session-setup-started");
-        assert!(!started(&git_dir));
+        assert!(!started(&crate::fsio::files::Disk, &git_dir));
         std::fs::create_dir_all(dir(&git_dir))?;
-        assert!(started(&git_dir));
+        assert!(started(&crate::fsio::files::Disk, &git_dir));
         Ok(())
     }
 
@@ -987,7 +1074,10 @@ mod tests {
     #[test]
     fn prepare_owes_a_dispatch_per_session() {
         let git_dir = crate::scratch::scratch("session-setup-prepare");
-        assert!(prepare(&git_dir, "{}", "s1"), "never dispatched: owed");
+        assert!(
+            prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s1"),
+            "never dispatched: owed"
+        );
         assert_eq!(
             crate::fsio::stream::source_text(payload_path(&git_dir))
                 .ok()
@@ -1001,12 +1091,18 @@ mod tests {
         );
         left(&git_dir, "s1", "4194305", Some(task::OK));
         assert!(
-            !prepare(&git_dir, "{}", "s1"),
+            !prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s1"),
             "a finished session owes nothing"
         );
-        assert!(prepare(&git_dir, "{}", "s2"), "a new session owes its own");
+        assert!(
+            prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s2"),
+            "a new session owes its own"
+        );
         left(&git_dir, "s3", "4194305", None);
-        assert!(prepare(&git_dir, "{}", "s3"), "a crash owes a re-dispatch");
+        assert!(
+            prepare(&crate::fsio::files::Disk, &git_dir, "{}", "s3"),
+            "a crash owes a re-dispatch"
+        );
     }
 
     /// Fails by: a crash read as said only once it HAS an outcome, so a task
@@ -1017,14 +1113,17 @@ mod tests {
         std::fs::create_dir_all(dir(&git_dir))?;
         left(&git_dir, "s1", "999999999", None);
         assert_eq!(
-            surface(&git_dir),
+            surface(&crate::fsio::files::Disk, &git_dir),
             vec![Finding::Workspace {
                 name: TASK.to_owned(),
                 reason: "crashed".to_owned(),
                 subjects: Vec::new(),
             }]
         );
-        assert!(surface(&git_dir).is_empty(), "said once");
+        assert!(
+            surface(&crate::fsio::files::Disk, &git_dir).is_empty(),
+            "said once"
+        );
         Ok(())
     }
 
@@ -1035,13 +1134,19 @@ mod tests {
         for phase in [task::OK, task::FAILED] {
             let git_dir = crate::scratch::scratch(&format!("session-setup-ended-{phase}"));
             left(&git_dir, "s1", "4194305", Some(phase));
-            assert!(surface(&git_dir).is_empty(), "{phase}");
+            assert!(
+                surface(&crate::fsio::files::Disk, &git_dir).is_empty(),
+                "{phase}"
+            );
             assert!(!dir(&git_dir).join(SURFACED).exists(), "{phase}");
         }
         let git_dir = crate::scratch::scratch("session-setup-ended-crashed");
         left(&git_dir, "s1", "4194305", None);
-        assert_eq!(surface(&git_dir).len(), 1);
-        assert!(surface(&git_dir).is_empty(), "said once");
+        assert_eq!(surface(&crate::fsio::files::Disk, &git_dir).len(), 1);
+        assert!(
+            surface(&crate::fsio::files::Disk, &git_dir).is_empty(),
+            "said once"
+        );
     }
 
     /// Fails by: an outcome on disk skipped because a crash marker is already
@@ -1058,8 +1163,11 @@ mod tests {
         let line = batten_facts::json::to_string(&report).unwrap_or_default();
         std::fs::write(dir(&git_dir).join(OUTCOME), format!("{line}\n"))?;
         std::fs::write(dir(&git_dir).join(SURFACED), "")?;
-        assert_eq!(surface(&git_dir), vec![report]);
-        assert!(surface(&git_dir).is_empty(), "said once");
+        assert_eq!(surface(&crate::fsio::files::Disk, &git_dir), vec![report]);
+        assert!(
+            surface(&crate::fsio::files::Disk, &git_dir).is_empty(),
+            "said once"
+        );
         Ok(())
     }
 
@@ -1120,6 +1228,7 @@ mod tests {
         let mut steps =
             |root: &std::path::PathBuf, git_dir: &Path, rows: &[crate::config_model::Startup]| {
                 run(
+                    &crate::fsio::files::Disk,
                     git_dir,
                     rows,
                     &mut crate::SessionSteps {
@@ -1144,34 +1253,38 @@ mod tests {
     /// recorded as if it had been read (CLOUD-2888).
     #[test]
     fn a_parent_record_is_believed_only_by_the_session_that_wrote_it() {
-        let git_dir = std::env::temp_dir()
-            .join("batten-session-setup-tests")
-            .join("parent-record");
-        let _ = std::fs::remove_dir_all(&git_dir);
-        assert!(std::fs::create_dir_all(&git_dir).is_ok());
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31): nothing reaches the
+        // disk, so a record another case or the host wrote cannot be read.
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/repo/.git");
         let child = batten_facts::json::json!({"ccr": {"id": "c", "parent_session_id": "p"}, "lineage": {}});
-        assert!(record_parent(&git_dir, "s1", &child));
-        let believed = parent_record(&git_dir, "s1");
+        assert!(record_parent(&files, git_dir, "s1", &child));
+        let believed = parent_record(&files, git_dir, "s1");
         assert_eq!(
             believed.as_ref().map(batten_facts::dispatch::parent_of),
             Some(batten_facts::dispatch::Parent::Is("p"))
         );
-        assert_eq!(parent_record(&git_dir, "s2"), None);
+        assert_eq!(parent_record(&files, git_dir, "s2"), None);
+        assert_eq!(
+            parent_record(&crate::fsio::files::Disk, git_dir, "s1"),
+            None,
+            "the record went to the run's filesystem, not the disk"
+        );
 
         let orphan = batten_facts::json::json!({"ccr": {"id": "t"}, "lineage": {}});
-        assert!(record_parent(&git_dir, "s3", &orphan));
+        assert!(record_parent(&files, git_dir, "s3", &orphan));
         assert_eq!(
-            parent_record(&git_dir, "s3")
+            parent_record(&files, git_dir, "s3")
                 .as_ref()
                 .map(batten_facts::dispatch::parent_of),
             Some(batten_facts::dispatch::Parent::Orphan)
         );
 
-        let _ = std::fs::remove_dir_all(&git_dir);
-        assert!(std::fs::create_dir_all(&git_dir).is_ok());
+        let fresh = crate::fsio::files::Memory::new();
         let unread = batten_facts::json::json!({"content": [{"type": "text", "text": "x"}]});
-        assert!(!record_parent(&git_dir, "s1", &unread));
-        assert!(!git_dir.join(DIR).join(PARENT).exists());
-        assert_eq!(parent_record(&git_dir, "s1"), None);
+        assert!(!record_parent(&fresh, git_dir, "s1", &unread));
+        assert!(!fresh.exists(&dir(git_dir).join(PARENT)));
+        assert_eq!(parent_record(&fresh, git_dir, "s1"), None);
     }
 }

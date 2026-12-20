@@ -4668,7 +4668,7 @@ fn session_setup_owed(files: &dyn crate::fsio::files::Files, root: &Path) -> boo
     let here = recorded.as_deref().unwrap_or(root);
     session_setup::git_dir_of(here)
         .or_else(|| crate::git::store_git_dir(here).ok())
-        .is_some_and(|git_dir| session_setup::owes_task(&git_dir))
+        .is_some_and(|git_dir| session_setup::owes_task(files, &git_dir))
 }
 
 /// The session's setup task (CLOUD-2840), which the agent dispatches as a
@@ -4718,6 +4718,7 @@ fn run_session_setup(
     };
     Ok(
         if session_setup::run(
+            cache.files(),
             &git_dir,
             &resolved.startup,
             &mut SessionSteps {
@@ -25967,6 +25968,7 @@ fn live_lap_outside_its_gate(holder: Option<String>, ours: Option<&str>) -> Opti
 /// another session left in the checkout never answers. `None` with no record,
 /// or no session id on the envelope.
 fn session_parent_for(
+    files: &dyn crate::fsio::files::Files,
     rules: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> Option<batten_facts::json::Value> {
@@ -25975,7 +25977,7 @@ fn session_parent_for(
     }
     let session = envelope.session.as_deref()?;
     let git_dir = session_setup::git_dir_of(hook_authority_root())?;
-    let record = session_setup::parent_record(&git_dir, session)?;
+    let record = session_setup::parent_record(files, &git_dir, session)?;
     let parent = matches!(dispatch::parent_of(&record), dispatch::Parent::Is(_));
     Some(batten_facts::json::json!({ "parent": parent }))
 }
@@ -25993,6 +25995,7 @@ fn session_parent_for(
 /// NO MODULE, NO READ, and NO RECORD, NO WALK: the common call opens nothing,
 /// and once the task said `ok` no program is resolved at all.
 fn install_pending_for(
+    files: &dyn crate::fsio::files::Files,
     rules: &hook::Policy,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
@@ -26001,18 +26004,19 @@ fn install_pending_for(
         return None;
     }
     let git_dir = session_setup::git_dir_of(hook_authority_root())?;
-    if !session_setup::started(&git_dir) {
+    if !session_setup::started(files, &git_dir) {
         return None;
     }
     let dispatching = session_setup::is_dispatch_at(&envelope.command, hook_authority_root());
-    let setup = session_setup::state(&git_dir);
+    let setup = session_setup::state(files, &git_dir);
     let state = setup.token();
     // NOTHING IS PENDING ONCE THE INSTALL PHASE ENDED `ok` (#1276): a handler or
     // health row failing after it is a finding said once, not a hold on
     // programs it has already installed. BEFORE THE DISPATCH IT IS RESOLVED TOO
     // (CLOUD-2840 r5): the gate admits a read there, and a reader that resolves
     // to a manager's shim would run the manager's auto-install before setup.
-    let ended = matches!(setup, session_setup::State::Ok(_)) || session_setup::installed(&git_dir);
+    let ended =
+        matches!(setup, session_setup::State::Ok(_)) || session_setup::installed(files, &git_dir);
     let pending: Vec<String> = if ended {
         Vec::new()
     } else {
@@ -26257,8 +26261,8 @@ fn call_facts(
         discards,
         singleton,
         land_live,
-        install_pending: install_pending_for(policy, envelope, harness),
-        session_parent: session_parent_for(policy, envelope),
+        install_pending: install_pending_for(cache.files(), policy, envelope, harness),
+        session_parent: session_parent_for(cache.files(), policy, envelope),
         state_repo: state_repo_for(fixture, policy, envelope),
         lap_held,
         commit_stamp: commit_stamp_for(cache, policy, envelope),
@@ -29566,7 +29570,7 @@ fn collect_batch_advice(
     // THE PIN RECORD, THE REPAIRS AND THE HEALTH REPORT ARE THE SETUP TASK'S
     // (CLOUD-2840), in that order, and their findings arrive here on the next
     // call: each spawns, and a spawn at `SessionStart` held the first response.
-    surface_session_setup(envelope, advice);
+    surface_session_setup(cache.files(), envelope, advice);
     // EXPIRY BEFORE REPAIR, and the order is the whole of the race argument
     // `expire_wiring_record` used to give for the repair living elsewhere: in one
     // process, in this order, the record describing what this session LOADED is
@@ -29841,7 +29845,12 @@ fn rewrite_post_tool(
         .or(collapsed.as_ref());
     // THE CROSS-SESSION ANNOTATION LAST (CLOUD-2888), over whatever the
     // rewrites above left, so it joins the one document the host reads.
-    let annotated = annotate_peer_messages(harness, envelope, rewritten.unwrap_or(current));
+    let annotated = annotate_peer_messages(
+        cache.files(),
+        harness,
+        envelope,
+        rewritten.unwrap_or(current),
+    );
     let rewritten = annotated.as_ref().or(rewritten);
     let emitted = match rewritten {
         Some(result) => hook::encode_tool_output(harness, &envelope.raw_event, result)?,
@@ -29875,6 +29884,7 @@ const PEER_MESSAGE_ORIGIN: &str = "mcp_send_message";
 /// leaf is a marker there, which reads no sender and so is `unverified`. The
 /// parent record is one file, read only when a peer message exists.
 fn annotate_peer_messages(
+    files: &dyn crate::fsio::files::Files,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     current: &batten_facts::json::Value,
@@ -29908,7 +29918,7 @@ fn annotate_peer_messages(
     }
     let record = envelope.session.as_deref().and_then(|session| {
         session_setup::git_dir_of(hook_authority_root())
-            .and_then(|git_dir| session_setup::parent_record(&git_dir, session))
+            .and_then(|git_dir| session_setup::parent_record(files, &git_dir, session))
     });
     let parent = record
         .as_ref()
@@ -30349,7 +30359,12 @@ fn mediated_payload(raw: &str, tool: &str, params: &batten_facts::json::Value) -
 /// [`session_setup::DISPATCH`] as `setup run missing`'s route says, and the
 /// install gate holds its calls until it does. Silent on failure, like every
 /// side effect at this boundary.
-fn prepare_session_setup(raw: &str, envelope: &hook::Envelope, advice: &mut Vec<advisory::Advice>) {
+fn prepare_session_setup(
+    files: &dyn crate::fsio::files::Files,
+    raw: &str,
+    envelope: &hook::Envelope,
+    advice: &mut Vec<advisory::Advice>,
+) {
     let here = hook_authority_root();
     if !here.join(crate::config_model::CONFIG_FILE).exists() {
         return;
@@ -30362,7 +30377,7 @@ fn prepare_session_setup(raw: &str, envelope: &hook::Envelope, advice: &mut Vec<
         return;
     };
     let session = envelope.session.as_deref().unwrap_or_default();
-    if session_setup::prepare(&git_dir, raw, session) {
+    if session_setup::prepare(files, &git_dir, raw, session) {
         // A DECLARED CLASS, NOT PROSE (CLOUD-2633): `setup run missing`
         // carries the dispatch command as its route and the harness guidance
         // in its class text.
@@ -30380,7 +30395,11 @@ fn prepare_session_setup(raw: &str, envelope: &hook::Envelope, advice: &mut Vec<
 /// Say what the setup task found, once, on the first call after it finished
 /// (CLOUD-2840): a `PreToolUse` or a `UserPromptSubmit`, the two moments that
 /// reach the agent before it acts.
-fn surface_session_setup(envelope: &hook::Envelope, advice: &mut Vec<advisory::Advice>) {
+fn surface_session_setup(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+    advice: &mut Vec<advisory::Advice>,
+) {
     if !matches!(
         envelope.event,
         crate::config_model::Event::PreTool | crate::config_model::Event::UserPromptSubmit
@@ -30390,7 +30409,7 @@ fn surface_session_setup(envelope: &hook::Envelope, advice: &mut Vec<advisory::A
     let Some(git_dir) = session_setup::git_dir_of(hook_authority_root()) else {
         return;
     };
-    for finding in session_setup::surface(&git_dir) {
+    for finding in session_setup::surface(files, &git_dir) {
         push_finding(
             advice,
             severity::AdvisoryTier::Warning,
@@ -30564,7 +30583,7 @@ fn dispatch_handlers(
     // the next call. The host's bytes are spooled here because this is where
     // they are in hand, and they are what each row reads on stdin.
     if session_setup::detaches(envelope.event) {
-        prepare_session_setup(raw, envelope, advice);
+        prepare_session_setup(cache.files(), raw, envelope, advice);
         return None;
     }
     let hook_config = hook_table(cache, loads, overrides)?;
@@ -32783,7 +32802,7 @@ fn filed_rows_rung(
     let parent = envelope
         .session
         .as_deref()
-        .and_then(|session| session_setup::parent_record(&git_dir, session))
+        .and_then(|session| session_setup::parent_record(cache.files(), &git_dir, session))
         .and_then(|record| {
             record
                 .pointer("/ccr/parent_session_id")

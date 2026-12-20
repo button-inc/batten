@@ -48,7 +48,10 @@ fn record(dir: &Path, parent: bool) {
         batten_facts::json::json!({"ccr": {"id": SESSION}})
     };
     assert!(batten::session_setup::record_parent(
-        &git_dir, SESSION, &payload
+        &batten::fsio::files::Disk,
+        &git_dir,
+        SESSION,
+        &payload
     ));
 }
 
