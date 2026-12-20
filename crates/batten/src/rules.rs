@@ -2414,7 +2414,7 @@ fn run(
     // not acquired at all, and `null_live_keys` nulls what remains.
     let tree_half = half == Some(Half::Tree);
     let recorders = vocabulary.recorders;
-    let files = tree_files(root)?;
+    let files = crate::git::tree_files_in(cache.files(), root)?;
     // The narrowed selection, computed once beside the walk. Every acquisition
     // below still reads the FULL set: a document a rule declares, a derived fact
     // and the symbol census are all properties of the repository rather than of
@@ -10346,6 +10346,7 @@ const DOCUMENT_NO_DOCUMENT: &str = "no-document";
 // The tree walk and its boundary marker live in `git`, and the glob in the
 // `selector` leaf (CLOUD-2789), so `git` reads the tree without reaching up
 // into `rules`.
+#[cfg(test)]
 use crate::git::tree_files;
 use crate::path_set::PathSet;
 use crate::selector::Selector;

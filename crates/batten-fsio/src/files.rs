@@ -246,6 +246,15 @@ pub trait Files: Send + Sync + std::fmt::Debug {
         self.meta(path).is_ok_and(|meta| meta.kind == Kind::Dir)
     }
 
+    /// Whether paths here name the host's own filesystem, so a caller may
+    /// answer through a host-only accelerator (the `ignore` walker and its
+    /// memo) in place of the generic walk over this seam. Only an accelerator
+    /// a contract case proves equal to the generic answer may hang off it; the
+    /// double answers `false`, so every case takes the generic path.
+    fn is_host(&self) -> bool {
+        false
+    }
+
     /// A source a parser reads whole, as UTF-8 text: [`Files::open`] read to
     /// its end, as [`crate::stream::source_text`] reads the disk.
     ///
@@ -396,6 +405,10 @@ impl Files for Disk {
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(error)) => Err(error),
         }
+    }
+
+    fn is_host(&self) -> bool {
+        true
     }
 
     fn list(&self, path: &Path) -> io::Result<Vec<String>> {

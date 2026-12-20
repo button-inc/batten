@@ -1750,6 +1750,101 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
     Ok(files)
 }
 
+/// [`tree_files`] over the run's filesystem (AU31): the same selection — every
+/// file under `root`, dotfiles kept, `.gitignore` and `.ignore` honoured with
+/// no global or per-clone excludes, `.git` never entered, a nested repository
+/// not descended into, a symlink dropped — answered through the seam, so a run
+/// on an in-memory store selects the files that store holds.
+///
+/// The host's own filesystem takes [`tree_files`] itself, its `ignore` walker
+/// and memo the accelerator; `the_seam_walk_selects_what_the_ignore_walker_does`
+/// proves the two answers equal over one tree.
+///
+/// # Errors
+///
+/// A listing or read the seam refuses, as an internal error (→ exit `3`).
+pub fn tree_files_in(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> anyhow::Result<Vec<String>> {
+    if files.is_host() {
+        return tree_files(root);
+    }
+    let mut found = Vec::new();
+    seam_walk(files, root, root, &mut Vec::new(), &mut found)?;
+    found.sort();
+    Ok(found)
+}
+
+/// One directory of [`tree_files_in`]'s walk: `rules` holds the ignore
+/// matchers of every directory from `root` down, deepest last, and each entry
+/// is judged by the deepest that decides it — `.ignore` before `.gitignore`
+/// within a directory, as the `ignore` crate orders them.
+fn seam_walk(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    dir: &Path,
+    rules: &mut Vec<ignore::gitignore::Gitignore>,
+    found: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    use crate::fsio::files::Kind;
+    let before = rules.len();
+    for name in IGNORE_FILES {
+        let path = dir.join(name);
+        if files
+            .symlink_meta(&path)
+            .is_ok_and(|meta| meta.kind == Kind::File)
+        {
+            let text = files.source_text(&path)?;
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(dir);
+            for line in text.lines() {
+                // A malformed line is skipped, as the `ignore` walker skips it.
+                drop(builder.add_line(Some(path.clone()), line));
+            }
+            rules.push(builder.build()?);
+        }
+    }
+    let ignored = |rules: &[ignore::gitignore::Gitignore], path: &Path, is_dir: bool| {
+        rules
+            .iter()
+            .rev()
+            .find_map(|rule| match rule.matched(path, is_dir) {
+                ignore::Match::Ignore(_) => Some(true),
+                ignore::Match::Whitelist(_) => Some(false),
+                ignore::Match::None => None,
+            })
+            .unwrap_or(false)
+    };
+    for name in files.list(dir)? {
+        let path = dir.join(&name);
+        // The object store, and a linked worktree's `gitdir:` file, are
+        // never policy input, at any depth.
+        if name == NESTED_REPOSITORY_MARKER {
+            continue;
+        }
+        match files.symlink_meta(&path)?.kind {
+            Kind::Dir => {
+                if ignored(rules, &path, true) || files.exists(&path.join(NESTED_REPOSITORY_MARKER))
+                {
+                    continue;
+                }
+                seam_walk(files, root, &path, rules, found)?;
+            }
+            Kind::File => {
+                if !ignored(rules, &path, false)
+                    && let Ok(rel) = path.strip_prefix(root)
+                {
+                    found.push(rel_to_slash(rel));
+                }
+            }
+            // A symlink is not followed, so it never contributes a path.
+            Kind::Other => {}
+        }
+    }
+    rules.truncate(before);
+    Ok(())
+}
+
 /// A large walk's answer and what it depends on (CLOUD-2904): git's
 /// untracked-cache idea (`UNTR`) kept by this crate, since the walker reads no
 /// index extension and an index write clears `UNTR`. A directory's stat moves
@@ -9295,6 +9390,80 @@ mod tests {
             index_files(&root).expect("the index"),
             tree_files(&root).expect("walk")
         );
+    }
+
+    /// CONTRACT: the generic walk over the seam selects what the `ignore`
+    /// walker does (AU31), on the disk and on the in-memory double alike.
+    ///
+    /// Fails by: the seam walk entering `.git` or a nested repository,
+    /// keeping a symlink or an ignored file, losing a negation, or judging
+    /// `.gitignore` above `.ignore` — any of which a run on an in-memory store
+    /// would select differently from the same tree on the disk.
+    #[test]
+    fn the_seam_walk_selects_what_the_ignore_walker_does() {
+        use crate::fsio::files::{Files, FilesAt as _};
+        let tree = [
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (".gitignore", "*.log\n!keep.log\nbuild/\n"),
+            (".github/ci.yml", "x"),
+            ("a.txt", "a"),
+            ("noise.log", "x"),
+            ("keep.log", "x"),
+            ("build/out.bin", "x"),
+            ("sub/.gitignore", "*.tmp\n"),
+            ("sub/.ignore", "!keep.tmp\n"),
+            ("sub/x.tmp", "x"),
+            ("sub/keep.tmp", "x"),
+            ("nested/.git/HEAD", "ref: refs/heads/main\n"),
+            ("nested/inner.txt", "x"),
+            ("worktree/.git", "gitdir: /elsewhere\n"),
+            ("worktree/file.txt", "x"),
+        ];
+        let disk = crate::scratch::scratch("git-seam-walk");
+        let memory = crate::fsio::files::Memory::new();
+        let held = memory.scratch("git-seam-walk");
+        for (rel, text) in tree {
+            for (root, files) in [
+                (&disk, &crate::fsio::files::Disk as &dyn Files),
+                (&held, &memory as &dyn Files),
+            ] {
+                let path = root.join(rel);
+                files
+                    .create_dir_all_at(path.parent().expect("a parent"))
+                    .expect("a directory");
+                files.replace_at(&path, text).expect("a file");
+            }
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("a.txt", disk.join("link.txt")).expect("a symlink");
+        let want: Vec<String> = [
+            ".github/ci.yml",
+            ".gitignore",
+            "a.txt",
+            "keep.log",
+            "sub/.gitignore",
+            "sub/.ignore",
+            "sub/keep.tmp",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(tree_files(&disk).expect("the ignore walk"), want);
+        let mut generic = Vec::new();
+        super::seam_walk(
+            &crate::fsio::files::Disk,
+            &disk,
+            &disk,
+            &mut Vec::new(),
+            &mut generic,
+        )
+        .expect("the seam walk over the disk");
+        generic.sort();
+        assert_eq!(generic, want, "the seam walk over the disk");
+        assert_eq!(
+            tree_files_in(&memory, &held).expect("the seam walk over the double"),
+            want
+        );
+        assert!(!memory.is_host() && crate::fsio::files::Disk.is_host());
     }
 
     /// Fails by: a large walk re-run when nothing it read moved, or its memo

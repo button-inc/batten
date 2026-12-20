@@ -128,7 +128,7 @@ pub fn find(
         return Ok(Vec::new());
     }
     let mut hits = Vec::new();
-    for path in crate::git::tree_files(root)? {
+    for path in crate::git::tree_files_in(files, root)? {
         let selecting: Vec<&Marker> = markers
             .iter()
             .filter(|marker| marker.selects(&path))

@@ -63,7 +63,6 @@ use crate::config_model::{Budget, BudgetSet, EmbeddedDecl};
 use crate::error::UsageError;
 use crate::findings::Finding;
 use crate::fsio::files::Files;
-use crate::git::tree_files;
 use crate::identity::{self, FindingKind, StoredIdentity};
 use crate::selector::glob_match;
 use crate::severity::RuleSeverity;
@@ -420,7 +419,7 @@ pub fn measure(store: &dyn Files, root: &Path, name: &str, budget: &BudgetSet) -
         )));
     }
 
-    let tree = tree_files(root)?;
+    let tree = crate::git::tree_files_in(store, root)?;
     // A set, so two entries selecting the same file count it once — a budget is
     // over the content an agent loads, and it loads that file once.
     let mut selected = BTreeSet::new();
