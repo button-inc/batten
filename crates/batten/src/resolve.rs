@@ -1989,6 +1989,9 @@ fn attribution(
         // weakening `trust.rs` compares the committed bytes to catch, and
         // `refusal-ceiling-raised` is the gate that names it.
         ("refusal", authority_set(repo.refusal_raw().is_some())),
+        // The spill threshold a governing document is judged against: a ceiling
+        // like the two above, so a local file raising it is the same weakening.
+        ("capture", authority_set(repo.capture_raw().is_some())),
         // And the session ceiling beside the per-emission one (CLOUD-417),
         // authority-only for the same reason: a local file raising it would be
         // the weakening the committed-bytes comparison exists to catch.
@@ -2476,6 +2479,24 @@ mod tests {
         assert!(document.contains_key("dispatch_check"));
         assert!(document.contains_key("runner_config"));
         assert!(document.contains_key("state_repo_optional"));
+    }
+
+    /// Fails by: the `[capture]` table emitted when set with no source
+    /// registered, so a config declaring the spill threshold — this
+    /// repository's own — fails every resolved read (`emitted key capture
+    /// carries no source`).
+    #[test]
+    fn a_set_capture_table_carries_a_source() {
+        let dir = repo(
+            "emitted-capture-key",
+            "version = 1\n[capture]\ninline_max_bytes = 1024\n",
+            None,
+        );
+        let resolved = resolve_with_env(dir.cache(), &dir, &Overrides::default(), &no_env).unwrap();
+        let document = resolved
+            .attributed()
+            .expect("every emitted key is attributed");
+        assert!(document.contains_key("capture"));
     }
 
     #[test]

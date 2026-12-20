@@ -53,9 +53,10 @@ only an engine-source arm without it; it never refuses a verb.
 ```
 
 **One edit is admitted:** `only_drops_a_retired_reference`, a sibling file
-cleaning up after a path the same change retires, through `admitted_addition`'s
-arms (a truncation, a path or invocation repointed at a declared successor, a
-retired name dropped from a list, a bare variable dropped from a declaration).
+cleaning up after a path the same change retires, through
+`admitted_addition` (5 arms): a truncation, a path or invocation repointed at a
+declared successor, a retired name dropped from a list, a bare variable dropped
+from a declaration.
 The module is the authority on each.
 
 ## Task bodies do not run under `set -e` — fail closed by hand

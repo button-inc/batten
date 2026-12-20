@@ -844,8 +844,8 @@ fn the_two_anchors_this_gate_keys_on_are_still_one_line_in_the_committed_files()
     // pass over a repository whose anchors had already been reflowed away, which
     // is precisely the state that must be red.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let toolchain = batten::fsio::stream::source_text(root.join("rules/toolchain.md"))
-        .expect("the committed toolchain rules");
+    let toolchain = batten::fsio::stream::source_text(root.join("rules/toolchain/shell-gates.md"))
+        .expect("the committed shell-gate rules");
     assert!(
         toolchain
             .lines()
@@ -853,8 +853,8 @@ fn the_two_anchors_this_gate_keys_on_are_still_one_line_in_the_committed_files()
         "the arm-count claim must survive on one line or `restated-arm-count` \
          silently stops judging it"
     );
-    let modules = batten::fsio::stream::source_text(root.join("rules/policy-modules.md"))
-        .expect("the committed module rules");
+    let modules = batten::fsio::stream::source_text(root.join("rules/policy-inputs.md"))
+        .expect("the committed policy input rules");
     assert!(
         modules
             .lines()

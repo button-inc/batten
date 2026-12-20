@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "4b9784fb78094f1d5381a6d2dfd0f8ca59bb21d61f393148c8868f27c6f3cd92" }
+engine = { source = "fa0970d9ea790efe43b8f5456aae9c81a4e09bcadd3e0ae3c38051061023130f" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -8261,6 +8261,9 @@ scope = "tree"
 line_sources = [
   "policy/*.rego",
   "rules/*.md",
+  # The parts a split rule document became (#1276); outside the globs they
+  # are unread.
+  "rules/**/*.md",
   # Every package's source, recursive (#1276): the per-crate list missed
   # `batten-fsio`, `batten-stream` and `batten-codemods`, and one level deep
   # missed `config_check/` -- the hole `spawn add other` records.
@@ -18644,6 +18647,9 @@ module = "policy/rules-drift.rego"
 severity = "deny"
 line_sources = [
   "rules/*.md",
+  # The parts a split document became (#1276): a part outside the glob is
+  # prose this gate stopped judging, green over the moved anchors.
+  "rules/**/*.md",
   ".serena/memories/*.md",
   ".serena/memories/**/*.md",
   "AGENTS.md",
