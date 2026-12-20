@@ -101,7 +101,6 @@ crates/batten/src/secrets.rs 12
 crates/batten/src/semver.rs 9
 crates/batten/src/session_reads.rs 6
 crates/batten/src/session_setup.rs 23
-crates/batten/src/session_watch.rs 2
 crates/batten/src/since.rs 5
 crates/batten/src/startup.rs 1
 crates/batten/src/step.rs 31

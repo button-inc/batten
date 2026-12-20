@@ -6446,7 +6446,7 @@ fn run_session(
     // own directory only when it keeps a page, so a watch that kept none found
     // no `session-watch/` to write into and exited 3 (CLOUD-2826, measured live).
     std::fs::create_dir_all(&dir)?;
-    let cache = session_watch::Cache::new(dir.join("cache"));
+    let cache = session_watch::Cache::new(dir.join("cache")).with_files(parse_cache.shared_files());
     let mut source = session_watch::Mcp::new(fixture.answering().clone(), wiring);
     let mut watch = session_watch::Watch::new(sessions.clone());
     // The seen ring decides the watch's ending as it decides the event: an

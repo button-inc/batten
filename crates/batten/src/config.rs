@@ -3782,6 +3782,15 @@ impl ParseCache {
         self.files.as_deref().unwrap_or(&crate::fsio::files::Disk)
     }
 
+    /// The same filesystem as a shared handle, for a value that outlives a
+    /// borrow of this cache (a store kept across polls).
+    #[must_use]
+    pub fn shared_files(&self) -> std::sync::Arc<dyn crate::fsio::files::Files> {
+        self.files
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(crate::fsio::files::Disk))
+    }
+
     /// The findings store's records as this run last read them.
     #[must_use]
     pub fn findings_memo(&self) -> &std::sync::Mutex<crate::findings::Memo> {

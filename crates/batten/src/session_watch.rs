@@ -374,13 +374,24 @@ pub trait Source {
 #[derive(Debug, Clone)]
 pub struct Cache {
     dir: PathBuf,
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
 }
 
 impl Cache {
-    /// A cache under `dir`.
+    /// A cache under `dir`, on the disk.
     #[must_use]
-    pub const fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            files: std::sync::Arc::new(crate::fsio::files::Disk),
+        }
+    }
+
+    /// The same cache, kept through the run's filesystem.
+    #[must_use]
+    pub fn with_files(mut self, files: std::sync::Arc<dyn crate::fsio::files::Files>) -> Self {
+        self.files = files;
+        self
     }
 
     fn file(&self, session: &str) -> Option<PathBuf> {
@@ -395,8 +406,8 @@ impl Cache {
     /// The kept reduction, or `None` on any miss — absent, evicted, torn.
     #[must_use]
     pub fn load(&self, session: &str) -> Option<Inventory> {
-        let bytes = crate::fsio::stream::source_bytes(&self.file(session)?).ok()?;
-        batten_facts::json::from_slice(&bytes).ok()
+        let text = self.files.source_text(&self.file(session)?).ok()?;
+        batten_facts::json::from_str(&text).ok()
     }
 
     /// Keep `inventory`. A failed write costs the next run a cold page, never
@@ -405,11 +416,11 @@ impl Cache {
         let Some(file) = self.file(session) else {
             return;
         };
-        if std::fs::create_dir_all(&self.dir).is_err() {
+        if self.files.create_dir_all(&self.dir).is_err() {
             return;
         }
         if let Ok(body) = batten_facts::json::to_vec(inventory) {
-            drop(crate::durable::replace(file, body));
+            drop(self.files.replace(&file, &body));
         }
     }
 }
@@ -834,6 +845,12 @@ pub fn state_dir(repo_root: &Path) -> anyhow::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    /// A reduction cache under `dir` on a fresh in-memory filesystem the case
+    /// owns: nothing it keeps reaches disk.
+    fn held_cache(dir: PathBuf) -> Cache {
+        Cache::new(dir).with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    }
+
     /// Fails by: the transport answering a page where the dispatch failed, so
     /// a source nothing answered reads as a child with no events.
     #[test]
@@ -889,7 +906,7 @@ mod tests {
     /// which the bounded wait turns from a hang into a failure (CLOUD-2789).
     #[test]
     fn the_delay_doubles_between_polls() {
-        let cache = Cache::new(crate::scratch::scratch("session-watch-backoff"));
+        let cache = held_cache(crate::scratch::scratch("session-watch-backoff"));
         let mut waits = Vec::new();
         let ended = run(
             &mut Watch::new(Vec::new()),
@@ -925,7 +942,7 @@ mod tests {
     /// than hanging the suite.
     #[test]
     fn a_child_unstarted_across_the_polls_ends_the_watch_dead() {
-        let cache = Cache::new(crate::scratch::scratch("session-watch-unstarted"));
+        let cache = held_cache(crate::scratch::scratch("session-watch-unstarted"));
         cache.store(
             "child",
             &Inventory {
@@ -1070,7 +1087,7 @@ mod tests {
     /// a kept reduction not read back.
     #[test]
     fn a_kept_reduction_is_read_back() {
-        let cache = Cache::new(crate::scratch::scratch("session-watch-cache"));
+        let cache = held_cache(crate::scratch::scratch("session-watch-cache"));
         let mut inventory = Inventory {
             cursor: Some(String::from("e9")),
             ..Inventory::default()
@@ -1174,7 +1191,7 @@ mod tests {
     #[test]
     fn an_ending_already_reported_does_not_end_the_watch_again() {
         let dir = crate::scratch::scratch("session-watch-reported");
-        let cache = Cache::new(dir.join("cache"));
+        let cache = held_cache(dir.join("cache"));
         let ring = dir.join("seen");
         let mut fresh = Watch::new(Vec::new());
         fresh.ring = Some(ring.clone());
