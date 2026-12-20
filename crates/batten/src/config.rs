@@ -701,6 +701,15 @@ pub fn parse_base(cache: &ParseCache, text: &str, source: &str) -> Result<Config
     if let Some(toml::Value::Table(perf)) = table.get_mut("perf") {
         perf.remove("exempt");
     }
+    // A BASE REF MAY CARRY THE LINE AND BYTE BUDGETS CLOUD-2904 REMOVED: prose
+    // is bounded in tokens alone, and a ref from before that is compared, never
+    // refused.
+    if let Some(toml::Value::Table(budget)) = table.get_mut("budget") {
+        for set in budget.iter_mut().filter_map(|(_, set)| set.as_table_mut()) {
+            set.remove("max_lines");
+            set.remove("max_bytes_per_file");
+        }
+    }
     if let Some(toml::Value::Array(rows)) = table
         .get_mut("hook")
         .and_then(toml::Value::as_table_mut)
@@ -6636,6 +6645,22 @@ mod tests {
         let base = parse_base(&ParseCache::off(), text, "origin/main:batten.toml")
             .expect("a base carrying a retired key is still comparable");
         assert_eq!(*base.version_raw(), SUPPORTED_VERSION);
+
+        let err = parse(&ParseCache::off(), text, "batten.toml").unwrap_err();
+        assert!(
+            is_usage_error(&err),
+            "the working tree gets no such tolerance"
+        );
+    }
+
+    /// A base ref from before prose was bounded in tokens alone still compares:
+    /// refusing it made every lint against such a trunk refuse to load.
+    #[test]
+    fn a_retired_budget_bound_is_tolerated_in_a_base_ref_and_refused_in_the_working_tree() {
+        let text = "version = 1\n[budget.instructions]\nfiles = [\"AGENTS.md\"]\nmax_tokens = 10\nmax_lines = 199\n[budget.memories]\nfiles = [\"m.md\"]\nmax_tokens = 10\nmax_bytes_per_file = 40960\n";
+
+        parse_base(&ParseCache::off(), text, "origin/main:batten.toml")
+            .expect("a base carrying a retired budget bound is still comparable");
 
         let err = parse(&ParseCache::off(), text, "batten.toml").unwrap_err();
         assert!(
