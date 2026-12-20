@@ -482,7 +482,7 @@ pub fn judge(
         let Some(receipts) = receipts else {
             continue;
         };
-        if let Some(refusal) = sequence_refusal(issue, description, receipts)? {
+        if let Some(refusal) = sequence_refusal(cache.files(), issue, description, receipts)? {
             verdict.refusals.push(refusal);
         }
     }
@@ -517,7 +517,12 @@ pub fn judge(
 /// cannot be read. That is not a missing receipt: the file may be there and say
 /// the body is unchanged, and collapsing the two is CLOUD-251's error one more
 /// time.
-fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result<Option<Refusal>> {
+fn sequence_refusal(
+    files: &dyn crate::fsio::files::Files,
+    issue: &Issue,
+    description: &str,
+    receipts: &Path,
+) -> Result<Option<Refusal>> {
     // INSIDE a clone, a MISSING stamp is a REFUSAL rather than a pass. The
     // sequence question is answerable here and we simply cannot see the answer,
     // and a gate that silently clears everything it cannot see is the false green
@@ -531,7 +536,7 @@ fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result
     // header argues for it: a `msg` was a `String`, so "naming a task that does
     // not exist" was expressible and uncheckable. Measured 2026-09-05, when a
     // session followed this line and found nothing there.
-    if !receipts.join(SESSION_STAMP).exists() {
+    if !files.exists(&receipts.join(SESSION_STAMP)) {
         return Ok(Some(Refusal {
             id: issue.id.clone(),
             rule: "no-session-stamp (a session start through `batten hook` writes it, or \
@@ -542,7 +547,7 @@ fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result
     }
 
     let receipt = receipts.join(format!("{READ_RECEIPT_PREFIX}{}", issue.id));
-    let baseline = match read_baseline(&receipt, receipts)? {
+    let baseline = match read_baseline(files, &receipt, receipts)? {
         // A hollow receipt (`-`, CLOUD-691's class) certifies nothing, so it is
         // absence rather than a weaker yes — the distinction that made this rule
         // opt-out in the first place.
@@ -598,26 +603,38 @@ fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result
 /// # Errors
 ///
 /// [`UsageError`] when the receipt or the store exists and will not read.
-fn read_baseline(receipt: &Path, store: &Path) -> Result<Option<String>> {
+fn read_baseline(
+    files: &dyn crate::fsio::files::Files,
+    receipt: &Path,
+    store: &Path,
+) -> Result<Option<String>> {
     // STREAMED (S1): only the first line is read. A receipt that opens and
     // will not read (a directory) fails at that line, and takes the same
     // could-not-look arm the whole read's failure took.
-    let first = crate::fsio::stream::lines(receipt).and_then(|mut lines| lines.next().transpose());
+    let first = files
+        .open(receipt)
+        .and_then(|opened| crate::fsio::stream::lines_of(opened).next().transpose());
     match first {
         Ok(line) => Ok(line.and_then(|line| line.split_whitespace().nth(3).map(str::to_owned))),
         // A path that EXISTS and will not read is could-not-look, and it is the
         // one a suite can exercise without depending on whether the runner is
         // root — where a permission fixture would assert nothing.
-        Err(_) if receipt.exists() => Err(UsageError::raise(format!(
+        Err(_) if files.exists(receipt) => Err(UsageError::raise(format!(
             "claim: a read receipt exists at {} and cannot be read, so the body baseline could \
              not be looked at — this is not the same as having none",
             receipt.display()
         ))),
-        Err(_) if store.exists() && !store.is_dir() => Err(UsageError::raise(format!(
-            "claim: the receipt store at {} is not a readable directory, so no baseline could be \
+        Err(_)
+            if files
+                .meta(store)
+                .is_ok_and(|meta| meta.kind != crate::fsio::files::Kind::Dir) =>
+        {
+            Err(UsageError::raise(format!(
+                "claim: the receipt store at {} is not a readable directory, so no baseline could be \
              looked at",
-            store.display()
-        ))),
+                store.display()
+            )))
+        }
         Err(_) => Ok(None),
     }
 }
@@ -1839,9 +1856,14 @@ pub(crate) mod tests {
 
     /// The rule half of a sequence verdict, or `None`.
     fn sequence(receipts: &Path, description: &str) -> Option<String> {
-        sequence_refusal(&issue("CLOUD-1", "Todo"), description, receipts)
-            .unwrap()
-            .map(|refusal| refusal.rule)
+        sequence_refusal(
+            &crate::fsio::files::Disk,
+            &issue("CLOUD-1", "Todo"),
+            description,
+            receipts,
+        )
+        .unwrap()
+        .map(|refusal| refusal.rule)
     }
 
     /// Fails by: a missing stamp, a missing or hollow receipt, or a changed
@@ -1883,23 +1905,28 @@ pub(crate) mod tests {
     /// not a directory, answered as no receipt — or a plain absence refused.
     #[test]
     fn a_baseline_that_cannot_be_looked_at_is_not_an_absent_one() {
-        let store = scratch("baseline");
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31): the disk holds none of
+        // it, so a read that reached the disk would answer every arm `None`.
+        let files = crate::fsio::files::Memory::new();
+        let store = std::path::PathBuf::from("/claim-baseline/.git/batten-receipts");
+        files.create_dir_all(&store).unwrap();
         let receipt = store.join(format!("{READ_RECEIPT_PREFIX}CLOUD-1"));
-        assert_eq!(read_baseline(&receipt, &store).unwrap(), None);
-        std::fs::write(&receipt, "a b c digest\n").unwrap();
+        assert_eq!(read_baseline(&files, &receipt, &store).unwrap(), None);
+        files.replace(&receipt, b"a b c digest\n").unwrap();
         assert_eq!(
-            read_baseline(&receipt, &store).unwrap().as_deref(),
+            read_baseline(&files, &receipt, &store).unwrap().as_deref(),
             Some("digest")
         );
-        std::fs::remove_file(&receipt).unwrap();
-        std::fs::create_dir_all(&receipt).unwrap();
+        files.remove_file(&receipt).unwrap();
+        files.create_dir_all(&receipt).unwrap();
         assert!(
-            read_baseline(&receipt, &store).is_err(),
+            read_baseline(&files, &receipt, &store).is_err(),
             "a receipt that will not read"
         );
         let file_store = store.join("not-a-dir");
-        std::fs::write(&file_store, "").unwrap();
-        assert!(read_baseline(&file_store.join("x"), &file_store).is_err());
+        files.replace(&file_store, b"").unwrap();
+        assert!(read_baseline(&files, &file_store.join("x"), &file_store).is_err());
     }
 
     /// Fails by: a takeover minted with no record of what it overrode, or a

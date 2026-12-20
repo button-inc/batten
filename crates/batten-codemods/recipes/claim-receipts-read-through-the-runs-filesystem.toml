@@ -1,0 +1,46 @@
+requires = "^1.16"
+summary = "a claim judgement reads the session stamp and an issue's read receipt through the run's filesystem, handed down from the judge's parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/claim.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "sequence_refusal",
+    "read_baseline",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "sequence_refusal",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "judge",
+  ] },
+]
+fixtures = [
+  { before = """
+pub fn judge(cache: &ParseCache, receipts: &Path) -> Result<()> {
+    sequence_refusal(issue, description, receipts)?;
+    Ok(())
+}
+fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result<()> {
+    let s = "read_baseline(&receipt, receipts)";
+    read_baseline(&receipt, receipts)?;
+    Ok(())
+}
+fn read_baseline(receipt: &Path, store: &Path) -> Result<()> {
+    Ok(())
+}
+""", after = """
+pub fn judge(cache: &ParseCache, receipts: &Path) -> Result<()> {
+    sequence_refusal(cache.files(), issue, description, receipts)?;
+    Ok(())
+}
+fn sequence_refusal(files: &dyn crate::fsio::files::Files, issue: &Issue, description: &str, receipts: &Path) -> Result<()> {
+    let s = "read_baseline(&receipt, receipts)";
+    read_baseline(files, &receipt, receipts)?;
+    Ok(())
+}
+fn read_baseline(files: &dyn crate::fsio::files::Files, receipt: &Path, store: &Path) -> Result<()> {
+    Ok(())
+}
+""" },
+]
