@@ -291,29 +291,32 @@ fn no_record_carries_the_raw_session_or_a_path() {
 /// read as a `v1` by a build that only knows the older shape.
 #[test]
 fn a_record_of_another_predicate_is_could_not_look() {
-    let dir = common::scratch("hk-observation-predicate");
-    common::init_repo(&dir);
-    let git_dir = dir.join(".git");
+    use batten::fsio::files::Files as _;
+    let files = batten::fsio::files::Memory::new();
+    let git_dir = Path::new("/repo/.git");
 
-    let path = hk::observation_path(&git_dir, "sess", "digest");
-    fs::create_dir_all(path.parent().expect("the store has a parent"))
+    let path = hk::observation_path(git_dir, "sess", "digest");
+    files
+        .create_dir_all(path.parent().expect("the store has a parent"))
         .expect("the store directory");
-    fs::write(
-        &path,
-        batten_facts::json::json!({
-            "predicateType": "hk-session-capability/v2",
-            "session": "abc",
-            "contractDigest": "digest",
-            "configEpoch": "epoch",
-            "toolVersion": null,
-            "state": "available",
-        })
-        .to_string(),
-    )
-    .expect("seed another predicate");
+    files
+        .replace(
+            &path,
+            batten_facts::json::json!({
+                "predicateType": "hk-session-capability/v2",
+                "session": "abc",
+                "contractDigest": "digest",
+                "configEpoch": "epoch",
+                "toolVersion": null,
+                "state": "available",
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("seed another predicate");
 
     assert_eq!(
-        hk::observed(&git_dir, "sess", "digest"),
+        hk::observed(&files, git_dir, "sess", "digest"),
         Look::CouldNotLook,
         "a record of another predicate answers no question this build asks"
     );

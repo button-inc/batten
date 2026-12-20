@@ -1129,9 +1129,14 @@ pub fn observation_path(git_dir: &Path, session: &str, contract_digest: &str) ->
 
 /// Read back one observation, if this session already made it.
 #[must_use]
-pub fn observed(git_dir: &Path, session: &str, contract_digest: &str) -> Look<Observation> {
+pub fn observed(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    session: &str,
+    contract_digest: &str,
+) -> Look<Observation> {
     let path = observation_path(git_dir, session, contract_digest);
-    let Ok(text) = crate::fsio::stream::source_text(path) else {
+    let Ok(text) = files.source_text(&path) else {
         return Look::CouldNotLook;
     };
     match batten_facts::json::from_str::<Observation>(&text) {
@@ -1209,13 +1214,17 @@ pub fn observe(
     // The digest is the cache key, so it is read BEFORE anything is probed. An
     // absent contract still has a key -- a stable literal -- because a session
     // that observed "there is no contract" has observed something.
-    let contract_digest =
-        crate::tools::digest_file(root.join(ARTIFACT)).unwrap_or_else(|_| "no-contract".to_owned());
-    if let Look::Is(already) = observed(git_dir, session, &contract_digest) {
+    let files = cache.files();
+    let contract_digest = files
+        .open(&root.join(ARTIFACT))
+        .and_then(crate::tools::digest_of)
+        .unwrap_or_else(|_| "no-contract".to_owned());
+    if let Look::Is(already) = observed(files, git_dir, session, &contract_digest) {
         return Ok(Look::Is(already));
     }
 
-    let committed = crate::fsio::stream::source_text(root.join(ARTIFACT))
+    let committed = files
+        .source_text(&root.join(ARTIFACT))
         .ok()
         .and_then(|text| Contract::parse(&text).ok());
     let current = match resolve(root) {
@@ -1235,12 +1244,12 @@ pub fn observe(
     };
     let path = observation_path(git_dir, session, &contract_digest);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
     let mut text = batten_facts::json::to_string_pretty(&record)
         .map_err(|error| crate::UsageError::raise(error.to_string()))?;
     text.push('\n');
-    crate::durable::replace(&path, text)?;
+    files.replace(&path, text.as_bytes())?;
     Ok(Look::Is(record))
 }
 
@@ -1928,45 +1937,57 @@ mod tests {
         }
     }
 
-    fn write_record(git_dir: &Path, record: &Observation) {
+    fn write_record(files: &dyn crate::fsio::files::Files, git_dir: &Path, record: &Observation) {
         let path = observation_path(git_dir, "one", "no-contract");
-        std::fs::create_dir_all(path.parent().expect("a parent")).expect("the store");
-        std::fs::write(
-            path,
-            batten_facts::json::to_string(record).expect("serialised"),
-        )
-        .expect("written");
+        files
+            .create_dir_all(path.parent().expect("a parent"))
+            .expect("the store");
+        files
+            .replace(
+                &path,
+                batten_facts::json::to_string(record)
+                    .expect("serialised")
+                    .as_bytes(),
+            )
+            .expect("written");
     }
 
+    /// Fails by: a record of another predicate answering this question, or a
+    /// record of this one not answering it.
     #[test]
     fn only_a_record_of_this_predicate_answers() {
-        let git_dir = crate::scratch::scratch("hk-observed");
-        write_record(&git_dir, &record("someone-else/v1"));
-        assert_eq!(observed(&git_dir, "one", "no-contract"), Look::CouldNotLook);
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/repo/.git");
+        write_record(&files, git_dir, &record("someone-else/v1"));
+        assert_eq!(
+            observed(&files, git_dir, "one", "no-contract"),
+            Look::CouldNotLook
+        );
         let mine = record(OBSERVATION_PREDICATE);
-        write_record(&git_dir, &mine);
-        assert_eq!(observed(&git_dir, "one", "no-contract"), Look::Is(mine));
+        write_record(&files, git_dir, &mine);
+        assert_eq!(
+            observed(&files, git_dir, "one", "no-contract"),
+            Look::Is(mine)
+        );
     }
 
+    /// Fails by: an empty session observing anything, or a recorded one
+    /// probing again instead of answering from the record its run's
+    /// filesystem holds.
     #[test]
     fn an_empty_session_observes_nothing_and_a_recorded_one_is_answered_from_its_record() {
-        let root = crate::scratch::scratch("hk-observe");
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let root = Path::new("/repo");
         let git_dir = root.join(".git");
         let mine = record(OBSERVATION_PREDICATE);
-        write_record(&git_dir, &mine);
+        write_record(files.as_ref(), &git_dir, &mine);
         assert_eq!(
-            observe(&crate::config::ParseCache::off(), &root, &git_dir, Some(""))
-                .expect("observed"),
+            observe(&cache, root, &git_dir, Some("")).expect("observed"),
             Look::IsNot
         );
         assert_eq!(
-            observe(
-                &crate::config::ParseCache::off(),
-                &root,
-                &git_dir,
-                Some("one")
-            )
-            .expect("observed"),
+            observe(&cache, root, &git_dir, Some("one")).expect("observed"),
             Look::Is(mine)
         );
     }
