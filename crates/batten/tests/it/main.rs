@@ -208,6 +208,7 @@ mod facts;
 mod fail_on_warning;
 mod filed_here;
 mod filed_row_review;
+mod files_recorded;
 #[cfg(unix)]
 mod finding_sink;
 mod fix_declared;

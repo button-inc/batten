@@ -547,6 +547,30 @@ mod memory {
             }
         }
 
+        /// THE RECORDER'S HALF: the tree a real run left at `produced` (on
+        /// disk) copied to a new directory `into`, by `vfs`'s own `copy_dir`
+        /// between two `PhysicalFS` roots, so [`Memory::seeded`] reads back
+        /// exactly what the run wrote. Returns the number of files copied.
+        ///
+        /// # Errors
+        ///
+        /// When `into` already exists, or a file cannot be read or written.
+        pub fn record(produced: &Path, into: &Path) -> io::Result<u64> {
+            let parent = into.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "a recording needs a parent")
+            })?;
+            let name = into.file_name().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "a recording needs a name")
+            })?;
+            std::fs::create_dir_all(parent)?;
+            let from = vfs::VfsPath::new(vfs::PhysicalFS::new(produced));
+            let to = vfs::VfsPath::new(vfs::PhysicalFS::new(parent))
+                .join(name.to_string_lossy())
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            from.copy_dir(&to)
+                .map_err(|error| io::Error::other(error.to_string()))
+        }
+
         /// The names along the absolute `path`, `.` dropped and `..` taking
         /// its parent away, as the kernel resolves them where no link is.
         fn parts(path: &Path) -> Vec<String> {
