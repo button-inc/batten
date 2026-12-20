@@ -181,8 +181,18 @@ fn affirms_override(label: &str) -> bool {
 /// the admission it authorizes was issued: an answer given before the ask
 /// answered some other request.
 #[must_use]
-pub fn owner_admits(root: &Path, rule: &str, verdict: &str, path: &str, since: u64) -> bool {
-    let Ok(text) = crate::fsio::stream::lines(root.join(LEDGER)) else {
+pub fn owner_admits(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    rule: &str,
+    verdict: &str,
+    path: &str,
+    since: u64,
+) -> bool {
+    let Ok(text) = files
+        .open(&root.join(LEDGER))
+        .map(crate::fsio::stream::lines_of)
+    else {
         return false;
     };
     text.map_while(Result::ok)
@@ -261,22 +271,25 @@ pub fn entries(result: &batten_facts::json::Value, at: u64, head: Option<&str>) 
 /// is safe because an entry admits only the `<smell-id> <key>` pairs its question
 /// quotes verbatim, so a line in a checkout it is not about admits nothing there.
 #[must_use]
-pub fn ledger_roots(anchor: &Path) -> Vec<std::path::PathBuf> {
-    let checkout = |dir: &Path| {
-        dir.join(crate::config_model::CONFIG_FILE).is_file() || crate::git::repo_root(dir).is_ok()
+pub fn ledger_roots(
+    files: &dyn crate::fsio::files::Files,
+    anchor: &Path,
+) -> Vec<std::path::PathBuf> {
+    let declares = |dir: &Path| {
+        files
+            .meta(&dir.join(crate::config_model::CONFIG_FILE))
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
     };
-    if checkout(anchor) {
+    if declares(anchor) || crate::git::repo_root(anchor).is_ok() {
         return vec![anchor.to_path_buf()];
     }
-    let Ok(children) = std::fs::read_dir(anchor) else {
+    let Ok(children) = files.list(anchor) else {
         return Vec::new();
     };
     let mut roots: Vec<std::path::PathBuf> = children
-        .filter_map(|child| Some(child.ok()?.path()))
-        .filter(|dir| {
-            dir.join(crate::config_model::CONFIG_FILE).is_file()
-                && crate::git::repo_root(dir).is_ok()
-        })
+        .into_iter()
+        .map(|name| anchor.join(name))
+        .filter(|dir| declares(dir) && crate::git::repo_root(dir).is_ok())
         .collect();
     roots.sort();
     roots
@@ -289,7 +302,12 @@ pub fn ledger_roots(anchor: &Path) -> Vec<std::path::PathBuf> {
 /// Returns the I/O error when the directory cannot be created or a line cannot
 /// be durably appended. The hook boundary swallows it, as every recorder there
 /// does: the admission that reads the ledger simply refuses again.
-pub fn record(root: &Path, result: &batten_facts::json::Value, at: u64) -> Result<usize> {
+pub fn record(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    result: &batten_facts::json::Value,
+    at: u64,
+) -> Result<usize> {
     let head = crate::git::head_commit(root).ok();
     let found = entries(result, at, head.as_deref());
     if found.is_empty() {
@@ -297,10 +315,10 @@ pub fn record(root: &Path, result: &batten_facts::json::Value, at: u64) -> Resul
     }
     let path = root.join(LEDGER);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
     for entry in &found {
-        crate::durable::append(&path, &batten_facts::json::to_string(entry)?)?;
+        files.append(&path, &batten_facts::json::to_string(entry)?)?;
     }
     Ok(found.len())
 }
@@ -358,7 +376,11 @@ pub fn compare(base: &str, head: &str) -> Ledger {
 ///
 /// Returns an error when `base` does not resolve: a comparison that cannot see
 /// its baseline has not shown what was added, and must not admit.
-pub fn added_since(root: &Path, base: &str) -> Result<Ledger> {
+pub fn added_since(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    base: &str,
+) -> Result<Ledger> {
     let fork = crate::git::merge_base(root, base)?.unwrap_or_else(|| base.to_owned());
     let mut base_text = String::new();
     crate::git::for_each_blob_at_rev(root, &fork, LEDGER, |path, text| {
@@ -366,7 +388,7 @@ pub fn added_since(root: &Path, base: &str) -> Result<Ledger> {
             text.clone_into(&mut base_text);
         }
     })?;
-    let head_text = crate::fsio::stream::source_text(root.join(LEDGER)).unwrap_or_default();
+    let head_text = files.source_text(&root.join(LEDGER)).unwrap_or_default();
     Ok(compare(&base_text, &head_text))
 }
 
@@ -390,13 +412,18 @@ pub fn unfound(markers: &[Marker], ledger: &[Entry]) -> Vec<Marker> {
 /// Every entry on the ledgers under `roots`; an unreadable line or ledger
 /// contributes none.
 #[must_use]
-pub fn ledger_entries(roots: &[std::path::PathBuf]) -> Vec<Entry> {
+pub fn ledger_entries(
+    files: &dyn crate::fsio::files::Files,
+    roots: &[std::path::PathBuf],
+) -> Vec<Entry> {
     roots
         .iter()
         // A ledger that fails part way is dropped whole, as the whole read did:
         // never a silently shorter one.
         .filter_map(|root| {
-            crate::fsio::stream::lines(root.join(LEDGER))
+            files
+                .open(&root.join(LEDGER))
+                .map(crate::fsio::stream::lines_of)
                 .ok()?
                 .map(|line| line.map(|line| batten_facts::json::from_str::<Entry>(&line).ok()))
                 .collect::<std::io::Result<Vec<_>>>()
@@ -531,6 +558,7 @@ mod tests {
             std::fs::create_dir_all(root.join(".batten"))?;
             std::fs::write(root.join(LEDGER), lines.join("\n") + "\n")?;
             Ok(owner_admits(
+                &crate::fsio::files::Disk,
                 &root,
                 "protected-mutation",
                 "path write refused",
@@ -553,6 +581,7 @@ mod tests {
         assert!(!check(&[line(&other_verdict, "Admit the edit", 200)])?);
         std::fs::remove_file(root.join(LEDGER))?;
         assert!(!owner_admits(
+            &crate::fsio::files::Disk,
             &root,
             "protected-mutation",
             "path write refused",
@@ -709,7 +738,11 @@ mod tests {
     fn the_ledger_roots_are_the_anchor_or_its_configured_checkouts() {
         let lone = crate::scratch::scratch("asked-roots-lone");
         std::fs::write(lone.join(crate::config_model::CONFIG_FILE), "").unwrap();
-        assert_eq!(ledger_roots(&lone), vec![lone.clone()], "a config alone");
+        assert_eq!(
+            ledger_roots(&crate::fsio::files::Disk, &lone),
+            vec![lone.clone()],
+            "a config alone"
+        );
 
         let parent = crate::scratch::scratch("asked-roots-parent");
         for name in ["both", "config-only", "repo-only"] {
@@ -729,22 +762,36 @@ mod tests {
         )
         .unwrap();
         crate::gitwrite::init_on_main(&parent.join("repo-only")).unwrap();
-        assert_eq!(ledger_roots(&parent), vec![parent.join("both")]);
+        assert_eq!(
+            ledger_roots(&crate::fsio::files::Disk, &parent),
+            vec![parent.join("both")]
+        );
 
-        assert!(ledger_roots(&parent.join("absent")).is_empty());
+        assert!(ledger_roots(&crate::fsio::files::Disk, &parent.join("absent")).is_empty());
     }
 
-    /// Fails by: the count returned instead of the lines written, either way.
+    /// Fails by: the count returned instead of the lines written, either way;
+    /// or the ledger written or read anywhere but the run's filesystem — the
+    /// in-memory store holds both answers and the disk none.
     #[test]
     fn record_appends_each_answer_and_counts_it() {
-        let root = crate::scratch::scratch("asked-record");
-        assert_eq!(record(&root, &result("Admit it"), 7).unwrap(), 1);
-        assert_eq!(record(&root, &result("Refuse"), 8).unwrap(), 1);
-        let text = crate::fsio::stream::source_text(root.join(LEDGER)).unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/asked-record");
+        files.create_dir_all(&root).unwrap();
+        assert_eq!(record(&files, &root, &result("Admit it"), 7).unwrap(), 1);
+        assert_eq!(record(&files, &root, &result("Refuse"), 8).unwrap(), 1);
+        let text = files.source_text(&root.join(LEDGER)).unwrap();
         assert_eq!(text.lines().count(), 2);
+        let answers: Vec<String> = ledger_entries(&files, std::slice::from_ref(&root))
+            .into_iter()
+            .map(|entry| entry.answer)
+            .collect();
+        assert_eq!(answers, ["Admit it", "Refuse"]);
+        assert!(!root.join(LEDGER).exists(), "the disk holds no ledger");
         let mut unanswered = result("Admit it");
         unanswered["answers"] = batten_facts::json::json!({});
-        assert_eq!(record(&root, &unanswered, 9).unwrap(), 0);
+        assert_eq!(record(&files, &root, &unanswered, 9).unwrap(), 0);
     }
 
     /// Fails by: the fork point's own ledger not read, so every inherited line
@@ -760,7 +807,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[LEDGER.to_owned()], "base").unwrap();
         std::fs::write(root.join(LEDGER), format!("{old}\n{new}\n")).unwrap();
         assert_eq!(
-            added_since(&root, "HEAD").unwrap(),
+            added_since(&crate::fsio::files::Disk, &root, "HEAD").unwrap(),
             Ledger::Added(vec![only("Refuse")])
         );
     }

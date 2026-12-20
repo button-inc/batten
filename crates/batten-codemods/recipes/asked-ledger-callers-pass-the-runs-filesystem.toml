@@ -1,0 +1,24 @@
+requires = "^1.16"
+summary = "Every reader and writer of the owner's answer ledger hands it the run's parse cache's filesystem (AU31): the override spend, the hook's ratchet and owner-quote facts, the post-call recorder, `config lint` and `land replay`"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/replay.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "asked::owner_admits",
+    "asked::ledger_roots",
+    "asked::record",
+    "asked::added_since",
+    "asked::ledger_entries",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "record_asked_at",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "owner_answered",
+    "ratcheted_for",
+    "owner_quote_facts",
+    "record_asked",
+    "unarmed_lint_verdict",
+    "admit",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

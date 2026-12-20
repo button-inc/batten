@@ -963,7 +963,8 @@ fn run_over(
         )?);
     }
 
-    admit(root, base, &findings, (json, structural), out)
+    let files = cache.files();
+    admit(files, root, base, &findings, (json, structural), out)
 }
 
 /// `findings` written with what the `asked` ledger since `base` admits of
@@ -974,6 +975,7 @@ fn run_over(
 ///
 /// The ledger or the state directory cannot be read, or `out` written.
 fn admit(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     base: &str,
     findings: &[Finding],
@@ -987,7 +989,7 @@ fn admit(
             id: finding.id,
         })
         .collect();
-    let ledger = crate::asked::added_since(root, base)?;
+    let ledger = crate::asked::added_since(files, root, base)?;
     let admitted = crate::lint::admissions(&smells, &ledger);
     let verdicts: Vec<crate::lint::Admission> = admitted.iter().map(|(_, a)| *a).collect();
     write_rows(findings, &verdicts, json, out)?;
@@ -2533,7 +2535,15 @@ mod tests {
         std::fs::write(state.join(RUN_LOG), "exit 101\n").unwrap();
         let said = |json: bool| {
             let mut out = Vec::new();
-            admit(&root, "HEAD", &[], (json, false), &mut out).unwrap();
+            admit(
+                &crate::fsio::files::Disk,
+                &root,
+                "HEAD",
+                &[],
+                (json, false),
+                &mut out,
+            )
+            .unwrap();
             String::from_utf8(out).unwrap()
         };
         assert!(
@@ -3653,7 +3663,15 @@ mod tests {
         std::fs::write(logs.join(RUN_LOG), "r").unwrap();
         let said = |structural: bool| {
             let mut out = Vec::new();
-            admit(&root, "HEAD", &[], (false, structural), &mut out).unwrap();
+            admit(
+                &crate::fsio::files::Disk,
+                &root,
+                "HEAD",
+                &[],
+                (false, structural),
+                &mut out,
+            )
+            .unwrap();
             String::from_utf8(out).unwrap()
         };
         // CLOUD-2992: the kept compiler log names base bodies that did not

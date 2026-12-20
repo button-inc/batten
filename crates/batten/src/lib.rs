@@ -13432,7 +13432,7 @@ fn run_override_spend(
     // an agent admit its own write to the rules it is judged by, which two
     // sessions on #1276 did. The owner's yes, recorded by the host's question
     // hook after this admission was issued, is what authorizes it.
-    if !owner_answered(root, admission, rule, token, subject) {
+    if !owner_answered(cache.files(), root, admission, rule, token, subject) {
         let path = admission::subject_path(subject);
         // EVERY CONDITION THE MATCHER CHECKS IS STATED (8 Dec): naming the
         // pair alone sent an agent to ask twice with an `Override` option the
@@ -13501,7 +13501,14 @@ fn owner_ask_line(admission: &str, rule: &str, verdict: &str, path: &str) -> Str
     )
 }
 
-fn owner_answered(root: &Path, admission: &str, rule: &str, token: &str, subject: &str) -> bool {
+fn owner_answered(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    admission: &str,
+    rule: &str,
+    token: &str,
+    subject: &str,
+) -> bool {
     if !admission::OWNER_ONLY.contains(&rule) {
         return true;
     }
@@ -13509,9 +13516,9 @@ fn owner_answered(root: &Path, admission: &str, rule: &str, token: &str, subject
         return false;
     };
     let path = admission::subject_path(subject);
-    asked::ledger_roots(root)
+    asked::ledger_roots(files, root)
         .iter()
-        .any(|ledger| asked::owner_admits(ledger, rule, token, path, since))
+        .any(|ledger| asked::owner_admits(files, ledger, rule, token, path, since))
 }
 
 /// The [`admission::Anchor`] a `(rule, subject)` pair is answered about
@@ -26070,7 +26077,7 @@ fn call_facts(
         commit_stamp: commit_stamp_for(cache, policy, envelope),
         unread_history: unread_history(cache.files(), envelope),
         dispatch: dispatch_facts(policy, envelope),
-        owner_quote: owner_quote_facts(envelope),
+        owner_quote: owner_quote_facts(cache.files(), envelope),
         dispatch_row: dispatch_row_for(envelope),
         dispatch_revision: dispatch_revision_for(envelope),
         dispatch_archive: dispatch_archive_for(cache.files(), envelope),
@@ -26082,7 +26089,7 @@ fn call_facts(
         shell_introduced: hook::shell_introduced_for(policy, envelope, hook_authority_root()),
         prospective: prospective_for(policy, envelope),
         budgeted: budgeted_for(policy, envelope),
-        ratcheted: ratcheted_for(policy, envelope),
+        ratcheted: ratcheted_for(cache.files(), policy, envelope),
         frontmatter: frontmatter_facts(policy, envelope, hook_authority_root()),
     }
 }
@@ -31225,7 +31232,11 @@ fn projected_write(
 /// Each ratchet row this write would move the banned way past its base
 /// (CLOUD-2692). A write no row's glob covers reads nothing; any git failure is
 /// could-not-look, which admits, because `check` judges the tree regardless.
-fn ratcheted_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::RatchetFacts {
+fn ratcheted_for(
+    files: &dyn crate::fsio::files::Files,
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> hook::RatchetFacts {
     let rows = policy.ratchets_for(envelope);
     let Some(target) = envelope.writes.as_deref() else {
         return facts::Look::CouldNotLook;
@@ -31258,8 +31269,9 @@ fn ratcheted_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::Ratc
             moved
                 .into_iter()
                 .filter(|found| {
-                    !asked::ledger_roots(root).iter().any(|ledger| {
+                    !asked::ledger_roots(files, root).iter().any(|ledger| {
                         asked::owner_admits(
+                            files,
                             ledger,
                             &found.rule,
                             crate::error::Native::CeilingExceeded.id(),
@@ -31816,7 +31828,10 @@ pub fn dispatch_brief_report(
 /// Asked only of a pre-tool call `dispatch::judged_texts` judges. The ledger is
 /// read under each root `asked::ledger_roots` returns for the call's directory;
 /// a session with no checkout has no ledger, so every marker is unfound.
-fn owner_quote_facts(envelope: &hook::Envelope) -> facts::Look<(usize, usize)> {
+fn owner_quote_facts(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+) -> facts::Look<(usize, usize)> {
     if envelope.event != crate::config_model::Event::PreTool {
         return facts::Look::IsNot;
     }
@@ -31828,8 +31843,11 @@ fn owner_quote_facts(envelope: &hook::Envelope) -> facts::Look<(usize, usize)> {
     if found.is_empty() {
         return facts::Look::Is((0, 0));
     }
-    let roots = envelope.cwd.as_deref().map_or_default(asked::ledger_roots);
-    let ledger = asked::ledger_entries(&roots);
+    let roots = envelope
+        .cwd
+        .as_deref()
+        .map_or_default(|cwd| asked::ledger_roots(files, cwd));
+    let ledger = asked::ledger_entries(files, &roots);
     facts::Look::Is((found.len(), asked::unfound(&found, &ledger).len()))
 }
 
@@ -32143,7 +32161,7 @@ fn record_post_tool(
     // CLOUD-1078's: the host's question tool, and nothing configured. What it
     // records is the only thing `config lint` accepts as admitting a weakening,
     // so it is keyed to a HOST fact rather than to a row a branch could edit.
-    record_asked(envelope, harness);
+    record_asked(cache.files(), envelope, harness);
     record_history_reads(cache.files(), envelope);
     record_dispatch_goal(cache.files(), envelope);
     // CLOUD-1051's, on the same selector and after it. A mint renders a closed
@@ -35743,11 +35761,16 @@ fn clear_minted(path: &Path) -> std::io::Result<()> {
 /// the RESULT — the host's report of what was shown and chosen — and never off
 /// the input, which the agent wrote. Silent on every failure, as every recorder
 /// on this boundary is: the admission that reads the ledger refuses again.
-fn record_asked(envelope: &hook::Envelope, harness: crate::config_model::Harness) {
+fn record_asked(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+    harness: crate::config_model::Harness,
+) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since_epoch| since_epoch.as_secs());
     record_asked_at(
+        files,
         harness,
         &envelope.raw_tool,
         &envelope.result,
@@ -35759,6 +35782,7 @@ fn record_asked(envelope: &hook::Envelope, harness: crate::config_model::Harness
 /// The one selector-and-write both [`record_asked`] and the integration tier
 /// reach, so the tier proves the boundary rather than a copy of it.
 fn record_asked_at(
+    files: &dyn crate::fsio::files::Files,
     harness: crate::config_model::Harness,
     raw_tool: &str,
     result: &batten_facts::json::Value,
@@ -35773,9 +35797,9 @@ fn record_asked_at(
     };
     // EVERY checkout the answer belongs in, never a directory that is not one
     // (`asked::ledger_roots`): a ledger no commit carries is an answer lost.
-    asked::ledger_roots(root)
+    asked::ledger_roots(files, root)
         .iter()
-        .filter_map(|ledger| asked::record(ledger, &payload, now).ok())
+        .filter_map(|ledger| asked::record(files, ledger, &payload, now).ok())
         .sum()
 }
 
@@ -35790,7 +35814,14 @@ pub fn record_asked_for_test(
     result: &batten_facts::json::Value,
     root: &Path,
 ) -> usize {
-    record_asked_at(harness, raw_tool, result, root, 0)
+    record_asked_at(
+        &crate::fsio::files::Disk,
+        harness,
+        raw_tool,
+        result,
+        root,
+        0,
+    )
 }
 
 fn record_mints(
@@ -41336,14 +41367,14 @@ fn run_config(
                 {
                     writeln!(err, "lap ceiling: no base to compare")?;
                 }
-                return unarmed_lint_verdict(root, &smells, *json, out);
+                return unarmed_lint_verdict(cache.files(), root, &smells, *json, out);
             };
             // ONE SOURCE, THE SAME AT EVERY SURFACE (CLOUD-1078). The ledger is in
             // the working tree, so the pre-commit run, `verify` and CI all read the
             // answer the human gave — before any commit exists and after it lands
             // on a runner alike. The claim-armed and explicit-base runs differ only
             // in which base they compare against, which the arm above decided.
-            let ledger = asked::added_since(root, base)?;
+            let ledger = asked::added_since(cache.files(), root, base)?;
             let adjudicated = lint::admissions(&smells, &ledger);
             let refused = adjudicated
                 .iter()
@@ -41376,12 +41407,16 @@ fn run_config(
 /// ledger holds is read. A run whose smells were all admitted passes and says
 /// which; a run with no admitted smell prints what it always did.
 fn unarmed_lint_verdict(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     smells: &[lint::Smell],
     json: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let ledger = asked::Ledger::Added(asked::ledger_entries(&asked::ledger_roots(root)));
+    let ledger = asked::Ledger::Added(asked::ledger_entries(
+        files,
+        &asked::ledger_roots(files, root),
+    ));
     let adjudicated = lint::admissions(smells, &ledger);
     let refused = adjudicated
         .iter()

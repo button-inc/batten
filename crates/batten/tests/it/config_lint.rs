@@ -1121,7 +1121,10 @@ fn this_repositorys_own_config_is_clean() {
     let root = common::at_root(".");
     let smells = batten::lint::run(&batten::loader::config::ParseCache::off(), &root, None)
         .expect("this repository's batten.toml lints");
-    let ledger = batten::asked::Ledger::Added(batten::asked::ledger_entries(&[root]));
+    let ledger = batten::asked::Ledger::Added(batten::asked::ledger_entries(
+        &batten::fsio::files::Disk,
+        &[root],
+    ));
     let refused: Vec<_> = batten::lint::admissions(&smells, &ledger)
         .into_iter()
         .filter(|(_, admission)| admission.is_refused())
