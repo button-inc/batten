@@ -621,8 +621,8 @@ pub fn read_range(
 /// # Errors
 ///
 /// Returns an error when the message file cannot be read — exit `1`, not a pass.
-pub fn read_message(message: &Path) -> Result<Subject> {
-    let body = crate::fsio::stream::source_text(message).map_err(|error| {
+pub fn read_message(files: &dyn crate::fsio::files::Files, message: &Path) -> Result<Subject> {
+    let body = files.source_text(message).map_err(|error| {
         UsageError::raise(format!(
             "commit: cannot read the commit message file `{}`: {error}",
             message.display()
@@ -658,6 +658,25 @@ fn short(sha: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
+
+    /// Fails by: the subject taken from any line but the first, or a message
+    /// that cannot be read answered as an empty subject instead of refused.
+    #[test]
+    fn a_pending_message_is_its_first_line_and_a_missing_one_is_refused() {
+        let files = crate::fsio::files::Memory::new();
+        files.create_dir_all(Path::new("/git")).unwrap();
+        let message = Path::new("/git/COMMIT_EDITMSG");
+        files
+            .replace(message, b"fix(core): the subject\n\nthe body\n")
+            .unwrap();
+        let read = read_message(&files, message).unwrap();
+        assert_eq!(read.text, "fix(core): the subject");
+        assert_eq!(read.label, "pending");
+        let missing = read_message(&files, Path::new("/git/ABSENT")).unwrap_err();
+        assert!(missing.downcast_ref::<UsageError>().is_some(), "{missing}");
+    }
+
     #[cfg(test)]
     fn policy() -> Commit {
         Commit {

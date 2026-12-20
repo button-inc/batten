@@ -389,8 +389,12 @@ pub fn read_range(
 ///
 /// Returns an error when the message file cannot be read or git cannot resolve an
 /// identity — exit `1`, not a pass.
-pub fn read_message(dir: &Path, message: &Path) -> Result<CommitMeta> {
-    let body = crate::fsio::stream::source_text(message).map_err(|error| {
+pub fn read_message(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    message: &Path,
+) -> Result<CommitMeta> {
+    let body = files.source_text(message).map_err(|error| {
         UsageError::raise(format!(
             "attribution: cannot read the commit message file `{}`: {error}",
             message.display()

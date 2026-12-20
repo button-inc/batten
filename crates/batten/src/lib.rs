@@ -24918,7 +24918,7 @@ fn run_commit_check(
             let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
             commit::read_range(root, base, head, &passed)?
         }
-        (None, Some(message)) => vec![commit::read_message(Path::new(message))?],
+        (None, Some(message)) => vec![commit::read_message(cache.files(), Path::new(message))?],
     };
     let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
 
@@ -25094,6 +25094,7 @@ fn run_attribution_check(
         }
         (None, Some(message)) => {
             vec![attribution::read_message(
+                cache.files(),
                 Path::new("."),
                 Path::new(message),
             )?]

@@ -30,7 +30,6 @@ crates/batten/src/admission.rs 13
 crates/batten/src/artifact.rs 2
 crates/batten/src/asked.rs 7
 crates/batten/src/attestation.rs 10
-crates/batten/src/attribution.rs 1
 crates/batten/src/baseline.rs 6
 crates/batten/src/board_check.rs 4
 crates/batten/src/bot.rs 1
@@ -42,7 +41,6 @@ crates/batten/src/ci_step.rs 1
 crates/batten/src/claim.rs 17
 crates/batten/src/codemod_recipe.rs 3
 crates/batten/src/collect.rs 53
-crates/batten/src/commit.rs 1
 crates/batten/src/config.rs 1
 crates/batten/src/contract.rs 3
 crates/batten/src/decision.rs 3
