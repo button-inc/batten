@@ -54,6 +54,13 @@ pub struct Sources {
     read: std::sync::Mutex<
         std::collections::HashMap<std::path::PathBuf, Option<std::sync::Arc<str>>>,
     >,
+    /// Every case digest derived over this tree ([`Sources::case_derivations`]).
+    derivations: std::sync::atomic::AtomicUsize,
+    /// Of those, every one kept under its key whose reads no longer held
+    /// ([`Sources::case_unheld`]).
+    unheld: std::sync::atomic::AtomicUsize,
+    /// Every dependency index built over this tree ([`Sources::indexes_built`]).
+    indexed: std::sync::atomic::AtomicUsize,
 }
 
 impl Sources {
@@ -63,7 +70,35 @@ impl Sources {
         Self {
             root: root.to_path_buf(),
             read: std::sync::Mutex::default(),
+            derivations: std::sync::atomic::AtomicUsize::new(0),
+            unheld: std::sync::atomic::AtomicUsize::new(0),
+            indexed: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// How many case digests were derived over this tree ([`case_digests`])
+    /// rather than taken from a store: what a carry over a store must not
+    /// pay. COUNTED ON THE VALUE, NEVER A PROCESS COUNTER READ AS A DELTA
+    /// (AU30): a run reads its own derivations and never another's.
+    #[must_use]
+    pub fn case_derivations(&self) -> usize {
+        self.derivations.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Of [`Sources::case_derivations`], how many had an entry kept under
+    /// their key whose reads no longer held ([`CaseKeys::holds`]): a
+    /// derivation the key alone did not owe.
+    #[must_use]
+    pub fn case_unheld(&self) -> usize {
+        self.unheld.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many dependency indexes were built over this tree
+    /// ([`dependency_index`]): what a case counts to prove a step built none,
+    /// whatever the machine-wide store holds.
+    #[must_use]
+    pub fn indexes_built(&self) -> usize {
+        self.indexed.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The text of `relative` under the root, read on first ask.
@@ -10616,7 +10651,8 @@ pub fn case_digests<'c>(
             continue;
         }
         let mut derive = || {
-            CASE_DERIVATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            root.derivations
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut hasher = blake3::Hasher::new();
             // THE SET OF WHAT IT RAN, NEVER THE PROBE-ID SEQUENCE (CLOUD-2904): a
             // probe id is a function's position in the tree, so a function moved
@@ -10770,16 +10806,9 @@ struct CrateRead {
     crate_held: bool,
 }
 
-/// How many case digests this process derived ([`case_digests`]), rather
-/// than took from a store: what a memo's test counts, never times.
-static CASE_DERIVATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// Of those, how many had an entry kept under their key whose crate
-/// reads no longer held ([`CaseKeys::holds`]): a derivation the key alone
-/// did not owe.
-static CASE_UNHELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Say how many case digests were derived since `(derived, unheld)` were
-/// counted, and how many of those had an entry kept under their key.
+/// Say how many case digests were derived over `root` since
+/// `(derived, unheld)` were counted, and how many of those had an entry kept
+/// under their key.
 ///
 /// COUNTED, NEVER TIMED (CLOUD-2904): a carry that derives what the store
 /// held is the cost a warm lap must not pay, and only a count names it.
@@ -10788,6 +10817,7 @@ static CASE_UNHELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 ///
 /// `out` cannot be written.
 fn derived_said(
+    root: &Sources,
     (derived, unheld): (usize, usize),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
@@ -10795,23 +10825,10 @@ fn derived_said(
         out,
         "mutate schema: reach derived {} case digest(s) the store did not hold, {} of them \
          kept under their key but no longer held",
-        case_derivations() - derived,
-        case_unheld() - unheld
+        root.case_derivations() - derived,
+        root.case_unheld() - unheld
     )?;
     Ok(())
-}
-
-/// How many kept case entries this thread found under their key but did not
-/// hold ([`CASE_UNHELD`]).
-fn case_unheld() -> usize {
-    CASE_UNHELD.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// How many case digests this process has derived ([`CASE_DERIVATIONS`]):
-/// what a carry over a store must not pay, counted, never timed.
-#[must_use]
-pub fn case_derivations() -> usize {
-    CASE_DERIVATIONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What a case's digest is a function of, taken without deriving it
@@ -10995,7 +11012,9 @@ impl<'k> CaseKeys<'k> {
             .filter(|held| {
                 let holds = self.holds(&held.read, case, depends, shared);
                 if !holds {
-                    CASE_UNHELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.root
+                        .unheld
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 holds
             })
@@ -15978,7 +15997,7 @@ fn reached(
     std::fs::create_dir_all(&base)?;
     crate::durable::replace(base.join(CONTEXT), &context)?;
     stage_took(out, "reach context", started)?;
-    let before = (case_derivations(), case_unheld());
+    let before = (root.case_derivations(), root.case_unheld());
     let (reach, passed, whole) = record_reach(
         (stores, run_suite, work),
         target,
@@ -16004,7 +16023,7 @@ fn reached(
         recorded.entry(case.clone()).or_default();
     }
     let at = stage_took(out, "reach recorded", at)?;
-    derived_said(before, out)?;
+    derived_said(root, before, out)?;
     let digests = recompute(&recorded, &reach.read);
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
     let _ = memo.save(&memo_file);
@@ -16762,7 +16781,8 @@ fn tree_rust_files(root: &std::path::Path) -> anyhow::Result<Vec<String>> {
 ///
 /// The tree's sources cannot be listed or read.
 pub fn dependency_index(root: &Sources, format: &Format) -> anyhow::Result<DependencyIndex> {
-    INDEXED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    root.indexed
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // ONCE PER TREE AND FORMAT PER MACHINE (CLOUD-2904): an index is a
     // function of the format and each Rust source's name and bytes alone, so
     // one another process built over the same sources is read back.
@@ -16948,11 +16968,6 @@ fn shared_store() -> Option<&'static Derived> {
     static SHARED: std::sync::OnceLock<Option<Derived>> = std::sync::OnceLock::new();
     SHARED.get_or_init(|| Derived::shared("code")).as_ref()
 }
-
-/// How many dependency indexes this process has built ([`dependency_index`]):
-/// what a case counts to prove a step built none, whatever the machine-wide
-/// store holds (a rendering read from it parses nothing).
-static INDEXED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// `source`, the tree's file `file`, rendered for selection with no mutant and
 /// probed from `probe_from` ([`dependency_index`]).
@@ -18520,21 +18535,22 @@ mod tests {
             sealed_cases(&batten_facts::unit_store::OnDisk, &base).is_empty(),
             "no selection stands on it"
         );
-        let before = INDEXED.load(std::sync::atomic::Ordering::Relaxed);
+        let sources = Sources::new(&root);
         assert_eq!(
-            seal_tested(
+            seal_tested_with(
                 &batten_facts::unit_store::OnDisk,
                 &base,
-                &root,
+                &sources,
                 &none,
-                &format
+                &format,
+                None
             )
             .unwrap()
             .0,
             0
         );
         assert_eq!(
-            INDEXED.load(std::sync::atomic::Ordering::Relaxed) - before,
+            sources.indexes_built(),
             0,
             "not taken again: no index built"
         );
@@ -27433,10 +27449,10 @@ mod tests {
             [(String::from("fix"), String::new())].into();
         let at = root.clone();
         let sweep = move |probes: &[String], stored: bool| {
-            let before = case_derivations();
+            let sources = Sources::new(&at);
             let store = Derived::at(&state, "build");
             let digests = case_digests(
-                &Sources::new(&at),
+                &sources,
                 &cases,
                 &dirs,
                 &executed,
@@ -27445,7 +27461,7 @@ mod tests {
                     ..depends(probes)
                 },
             );
-            (digests, case_derivations() - before)
+            (digests, sources.case_derivations())
         };
         (root, named, sweep)
     }
@@ -27561,9 +27577,9 @@ mod tests {
         let dirs = [(String::from("fix"), String::new())].into();
         let probes = [String::from("f")];
         let sweep = || {
-            let before = case_derivations();
+            let sources = Sources::new(&root);
             let digests = case_digests(
-                &Sources::new(&root),
+                &sources,
                 &cases,
                 &dirs,
                 &executed,
@@ -27572,7 +27588,7 @@ mod tests {
                     ..depends(&probes)
                 },
             );
-            (digests, case_derivations() - before)
+            (digests, sources.case_derivations())
         };
         let (cold, derived_cold) = sweep();
         assert_eq!(derived_cold, 1, "a cold sweep derives it");
@@ -27609,9 +27625,9 @@ mod tests {
         let dirs = [(String::from("fix"), String::new())].into();
         let probes = [String::from("f")];
         let sweep = |store: Option<&Derived>| {
-            let before = case_derivations();
+            let sources = Sources::new(&root);
             let digests = case_digests(
-                &Sources::new(&root),
+                &sources,
                 &cases,
                 &dirs,
                 &executed,
@@ -27620,7 +27636,7 @@ mod tests {
                     ..depends(&probes)
                 },
             );
-            (digests, case_derivations() - before)
+            (digests, sources.case_derivations())
         };
         let (first, _) = sweep(Some(&Derived::at(&state, "build")));
         write("tests/it/helper.rs", "pub fn h() { fix::f(); fix::f(); }\n");
@@ -34563,10 +34579,10 @@ pub fn repo() -> u8 {{ scratch() }}
         let executed = [(t.clone(), [0].into())].into();
         let dirs = [(String::from("fix"), String::new())].into();
         let sweep = || {
-            let before = case_derivations();
+            let sources = Sources::new(&root);
             let store = Derived::at(&state, "build");
             let digests = case_digests(
-                &Sources::new(&root),
+                &sources,
                 &cases,
                 &dirs,
                 &executed,
@@ -34582,7 +34598,7 @@ pub fn repo() -> u8 {{ scratch() }}
                     derived: Some(&store),
                 },
             );
-            (digests, case_derivations() - before)
+            (digests, sources.case_derivations())
         };
         let (first, cold) = sweep();
         assert_eq!(cold, 1, "a cold sweep derives it");
@@ -34620,9 +34636,9 @@ pub fn repo() -> u8 {{ scratch() }}
         let dirs = [(String::from("fix"), String::new())].into();
         let probes = [String::from("f")];
         let sweep = |store: Option<&Derived>| {
-            let before = case_derivations();
+            let sources = Sources::new(&root);
             let digests = case_digests(
-                &Sources::new(&root),
+                &sources,
                 &cases,
                 &dirs,
                 &executed,
@@ -34631,7 +34647,7 @@ pub fn repo() -> u8 {{ scratch() }}
                     ..depends(&probes)
                 },
             );
-            (digests, case_derivations() - before)
+            (digests, sources.case_derivations())
         };
         let (first, cold) = sweep(Some(&Derived::at(&state, "build")));
         assert_eq!(cold, 1, "a cold sweep derives it");

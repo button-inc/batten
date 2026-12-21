@@ -1809,16 +1809,11 @@ fn a_comment_edit_derives_no_case_digest() {
             )
         })
         .collect();
-        let before = schema::case_derivations();
-        let digests = schema::test_digests_stored(
-            &schema::Sources::new(&root),
-            &index,
-            &format.dirs,
-            &cases,
-            (&none, &store),
-        );
+        let sources = schema::Sources::new(&root);
+        let digests =
+            schema::test_digests_stored(&sources, &index, &format.dirs, &cases, (&none, &store));
         assert!(digests.values().all(Option::is_some), "{digests:?}");
-        schema::case_derivations() - before
+        sources.case_derivations()
     };
     assert_eq!(derive(), 3, "the first carry derives every case digest");
     common::write(
