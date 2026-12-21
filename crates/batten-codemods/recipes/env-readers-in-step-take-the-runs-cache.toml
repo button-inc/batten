@@ -1,0 +1,59 @@
+requires = "^1.18"
+summary = "In `step.rs`, environment readers and the private callers between them and a holder of the run's parse cache take it (CLOUD-2904 AU30): each named function gains a leading `cache` parameter and the readers' `batten_ambient::host` reads go through `cache.env()`; a test case calling one binds a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "host",
+    "run_digest",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "host",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var_os",
+  ], to = "cache.env().var_os", within = [
+    "host",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::vars_os",
+  ], to = "cache.env().vars_os", within = [
+    "host",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn host(at: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    batten_ambient::host::var("BATTEN_X")
+}
+
+fn holder(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+    other::host(at);
+    host(at)
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("BATTEN_X")
+}
+"""
+after = """
+fn host(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    cache.env().var("BATTEN_X")
+}
+
+fn holder(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+    other::host(at);
+    host(cache, at)
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("BATTEN_X")
+}
+"""

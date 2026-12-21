@@ -613,9 +613,9 @@ pub const HOST_OVERRIDE_ENV: &str = "BATTEN_HOST_TRIPLE_OVERRIDE";
 /// The triple a record's run is scoped to: [`HOST`], or in a debug build the
 /// value of [`HOST_OVERRIDE_ENV`] where it is set. A release build reads
 /// nothing, as [`scheme`] reads nothing.
-fn host() -> String {
+fn host(cache: &crate::config::ParseCache) -> String {
     if cfg!(debug_assertions)
-        && let Some(triple) = batten_ambient::host::var(HOST_OVERRIDE_ENV)
+        && let Some(triple) = cache.env().var(HOST_OVERRIDE_ENV)
     {
         return triple;
     }
@@ -869,7 +869,12 @@ fn qualifies(row: &Step) -> bool {
 /// The run a step record is for (CLOUD-3044): its arguments, shards, the argv
 /// exactly as received and the host, digested. Not the commit: that is the
 /// record key's second field, so one prefix read lists a step's records.
-fn run_digest(args: &[String], command: &[String], shards: Option<u32>) -> String {
+fn run_digest(
+    cache: &crate::config::ParseCache,
+    args: &[String],
+    command: &[String],
+    shards: Option<u32>,
+) -> String {
     let mut lines = vec![String::from("run1")];
     lines.extend(args.iter().cloned());
     lines.push(shards.map_or_else(|| String::from("-"), |shards| shards.to_string()));
@@ -878,7 +883,7 @@ fn run_digest(args: &[String], command: &[String], shards: Option<u32>) -> Strin
     // record answers its commit without spawning the row's tool lines, so a
     // host-dependent step's declared `rustc -vV` is never re-read there. A
     // record from another host must not be found; a receipt from one may be.
-    lines.push(host());
+    lines.push(host(cache));
     // THE SCHEME TOO (CLOUD-3033, conformance C8): a record at this commit
     // answers before any key is taken, so a record of another scheme must
     // never be found, or a rise misses nothing at a commit already lapped.
@@ -1152,7 +1157,7 @@ fn record_at_start(
     if bypassed() || !declared(cache, root, step).as_ref().is_some_and(qualifies) {
         return;
     }
-    let run = run_digest(args, command, at.shards);
+    let run = run_digest(cache, args, command, at.shards);
     if record_at(cache.stores(), root, step, &run, at).is_some_and(|held| !held.owed) {
         return;
     }
@@ -1314,7 +1319,7 @@ fn record_close(
     // A RECORD THIS HEAD ALREADY HOLDS IS NOT WRITTEN AGAIN (CLOUD-3044), and
     // is checked before the non-file digest, which spawns the row's tool lines:
     // a re-run at the same head answered from its record spawned them anyway.
-    let run = run_digest(args, command, start.shards);
+    let run = run_digest(cache, args, command, start.shards);
     // ONLY A CLOSED RECORD: a miss writes an owed one at its start
     // (`before_the_build`), which this run closes.
     let held = crate::record::open_units(cache.stores(), root).is_some_and(|units| {
@@ -1588,7 +1593,7 @@ fn base_answer(
     err: &mut dyn Write,
 ) -> Option<Answer> {
     let row = declared(cache, root, step).filter(qualifies)?;
-    let run = run_digest(args, command, at.shards);
+    let run = run_digest(cache, args, command, at.shards);
     let records = closed_records(cache.stores(), root, step, &run)?;
     if let Some(here) = records.get(&at.head) {
         return answer_at_head(cache, root, &row, (step, args), command, here, err);
@@ -7733,6 +7738,31 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// THE HOST A RECORD IS SCOPED TO IS THE RUN'S (AU30): two runs stating
+    /// different host overrides digest the same step run differently, and a
+    /// run stating none digests it as the compiled host, whatever the
+    /// process's own environment holds.
+    ///
+    /// Fails by: the override read back from the process slot, where neither
+    /// run's statement is set, so all three digests agree.
+    #[test]
+    fn a_records_host_is_read_from_the_runs_environment() {
+        let digest = |env: batten_ambient::host::HostEnv| {
+            let cache = crate::config::ParseCache::off().with_host_env(env);
+            run_digest(&cache, &[String::from("a")], &[String::from("b")], None)
+        };
+        let stated = |triple: &str| {
+            digest(batten_ambient::host::HostEnv::default().set(super::HOST_OVERRIDE_ENV, triple))
+        };
+        let unstated =
+            digest(batten_ambient::host::HostEnv::default().unset(super::HOST_OVERRIDE_ENV));
+        let one = stated("one-unknown-triple");
+        let two = stated("two-unknown-triple");
+        assert_ne!(one, two, "each run's own override scopes its record");
+        assert_ne!(one, unstated);
+        assert_ne!(two, unstated);
+    }
+
     /// Fails by: the flaky mark held process-wide, so a step in the same
     /// in-process lap as one that read a flaky key is held not green too; or
     /// a mark not taken by its read, so the step's next run is held as well.

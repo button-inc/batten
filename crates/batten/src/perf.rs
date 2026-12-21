@@ -455,7 +455,7 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
         }
     }
 
-    measure(cache.stores(), repo, options, &base_sha)
+    measure(cache, cache.stores(), repo, options, &base_sha)
 }
 
 /// The base to build the comparison arm from, or a could-not-look naming the
@@ -1595,6 +1595,7 @@ pub fn keep_head_as_base(
 
 /// Take the measurement.
 fn measure(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     repo: &Path,
     options: Options,
@@ -1634,7 +1635,9 @@ fn measure(
     // because the lap runs its `perf` group alone, after every other build
     // group, so no head build races the base arm here.
     let shared = repo.join(
-        batten_ambient::host::var("CARGO_TARGET_DIR")
+        cache
+            .env()
+            .var("CARGO_TARGET_DIR")
             .filter(|dir| !dir.is_empty())
             .unwrap_or_else(|| "target".to_owned()),
     );

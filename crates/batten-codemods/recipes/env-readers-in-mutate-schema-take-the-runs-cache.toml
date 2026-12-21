@@ -1,0 +1,80 @@
+requires = "^1.18"
+summary = "In `mutate/schema.rs`, environment readers and the private callers between them and a holder of the run's parse cache take it (CLOUD-2904 AU30): each named function gains a leading `cache` parameter and the readers' `batten_ambient::host` reads go through `cache.env()`; a test case calling one binds a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mirror_trusted",
+    "control_red",
+    "judge",
+    "judge_all",
+    "judge_env",
+    "judge_run",
+    "judge_todo",
+    "record_reach",
+    "run_cases",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "join-tuple-argument", functions = [
+    "record_reach",
+  ], first = "cache" },
+  { primitive = "pair-arguments", functions = [
+    "judge_todo",
+  ], pair = [
+    "cache",
+    "judging",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_journal_line_that_cannot_be_written_is_said",
+    "a_judging_run_sets_its_roots_its_switch_and_trusts_the_mirror",
+    "a_red_run_is_sealed_and_resumes_red",
+  ], statement = "let cache = crate::config::ParseCache::off();" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "mirror_trusted",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var_os",
+  ], to = "cache.env().var_os", within = [
+    "mirror_trusted",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::vars_os",
+  ], to = "cache.env().vars_os", within = [
+    "mirror_trusted",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn mirror_trusted(at: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    batten_ambient::host::var("BATTEN_X")
+}
+
+fn holder(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+    other::mirror_trusted(at);
+    mirror_trusted(at)
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("BATTEN_X")
+}
+"""
+after = """
+fn mirror_trusted(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    cache.env().var("BATTEN_X")
+}
+
+fn holder(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+    other::mirror_trusted(at);
+    mirror_trusted(cache, at)
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("BATTEN_X")
+}
+"""

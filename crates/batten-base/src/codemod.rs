@@ -914,9 +914,24 @@ pub fn bind_at_entry(
                             token.kind() == ra_ap_syntax::SyntaxKind::IDENT && token.text() == bound
                         })
                 };
-                let held = function
-                    .param_list()
-                    .is_some_and(|params| names(params.syntax()));
+                // A body's own `let` of the name, plain or inside a pattern,
+                // holds its own value: a binding above it is never read.
+                let bound_by_body = list.statements().any(|statement| {
+                    let ast::Stmt::LetStmt(local) = statement else {
+                        return false;
+                    };
+                    local.pat().is_some_and(|pat| {
+                        pat.syntax()
+                            .descendants()
+                            .filter_map(ast::IdentPat::cast)
+                            .filter_map(|ident| ident.name())
+                            .any(|name| name.text() == bound)
+                    })
+                });
+                let held = bound_by_body
+                    || function
+                        .param_list()
+                        .is_some_and(|params| names(params.syntax()));
                 if held || !names(list.syntax()) {
                     return None;
                 }

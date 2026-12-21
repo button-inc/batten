@@ -1221,6 +1221,33 @@ fn a_binding_skips_a_namesake_that_never_reads_it_or_already_holds_it() {
     );
 }
 
+/// A body that binds the name itself holds its own value: a `let` of the name,
+/// plainly or inside a tuple pattern, leaves the body unbound, while a body
+/// whose `let` only mentions the name on its right side is bound (ring 6
+/// bound a parse cache over a test whose `let (reach, seconds, cache, …)`
+/// shadowed it, leaving the binding unused and a re-run adding it back).
+///
+/// Fails by: the binding inserted above a body's own `let` of the name.
+#[test]
+fn a_binding_skips_a_body_that_binds_the_name_itself() {
+    const SOURCE: &str = "fn a_case() {\n    let (reach, cache) = (m(), m());\n    run(&cache);\n}\n\
+                          fn b_case() {\n    let cache = m();\n    run(&cache);\n}\n\
+                          fn c_case() {\n    let other = cache.get();\n    run(&other);\n}\n";
+    let once = codemod::bind_at_entry(
+        SOURCE,
+        Edition::E2024,
+        &["a_case", "b_case", "c_case"],
+        "let cache = C::off();",
+    )
+    .expect("parses");
+    assert_eq!(
+        once,
+        "fn a_case() {\n    let (reach, cache) = (m(), m());\n    run(&cache);\n}\n\
+         fn b_case() {\n    let cache = m();\n    run(&cache);\n}\n\
+         fn c_case() {\n    let cache = C::off();\n    let other = cache.get();\n    run(&other);\n}\n"
+    );
+}
+
 /// A body opening with items (`use …;`) gains the binding below them, never
 /// above: an item after a statement is clippy's `items_after_statements`.
 ///

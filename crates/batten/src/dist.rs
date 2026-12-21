@@ -460,6 +460,7 @@ pub fn run(
         return Ok(ExitCode::Internal);
     };
     build_and_stage(
+        cache,
         target,
         &package,
         (tool, by_dist),
@@ -481,6 +482,7 @@ fn piped(
 /// [`run`] past its reads: the stem, or the build `tool` (cargo-dist's when
 /// `by_dist`) through `run`, then the archive.
 fn build_and_stage(
+    cache: &crate::config::ParseCache,
     target: &str,
     package: &Package,
     (tool, by_dist): (Option<BuildTool>, bool),
@@ -489,7 +491,7 @@ fn build_and_stage(
 ) -> Result<ExitCode> {
     let stem = archive_stem(&package.name, &package.version, target);
     if by_dist {
-        return run_cargo_dist(target, package, &stem, (out, err), run);
+        return run_cargo_dist(cache, target, package, &stem, (out, err), run);
     }
     let Some(tool) = tool else {
         writeln!(out, "{stem}")?;
@@ -498,7 +500,7 @@ fn build_and_stage(
     if !ran_with(&package.root, &tool.argv(target, &package.bin), err, run)? {
         return Ok(ExitCode::Internal);
     }
-    let Some((archive, built)) = stage(package, target, &stem, err, run)? else {
+    let Some((archive, built)) = stage(cache, package, target, &stem, err, run)? else {
         return Ok(ExitCode::Internal);
     };
     writeln!(out, "archive={}", pointer(&archive, &package.root))?;
@@ -544,6 +546,7 @@ fn read_package(cache: &crate::config::ParseCache, err: &mut dyn Write) -> Resul
 /// the archive root. `Ok(Some((archive, binary)))`, or `Ok(None)` with the
 /// pointer on `err`.
 fn stage(
+    cache: &crate::config::ParseCache,
     package: &Package,
     target: &str,
     stem: &str,
@@ -572,7 +575,7 @@ fn stage(
     let argv = archiver_argv(
         target,
         cfg!(windows),
-        batten_ambient::host::var("SystemRoot").map(std::ffi::OsString::from),
+        cache.env().var("SystemRoot").map(std::ffi::OsString::from),
         archive.to_string_lossy().into_owned(),
         &built_dir,
         file,
@@ -699,6 +702,7 @@ fn preflight_with(
 /// binary it built archived under the versioned `stem` too, because every
 /// shipped engine fetches that name (`engine::release_asset`).
 fn run_cargo_dist(
+    cache: &crate::config::ParseCache,
     target: &str,
     package: &Package,
     stem: &str,
@@ -752,7 +756,7 @@ fn run_cargo_dist(
             return Ok(ExitCode::Internal);
         }
     }
-    let Some((archive, built)) = stage(package, target, stem, err, run)? else {
+    let Some((archive, built)) = stage(cache, package, target, stem, err, run)? else {
         return Ok(ExitCode::Internal);
     };
     writeln!(out, "archive={}", pointer(&archive, &package.root))?;
@@ -861,12 +865,13 @@ mod tests {
 
     #[test]
     fn a_stage_archives_the_built_binary_or_says_what_is_missing() {
+        let cache = crate::config::ParseCache::off();
         let package = scratch_package("dist-stage", true);
         let stem = archive_stem("batten", "1.0.0", TARGET);
         let staged = |script: Script| {
             let mut err = Vec::new();
             let (staged, _) = scripted(script, |run| {
-                stage(&package, TARGET, &stem, &mut err, run).unwrap()
+                stage(&cache, &package, TARGET, &stem, &mut err, run).unwrap()
             });
             (staged, String::from_utf8(err).unwrap())
         };
@@ -893,7 +898,7 @@ mod tests {
         let unbuilt = scratch_package("dist-stage-unbuilt", false);
         let mut err = Vec::new();
         let (missing, _) = scripted(GREEN, |run| {
-            stage(&unbuilt, TARGET, &stem, &mut err, run).unwrap()
+            stage(&cache, &unbuilt, TARGET, &stem, &mut err, run).unwrap()
         });
         assert_eq!(missing, None);
         assert!(
@@ -928,12 +933,13 @@ mod tests {
 
     #[test]
     fn a_cargo_dist_leg_reports_its_artifacts_only_when_each_step_held() {
+        let cache = crate::config::ParseCache::off();
         let package = scratch_package("dist-cargo-dist", true);
         let stem = archive_stem("batten", "1.0.0", TARGET);
         let leg = |script: Script| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let (code, _) = scripted(script, |run| {
-                run_cargo_dist(TARGET, &package, &stem, (&mut out, &mut err), run).unwrap()
+                run_cargo_dist(&cache, TARGET, &package, &stem, (&mut out, &mut err), run).unwrap()
             });
             (code, String::from_utf8(out).unwrap())
         };
@@ -957,11 +963,20 @@ mod tests {
 
     #[test]
     fn a_build_that_held_is_staged_and_one_that_failed_is_not() {
+        let cache = crate::config::ParseCache::off();
         let package = scratch_package("dist-build", true);
         let build = |script: Script, tool: Option<BuildTool>| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let (code, _) = scripted(script, |run| {
-                build_and_stage(TARGET, &package, (tool, false), (&mut out, &mut err), run).unwrap()
+                build_and_stage(
+                    &cache,
+                    TARGET,
+                    &package,
+                    (tool, false),
+                    (&mut out, &mut err),
+                    run,
+                )
+                .unwrap()
             });
             (code, String::from_utf8(out).unwrap())
         };

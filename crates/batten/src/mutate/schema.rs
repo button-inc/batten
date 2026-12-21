@@ -5532,13 +5532,14 @@ fn judge_args(
 ///
 /// The run could not be started.
 fn run_cases(
+    cache: &crate::config::ParseCache,
     judging: &Judging<'_>,
     id: u32,
     mutant: &Listed,
     cases: &BTreeSet<Case>,
     fail_fast: bool,
 ) -> anyhow::Result<Turn> {
-    let (ran, xml) = judge_run(judging, &id.to_string(), mutant, cases, fail_fast);
+    let (ran, xml) = judge_run(cache, judging, &id.to_string(), mutant, cases, fail_fast);
     // ONLY THE CASES THIS RUN SELECTED (CLOUD-2911): a same-named case in a
     // co-selected binary also runs, and its row neither kills, nor is cut,
     // nor leaves a case unrun.
@@ -5622,6 +5623,7 @@ fn judge_argv(
 /// ([`judge_temp`]), and its `JUnit` report, if it wrote one. The
 /// one argv and environment every judging run and the control share.
 fn judge_run(
+    cache: &crate::config::ParseCache,
     judging: &Judging<'_>,
     active: &str,
     mutant: &Listed,
@@ -5646,7 +5648,7 @@ fn judge_run(
         String::from("--config-file"),
         config.to_string_lossy().into_owned(),
     ]);
-    let env = judge_env(judging.work, &temp, &own.join("fixtures"), active);
+    let env = judge_env(cache, judging.work, &temp, &own.join("fixtures"), active);
     // KEPT, NEVER ECHOED: the verdict is the report and an error keeps its
     // words below, so the run's output is shown nowhere ([`super::Said::Kept`]).
     let ran = super::spawn_suite(
@@ -5699,6 +5701,7 @@ fn judge_scratch(
 /// cases. The temp root is BESIDE the mirror, never in it ([`judge_temp`]).
 /// AND THE MIRROR TRUSTED as the checkout is ([`mirror_trusted`]).
 fn judge_env(
+    cache: &crate::config::ParseCache,
     work: &std::path::Path,
     temp: &std::path::Path,
     fixtures: &std::path::Path,
@@ -5711,7 +5714,7 @@ fn judge_env(
             fixtures.to_string_lossy().into_owned(),
         ),
         (String::from(ACTIVE), active.to_owned()),
-        mirror_trusted(work),
+        mirror_trusted(cache, work),
     ]
 }
 
@@ -5724,8 +5727,8 @@ fn judge_env(
 /// pinned tool with `mise which` from the mirror failed before it ran: four
 /// `mutate_schema` and `step_journal` cases were red under reach and the
 /// judge alike, and every mutant they reached went unjudged.
-fn mirror_trusted(work: &std::path::Path) -> (String, String) {
-    super::trusted_staged(work, batten_ambient::host::var("MISE_TRUSTED_CONFIG_PATHS"))
+fn mirror_trusted(cache: &crate::config::ParseCache, work: &std::path::Path) -> (String, String) {
+    super::trusted_staged(work, cache.env().var("MISE_TRUSTED_CONFIG_PATHS"))
 }
 
 /// The directory beside the mirror that holds each judging run's `TMPDIR`.
@@ -5784,6 +5787,7 @@ fn judge_files(temp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBu
 ///
 /// A control run could not start, or failed and named no failed case.
 fn control_red(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     judging: &Judging<'_>,
     scope: &BTreeSet<Case>,
@@ -5813,7 +5817,7 @@ fn control_red(
     // mutant active is the baseline, and a cut would file it red.
     let (found, times) = control_batches(
         control_runs(&cases),
-        &mut |open, fail_fast| judge_run(judging, NULL_MUTANT, mutant, open, fail_fast),
+        &mut |open, fail_fast| judge_run(cache, judging, NULL_MUTANT, mutant, open, fail_fast),
         &mut |times| journal_or_say((stores, judging.store), &control_lines(judging, times), out),
     )?;
     red.extend(found);
@@ -6418,6 +6422,7 @@ type Sibling = (String, String, Option<usize>);
 /// [`phases`]); none reach it is a survivor no run could kill. A kill teaches
 /// its siblings which case to try first.
 fn judge(
+    cache: &crate::config::ParseCache,
     judging: &Judging<'_>,
     id: u32,
     mutant: &Listed,
@@ -6429,7 +6434,9 @@ fn judge(
         judging,
         (id, mutant, cases),
         (hints, journal),
-        |cases: &BTreeSet<Case>, fail_fast: bool| run_cases(judging, id, mutant, cases, fail_fast),
+        |cases: &BTreeSet<Case>, fail_fast: bool| {
+            run_cases(cache, judging, id, mutant, cases, fail_fast)
+        },
     )
 }
 
@@ -9114,7 +9121,8 @@ fn compile(
 ///
 /// A case failed unmutated, or the run could not be made.
 pub fn record_reach(
-    (stores, run_suite, work): (
+    (cache, stores, run_suite, work): (
+        &crate::config::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &RunSuite,
         &std::path::Path,
@@ -9193,7 +9201,7 @@ pub fn record_reach(
     env.extend([
         (String::from(REACH), base.to_string_lossy().into_owned()),
         (String::from(TREE_ENV), work.to_string_lossy().into_owned()),
-        mirror_trusted(work),
+        mirror_trusted(cache, work),
     ]);
     // THE CASES READ THE ORIGINALS, THE BUILD'S BINARIES RUN (CLOUD-2911): a
     // case scanning the tree read the rendering and went red here alone.
@@ -13344,6 +13352,7 @@ fn mutants_to_supervisor(handed: usize, reused: usize) {
 }
 
 fn judge_all(
+    cache: &crate::config::ParseCache,
     judging: &Judging<'_>,
     todo: &[u32],
     jobs: usize,
@@ -13388,7 +13397,7 @@ fn judge_all(
             // over no reaching case, so the same key reaches none
             // now, and `judge` answers it without a run.
             _ => {
-                let judged = judge(judging, id, mutant, cases, &hints, &journal);
+                let judged = judge(cache, judging, id, mutant, cases, &hints, &journal);
                 tally.judged(judged);
                 if red.is_some() {
                     poisoned(judged.verdict)
@@ -14993,7 +15002,7 @@ pub fn sweep(
         threads: judges.threads,
     };
     judge_todo(
-        judging,
+        (cache, judging),
         (&todo, judges.workers),
         (&classic, unviable, &schema, &reach),
         handback.map(|handback| (handback, live, listed_over, state.as_path())),
@@ -15010,7 +15019,7 @@ pub fn sweep(
 ///
 /// The control run, a hand-back or the report could not be written.
 fn judge_todo(
-    judging: Judging<'_>,
+    (cache, judging): (&crate::config::ParseCache, Judging<'_>),
     (todo, workers): (&[u32], usize),
     (classic, unviable, schema, reach): (&BTreeSet<u32>, usize, &Schema, &Reach),
     handback: Option<(&Handback<'_>, &std::path::Path, &str, &std::path::Path)>,
@@ -15022,6 +15031,7 @@ fn judge_todo(
     let at = stage_took(out, "originals shown", at)?;
     let handed = (handback.is_some(), classic, schema, reach);
     let (red, control) = control_red(
+        cache,
         judging.stores,
         &judging,
         &control_scope(&judging, todo, handed),
@@ -15029,7 +15039,7 @@ fn judge_todo(
     )?;
     let at = stage_took(out, "control", at)?;
     let judging = judging.with_red(&red).with_control(&control);
-    let mut verdicts = judge_all(&judging, todo, workers, out);
+    let mut verdicts = judge_all(cache, &judging, todo, workers, out);
     drop(shown);
     let at = stage_took(out, "judging", at)?;
     let (names, handed_unviable) = settle_handed(
@@ -16027,7 +16037,7 @@ fn reached(
     stage_took(out, "reach context", started)?;
     let before = (root.case_derivations(), root.case_unheld());
     let (reach, passed, whole) = record_reach(
-        (stores, run_suite, work),
+        (cache, stores, run_suite, work),
         target,
         state,
         &packages,
@@ -19769,6 +19779,7 @@ mod tests {
     /// holds sealed as whole.
     #[test]
     fn a_red_run_is_sealed_and_resumes_red() {
+        let cache = crate::config::ParseCache::off();
         let state = crate::scratch::scratch("schema-red-sealed");
         let work = state.join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -19817,6 +19828,7 @@ mod tests {
         let mut said = Vec::new();
         let (resumed, passed, whole) = record_reach(
             (
+                &cache,
                 &batten_facts::unit_store::OnDisk,
                 &RunSuite::default(),
                 &work,
@@ -20772,8 +20784,10 @@ mod tests {
     /// resolves a pinned tool from the mirror fails before it runs.
     #[test]
     fn a_judging_run_sets_its_roots_its_switch_and_trusts_the_mirror() {
+        let cache = crate::config::ParseCache::off();
         let work = std::path::Path::new("/s/tree");
         let env = judge_env(
+            &cache,
             work,
             std::path::Path::new("/s/judge-tmp/3"),
             std::path::Path::new("/s/tree/target/tmp/judge/3/fixtures"),
@@ -31393,7 +31407,13 @@ pub fn repo() -> u8 {{ scratch() }}
             threads: None,
         };
         let mut out = Vec::new();
-        let verdicts = judge_all(&judging, &[0], 1, &mut out);
+        let verdicts = judge_all(
+            &crate::config::ParseCache::off(),
+            &judging,
+            &[0],
+            1,
+            &mut out,
+        );
         assert_eq!(verdicts, [(0, Verdict::Uncovered)], "the verdict stands");
         let said = String::from_utf8(out).unwrap();
         assert!(
@@ -32661,7 +32681,8 @@ pub fn repo() -> u8 {{ scratch() }}
         };
         let todo: Vec<u32> = (0..105).collect();
         let mut out = Vec::new();
-        let mut verdicts = judge_all(&judging, &todo, 2, &mut out);
+        let run = crate::config::ParseCache::off();
+        let mut verdicts = judge_all(&run, &judging, &todo, 2, &mut out);
         verdicts.sort_by_key(|(id, _)| *id);
         assert!(verdicts[..101].iter().all(|(_, v)| *v == Verdict::Caught));
         assert_eq!(
@@ -32768,7 +32789,13 @@ pub fn repo() -> u8 {{ scratch() }}
             threads: None,
         };
         let mut out = Vec::new();
-        let verdicts = judge_all(&judging, &[0], 1, &mut out);
+        let verdicts = judge_all(
+            &crate::config::ParseCache::off(),
+            &judging,
+            &[0],
+            1,
+            &mut out,
+        );
         assert_eq!(verdicts, [(0, Verdict::Unjudged)]);
         assert!(
             !String::from_utf8(out)
