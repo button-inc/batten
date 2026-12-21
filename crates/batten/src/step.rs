@@ -1730,6 +1730,7 @@ pub struct SharedStore {
     pub join: fn(),
 }
 
+// PROCESS-WIDE: a function table the binary installs once at startup, the same for every run
 static SHARED_STORE: std::sync::OnceLock<SharedStore> = std::sync::OnceLock::new();
 
 /// Install the shared store's calls for this process. A second install is
@@ -1818,6 +1819,7 @@ pub fn config_table(text: &str) -> Option<toml::Table> {
 /// byte compare of the authority is a fraction of its parse.
 fn shared_config_table(text: &str) -> Option<std::sync::Arc<toml::Table>> {
     type Held = Option<(String, std::sync::Arc<toml::Table>)>;
+    // PROCESS-WIDE: a pure parse keyed by the whole text it parsed; any run asking with that text is owed this table
     static HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
     if let Ok(held) = HELD.lock()
         && let Some((held_text, table)) = held.as_ref()
