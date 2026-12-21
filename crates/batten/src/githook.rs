@@ -111,7 +111,7 @@ fn run(
     let Some(run) = declared.get(name) else {
         return Hooked::Exit(ExitCode::Success);
     };
-    let marker = batten_ambient::host::var(GATE_PID);
+    let marker = cache.env().var(GATE_PID);
     if marker.as_deref().is_some_and(crate::task::pid_exists) {
         let _ = writeln!(
             err,

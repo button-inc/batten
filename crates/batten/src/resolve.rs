@@ -1172,9 +1172,7 @@ fn parse_strictness(raw: &str, origin: &str) -> Result<Strictness> {
 /// missing or invalid, when the local file is invalid, or when any override
 /// would weaken a policy-bearing key.
 pub fn resolve(cache: &config::ParseCache, dir: &Path, overrides: &Overrides) -> Result<Resolved> {
-    resolve_with_env(cache, dir, overrides, &|name| {
-        batten_ambient::host::var(name)
-    })
+    resolve_with_env(cache, dir, overrides, &|name| cache.env().var(name))
 }
 
 /// Load the committed authority — layer 1 of the §8 chain.
@@ -2156,6 +2154,32 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    #[test]
+    fn the_env_layer_is_read_from_the_runs_environment() {
+        // AU30: `resolve` reads the env layer from the environment its run
+        // carries, so a raise stated only on the run reaches the resolution
+        // and the process's own environment is never consulted.
+        let tree = repo("env-on-the-run", "version = 1\n", None);
+        let run = |env: batten_ambient::host::HostEnv| {
+            config::ParseCache::off()
+                .with_files(tree.files.clone())
+                .with_host_env(env)
+        };
+        let raised =
+            run(batten_ambient::host::HostEnv::default().set("BATTEN_FAIL_ON_WARNING", "true"));
+        assert!(
+            resolve(&raised, &tree, &Overrides::default())
+                .unwrap()
+                .fail_on_warning
+        );
+        let unset = run(batten_ambient::host::HostEnv::default());
+        assert!(
+            !resolve(&unset, &tree, &Overrides::default())
+                .unwrap()
+                .fail_on_warning
+        );
     }
 
     /// A committed authority declaring one redirect class.

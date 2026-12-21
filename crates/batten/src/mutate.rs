@@ -5356,10 +5356,7 @@ impl ChangeInputs {
             material.extend_from_slice(part);
         };
         for name in PASS_ENV {
-            put(batten_ambient::host::var(name)
-                .unwrap_or_default()
-                .trim()
-                .as_bytes());
+            put(cache.env().var(name).unwrap_or_default().trim().as_bytes());
         }
         for word in command {
             put(word.as_bytes());

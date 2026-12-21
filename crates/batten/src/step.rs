@@ -2190,7 +2190,7 @@ fn tool_said(
     if let Some(words) = after(tool, &crate::mutate::resume::ENV) {
         return answered(
             crate::mutate::resume::env_ask(words)
-                .and_then(|declared| env_lines(&declared, batten_ambient::host::vars_os()))
+                .and_then(|declared| env_lines(&declared, cache.env().vars_os()))
                 .map(|lines| lines.join("\n")),
         );
     }
@@ -2343,7 +2343,7 @@ use crate::exec::LAP_BASE;
 /// never read. `land` and CI still set it, and a set value wins.
 #[must_use]
 pub fn env_var(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Option<String> {
-    let set = crate::exec::published_var(name).or_else(|| batten_ambient::host::var(name));
+    let set = crate::exec::published_var(name).or_else(|| cache.env().var(name));
     if name == HOST_VAR {
         return set.or_else(|| Some(HOST.to_owned()));
     }
@@ -2364,7 +2364,9 @@ pub const HOST_VAR: &str = "BATTEN_HOST";
 /// else with the declared trunk's tracking ref; `None` when none resolves.
 #[must_use]
 pub fn computed_lap_base(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
-    let against = batten_ambient::host::var("BATTEN_SPEC_BASE")
+    let against = cache
+        .env()
+        .var("BATTEN_SPEC_BASE")
         .filter(|value| !value.is_empty())
         .or_else(|| {
             crate::worktree::declared_trunk(cache, root)
@@ -5622,7 +5624,7 @@ pub fn run_cover(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let var = |name: &str| batten_ambient::host::var(name).unwrap_or_default();
+    let var = |name: &str| cache.env().var(name).unwrap_or_default();
     let (roster, proof, exempt) = (var(ROSTER_VAR), var(PROOF_VAR), var(EXEMPT_VAR));
     let roster = listed(&roster);
     if roster.is_empty() {

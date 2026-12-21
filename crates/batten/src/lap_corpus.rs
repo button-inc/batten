@@ -643,7 +643,7 @@ pub fn run(
     ask: &Ask<'_>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let lap = Lap::from_vars(root, &|name| batten_ambient::host::var(name));
+    let lap = Lap::from_vars(root, &|name| cache.env().var(name));
     run_from(cache, root, ask, &lap, out)
 }
 

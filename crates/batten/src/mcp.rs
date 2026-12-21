@@ -274,7 +274,9 @@ fn credential(
         return helped(cache, row, id, key, entry, root).map(Some);
     }
     if let Some(name) = &row.env {
-        let value = batten_ambient::host::var(name)
+        let value = cache
+            .env()
+            .var(name)
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
@@ -287,7 +289,9 @@ fn credential(
     let name = row.file_from.as_ref().ok_or_else(|| {
         anyhow::anyhow!("mcp: source {id} declares a credential naming neither env nor file_from")
     })?;
-    let at = batten_ambient::host::var(name)
+    let at = cache
+        .env()
+        .var(name)
         .map(std::ffi::OsString::from)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {

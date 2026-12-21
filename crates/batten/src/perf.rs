@@ -415,8 +415,7 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
     // setup failure rather than measuring against the wrong base.
     // SET ONLY, NEVER COMPUTED: `step::env_var` falls back to a lap base
     // computed from the process's working directory, which is not `repo`.
-    let set = crate::exec::published_var(BASE_REF_VAR)
-        .or_else(|| batten_ambient::host::var(BASE_REF_VAR));
+    let set = crate::exec::published_var(BASE_REF_VAR).or_else(|| cache.env().var(BASE_REF_VAR));
     let base_ref = match set {
         Some(named) if !named.trim().is_empty() => named,
         _ => trunk(cache, repo, "perf-pair")?.tracking,
@@ -2244,7 +2243,7 @@ const RUNNER_VAR: &str = "BENCH_RUNNER";
 /// A checkout whose branch cannot be resolved, or with no trunk to compare it to.
 pub fn on_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Result<Option<String>> {
     // `$BENCH_TRUNK`, else the declared trunk's short name (CLOUD-2188).
-    let trunk = match batten_ambient::host::var(TRUNK_VAR) {
+    let trunk = match cache.env().var(TRUNK_VAR) {
         Some(named) => named,
         None => trunk(cache, repo, "perf record")?.short,
     };

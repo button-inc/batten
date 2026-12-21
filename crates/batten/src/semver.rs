@@ -326,7 +326,7 @@ pub fn against_rustdoc(
 /// how the caller's root reaches it, exactly as it does for them.
 #[must_use]
 pub fn toolchain(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
-    if let Some(named) = named_toolchain(batten_ambient::host::var("SEMVER_TOOLCHAIN")) {
+    if let Some(named) = named_toolchain(cache.env().var("SEMVER_TOOLCHAIN")) {
         return Some(named);
     }
     // Through the ladder (CLOUD-1494), and this one is the site where bypassing it

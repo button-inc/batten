@@ -241,7 +241,7 @@ pub fn run(
         return Ok(ExitCode::Violation);
     }
     let command = argv(&request.command, &request.arg_env, |name| {
-        batten_ambient::host::var(name)
+        cache.env().var(name)
     })?;
     let Some(program) = command.first() else {
         return Err(UsageError::raise("ci step: no command after `--`"));
@@ -282,7 +282,7 @@ pub fn run(
     }
     let runner = |var: &str, text: &str| {
         append_to(
-            batten_ambient::host::var(var).map(std::ffi::OsString::from),
+            cache.env().var(var).map(std::ffi::OsString::from),
             var,
             text,
         )

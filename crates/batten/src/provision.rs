@@ -1673,7 +1673,7 @@ fn credential_check(
         // Into a `Secret` at the READ, which is the only place that keeps the
         // window shut: a value bound to a `String` first is a value some later
         // edit can print, and the whole class this fixes is later edits.
-        .filter_map(|name| batten_ambient::host::var(name).map(Secret::new))
+        .filter_map(|name| cache.env().var(name).map(Secret::new))
         .filter(|value| !value.is_empty())
         .any(|value| credential_usable(answering, &value, probe))
     {
@@ -1920,7 +1920,7 @@ fn resolved_env(
     // afterwards — a value that is a `String` for three lines is a value three
     // lines can print.
     resolved_env_from(rules, credential, &trust_names, &|name| {
-        batten_ambient::host::var(name).map(Secret::new)
+        cache.env().var(name).map(Secret::new)
     })
 }
 

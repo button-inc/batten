@@ -1070,7 +1070,7 @@ fn run_variables(cache: &crate::config::ParseCache, root: &Path) -> String {
     format!(
         "{}\x1f{}",
         flags_digest(&schema::build_flags()),
-        env_digest(batten_ambient::host::vars_os(), &journal_env(cache, root))
+        env_digest(cache.env().vars_os(), &journal_env(cache, root))
     )
 }
 
@@ -1138,7 +1138,7 @@ fn select(
             ..Census::default()
         });
     }
-    let env = env_digest(batten_ambient::host::vars_os(), &journal_env(cache, root));
+    let env = env_digest(cache.env().vars_os(), &journal_env(cache, root));
     // THE RUN'S ENVIRONMENT, for a seed that runs under its own to key the
     // passes this run leaves on ([`seed_passes`]).
     crate::durable::replace(state.join(RUN_ENV), &env)?;
@@ -1336,7 +1336,7 @@ pub fn held_census(
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
 ) -> Result<(HeldCases, Census)> {
-    let dump = batten_ambient::host::var(CENSUS_DUMP).map(std::ffi::OsString::from);
+    let dump = cache.env().var(CENSUS_DUMP).map(std::ffi::OsString::from);
     // THE COMPILER IS ASKED ONLY WHERE A RECORD IS SEALED: an empty store
     // decides nothing a build could key.
     let judged = held_census_with(stores, root, resources, env, || {
@@ -2788,7 +2788,7 @@ fn seeds_inline(lap: Option<&str>, holder: Option<&str>) -> bool {
 #[must_use]
 pub fn seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
     seed_with(cache, root, |name| {
-        batten_ambient::host::var(name).map(std::ffi::OsString::from)
+        cache.env().var(name).map(std::ffi::OsString::from)
     })
 }
 
@@ -2950,7 +2950,9 @@ pub fn lap_ended(cache: &crate::config::ParseCache, root: &Path) -> Option<Seede
         .join("test-run");
     std::fs::remove_file(state.join(SEED_PENDING)).ok()?;
     if ci_named(
-        batten_ambient::host::var("CI")
+        cache
+            .env()
+            .var("CI")
             .map(std::ffi::OsString::from)
             .as_deref(),
     ) {

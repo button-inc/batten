@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e875e0b16334538f70068326376b0fc106e8c87399ea40045b9eb82851fb21ea" }
+engine = { source = "72549e87434dcfbe1fb98605b92404940e6cfd12868354d5b8aa5f41d00c44e8" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23170,3 +23170,7 @@ file = "crates/batten-codemods/recipes/pauses-hold-on-the-runs-clock.toml"
 [[codemod]]
 name = "lib-env-reads-on-the-run"
 file = "crates/batten-codemods/recipes/lib-env-reads-on-the-run.toml"
+
+[[codemod]]
+name = "env-reads-on-the-run"
+file = "crates/batten-codemods/recipes/env-reads-on-the-run.toml"

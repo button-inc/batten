@@ -2338,7 +2338,7 @@ pub fn pull_at_start(
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> Option<usize> {
-    let value = batten_ambient::host::var(crate::session::STATE_REPO_ENV);
+    let value = cache.env().var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
         .into_iter()

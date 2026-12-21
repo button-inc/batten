@@ -440,7 +440,7 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let from_env = batten_ambient::host::var(BUILD_TOOL_ENV);
+    let from_env = cache.env().var(BUILD_TOOL_ENV);
     let by_dist =
         !stem && named_build_tool(build_tool, from_env.as_deref()).as_deref() == Some(CARGO_DIST);
     // `None` here IS the stem request (or cargo-dist's, which is no `BuildTool`).

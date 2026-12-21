@@ -1120,7 +1120,7 @@ fn replay(
         &tree,
         &target,
         &crate::lap_tree::build_root(root),
-        batten_ambient::host::var(MISE_TRUST).as_deref(),
+        cache.env().var(MISE_TRUST).as_deref(),
     );
     // THE TOOL IS PROBED BEFORE ANY ANSWER IS READ. `cargo` exits 101 both for a
     // build that failed and for a subcommand it cannot find, so without this a
@@ -1585,7 +1585,7 @@ fn dependency_keys(
         return deps;
     }
     let env = crate::mutate::resume::env_digest(
-        batten_ambient::host::vars_os(),
+        cache.env().vars_os(),
         &crate::mutate::resume::journal_env(cache, root),
     );
     let Ok(held) = crate::mutate::resume::held_cases(cache, stores, root, resources, &env) else {
