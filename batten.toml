@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "18ea702d48e1f447bc5673bb996761b4ca324dc541c43eb7d3efee126aa30f60" }
+engine = { source = "9c27d34f69e88e4f120827dcbe9b0679a659f2413dd4fd0f4f395d7d5b20b4a9" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22994,3 +22994,11 @@ file = "crates/batten-codemods/recipes/board-decide-takes-the-runs-stores.toml"
 [[codemod]]
 name = "policy-cache-cases-own-their-stores"
 file = "crates/batten-codemods/recipes/policy-cache-cases-own-their-stores.toml"
+
+[[codemod]]
+name = "declared-sweep-takes-the-runs-suite"
+file = "crates/batten-codemods/recipes/declared-sweep-takes-the-runs-suite.toml"
+
+[[codemod]]
+name = "declared-sweep-pairs-the-runs-suite"
+file = "crates/batten-codemods/recipes/declared-sweep-pairs-the-runs-suite.toml"

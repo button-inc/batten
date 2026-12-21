@@ -23487,7 +23487,7 @@ fn run_mutate(
         }
         cli::MutateCommand::Sweep => {
             let command = table.map_or(&[][..], |table| table.command.as_slice());
-            run_mutate_sweep(cache, root, names, command, out, err)
+            run_mutate_sweep(run_suite, cache, root, names, command, out, err)
         }
         cli::MutateCommand::Cargo => run_mutate_cargo(cache, fixture, run_suite, root, out, err),
     }
@@ -23547,7 +23547,8 @@ fn run_reach_seed(
     );
     // THE SAME RUNNER PROBE AS THE SWEEP (CLOUD-2881): the seed lists and builds
     // the schema too, so a missing nextest is could-not-look before either.
-    let Some(runner) = mutate_cargo_runner(cache, fixture.answering(), root, out, err)? else {
+    let Some(runner) = mutate_cargo_runner(run_suite, cache, fixture.answering(), root, out, err)?
+    else {
         return Ok(ExitCode::Internal);
     };
     let listed_over = mutate::cover::source_digest(root)?;
@@ -23631,13 +23632,14 @@ fn run_reach_seed(
 /// Every mutant is judged under nextest, and a sweep without it used to find
 /// out only after the schema build, 7-20 minutes in.
 fn mutate_cargo_runner(
+    run_suite: &crate::mutate::schema::RunSuite,
     cache: &config::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Option<PathBuf>> {
-    let nextest_absent = mutate::nextest_absent(root);
+    let nextest_absent = mutate::nextest_absent(run_suite, root);
     if let Some(finding) = &nextest_absent {
         writeln!(out, "{finding}")?;
     }
@@ -23829,7 +23831,8 @@ fn run_mutate_cargo(
     if passed_whole(stores, pass.as_ref(), out)? {
         return Ok(ExitCode::Success);
     }
-    let Some(runner) = mutate_cargo_runner(cache, fixture.answering(), root, out, err)? else {
+    let Some(runner) = mutate_cargo_runner(run_suite, cache, fixture.answering(), root, out, err)?
+    else {
         return Ok(ExitCode::Internal);
     };
     // CARGO-MUTANTS' OWN GENERATOR, THE SCHEMA'S BUILD (CLOUD-2253): one build
@@ -24146,7 +24149,30 @@ fn said_after_the_sweep(keyed: usize, out: &mut dyn Write) -> Result<usize> {
 
 /// `batten mutate sweep`: the declared runner over the narrowed set, or the one
 /// registered runner `$MUTANT_RUNNER` names over its half of the change.
+/// The declared sweep's answer for its phase, where the phase answers it.
+/// A DECLARED ROW HAS NO BUILD OR REACH TO SHARE (CLOUD-2789): under the reach
+/// phase every row is left to the shards, which judge it as before; a phase
+/// that does not parse is a usage error. `None` under the judge phase.
+fn declared_phase_answer(out: &mut dyn Write, err: &mut dyn Write) -> Result<Option<ExitCode>> {
+    match mutate::schema::phase_parsed(host::var(mutate::schema::PHASE).as_deref()) {
+        Ok(mutate::schema::Phase::Judge) => Ok(None),
+        Ok(mutate::schema::Phase::Reach) => {
+            writeln!(
+                out,
+                "mutate: {}=reach: the declared rows share no build or reach; the shards judge them",
+                mutate::schema::PHASE
+            )?;
+            Ok(Some(ExitCode::Success))
+        }
+        Err(reason) => {
+            writeln!(err, "::error:: mutate: {reason}")?;
+            Ok(Some(ExitCode::Usage))
+        }
+    }
+}
+
 fn run_mutate_sweep(
+    run_suite: &crate::mutate::schema::RunSuite,
     cache: &config::ParseCache,
     root: &Path,
     names: Vec<String>,
@@ -24156,22 +24182,8 @@ fn run_mutate_sweep(
 ) -> Result<ExitCode> {
     // AN ORPHANED SWEEP ENDS ITSELF (CLOUD-2854), its suites and its lock too.
     mutate::watch_parent();
-    // A DECLARED ROW HAS NO BUILD OR REACH TO SHARE (CLOUD-2789): under the
-    // reach phase every row is left to the shards, which judge it as before.
-    match mutate::schema::phase_parsed(host::var(mutate::schema::PHASE).as_deref()) {
-        Ok(mutate::schema::Phase::Judge) => {}
-        Ok(mutate::schema::Phase::Reach) => {
-            writeln!(
-                out,
-                "mutate: {}=reach: the declared rows share no build or reach; the shards judge them",
-                mutate::schema::PHASE
-            )?;
-            return Ok(ExitCode::Success);
-        }
-        Err(reason) => {
-            writeln!(err, "::error:: mutate: {reason}")?;
-            return Ok(ExitCode::Usage);
-        }
+    if let Some(answered) = declared_phase_answer(out, err)? {
+        return Ok(answered);
     }
     let registry =
         match mutate::Registry::from_env().and_then(|registry| registry.with_command(command)) {
@@ -24234,7 +24246,15 @@ fn run_mutate_sweep(
     let (swept, lines) = disk_watch::around(
         disk_watcher(root, prune_rules.as_ref()),
         || -> Result<ExitCode> {
-            let declared = run_declared_sweep(cache, root, narrowed, &registry, parsed, out, err)?;
+            let declared = run_declared_sweep(
+                (run_suite, cache),
+                root,
+                narrowed,
+                &registry,
+                parsed,
+                out,
+                err,
+            )?;
             let Some(id) = runner else {
                 return Ok(declared);
             };
@@ -24393,7 +24413,7 @@ fn foreign_singleton(files: &dyn crate::fsio::files::Files, root: &Path) -> Opti
 
 /// The declared runner over the narrowed (and possibly sharded) gates.
 fn run_declared_sweep(
-    cache: &crate::config::ParseCache,
+    (run_suite, cache): (&crate::mutate::schema::RunSuite, &crate::config::ParseCache),
     root: &Path,
     narrowed: Narrowed,
     registry: &mutate::Registry,
@@ -24444,13 +24464,14 @@ fn run_declared_sweep(
     // still carries exactly the tracked bytes.
     let work = mutate::work_dir(root);
     std::fs::create_dir_all(&work)?;
-    let sweep = match mutate::sweep_shard(cache, root, &names, work, registry, shard, err) {
-        Ok(sweep) => sweep,
-        Err(reason) => {
-            writeln!(err, "::error:: mutate: {reason}")?;
-            return Ok(ExitCode::Internal);
-        }
-    };
+    let sweep =
+        match mutate::sweep_shard((run_suite, cache), root, &names, work, registry, shard, err) {
+            Ok(sweep) => sweep,
+            Err(reason) => {
+                writeln!(err, "::error:: mutate: {reason}")?;
+                return Ok(ExitCode::Internal);
+            }
+        };
     for finding in &sweep.findings {
         writeln!(out, "{finding}")?;
     }

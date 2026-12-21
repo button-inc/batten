@@ -1729,12 +1729,6 @@ fn absent_runners(registry: &Registry, command: impl Fn(&str) -> bool) -> Vec<&'
 /// names it.
 pub const NEXTEST: &str = "cargo-nextest";
 
-/// `cargo <subcommand> --version` answers from `root`.
-fn cargo_answers(root: &Path, subcommand: &str) -> bool {
-    let args = [subcommand, "--version"].map(String::from);
-    spawn(root, Program::Cargo, &args, &[], HOUSEKEEPING_BOUND).is_ok_and(|ran| ran.passed())
-}
-
 /// The could-not-look finding for a runner whose program does not answer.
 fn runner_absent(runner: &str) -> Finding {
     Finding {
@@ -1753,8 +1747,8 @@ fn runner_absent(runner: &str) -> Finding {
 /// schema build, measured at 7-20 minutes cold. Asked first, a missing runner
 /// is could-not-look in seconds.
 #[must_use]
-pub fn nextest_absent(root: &Path) -> Option<Finding> {
-    (!cargo_answers(root, "nextest")).then(|| runner_absent(NEXTEST))
+pub fn nextest_absent(run_suite: &crate::mutate::schema::RunSuite, root: &Path) -> Option<Finding> {
+    (!run_suite.reach().runner_answers(root)).then(|| runner_absent(NEXTEST))
 }
 
 /// The `runner-absent` for a registered runner the sweep could not fetch.
@@ -3482,7 +3476,8 @@ fn spawn_arm(
 /// invoking task provides, exactly as `sed` and `cargo` do, so one missing
 /// program used to end the whole sweep with an error naming nothing about the
 /// gates it never reached.
-fn run_suite(
+fn run_row_suite(
+    run_suite: &crate::mutate::schema::RunSuite,
     cache: &crate::config::ParseCache,
     staged: &Staged,
     root: &Path,
@@ -3536,9 +3531,9 @@ fn run_suite(
         // paying that inside the per-case bound is how a slow compile reads as
         // `suite-did-not-run`. A build that fails here is left for the timed run
         // to report.
-        let mut build = vec![String::from("test"), String::from("--no-run")];
-        build.extend(overlay_features(root));
-        let _ = spawn(dir, Program::Cargo, &build, &env, build_bound());
+        let _ = run_suite
+            .reach()
+            .build_tests(dir, &overlay_features(root), &env);
     }
     if let Some(built) = prebuilt.filter(|_| cargo) {
         built.dirty.set(reuse.is_none());
@@ -3601,7 +3596,7 @@ fn run_suite(
 
 /// What a finished suite run `ran` selected, read by the suite's own reader,
 /// and [`ended_at_bound`] where its bound ended it (CLOUD-1860): the half of
-/// [`run_suite`] after the spawn, a function of the run alone, so the bound's
+/// [`run_row_suite`] after the spawn, a function of the run alone, so the bound's
 /// branch is reached in process (CLOUD-2904).
 fn selection_of(ran: &Ran, suite: &Suite, want: &str, dir: &Path, junit: &Path) -> Selection {
     let selection = match suite {
@@ -4497,7 +4492,7 @@ fn unproving(root: &Path, row: &Row) -> Option<Verdict> {
     (code_lines_changed(&before, &after) == 0).then_some(Verdict::SelfMutatingRow)
 }
 
-/// Whether [`run_suite`] builds before it runs: only a cargo suite, and only
+/// Whether [`run_row_suite`] builds before it runs: only a cargo suite, and only
 /// where the recorded binaries are not reused or a rebuild left them dirty.
 /// Apart so a case can reach it: what a build spent on another runner's suite
 /// changes is time and the uplifted binaries, never a verdict a case can read.
@@ -4549,6 +4544,7 @@ fn registered_modules(
 
 /// Judge one row.
 fn judge_row(
+    run_suite: &crate::mutate::schema::RunSuite,
     cache: &crate::config::ParseCache,
     root: &Path,
     staged: &mut Staged,
@@ -4607,7 +4603,7 @@ fn judge_row(
     let clean = if let Some(held) = staged.controls.get(&control) {
         *held
     } else {
-        let ran = run_suite(cache, staged, root, suite, row, prebuilt);
+        let ran = run_row_suite(run_suite, cache, staged, root, suite, row, prebuilt);
         if kept(&ran) {
             staged.controls.insert(control, ran);
         }
@@ -4664,7 +4660,7 @@ fn judge_row(
         return Ok(Verdict::SelfMutatingRow);
     }
 
-    let mutated = run_suite(cache, staged, root, suite, row, prebuilt);
+    let mutated = run_row_suite(run_suite, cache, staged, root, suite, row, prebuilt);
     // THE SAME GUARD, AND HERE IT IS THE DANGEROUS DIRECTION. The clean run's
     // timeout costs a could-not-look reported under the wrong name; this one
     // would be read as evidence. A killed run exits non-zero, so without this
@@ -5505,7 +5501,7 @@ struct Prebuilt {
     /// writes the binaries at the SAME uplifted paths the record names, so after
     /// an embedded row's mutated run they hold that row's mutant, and a later row
     /// reusing them would be judged against it. Set by every rebuild, cleared by
-    /// the clean rebuild [`run_suite`] owes before the next reuse.
+    /// the clean rebuild [`run_row_suite`] owes before the next reuse.
     dirty: std::cell::Cell<bool>,
 }
 
@@ -5759,26 +5755,6 @@ fn test_crates(metadata: &Path) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Run `args` in `staged` and keep its standard output at `into`.
-fn record_document(
-    root: &Path,
-    staged: &Staged,
-    program: Program<'_>,
-    args: &[String],
-    into: &Path,
-) -> Option<()> {
-    let ran = spawn(
-        staged.dir(),
-        program,
-        args,
-        &nextest_env(root, staged.dir()),
-        build_bound(),
-    )
-    .ok()?;
-    let document = ran.stdout.lines().find(|line| line.starts_with('{'))?;
-    (ran.passed() && crate::durable::replace(into, document).is_ok()).then_some(())
-}
-
 /// Whether a sweep over `names` owes the cargo build ([`build_if_owed`]): a
 /// row the registry declares, not recorded caught, that runs under a cargo
 /// suite.
@@ -5810,7 +5786,7 @@ fn build_owed(
 /// SAID ON `progress` WHEN IT BUILDS: the build is minutes, so a sweep that
 /// paid it says so, and a sweep that skipped it is told apart by its silence.
 fn build_if_owed(
-    cache: &crate::config::ParseCache,
+    (run_suite, cache): (&crate::mutate::schema::RunSuite, &crate::config::ParseCache),
     root: &Path,
     names: &[String],
     registry: &Registry,
@@ -5837,20 +5813,13 @@ fn build_if_owed(
         test_embedded: Vec::new(),
         dirty: std::cell::Cell::new(false),
     };
-    let mut list = [
-        "nextest",
-        "list",
-        "--list-type",
-        "binaries-only",
-        "--message-format",
-        "json",
-    ]
-    .map(String::from)
-    .to_vec();
-    list.extend(overlay_features(root));
-    record_document(root, staged, Program::Cargo, &list, &prebuilt.binaries)?;
-    let metadata = ["metadata", "--format-version", "1", "--no-deps"].map(String::from);
-    record_document(root, staged, Program::Cargo, &metadata, &prebuilt.metadata)?;
+    let (binaries, metadata) = run_suite.reach().prebuilt(
+        staged.dir(),
+        &overlay_features(root),
+        &nextest_env(root, staged.dir()),
+    )?;
+    crate::durable::replace(&prebuilt.binaries, &binaries).ok()?;
+    crate::durable::replace(&prebuilt.metadata, &metadata).ok()?;
     // THE BUILD DIRECTORY, where cargo writes dep-info and build-script output
     // (#1276): `suite_env` puts intermediates in the checkout's `target`, and
     // only uplifts in `SUITE_TARGET`. Read from the uplift directory, no `.d`
@@ -5881,12 +5850,14 @@ fn with_embedded(prebuilt: Prebuilt, target: &Path, staged: &Path) -> Prebuilt {
 ///
 /// A tree that cannot be staged is could-not-look (→ exit `3`).
 pub fn sweep(
+    run_suite: &crate::mutate::schema::RunSuite,
     cache: &crate::config::ParseCache,
     root: &Path,
     names: &[String],
     work: PathBuf,
 ) -> Result<Sweep> {
     sweep_owned(
+        run_suite,
         cache,
         root,
         names,
@@ -5907,6 +5878,7 @@ pub fn sweep(
 ///
 /// [`sweep`]'s.
 pub fn sweep_owned(
+    run_suite: &crate::mutate::schema::RunSuite,
     cache: &crate::config::ParseCache,
     root: &Path,
     names: &[String],
@@ -5914,7 +5886,15 @@ pub fn sweep_owned(
     registry: &Registry,
     progress: &mut dyn std::io::Write,
 ) -> Result<Sweep> {
-    sweep_shard(cache, root, names, work, registry, None, progress)
+    sweep_shard(
+        (run_suite, cache),
+        root,
+        names,
+        work,
+        registry,
+        None,
+        progress,
+    )
 }
 
 /// The gate-level finding that stops every row of `gate` before any runs, if
@@ -5982,13 +5962,14 @@ type ShardRow<'a> = (&'a String, &'a Gate, &'a Row);
 /// hid which declarations went unjudged: three of `report-only`'s four rows
 /// read as enforced while the sweep never applied them.
 fn without_absent_nextest<'a>(
+    run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     mine: Vec<ShardRow<'a>>,
 ) -> (Vec<ShardRow<'a>>, Vec<Finding>) {
     let runs_nextest = |(_, gate, row): &ShardRow<'_>| {
         !declares_own_case(root, row) && matches!(gate.suite_for(row), Some(Suite::Cargo { .. }))
     };
-    let absent = mine.iter().any(runs_nextest) && !cargo_answers(root, "nextest");
+    let absent = mine.iter().any(runs_nextest) && !run_suite.reach().runner_answers(root);
     if !absent {
         return (mine, Vec::new());
     }
@@ -6085,7 +6066,7 @@ fn gates_of_shard<'a>(
 ///
 /// [`sweep`]'s.
 pub fn sweep_shard(
-    cache: &crate::config::ParseCache,
+    (run_suite, cache): (&crate::mutate::schema::RunSuite, &crate::config::ParseCache),
     root: &Path,
     names: &[String],
     work: PathBuf,
@@ -6110,7 +6091,7 @@ pub fn sweep_shard(
         .filter(|(number, _)| shard_owns_row(*number, shard))
         .map(|(_, row)| row)
         .collect();
-    let (mine, nextest_absent) = without_absent_nextest(root, mine);
+    let (mine, nextest_absent) = without_absent_nextest(run_suite, root, mine);
     // The gates holding a row of this shard's: only they can owe it a build.
     let mut holding: Vec<String> = mine.iter().map(|(name, _, _)| (*name).clone()).collect();
     holding.dedup();
@@ -6138,7 +6119,15 @@ pub fn sweep_shard(
     let record = record_dir(root).join(CAUGHT_RECORD);
     let (recorded, caught) = recorded_and_caught(stores, &record, &work, bypassed);
     let mut staged = Staged::new(root, work)?;
-    let prebuilt = build_if_owed(cache, root, &holding, registry, &caught, &staged, progress);
+    let prebuilt = build_if_owed(
+        (run_suite, cache),
+        root,
+        &holding,
+        registry,
+        &caught,
+        &staged,
+        progress,
+    );
     let mut declared = 0;
     let mut replayed = 0;
     for (name, gate, row) in mine {
@@ -6155,7 +6144,15 @@ pub fn sweep_shard(
             continue;
         }
         let started = std::time::Instant::now();
-        let verdict = judge_row(cache, root, &mut staged, gate, row, prebuilt.as_ref())?;
+        let verdict = judge_row(
+            run_suite,
+            cache,
+            root,
+            &mut staged,
+            gate,
+            row,
+            prebuilt.as_ref(),
+        )?;
         if !bypassed {
             record_row(stores, &record, &key, &verdict);
         }
@@ -10018,7 +10015,10 @@ mod tests {
         for k in 0..2 {
             let mut progress = Vec::new();
             let sweep = sweep_shard(
-                &crate::config::ParseCache::off(),
+                (
+                    &crate::mutate::schema::RunSuite::real(),
+                    &crate::config::ParseCache::off(),
+                ),
                 &root,
                 &names,
                 work.clone(),
@@ -10069,7 +10069,10 @@ mod tests {
         let root = fixture("sweep-empty-shard");
         let work = fixture("sweep-empty-shard-work");
         let sweep = sweep_shard(
-            &crate::config::ParseCache::off(),
+            (
+                &crate::mutate::schema::RunSuite::real(),
+                &crate::config::ParseCache::off(),
+            ),
             &root,
             &[String::from("aa-missing")],
             work.clone(),

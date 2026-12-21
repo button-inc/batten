@@ -1930,6 +1930,20 @@ fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
     );
 }
 
+/// The declared sweep asks the RUN'S suite whether its runner answers (AU24),
+/// never cargo directly: at this repository's root, where the real nextest
+/// answers, a run handed a suite whose runner is absent is told so.
+#[test]
+fn a_declared_sweep_asks_the_runs_suite_whether_its_runner_answers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let absent = batten::mutate::schema::RunSuite::fake(Named("no runner"));
+    let finding = batten::mutate::nextest_absent(&absent, root);
+    assert!(
+        finding.is_some_and(|finding| finding.to_string().contains(batten::mutate::NEXTEST)),
+        "the run's suite said its runner is absent"
+    );
+}
+
 /// A suite that answers every listing with its own name, as an error, so a
 /// caller can tell which suite its run drove.
 struct Named(&'static str);
@@ -1973,6 +1987,23 @@ impl batten::mutate::schema::Suite for Named {
         _: Option<batten::capture::Watching<'_>>,
     ) -> anyhow::Result<batten::mutate::Ran> {
         Err(anyhow::anyhow!(self.0))
+    }
+
+    fn runner_answers(&self, _: &Path) -> bool {
+        false
+    }
+
+    fn build_tests(
+        &self,
+        _: &Path,
+        _: &[String],
+        _: &[(String, String)],
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        Err(anyhow::anyhow!(self.0))
+    }
+
+    fn prebuilt(&self, _: &Path, _: &[String], _: &[(String, String)]) -> Option<(String, String)> {
+        None
     }
 }
 

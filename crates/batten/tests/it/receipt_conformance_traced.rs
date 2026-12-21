@@ -381,6 +381,28 @@ impl batten::mutate::schema::Suite for Recording {
     ) -> anyhow::Result<batten::mutate::Ran> {
         batten::mutate::schema::Cargo.run(work_and_base, args, env, watching)
     }
+
+    fn runner_answers(&self, root: &Path) -> bool {
+        batten::mutate::schema::Cargo.runner_answers(root)
+    }
+
+    fn build_tests(
+        &self,
+        work: &Path,
+        features: &[String],
+        env: &[(String, String)],
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        batten::mutate::schema::Cargo.build_tests(work, features, env)
+    }
+
+    fn prebuilt(
+        &self,
+        work: &Path,
+        features: &[String],
+        env: &[(String, String)],
+    ) -> Option<(String, String)> {
+        batten::mutate::schema::Cargo.prebuilt(work, features, env)
+    }
 }
 
 impl batten::mutate::schema::Suite for PromiseSuite {
@@ -447,6 +469,23 @@ impl batten::mutate::schema::Suite for PromiseSuite {
         }
         batten::mutate::schema::write_reach_report(base, &timed)?;
         Ok(Self::passed())
+    }
+
+    fn runner_answers(&self, _: &Path) -> bool {
+        true
+    }
+
+    fn build_tests(
+        &self,
+        _: &Path,
+        _: &[String],
+        _: &[(String, String)],
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        Ok(Self::passed())
+    }
+
+    fn prebuilt(&self, _: &Path, _: &[String], _: &[(String, String)]) -> Option<(String, String)> {
+        Some((String::from("{}"), String::from("{}")))
     }
 }
 

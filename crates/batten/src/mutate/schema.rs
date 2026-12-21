@@ -8747,6 +8747,36 @@ pub trait Suite: Send + Sync {
         env: &[(String, String)],
         watching: Option<crate::capture::Watching<'_>>,
     ) -> anyhow::Result<super::Ran>;
+
+    /// Whether the suite's runner answers at `root` (`cargo nextest
+    /// --version`): a declared sweep asks before it builds anything, so a
+    /// missing runner is could-not-look in seconds.
+    fn runner_answers(&self, root: &std::path::Path) -> bool;
+
+    /// Compile the declared sweep's tests at `work` with `features`, under
+    /// `env`, without running them (`cargo test --no-run`): the rebuild an
+    /// embedded subject's mutation owes before its timed run.
+    ///
+    /// # Errors
+    ///
+    /// The compiler could not be run.
+    fn build_tests(
+        &self,
+        work: &std::path::Path,
+        features: &[String],
+        env: &[(String, String)],
+    ) -> anyhow::Result<super::Ran>;
+
+    /// The declared sweep's built suite at `work` with `features`, under
+    /// `env`: nextest's `binaries-only` list and cargo's metadata, each the
+    /// one JSON document the tool printed. `None` where either could not be
+    /// taken, the build having failed.
+    fn prebuilt(
+        &self,
+        work: &std::path::Path,
+        features: &[String],
+        env: &[(String, String)],
+    ) -> Option<(String, String)>;
 }
 
 /// The suite tool a LAP drives: its archive and its journaled run. Split from
@@ -8856,6 +8886,67 @@ impl Suite for Cargo {
         listed: (&std::path::Path, &std::path::Path),
     ) -> Option<BTreeSet<Case>> {
         listed_cases(work, state, listed)
+    }
+
+    fn runner_answers(&self, root: &std::path::Path) -> bool {
+        let args = ["nextest", "--version"].map(String::from);
+        super::spawn(
+            root,
+            super::Program::Cargo,
+            &args,
+            &[],
+            super::HOUSEKEEPING_BOUND,
+        )
+        .is_ok_and(|ran| ran.passed())
+    }
+
+    fn build_tests(
+        &self,
+        work: &std::path::Path,
+        features: &[String],
+        env: &[(String, String)],
+    ) -> anyhow::Result<super::Ran> {
+        let mut args = vec![String::from("test"), String::from("--no-run")];
+        args.extend_from_slice(features);
+        super::spawn(
+            work,
+            super::Program::Cargo,
+            &args,
+            env,
+            super::build_bound(),
+        )
+    }
+
+    fn prebuilt(
+        &self,
+        work: &std::path::Path,
+        features: &[String],
+        env: &[(String, String)],
+    ) -> Option<(String, String)> {
+        let document = |args: &[String]| {
+            let ran = super::spawn(work, super::Program::Cargo, args, env, super::build_bound())
+                .ok()
+                .filter(super::Ran::passed)?;
+            ran.stdout
+                .lines()
+                .find(|line| line.starts_with('{'))
+                .map(str::to_owned)
+        };
+        let mut list = [
+            "nextest",
+            "list",
+            "--list-type",
+            "binaries-only",
+            "--message-format",
+            "json",
+        ]
+        .map(String::from)
+        .to_vec();
+        list.extend_from_slice(features);
+        let binaries = document(&list)?;
+        let metadata =
+            document(&["metadata", "--format-version", "1", "--no-deps"].map(String::from))?;
+        Some((binaries, metadata))
     }
 
     fn run(
