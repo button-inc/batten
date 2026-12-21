@@ -145,6 +145,7 @@ const SUPERSEDED_RECEIPTS: &str = "steps";
 /// landing and evicted only least-recently-used per (step, branch), never by
 /// count. `None` where there is none or the store will not open.
 fn receipt_read(
+    memo: &StepMemo,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     step: &str,
@@ -168,9 +169,9 @@ fn receipt_read(
     match (pass, fail) {
         // BOTH VERDICTS AT ONE KEY IS A FLAKY UNIT (conformance A7): the failure
         // answers as flaky-suspect, so the unit runs, and the step is held not
-        // green whatever that run returns ([`CONFLICTED`]).
+        // green whatever that run returns ([`StepMemo`]).
         (Some(_), Some(fail)) => {
-            if let Ok(mut steps) = CONFLICTED.lock() {
+            if let Ok(mut steps) = memo.conflicted.lock() {
                 steps.insert(step.to_owned());
             }
             Some(flagged_flaky(&fail))
@@ -181,15 +182,54 @@ fn receipt_read(
     }
 }
 
-/// The steps whose receipt read found a pass and a failure at one key (A7),
-/// BY STEP, TAKEN BY ITS OWN RUN: one process-wide flag, never cleared, held
-/// every later step of an in-process lap not green after one flaky key.
-static CONFLICTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// What one run's steps count and mark as they run, held by the run (CLOUD-2904
+/// AU30): never a process slot, so two runs in one process never count each
+/// other's records, base lines or flaky keys.
+#[derive(Debug)]
+pub struct StepMemo {
+    /// The steps whose receipt read found a pass and a failure at one key (A7),
+    /// BY STEP, TAKEN BY ITS OWN RUN: one flag for all held every later step
+    /// of an in-process lap not green after one flaky key.
+    conflicted: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Step records written and not yet reported (CLOUD-3043's `records`).
+    records: std::sync::Mutex<std::collections::BTreeSet<Vec<u8>>>,
+    /// What forming the last key cost, in milliseconds; `u64::MAX` until a
+    /// key is formed.
+    key_millis: std::sync::atomic::AtomicU64,
+    /// The steps whose base comparison has been reported, ONE LINE A STEP:
+    /// one guard for all swallowed every step's line after the first (A0b).
+    base_reported: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The steps whose base comparison keyed them, so the miss that follows
+    /// does not count the key again. PER STEP (17 Dec, B2, E2): one flag was
+    /// set by one in-process node and taken by its parallel sibling.
+    base_keyed: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl StepMemo {
+    /// A memo that has counted nothing.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            conflicted: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            records: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            key_millis: std::sync::atomic::AtomicU64::new(u64::MAX),
+            base_reported: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            base_keyed: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+        }
+    }
+}
+
+impl Default for StepMemo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Whether `step`'s reads found a flaky key since its last run took the mark.
-fn conflicted(step: &str) -> bool {
-    CONFLICTED.lock().is_ok_and(|mut steps| steps.remove(step))
+fn conflicted(memo: &StepMemo, step: &str) -> bool {
+    memo.conflicted
+        .lock()
+        .is_ok_and(|mut steps| steps.remove(step))
 }
 
 /// `body`, a failure receipt, with ` flaky` on its first line if absent.
@@ -934,6 +974,7 @@ fn current_nonfile(
 /// Whether a record was written: `false` for one that says what the store
 /// already holds, or where no store opens.
 fn record_write(
+    memo: &StepMemo,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     step: &str,
@@ -989,17 +1030,13 @@ fn record_write(
         // owed at its start and closed at its end under one key, and that is
         // one record completed, not two. COUNTED ONLY ONCE DURABLE (X15): a
         // put that failed wrote no record, so `records=` never names one.
-        if durable && let Ok(mut written) = RECORDS_WRITTEN.lock() {
+        if durable && let Ok(mut written) = memo.records.lock() {
             written.insert(record_key(step, &at.head, run));
         }
         return durable;
     }
     false
 }
-
-/// Step records this process wrote (CLOUD-3043's `records` counter).
-static RECORDS_WRITTEN: std::sync::Mutex<std::collections::BTreeSet<Vec<u8>>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// Write a `step counters …` line to `err`, and report each counter the lap
 /// sums to the lap supervising this step (CLOUD-3043).
@@ -1049,14 +1086,14 @@ pub fn counters(err: &mut dyn Write, line: &str) {
 /// A LAP STARTS EVERY PER-STEP COUNT AFRESH (17 Dec, B2, E2): the base lines
 /// already reported and the bases that keyed are per lap too, so a second lap
 /// in this process reports each step's base again.
-pub(crate) fn forget_unreported_records() {
-    if let Ok(mut written) = RECORDS_WRITTEN.lock() {
+pub(crate) fn forget_unreported_records(memo: &StepMemo) {
+    if let Ok(mut written) = memo.records.lock() {
         written.clear();
     }
-    if let Ok(mut reported) = BASE_REPORTED.lock() {
+    if let Ok(mut reported) = memo.base_reported.lock() {
         reported.clear();
     }
-    if let Ok(mut keyed) = BASE_KEYED.lock() {
+    if let Ok(mut keyed) = memo.base_keyed.lock() {
         keyed.clear();
     }
     batten_facts::unit_store::forget_uses();
@@ -1067,9 +1104,9 @@ pub(crate) fn forget_unreported_records() {
 /// ONE STEP'S OWN (17 Dec, B2, E2): an in-process graph runs its nodes in
 /// parallel in one process, and a drain of the whole set took a sibling
 /// step's records as this one's. A record's key starts with its step.
-fn records_line(step: &str) -> String {
+fn records_line(memo: &StepMemo, step: &str) -> String {
     let prefix = format!("{step}\0");
-    let written = RECORDS_WRITTEN.lock().map_or(0, |mut written| {
+    let written = memo.records.lock().map_or(0, |mut written| {
         let mine: Vec<Vec<u8>> = written
             .iter()
             .filter(|key| key.starts_with(prefix.as_bytes()))
@@ -1139,12 +1176,16 @@ fn record_at_start(
     // K2 (conformance X6b): a lap stopped here has found its base and written
     // no record, so the next run writes it.
     batten_ambient::stop::at("K2");
-    let _ = record_write(cache.stores(), root, step, &run, at, &record);
+    let _ = record_write(
+        cache.step_memo(),
+        cache.stores(),
+        root,
+        step,
+        &run,
+        at,
+        &record,
+    );
 }
-
-/// What forming this process's last key cost, in milliseconds; `u64::MAX`
-/// until a key is formed.
-static KEY_MILLIS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
 /// The key cost a receipt recorded: its `keyed <n>ms` line, or `None` for a
 /// receipt written before it carried one.
@@ -1307,12 +1348,20 @@ fn record_close(
         owed: false,
         seq: 0,
     };
-    let _ = record_write(cache.stores(), root, step, &run, start, &record);
+    let _ = record_write(
+        cache.step_memo(),
+        cache.stores(),
+        root,
+        step,
+        &run,
+        start,
+        &record,
+    );
 }
 
 /// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
 fn answer_for(cache: &crate::config::ParseCache, step: &str, key: &str) -> Option<Answer> {
-    let body = receipt_read(cache.stores(), Path::new("."), step, key)?;
+    let body = receipt_read(cache.step_memo(), cache.stores(), Path::new("."), step, key)?;
     if stored_key(&body).as_deref() == Some(key) && replay_ready(cache, step, Some(&body)) {
         return Some(Answer::Hit(key.to_owned()));
     }
@@ -1503,8 +1552,9 @@ fn answer_at_head(
         // whose tools say what they said when it was written still answers.
         || (here.nonfile != "-"
             && current_nonfile(cache, root, row, args, command).is_none_or(|now| now != here.nonfile));
-    base_keyed(step, moved);
+    base_keyed(cache.step_memo(), step, moved);
     base_counters(
+        cache.step_memo(),
         err,
         step,
         &format!(
@@ -1579,8 +1629,8 @@ fn base_answer(
     })?;
     let nonfile = current_nonfile(cache, root, &row, args, command)?;
     let keyed = keyed_against(&diffs, &nonfile, record);
-    base_keyed(step, keyed);
-    base_counters(err, step, &diff_counters(kind, keyed));
+    base_keyed(cache.step_memo(), step, keyed);
+    base_counters(cache.step_memo(), err, step, &diff_counters(kind, keyed));
     let answer = if keyed {
         None
     } else {
@@ -1639,8 +1689,9 @@ fn target_walk(root: &Path, target: Option<&str>, head: &str) -> Vec<String> {
 /// A base comparison's counters, ONCE A STEP A PROCESS: a miss is compared before
 /// the build and again after it (`before_the_build`), and both are one
 /// comparison of one unit, so counting each doubled `diffs` and `keys`.
-fn base_counters(err: &mut dyn Write, step: &str, line: &str) {
-    let first = BASE_REPORTED
+fn base_counters(memo: &StepMemo, err: &mut dyn Write, step: &str, line: &str) {
+    let first = memo
+        .base_reported
         .lock()
         .map_or(true, |mut reported| reported.insert(step.to_owned()));
     if first {
@@ -1648,22 +1699,9 @@ fn base_counters(err: &mut dyn Write, step: &str, line: &str) {
     }
 }
 
-/// The steps whose base comparison this process has reported, ONE LINE A STEP:
-/// an in-process graph runs many steps in one process, and a guard per
-/// process swallowed every step's line after the first (conformance A0b).
-static BASE_REPORTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-/// The steps whose base comparison keyed them: the counters line counted the
-/// key, so the miss that follows must not count it again. PER STEP (17 Dec,
-/// B2, E2): one flag for the process was set by one in-process node and taken
-/// by its parallel sibling, whose keyed miss then went uncounted.
-static BASE_KEYED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
 /// Mark whether `step`'s base comparison keyed it.
-fn base_keyed(step: &str, keyed: bool) {
-    if let Ok(mut held) = BASE_KEYED.lock() {
+fn base_keyed(memo: &StepMemo, step: &str, keyed: bool) {
+    if let Ok(mut held) = memo.base_keyed.lock() {
         if keyed {
             held.insert(step.to_owned());
         } else {
@@ -1673,8 +1711,10 @@ fn base_keyed(step: &str, keyed: bool) {
 }
 
 /// Whether `step`'s base keyed it, forgetting the mark.
-fn take_base_keyed(step: &str) -> bool {
-    BASE_KEYED.lock().is_ok_and(|mut held| held.remove(step))
+fn take_base_keyed(memo: &StepMemo, step: &str) -> bool {
+    memo.base_keyed
+        .lock()
+        .is_ok_and(|mut held| held.remove(step))
 }
 
 /// The shared receipt store's two calls a step makes, INJECTED, NEVER
@@ -2754,7 +2794,7 @@ fn check(
         .and_then(|row| material_with(cache, root, row, args, command, artifacts));
     // WHAT THE KEY COST IS MEASURED (CLOUD-3044, A9b), so the receipt this run
     // writes can say it beside what the run cost.
-    KEY_MILLIS.store(
+    cache.step_memo().key_millis.store(
         millis_of(keying.elapsed()),
         std::sync::atomic::Ordering::SeqCst,
     );
@@ -2770,7 +2810,7 @@ fn check(
     // THE RECEIPT FOR THIS KEY, among the step's many (CLOUD-2784): one record
     // per key it passed under, so the lookup is by the fresh key itself, and its
     // last field still has to equal that key for a hit.
-    let body = receipt_read(cache.stores(), root, step, &key);
+    let body = receipt_read(cache.step_memo(), cache.stores(), root, step, &key);
     let ready = replay_ready(cache, step, body.as_deref());
     let observed = || {
         // THE WORKTREE'S FILES, NEVER THE CHECKOUT'S (task #31): in a lap
@@ -3033,7 +3073,10 @@ fn record_as(
     );
     // WHAT THE KEY COST, BESIDE WHAT THE RUN COST (CLOUD-3044, A9b): never line
     // 1, which `stored_key` and `recorded_millis` read.
-    let keyed = KEY_MILLIS.load(std::sync::atomic::Ordering::SeqCst);
+    let keyed = cache
+        .step_memo()
+        .key_millis
+        .load(std::sync::atomic::Ordering::SeqCst);
     if keyed != u64::MAX {
         let _ = std::fmt::Write::write_fmt(&mut receipt, format_args!("keyed {keyed}ms\n"));
     }
@@ -3251,11 +3294,12 @@ pub fn run_step(
                 err,
             ))
         });
-    settled(step, wall, code, err)
+    settled(cache.step_memo(), step, wall, code, err)
 }
 
 /// A step's run timed into the ledger and its code folded to the one table.
 fn settled(
+    memo: &StepMemo,
     step: &str,
     wall: std::time::Instant,
     code: Result<ExitCode>,
@@ -3286,7 +3330,7 @@ fn settled(
     };
     // A UNIT WITH A PASS AND A FAILURE AT ONE KEY IS FLAKY (conformance A7):
     // it ran, it is said flaky, and the step is not green whatever it returned.
-    if conflicted(step) && code == ExitCode::Success {
+    if conflicted(memo, step) && code == ExitCode::Success {
         let _ = writeln!(
             err,
             "step run {step}: flaky — a pass and a failure are recorded for this key"
@@ -3343,7 +3387,7 @@ async fn run_step_once(
     watched: Option<&Path>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    drop(records_line(step));
+    drop(records_line(cache.step_memo(), step));
     // ONE RUNNER PER STEP AT A TIME (CLOUD-2783). hk's hooks start the same
     // step in parallel, each found no receipt, and each ran it: measured on lap
     // 33, `lint:clippy` ran three times at once, ~20 minutes a lap. Held across
@@ -3488,7 +3532,7 @@ async fn run_step_once(
     before_close(&answer, err);
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
         record_close(cache, root, (step, args), command, start, value);
-        counters(err, &records_line(step));
+        counters(err, &records_line(cache.step_memo(), step));
     }
     ran
 }
@@ -3602,7 +3646,9 @@ pub fn answer_before_running(
     // the step already counted it on its own line. A KEYED HIT IS NOT (17
     // Dec, measured): counting it moved A1, B1, B16, B22, D3, D4, D12, F1 and
     // P2, whose specs read a hit as `keys=0`.
-    if matches!(answer, Answer::Miss(_) | Answer::Suspect(_)) && !take_base_keyed(step) {
+    if matches!(answer, Answer::Miss(_) | Answer::Suspect(_))
+        && !take_base_keyed(cache.step_memo(), step)
+    {
         counters(err, "step counters keys=1");
     }
     if !matches!(answer, Answer::Hit(_) | Answer::Red(..)) {
@@ -3652,10 +3698,10 @@ fn answered(
     };
     if let Some(start) = start {
         record_close(cache, Path::new("."), (step, args), command, start, key);
-        counters(err, &records_line(step));
+        counters(err, &records_line(cache.step_memo(), step));
     }
     match answer {
-        Answer::Red(_, failure) => Some(answer_red(cache.stores(), step, key, failure, err)),
+        Answer::Red(_, failure) => Some(answer_red(cache, step, key, failure, err)),
         _ => Some(Ok(answer_hit(cache, Path::new("."), step, key, err))),
     }
 }
@@ -3808,7 +3854,7 @@ fn answer_hit(
     key: &str,
     err: &mut dyn Write,
 ) -> ExitCode {
-    let body = receipt_read(cache.stores(), root, step, key);
+    let body = receipt_read(cache.step_memo(), cache.stores(), root, step, key);
     let recorded = body.as_deref().and_then(recorded_millis);
     // THE RECORD THE PASS CARRIED IS STORED AGAIN (CLOUD-2789): a hit ran
     // nothing, so a row whose command writes a record leaves it only this way.
@@ -3846,7 +3892,7 @@ fn answer_hit(
     // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
     // keyed nothing new and ran nothing, and a zero-change lap says so.
     counters(err, "step counters diffs=0 keys=0 minted=0");
-    counters(err, &records_line(step));
+    counters(err, &records_line(cache.step_memo(), step));
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
     record_pass(cache.stores(), root, step);
     ExitCode::Success
@@ -5190,15 +5236,15 @@ fn record_pass(stores: &dyn batten_facts::unit_store::Stores, root: &Path, step:
 /// to its log, the cases and the command that confirms a fix, and a word to a
 /// supervising lap, which stops at once. The code is the recorded run's.
 fn answer_red(
-    stores: &dyn batten_facts::unit_store::Stores,
+    cache: &crate::config::ParseCache,
     step: &str,
     key: &str,
     failure: &Failure,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     say_failure(step, failure, err);
-    let recorded =
-        receipt_read(stores, Path::new("."), step, key).and_then(|body| recorded_millis(&body));
+    let recorded = receipt_read(cache.step_memo(), cache.stores(), Path::new("."), step, key)
+        .and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
     red_to_supervisor(Path::new("."), step);
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
@@ -6923,7 +6969,7 @@ fn answered_in_process(
         // run that follows found it reported and the lap counted no key.
         // Saying the ask's lines instead counted its keyed miss twice (B16,
         // P2): the run says them all.
-        if let Ok(mut reported) = BASE_REPORTED.lock() {
+        if let Ok(mut reported) = cache.step_memo().base_reported.lock() {
             reported.remove(&row.id);
         }
         return None;
@@ -7294,7 +7340,7 @@ pub async fn run_step_on(
         err,
     )
     .await;
-    settled(step, wall, code, err)
+    settled(cache.step_memo(), step, wall, code, err)
 }
 
 // PROCESS-WIDE: a function table the binary installs once at startup, the same for every run
@@ -7673,18 +7719,82 @@ mod tests {
     /// a mark not taken by its read, so the step's next run is held as well.
     #[test]
     fn a_flaky_mark_is_its_own_steps_and_taken_once() {
-        super::CONFLICTED
+        let cache = crate::config::ParseCache::off();
+        let memo = cache.step_memo();
+        memo.conflicted
             .lock()
             .unwrap()
             .insert("flaky-step".to_owned());
+        assert!(
+            !super::conflicted(crate::config::ParseCache::off().step_memo(), "flaky-step"),
+            "another run's step is not held for this run's flaky key"
+        );
         assert_eq!(
             (
-                super::conflicted("other-step"),
-                super::conflicted("flaky-step"),
-                super::conflicted("flaky-step"),
+                super::conflicted(memo, "other-step"),
+                super::conflicted(memo, "flaky-step"),
+                super::conflicted(memo, "flaky-step"),
             ),
             (false, true, false)
         );
+    }
+
+    /// A run's step counts are its own (CLOUD-2904 AU30): a record written,
+    /// a base line said and a key timed in one run reach no other run.
+    ///
+    /// Fails by: the records, base or key-time bookkeeping held process-wide,
+    /// so a second in-process run reports the first one's `records=`, finds
+    /// its base already said, or stamps the first one's key cost.
+    #[test]
+    fn a_runs_step_counts_are_its_own() {
+        let cache = crate::config::ParseCache::off();
+        let another = crate::config::ParseCache::off();
+        cache
+            .step_memo()
+            .records
+            .lock()
+            .unwrap()
+            .insert(b"unit\0head\0run".to_vec());
+        let mut said = Vec::new();
+        super::base_counters(cache.step_memo(), &mut said, "unit", "step counters keys=1");
+        super::base_keyed(cache.step_memo(), "unit", true);
+        cache
+            .step_memo()
+            .key_millis
+            .store(7, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            super::records_line(another.step_memo(), "unit"),
+            "step counters records=0",
+            "another run reports none of this run's records"
+        );
+        let mut another_said = Vec::new();
+        super::base_counters(
+            another.step_memo(),
+            &mut another_said,
+            "unit",
+            "step counters keys=1",
+        );
+        assert!(
+            !another_said.is_empty(),
+            "another run says its own base line"
+        );
+        assert!(
+            !super::take_base_keyed(another.step_memo(), "unit"),
+            "another run's base did not key"
+        );
+        assert_eq!(
+            another
+                .step_memo()
+                .key_millis
+                .load(std::sync::atomic::Ordering::SeqCst),
+            u64::MAX,
+            "another run formed no key"
+        );
+        assert_eq!(
+            super::records_line(cache.step_memo(), "unit"),
+            "step counters records=1"
+        );
+        assert!(super::take_base_keyed(cache.step_memo(), "unit"));
     }
 
     /// Fails by: a key taken by another digest than BLAKE3, which scheme 6

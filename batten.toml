@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "6e333abc3feafbcf4544679e9e68758993fa9a114695c7c59a9c3b99ffdbd187" }
+engine = { source = "1cb875c484682ad2e91214533cff40351a2661050998c2ee9f7b45245bda2250" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23142,3 +23142,7 @@ file = "crates/batten-codemods/recipes/hook-asks-through-the-calls-answers.toml"
 [[codemod]]
 name = "hook-input-carries-show-input"
 file = "crates/batten-codemods/recipes/hook-input-carries-show-input.toml"
+
+[[codemod]]
+name = "step-bookkeeping-on-the-run"
+file = "crates/batten-codemods/recipes/step-bookkeeping-on-the-run.toml"

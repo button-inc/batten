@@ -316,12 +316,27 @@ fn run_file(
     };
     // A recipe whose own decoys do not rewrite to their `after` edits nothing.
     for fixture in &chosen.fixtures {
-        if batten::codemod_recipe::apply(&chosen, &fixture.before)
-            .ok()
-            .as_deref()
-            != Some(fixture.after.as_str())
-        {
-            writeln!(out, "{spelled}: fixture refused")?;
+        let produced = batten::codemod_recipe::apply(&chosen, &fixture.before);
+        if produced.as_deref().ok() != Some(fixture.after.as_str()) {
+            // WHERE IT DIFFERS, so a refused recipe is fixed from its output and
+            // not by guessing: the first line the rewrite and `after` disagree on.
+            let first = produced.as_ref().ok().and_then(|text| {
+                text.lines()
+                    .zip(fixture.after.lines())
+                    .enumerate()
+                    .find(|(_, (got, want))| got != want)
+                    .map(|(at, (got, want))| (at + 1, got.to_owned(), want.to_owned()))
+            });
+            match (produced, first) {
+                (Err(refusal), _) => {
+                    writeln!(out, "{spelled}: fixture refused ({refusal:?})")?;
+                }
+                (Ok(_), Some((line, got, want))) => writeln!(
+                    out,
+                    "{spelled}: fixture refused at after:{line}: got {got:?}, want {want:?}"
+                )?,
+                (Ok(_), None) => writeln!(out, "{spelled}: fixture refused (line counts differ)")?,
+            }
             return Ok(());
         }
     }

@@ -3709,6 +3709,10 @@ pub struct ParseCache {
     /// [`crate::land::LapMemo`]: held on this value (AU30), so two runs in one
     /// process never read each other's trunk fetch or Ready reading.
     lap: crate::land::LapMemo,
+    /// What this run's steps count and mark as they run, see
+    /// [`crate::step::StepMemo`]: held on this value (AU30), so two runs in
+    /// one process never count each other's records or flaky keys.
+    steps: crate::step::StepMemo,
 }
 
 /// The entry filed at `path` under exactly `key`, in the run's unit stores.
@@ -3749,6 +3753,7 @@ impl ParseCache {
             census: std::sync::OnceLock::new(),
             rule_census: crate::rules::RuleCensus::new(),
             lap: crate::land::LapMemo::new(),
+            steps: crate::step::StepMemo::new(),
         }
     }
 
@@ -3826,6 +3831,12 @@ impl ParseCache {
     #[must_use]
     pub const fn lap_memo(&self) -> &crate::land::LapMemo {
         &self.lap
+    }
+
+    /// What this run's steps have counted and marked.
+    #[must_use]
+    pub const fn step_memo(&self) -> &crate::step::StepMemo {
+        &self.steps
     }
 
     /// The toolchain pin's answers as this run repaired them.
