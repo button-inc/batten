@@ -749,41 +749,50 @@ pub struct Tally {
 /// first line (an inode reused for a new session), or any unreadable state is a
 /// full re-read from byte zero.
 #[must_use]
-pub fn tally_appended(path: &Path, shape: RecordShape) -> Option<(Tally, ReadSessions)> {
+pub fn tally_appended(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    shape: RecordShape,
+) -> Option<(Tally, ReadSessions)> {
     let cache = crate::state::state_root()
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
-    tally_under(path, shape, cache.as_deref())
+    tally_under(files, path, shape, cache.as_deref())
 }
 
 /// [`tally_appended`] with its entry under the cache partition `cache`. No
 /// partition is a whole read, never could-not-look: a cache that cannot be
 /// kept must not cost a readable transcript its answer.
 fn tally_under(
+    files: &dyn crate::fsio::files::Files,
     path: &Path,
     shape: RecordShape,
     cache: Option<&Path>,
 ) -> Option<(Tally, ReadSessions)> {
-    use std::io::{Read as _, Seek as _};
-    let canonical = std::fs::canonicalize(path).ok()?;
+    use std::io::Read as _;
+    let canonical = files.canonicalize(path).ok()?;
     let label = canonical.to_string_lossy().into_owned();
-    let meta = std::fs::metadata(&canonical).ok()?;
+    let len = usize::try_from(files.meta(&canonical).ok()?.len).ok()?;
+    // WHICH FILE, NOT ITS PATH: a replaced file at the same path is another
+    // key, while an append keeps this one, so the entry resumes. Never the
+    // change identity, which every append changes.
+    let identity = files.file_id(&canonical).unwrap_or_default();
     let entry = cache.map(|root| {
         let at = root
             .join("transcript")
             .join(blake3::hash(label.as_bytes()).to_hex().as_str());
-        let key = crate::cache::key(
-            TALLY_FORMAT,
-            &[label.as_bytes(), file_identity(&meta).as_bytes()],
-        );
+        let key = crate::cache::key(TALLY_FORMAT, &[label.as_bytes(), identity.as_bytes()]);
         (at, key)
     });
-    let mut file = std::fs::File::open(&canonical).ok()?;
-    let len = usize::try_from(meta.len()).ok()?;
     // THE HEAD LINE AND THE TAIL, NEVER THE WHOLE FILE: reading 8.7 MB to skip
     // parsing it would keep most of the cost this exists to remove.
     let mut first = Vec::new();
-    (&mut file).take(HEAD_PROBE).read_to_end(&mut first).ok()?;
+    files
+        .open(&canonical)
+        .ok()?
+        .take(HEAD_PROBE)
+        .read_to_end(&mut first)
+        .ok()?;
     let head = blake3::hash(
         first
             .split(|byte| *byte == b'\n')
@@ -801,10 +810,12 @@ fn tally_under(
         || (Tally::default(), ReadSessions::new(), 0),
         |saved| (saved.tally, saved.read_sessions, saved.offset),
     );
-    file.seek(std::io::SeekFrom::Start(u64::try_from(offset).ok()?))
-        .ok()?;
     let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
+    files
+        .open_from(&canonical, u64::try_from(offset).ok()?)
+        .ok()?
+        .read_to_end(&mut tail)
+        .ok()?;
     // The partial line is what follows the last newline, measured as a piece
     // rather than found as an index: the newline then stays with the complete
     // half without a `+ 1` nothing could tell from `* 1`.
@@ -868,20 +879,6 @@ struct Tallied {
     tally: Tally,
     /// The sessions read since the last authored operator turn (CLOUD-2967).
     read_sessions: ReadSessions,
-}
-
-/// Device and inode, so a replaced file at the same path is another key.
-fn file_identity(meta: &std::fs::Metadata) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        format!("{}:{}", meta.dev(), meta.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        String::new()
-    }
 }
 
 /// What an extraction reads off a session, whether parsed whole ([`Stream`]) or
@@ -2352,6 +2349,7 @@ pub fn configured_path(config: Option<&TranscriptConfig>) -> Option<PathBuf> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::{Files as _, FilesAt as _};
     // --- the independent-session census (CLOUD-1717) -----------------------
 
     /// One authored user turn, in the host's real shape.
@@ -2516,6 +2514,17 @@ mod tests {
         parse(SAMPLE, "t.jsonl", RecordShape::Jsonl).expect("parses")
     }
 
+    /// A case's scratch directory, made on the disk (where the state root and
+    /// the tally's cache partition live) and in the case's own store (where
+    /// its transcript lives).
+    fn scratch_in(files: &dyn crate::fsio::files::Files, name: &str) -> std::path::PathBuf {
+        let dir = crate::scratch::scratch(name);
+        files
+            .create_dir_all(&dir)
+            .expect("the transcript's directory");
+        dir
+    }
+
     /// One record of every shape the backward scans tell apart: an assistant
     /// tool call, a hook decision (denying and not), a failed and a clean tool
     /// result, an authored operator turn, assistant text, an empty assistant
@@ -2537,7 +2546,8 @@ mod tests {
     /// over — never trusting its entry — when the file shrank or was replaced.
     #[test]
     fn the_incremental_reader_answers_as_a_whole_parse() {
-        let dir = crate::scratch::scratch("transcript-tally");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-tally");
         crate::testing::contain_state(&dir.join("state"));
         let path = dir.join("session.jsonl");
         let whole = |text: &str| parse(text, "t", RecordShape::Jsonl).expect("parses");
@@ -2545,29 +2555,31 @@ mod tests {
         for line in POOL.iter().chain(POOL.iter().rev()) {
             written.push_str(line);
             written.push('\n');
-            std::fs::write(&path, &written).expect("append");
-            let (tally, _) = tally_appended(&path, RecordShape::Jsonl).expect("tallies");
+            files.write_at(&path, &written).expect("append");
+            let (tally, _) = tally_appended(&files, &path, RecordShape::Jsonl).expect("tallies");
             let expected = whole(&written);
             assert_eq!(tally.counts(), expected.counts());
             assert_eq!(tally.repeats(), expected.repeats());
             assert_eq!(tally.records(), expected.records());
         }
-        std::fs::write(&path, format!("{written}{{\"type\":\"assi")).expect("half a line");
+        files
+            .write_at(&path, format!("{written}{{\"type\":\"assi"))
+            .expect("half a line");
         assert!(
-            tally_appended(&path, RecordShape::Jsonl).is_none(),
+            tally_appended(&files, &path, RecordShape::Jsonl).is_none(),
             "a half-written final line is could-not-look, as a whole parse says"
         );
         let shorter = format!("{}\n", POOL[5]);
-        std::fs::write(&path, &shorter).expect("truncate");
+        files.write_at(&path, &shorter).expect("truncate");
         assert_eq!(
-            tally_appended(&path, RecordShape::Jsonl).map(|(tally, _)| tally.counts()),
+            tally_appended(&files, &path, RecordShape::Jsonl).map(|(tally, _)| tally.counts()),
             Some(whole(&shorter).counts()),
             "a file shorter than the tallied offset is read from the start"
         );
         let replaced = format!("{}\n{}\n", POOL[6], POOL[0]);
-        std::fs::write(&path, &replaced).expect("replace");
+        files.write_at(&path, &replaced).expect("replace");
         assert_eq!(
-            tally_appended(&path, RecordShape::Jsonl).map(|(tally, _)| tally.counts()),
+            tally_appended(&files, &path, RecordShape::Jsonl).map(|(tally, _)| tally.counts()),
             Some(whole(&replaced).counts()),
             "another first line is another session, read from the start"
         );
@@ -2614,15 +2626,16 @@ mod tests {
 
     #[test]
     fn the_read_set_folds_forward_over_an_appended_tail() {
-        let dir = crate::scratch::scratch("transcript-reads");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-reads");
         crate::testing::contain_state(&dir.join("state"));
         let path = dir.join("session.jsonl");
         let mut written = String::new();
         for line in READS {
             written.push_str(line);
             written.push('\n');
-            std::fs::write(&path, &written).expect("append");
-            let (_, reads) = tally_appended(&path, RecordShape::Jsonl).expect("tallies");
+            files.write_at(&path, &written).expect("append");
+            let (_, reads) = tally_appended(&files, &path, RecordShape::Jsonl).expect("tallies");
             assert_eq!(
                 reads,
                 reads_of(&written),
@@ -2677,7 +2690,8 @@ mod tests {
     /// served for a different file at the same path.
     #[test]
     fn the_tally_entry_follows_the_file_it_covers() {
-        let dir = crate::scratch::scratch("transcript-entry");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-entry");
         let cache = dir.join("cache");
         let path = dir.join("session.jsonl");
         let whole = |text: &str| {
@@ -2685,11 +2699,14 @@ mod tests {
                 .expect("parses")
                 .counts()
         };
-        let counted =
-            || tally_under(&path, RecordShape::Jsonl, Some(&cache)).map(|(t, _)| t.counts());
-        std::fs::write(&path, POOL[0]).expect("an unterminated line");
+        let counted = || {
+            tally_under(&files, &path, RecordShape::Jsonl, Some(&cache)).map(|(t, _)| t.counts())
+        };
+        files
+            .write_at(&path, POOL[0])
+            .expect("an unterminated line");
         assert_eq!(counted(), Some(whole(POOL[0])));
-        let label = std::fs::canonicalize(&path).expect("canonical");
+        let label = files.canonicalize(&path).expect("canonical");
         let entry = cache.join("transcript").join(
             blake3::hash(label.to_string_lossy().as_bytes())
                 .to_hex()
@@ -2697,24 +2714,24 @@ mod tests {
         );
         assert!(!crate::cache::held(&entry), "no whole line, no entry");
         let long = format!("{}\n{}\n{}\n", POOL[0], POOL[3], POOL[4]);
-        std::fs::write(&path, &long).expect("append");
+        files.write_at(&path, &long).expect("append");
         assert_eq!(counted(), Some(whole(&long)));
         assert!(
             crate::cache::held(&entry),
             "a whole line folded is recorded"
         );
         let short = format!("{}\n", POOL[0]);
-        std::fs::write(&path, &short).expect("truncate in place");
+        files.write_at(&path, &short).expect("truncate in place");
         assert_eq!(counted(), Some(whole(&short)), "shorter, same first line");
-        std::fs::write(&path, &long).expect("regrow");
+        files.write_at(&path, &long).expect("regrow");
         assert_eq!(counted(), Some(whole(&long)));
         // Only a unix stat names the inode; elsewhere a same-head replacement
         // is indistinguishable by design.
         if cfg!(unix) {
             let other = dir.join("other.jsonl");
             let replaced = format!("{}\n{}\n{}\n{}\n", POOL[0], POOL[5], POOL[6], POOL[7]);
-            std::fs::write(&other, &replaced).expect("another file");
-            std::fs::rename(&other, &path).expect("replace it at the path");
+            files.write_at(&other, &replaced).expect("another file");
+            files.rename(&other, &path).expect("replace it at the path");
             assert_eq!(
                 counted(),
                 Some(whole(&replaced)),
@@ -2729,18 +2746,22 @@ mod tests {
     /// one entry.
     #[test]
     fn a_first_line_is_compared_past_its_first_kilobyte() {
-        let dir = crate::scratch::scratch("transcript-head-probe");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-head-probe");
         let cache = dir.join("cache");
         let path = dir.join("session.jsonl");
         let padded = |line: &str| format!("{{\"pad\":\"{}\",{}", "a".repeat(2000), &line[1..]);
-        let counted =
-            || tally_under(&path, RecordShape::Jsonl, Some(&cache)).map(|(t, _)| t.counts());
-        std::fs::write(&path, format!("{}\n", padded(POOL[0]))).expect("a session");
+        let counted = || {
+            tally_under(&files, &path, RecordShape::Jsonl, Some(&cache)).map(|(t, _)| t.counts())
+        };
+        files
+            .write_at(&path, format!("{}\n", padded(POOL[0])))
+            .expect("a session");
         assert!(counted().is_some());
         // Rewritten IN PLACE, so the inode in the entry's key is unchanged and
         // only the first line can tell the two sessions apart.
         let replaced = format!("{}\n{}\n{}\n", padded(POOL[5]), POOL[6], POOL[6]);
-        std::fs::write(&path, &replaced).expect("another session");
+        files.write_at(&path, &replaced).expect("another session");
         assert_eq!(
             counted(),
             Some(
@@ -2981,13 +3002,14 @@ mod tests {
     /// CLOUD-2315).
     #[test]
     fn a_transcript_is_tallied_where_no_cache_can_be_kept() {
-        let dir = crate::scratch::scratch("transcript-no-cache");
-        std::fs::create_dir_all(&dir).expect("scratch");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-no-cache");
+        files.create_dir_all_at(&dir).expect("scratch");
         let path = dir.join("session.jsonl");
         let text = format!("{}\n{}\n", POOL[0], POOL[1]);
-        std::fs::write(&path, &text).expect("transcript");
+        files.write_at(&path, &text).expect("transcript");
         assert_eq!(
-            tally_under(&path, RecordShape::Jsonl, None).map(|(tally, _)| tally.counts()),
+            tally_under(&files, &path, RecordShape::Jsonl, None).map(|(tally, _)| tally.counts()),
             Some(
                 parse(&text, "t", RecordShape::Jsonl)
                     .expect("parses")

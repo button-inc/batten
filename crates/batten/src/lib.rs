@@ -27168,7 +27168,7 @@ fn dispatch_envelope(
     // `manifest_for` asks the row table first, so a repository declaring no
     // `tracked-artifacts` ceiling — which is every repository today — spawns no
     // git and opens nothing. `None` is could-not-look and allows.
-    let ((tasks, task_bodies), extracted) = session_facts(policy, &envelope);
+    let ((tasks, task_bodies), extracted) = session_facts(cache.files(), policy, &envelope);
     let call = call_facts(cache, fixture, policy, &envelope, harness);
     let stop = stop::StopFacts::default();
     let facts = hook::Facts {
@@ -31430,6 +31430,7 @@ fn report_contract_drift(
 /// arbitrary: a task receipt is minted once per session and a transcript is the
 /// session's own record, so neither is a property of the call being judged.
 fn session_facts(
+    files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> (
@@ -31438,7 +31439,7 @@ fn session_facts(
 ) {
     (
         task_facts(policy, envelope),
-        extracted_facts(policy, envelope),
+        extracted_facts(files, policy, envelope),
     )
 }
 
@@ -31530,6 +31531,7 @@ pub(crate) fn frontmatter_from(file: impl std::io::Read) -> Option<batten_facts:
 /// so no span of session text is read even internally, which is where rule 4 is
 /// decided for this family.
 fn extracted_facts(
+    files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> facts::Look<std::collections::BTreeMap<String, usize>> {
@@ -31552,7 +31554,7 @@ fn extracted_facts(
     // was parsed on every call — 22 ms at 8.7 MB, growing with the session.
     // `transcript::tally_appended` answers what a whole parse answers, including
     // could-not-look on a line that will not decode.
-    let Some((stream, _)) = transcript::tally_appended(Path::new(path), shape) else {
+    let Some((stream, _)) = transcript::tally_appended(files, Path::new(path), shape) else {
         return facts::Look::CouldNotLook;
     };
     // PER-EXTRACTION COULD-NOT-LOOK (CLOUD-1344). An extraction this host records
@@ -33799,11 +33801,12 @@ fn unanswered_operator_block(
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
+    let files = cache.files();
     let source = envelope.transcript.as_deref()?;
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let repeats = transcript::tally_appended(Path::new(source), shape)?
+    let repeats = transcript::tally_appended(files, Path::new(source), shape)?
         .0
         .repeats();
     if repeats.unanswered_human_calls == 0 {
@@ -33873,6 +33876,7 @@ fn idle_under_lap_block(
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
+    let files = cache.files();
     if !stop_gate_on(cache, root, |gates| gates.idle) || !land_under_way(cache.files(), root).held {
         return None;
     }
@@ -33880,7 +33884,7 @@ fn idle_under_lap_block(
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let stream = transcript::tally_appended(Path::new(source), shape)?.0;
+    let stream = transcript::tally_appended(files, Path::new(source), shape)?.0;
     if stream.operator_spoke_this_turn() {
         return None;
     }
@@ -34091,7 +34095,7 @@ fn unread_session_block(
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let (_, read) = transcript::tally_appended(Path::new(source), shape)?;
+    let (_, read) = transcript::tally_appended(files, Path::new(source), shape)?;
     let git_dir = git::git_dir(root).ok()?;
     let session = envelope.session.as_deref().unwrap_or("-");
     let receipt = recorder::record_path(&git_dir, REPORT_REFUSED, session, None);

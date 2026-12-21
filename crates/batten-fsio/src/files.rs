@@ -77,6 +77,15 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// `NotFound` when nothing is there; any other read error.
     fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>>;
 
+    /// The file at `path`, streamed from byte `offset`: a reader resuming
+    /// where an earlier read stopped, without reading what came before. An
+    /// offset at or past the end reads nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::open`], or the seek's error.
+    fn open_from(&self, path: &Path, offset: u64) -> io::Result<Box<dyn io::Read + Send>>;
+
     /// Replace `path` with `contents` atomically: a reader sees the old file or
     /// the new one, never a torn one. Its directory must exist.
     ///
@@ -317,6 +326,16 @@ pub trait Files: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// Which file is at `path`, unchanged by a write into it: the disk's
+    /// device and inode. An append keeps it; a replace or a rename onto the
+    /// path gives another. For a cache resuming a file it already read, where
+    /// [`Files::identity`] changes with every append. `None` where this
+    /// filesystem names no file, so such a cache never believes an entry.
+    fn file_id(&self, path: &Path) -> Option<String> {
+        let _ = path;
+        None
+    }
+
     /// The file's modification time, which a writer may set on purpose (an
     /// age given to a record) where [`Files::identity`]'s later change time
     /// cannot be. `None` where it cannot be stat'ed or this filesystem
@@ -349,6 +368,16 @@ pub trait FilesAt {
     ///
     /// As [`Files::replace`].
     fn replace_at(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()>;
+
+    /// `contents` written over the file at `path`, created or truncated in
+    /// place, as `std::fs::write` does: the same file afterwards
+    /// ([`Files::file_id`] kept), where [`FilesAt::replace_at`] puts another
+    /// file there. Not atomic.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::create`], or the write's error.
+    fn write_at(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()>;
 
     /// [`Files::append_whole_lines`] at any path.
     ///
@@ -383,6 +412,13 @@ impl<T: Files + ?Sized> FilesAt for T {
 
     fn replace_at(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
         self.replace(path.as_ref(), contents.as_ref())
+    }
+
+    fn write_at(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+        use io::Write as _;
+        let mut writer = self.create(path.as_ref())?;
+        writer.write_all(contents.as_ref())?;
+        writer.flush()
     }
 
     fn append_whole_lines_at(
@@ -442,6 +478,13 @@ pub struct Disk;
 impl Files for Disk {
     fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
         Ok(Box::new(crate::stream::open(path)?))
+    }
+
+    fn open_from(&self, path: &Path, offset: u64) -> io::Result<Box<dyn io::Read + Send>> {
+        use io::Seek as _;
+        let mut file = std::fs::File::open(path)?;
+        file.seek(io::SeekFrom::Start(offset))?;
+        Ok(Box::new(io::BufReader::new(file)))
     }
 
     fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -553,6 +596,22 @@ impl Files for Disk {
         std::fs::read_link(path)
     }
 
+    fn file_id(&self, path: &Path) -> Option<String> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            meta.is_file()
+                .then(|| format!("{}:{}", meta.dev(), meta.ino()))
+        }
+        // No inode off Unix: no file is named, so a cache keyed on it rereads.
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+
     fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {
         let meta = std::fs::metadata(path).ok()?;
         let since = |time: std::time::SystemTime| time.duration_since(std::time::UNIX_EPOCH).ok();
@@ -624,7 +683,18 @@ mod memory {
         /// The paths kept to their owner ([`Files::restrict`]): the mode the
         /// disk would record, shared by every clone as the files are.
         private: Locks,
+        /// Which file each path holds ([`Files::file_id`]): numbered when
+        /// first asked, the number dropped by a replace or a removal and
+        /// carried by a rename, as the disk's inode is.
+        ids: Ids,
     }
+
+    /// The file numbers a filesystem and its clones share: the next number,
+    /// and each numbered path's.
+    type Ids = std::sync::Arc<std::sync::Mutex<Numbers>>;
+
+    /// The next file number, and each numbered path's.
+    type Numbers = (u64, std::collections::BTreeMap<Vec<String>, u64>);
 
     /// A table of paths a filesystem and its clones share.
     type Locks = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<Vec<String>>>>;
@@ -657,7 +727,15 @@ mod memory {
                 root: vfs::VfsPath::new(vfs::MemoryFS::new()),
                 held: Locks::default(),
                 private: Locks::default(),
+                ids: Ids::default(),
             }
+        }
+
+        /// The file-number table, locked for one change.
+        fn numbered(&self) -> io::Result<std::sync::MutexGuard<'_, Numbers>> {
+            self.ids
+                .lock()
+                .map_err(|_| io::Error::other("the file-number table is poisoned"))
         }
 
         /// The owner-only table, locked for one change.
@@ -685,6 +763,7 @@ mod memory {
                 root: vfs::VfsPath::new(vfs::OverlayFS::new(&[upper, lower])),
                 held: Locks::default(),
                 private: Locks::default(),
+                ids: Ids::default(),
             }
         }
 
@@ -803,8 +882,9 @@ mod memory {
         }
     }
 
-    impl Files for Memory {
-        fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+    impl Memory {
+        /// vfs's own seekable reader for the file at `path`.
+        fn opened(&self, path: &Path) -> io::Result<Box<dyn vfs::SeekAndRead + Send>> {
             let at = self.at(path)?;
             // A DIRECTORY IS NOT ABSENT: the disk fails its read with
             // `IsADirectory`, and a loader that took it for `NotFound` would
@@ -818,7 +898,23 @@ mod memory {
             if !at.is_file().map_err(io_error)? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
             }
-            Ok(Box::new(at.open_file().map_err(io_error)?))
+            at.open_file().map_err(io_error)
+        }
+    }
+
+    impl Files for Memory {
+        fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+            Ok(Box::new(self.opened(path)?))
+        }
+
+        fn open_from(&self, path: &Path, offset: u64) -> io::Result<Box<dyn io::Read + Send>> {
+            use io::Seek as _;
+            let mut file = self.opened(path)?;
+            // CLAMPED TO THE END: vfs 0.13's reader subtracts its position from
+            // its length and panics past the end, where the disk reads nothing.
+            let len = self.meta(path)?.len;
+            file.seek(io::SeekFrom::Start(offset.min(len)))?;
+            Ok(Box::new(file))
         }
 
         fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -830,8 +926,9 @@ mod memory {
             file.write_all(contents)?;
             file.flush()?;
             // A NEW FILE, as the disk's replace renames a new inode into
-            // place: whatever mode the old one had is gone.
+            // place: whatever mode and number the old one had are gone.
             self.marked()?.remove(&Self::parts(path));
+            self.numbered()?.1.remove(&Self::parts(path));
             Ok(())
         }
 
@@ -999,7 +1096,15 @@ mod memory {
             let carried = marked.remove(&from_key);
             marked.remove(&to_key);
             if carried {
-                marked.insert(to_key);
+                marked.insert(to_key.clone());
+            }
+            drop(marked);
+            // The moved file keeps its number; the replaced one's is gone.
+            let mut numbered = self.numbered()?;
+            let number = numbered.1.remove(&from_key);
+            numbered.1.remove(&to_key);
+            if let Some(number) = number {
+                numbered.1.insert(to_key, number);
             }
             Ok(())
         }
@@ -1017,6 +1122,7 @@ mod memory {
             }
             at.remove_file().map_err(io_error)?;
             self.marked()?.remove(&Self::parts(path));
+            self.numbered()?.1.remove(&Self::parts(path));
             Ok(())
         }
 
@@ -1028,6 +1134,9 @@ mod memory {
             at.remove_dir_all().map_err(io_error)?;
             let gone = Self::parts(path);
             self.marked()?.retain(|marked| !marked.starts_with(&gone));
+            self.numbered()?
+                .1
+                .retain(|numbered, _| !numbered.starts_with(&gone));
             Ok(())
         }
 
@@ -1080,6 +1189,19 @@ mod memory {
         /// together name one file as the disk's device and inode do: so a
         /// cache over this double believes an entry until the file is written
         /// again, as one over the disk does (CLOUD-2904 AU31).
+        fn file_id(&self, path: &Path) -> Option<String> {
+            if !self.at(path).ok()?.is_file().ok()? {
+                return None;
+            }
+            let mut numbered = self.numbered().ok()?;
+            let (next, ids) = &mut *numbered;
+            let number = *ids.entry(Self::parts(path)).or_insert_with(|| {
+                *next += 1;
+                *next
+            });
+            Some(format!("memory:{number}"))
+        }
+
         fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {
             let meta = self.at(path).ok()?.metadata().ok()?;
             if meta.file_type != vfs::VfsFileType::File {
@@ -1307,6 +1429,61 @@ mod tests {
     /// on; the values are each side's own. The modification time is present
     /// for a file just written and within a minute of now. Both are absent
     /// for a missing path.
+    /// A read resumed at an offset: the tail from inside the file, nothing at
+    /// and past its end, and the errors a missing path and a directory give.
+    fn resumed_answers(files: &dyn Files, file: &Path, dir: &Path, missing: &Path) -> String {
+        let from = |path: &Path, offset: u64| -> String {
+            match files.open_from(path, offset) {
+                Ok(mut stream) => {
+                    let mut bytes = Vec::new();
+                    match std::io::Read::read_to_end(&mut stream, &mut bytes) {
+                        Ok(_) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Err(error) => format!("error {:?}", error.kind()),
+                    }
+                }
+                Err(error) => format!("error {:?}", error.kind()),
+            }
+        };
+        format!(
+            "from 1 {:?}, 3 {:?}, 9 {:?}, missing {}, dir {}",
+            from(file, 1),
+            from(file, 3),
+            from(file, 9),
+            from(missing, 0),
+            from(dir, 0)
+        )
+    }
+
+    /// Which file a path holds: kept by an append, another after a replace,
+    /// carried by a rename, none for a missing path or a directory. Compared
+    /// by relation, as the disk's inode and the double's number differ.
+    fn file_id_answers(files: &dyn Files, root: &Path) -> String {
+        let (dir, file, moved) = (root.join("ids"), root.join("ids/f"), root.join("ids/g"));
+        let made = files.create_dir_all(&dir).map_err(|error| error.kind());
+        let written = files.replace(&file, b"one\n").map_err(|error| error.kind());
+        let first = files.file_id(&file);
+        let appended = files.append(&file, "two").map_err(|error| error.kind());
+        let truncated = files
+            .write_at(&file, b"one\n")
+            .map_err(|error| error.kind());
+        let kept = files.file_id(&file);
+        let replaced = files
+            .replace(&file, b"three\n")
+            .map_err(|error| error.kind());
+        let fresh = files.file_id(&file);
+        let renamed = files.rename(&file, &moved).map_err(|error| error.kind());
+        let carried = files.file_id(&moved);
+        format!(
+            "file id {made:?} {written:?} {} {appended:?} {truncated:?} {} {replaced:?} {} {renamed:?} {} gone {} dir {}",
+            first.is_some(),
+            first == kept,
+            fresh.is_some() && fresh != kept,
+            carried.is_some() && carried == fresh,
+            files.file_id(&file).is_some(),
+            files.file_id(&dir).is_some()
+        )
+    }
+
     fn time_answers(files: &dyn Files, file: &Path, missing: &Path) -> String {
         let identity = |path: &Path| files.identity(path).map(|(fields, _)| fields);
         let before = identity(file);
@@ -1367,6 +1544,8 @@ mod tests {
             under_a_file(files, &at("a/b/f/under")),
             kind(files.replace(&at("a/b/f"), b"two")),
             read(&at("a/b/f")),
+            resumed_answers(files, &at("a/b/f"), &at("a/b"), &at("a/nowhere")),
+            file_id_answers(files, root),
             time_answers(files, &at("a/b/f"), &at("a/nowhere")),
             kind(files.append(&at("a/log"), "x")),
             kind(files.append(&at("a/log"), "y\n")),

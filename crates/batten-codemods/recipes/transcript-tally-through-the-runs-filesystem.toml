@@ -1,0 +1,56 @@
+requires = "^1.16"
+summary = "The transcript tally reads the harness's transcript through the run's filesystem (AU31): `tally_appended`, `tally_under` and the hook facts that call them take it as their first argument; the Stop gates holding a parse cache bind it from the cache, and the dispatch hands its own"
+edition = "2024"
+roots = ["crates/batten/src/transcript.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "unanswered_operator_block",
+    "idle_under_lap_block",
+  ], statement = "let files = cache.files();" },
+  { primitive = "add-leading-argument", functions = [
+    "tally_appended",
+    "transcript::tally_appended",
+    "tally_under",
+    "extracted_facts",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "session_facts",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn unanswered_operator_block(cache: &ParseCache, source: &str) -> Option<String> {
+    let note = "transcript::tally_appended(Path::new(source), shape)"; // a decoy
+    let repeats = transcript::tally_appended(Path::new(source), shape)?;
+    other::tally_appended(Path::new(source));
+    Some(repeats)
+}
+"""
+after = """
+fn unanswered_operator_block(cache: &ParseCache, source: &str) -> Option<String> {
+    let files = cache.files();
+    let note = "transcript::tally_appended(Path::new(source), shape)"; // a decoy
+    let repeats = transcript::tally_appended(files, Path::new(source), shape)?;
+    other::tally_appended(Path::new(source));
+    Some(repeats)
+}
+"""
+
+[[fixtures]]
+before = """
+fn dispatch_envelope(cache: &ParseCache, envelope: Envelope) {
+    let (tasks, extracted) = session_facts(policy, &envelope);
+}
+fn session_facts(policy: &Policy, envelope: &Envelope) -> Look {
+    extracted_facts(policy, envelope)
+}
+"""
+after = """
+fn dispatch_envelope(cache: &ParseCache, envelope: Envelope) {
+    let (tasks, extracted) = session_facts(cache.files(), policy, &envelope);
+}
+fn session_facts(files: &dyn crate::fsio::files::Files, policy: &Policy, envelope: &Envelope) -> Look {
+    extracted_facts(files, policy, envelope)
+}
+"""

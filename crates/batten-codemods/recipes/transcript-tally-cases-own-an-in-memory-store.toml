@@ -1,0 +1,85 @@
+requires = "^1.16"
+summary = "Each transcript-tally case owns a fresh in-memory store (AU31): its transcript is written in place (`write_at`, the same file as `std::fs::write` keeps) and renamed there, its scratch directory made there too, and the tally reads it through that store; the state root and the cache partition stay on the disk"
+edition = "2024"
+roots = ["crates/batten/src/transcript.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "the_incremental_reader_answers_as_a_whole_parse",
+    "the_read_set_folds_forward_over_an_appended_tail",
+    "the_tally_entry_follows_the_file_it_covers",
+    "a_first_line_is_compared_past_its_first_kilobyte",
+    "a_transcript_is_tallied_where_no_cache_can_be_kept",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "the_incremental_reader_answers_as_a_whole_parse",
+    "the_read_set_folds_forward_over_an_appended_tail",
+    "the_tally_entry_follows_the_file_it_covers",
+    "a_first_line_is_compared_past_its_first_kilobyte",
+    "a_transcript_is_tallied_where_no_cache_can_be_kept",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "scratch_in", within = [
+    "the_incremental_reader_answers_as_a_whole_parse",
+    "the_read_set_folds_forward_over_an_appended_tail",
+    "the_tally_entry_follows_the_file_it_covers",
+    "a_first_line_is_compared_past_its_first_kilobyte",
+    "a_transcript_is_tallied_where_no_cache_can_be_kept",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "scratch_in",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "&files", test_arg = "&files" },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "files.write_at", within = [
+    "the_incremental_reader_answers_as_a_whole_parse",
+    "the_read_set_folds_forward_over_an_appended_tail",
+    "the_tally_entry_follows_the_file_it_covers",
+    "a_first_line_is_compared_past_its_first_kilobyte",
+    "a_transcript_is_tallied_where_no_cache_can_be_kept",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "a_transcript_is_tallied_where_no_cache_can_be_kept",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+  ], to = "files.canonicalize", within = [
+    "the_tally_entry_follows_the_file_it_covers",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::rename",
+  ], to = "files.rename", within = [
+    "the_tally_entry_follows_the_file_it_covers",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn scratch_in(name: &str) -> PathBuf {
+    crate::scratch::scratch(name)
+}
+fn the_tally_entry_follows_the_file_it_covers() {
+    let dir = crate::scratch::scratch("transcript-entry");
+    let note = "std::fs::write(&path, POOL[0])"; // a decoy in a string
+    let counted = || tally_under(&crate::fsio::files::Disk, &path, None);
+    std::fs::write(&path, POOL[0]).expect("an unterminated line");
+    std::fs::rename(&other, &path).expect("replace it at the path");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+"""
+after = """
+fn scratch_in(files: &dyn crate::fsio::files::Files, name: &str) -> PathBuf {
+    crate::scratch::scratch(name)
+}
+fn the_tally_entry_follows_the_file_it_covers() {
+    let files = crate::fsio::files::Memory::new();
+    let dir = scratch_in(&files, "transcript-entry");
+    let note = "std::fs::write(&path, POOL[0])"; // a decoy in a string
+    let counted = || tally_under(&files, &path, None);
+    files.write_at(&path, POOL[0]).expect("an unterminated line");
+    files.rename(&other, &path).expect("replace it at the path");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+"""
