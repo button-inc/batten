@@ -1440,3 +1440,33 @@ fn a_mixed_listing_reports_both_races_and_marks_only_the_unconfirmed_one() {
         "and only the one whose confirming read failed is marked: {marked:?}"
     );
 }
+
+/// The remote a repository's slug is read from is named by `LAND_LOCK_REMOTE`
+/// in the RUN's environment: stated on the run alone it picks `upstream`, and
+/// a run stating it unset reads `origin`. Fails by: the name being read from
+/// the process's environment, where neither run's value is set.
+#[test]
+fn the_slug_remote_is_the_one_the_run_names() {
+    let dir = crate::common::scratch_repo("race-slug-run-remote");
+    let config = batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
+    std::fs::write(
+        dir.join(".git/config"),
+        format!(
+            "{config}[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n\
+             [remote \"upstream\"]\n\turl = https://github.com/parent/app.git\n"
+        ),
+    )
+    .expect("write config");
+    let slug = |env: batten_ambient::host::HostEnv| {
+        let cache = batten::loader::config::ParseCache::off().with_host_env(env);
+        batten::race::repo_slug(&cache, &dir)
+    };
+    assert_eq!(
+        slug(batten_ambient::host::HostEnv::default().set("LAND_LOCK_REMOTE", "upstream")),
+        Some(String::from("parent/app"))
+    );
+    assert_eq!(
+        slug(batten_ambient::host::HostEnv::default().unset("LAND_LOCK_REMOTE")),
+        Some(String::from("acme/app"))
+    );
+}

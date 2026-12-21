@@ -477,16 +477,16 @@ fn manifest_name(verb: &str, name: &str) -> Result<()> {
 /// be written. Could-not-look is not an error: it removes any stale record, names
 /// what could not be asked on `err`, and answers [`ExitCode::Internal`].
 pub fn run_record(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
-    files: &dyn crate::fsio::files::Files,
-    fixture: &crate::rest::Fixture,
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     root: &Path,
     tag: Option<&str>,
     manifest: &str,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     manifest_name(RECORD_VERB, manifest)?;
-    let slug = crate::race::repo_slug(root);
+    let slug = crate::race::repo_slug(cache, root);
     let produced = produce_record(
         slug.as_deref(),
         tag,
@@ -579,7 +579,12 @@ pub fn produce_sums(
 /// is [`ExitCode::Internal`] with a pointer on `err`, and one with nothing to
 /// hash is the same code with nothing written.
 pub fn run_sums(
-    (files, fixture, root): (&dyn crate::fsio::files::Files, &crate::rest::Fixture, &Path),
+    (cache, files, fixture, root): (
+        &crate::config::ParseCache,
+        &dyn crate::fsio::files::Files,
+        &crate::rest::Fixture,
+        &Path,
+    ),
     tag: Option<&str>,
     manifest: &str,
     out_dir: Option<&str>,
@@ -593,7 +598,7 @@ pub fn run_sums(
         writeln!(out, "sums={}", path.display())?;
         return Ok(ExitCode::Success);
     }
-    let slug = crate::race::repo_slug(root);
+    let slug = crate::race::repo_slug(cache, root);
     let produced = produce_sums(
         slug.as_deref(),
         tag,
@@ -900,6 +905,7 @@ pub fn sweep(
 /// that never appeared, never finished or did not succeed — is
 /// [`ExitCode::Internal`] with a pointer on `err`.
 pub fn run_backfill(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     request: &Backfill,
@@ -919,7 +925,7 @@ pub fn run_backfill(
         }
         return Ok(ExitCode::Success);
     }
-    let Some(slug) = crate::race::repo_slug(root) else {
+    let Some(slug) = crate::race::repo_slug(cache, root) else {
         writeln!(
             err,
             "batten: {BACKFILL_VERB}: could not look: no forge remote names the repository to \
@@ -959,7 +965,7 @@ pub fn run(
             out_dir,
             names,
         } => run_sums(
-            (cache.files(), fixture, root),
+            (cache, cache.files(), fixture, root),
             tag.as_deref(),
             &manifest,
             out_dir.as_deref(),
@@ -985,10 +991,10 @@ pub fn run(
                 poll_interval: whole_number("poll-interval", poll_interval.as_deref(), 5)?,
                 max_polls: whole_number("max-polls", max_polls.as_deref(), 240)?,
             };
-            run_backfill(fixture, root, &request, out, err)
+            run_backfill(cache, fixture, root, &request, out, err)
         }
         crate::cli::ReleaseCommand::Discard { tag } => {
-            crate::release_state::run_discard(fixture, root, &tag, out, err)
+            crate::release_state::run_discard(cache, fixture, root, &tag, out, err)
         }
         crate::cli::ReleaseCommand::InFlight { workflows } => {
             crate::release_state::run_in_flight(cache, fixture, root, &workflows, out, err)
@@ -1023,7 +1029,7 @@ pub fn run(
             crate::release_guard::run_settings(cache, fixture, last_run.as_deref(), out, err)
         }
         crate::cli::ReleaseCommand::Guard { tag, sha } => {
-            crate::release_state::run_guard(fixture, root, &tag, &sha, out, err)
+            crate::release_state::run_guard(cache, fixture, root, &tag, &sha, out, err)
         }
         crate::cli::ReleaseCommand::Bake {
             tag,
@@ -1031,7 +1037,7 @@ pub fn run(
             branch,
             write_only,
         } => crate::release_state::run_bake(
-            fixture,
+            (cache, fixture),
             root,
             &tag,
             (sha.as_deref(), branch.as_deref()),

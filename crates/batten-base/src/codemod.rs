@@ -1437,6 +1437,26 @@ pub fn drop_leading_argument(
     function: &str,
     only: &[&str],
 ) -> Result<String, CouldNotLook> {
+    drop_argument_at(source, edition, function, only, 0)
+}
+
+/// [`drop_leading_argument`] at position `at` (schema 1.19): the parameter and
+/// each bare call's argument at `at` go, with the comma before them where they
+/// are not first, so a value a function takes twice (the run's cache, and
+/// `cache.files()` beside it) is taken once. Only a pattern or text `only`
+/// names goes, so a re-run, which finds the next argument at `at`, cuts
+/// nothing. A macro's tokens are cut only at the first position.
+///
+/// # Errors
+///
+/// When `source` does not parse.
+pub fn drop_argument_at(
+    source: &str,
+    edition: Edition,
+    function: &str,
+    only: &[&str],
+    at: usize,
+) -> Result<String, CouldNotLook> {
     let named = |text: String| {
         let text: String = text.split_whitespace().collect();
         only.iter()
@@ -1451,15 +1471,27 @@ pub fn drop_leading_argument(
     }
     let root = parse.syntax_node();
     let mut cuts: Vec<std::ops::Range<usize>> = Vec::new();
-    // From the first item's start to the next item's start: the item, its
-    // comma and the whitespace after it; a lone item takes itself alone.
-    let leading = |first: &ra_ap_syntax::SyntaxNode, next: Option<&ra_ap_syntax::SyntaxNode>| {
-        let start = usize::from(first.text_range().start());
-        let end = next.map_or_else(
-            || usize::from(first.text_range().end()),
-            |next| usize::from(next.text_range().start()),
-        );
-        start..end
+    // From the item's start to the next item's start: the item, its comma and
+    // the whitespace after it. The last of a list, not first, goes from the
+    // item before it's end, taking the comma before it; a lone item takes
+    // itself alone.
+    let cut_of = |nodes: &[ra_ap_syntax::SyntaxNode]| {
+        let item = nodes.get(at)?;
+        let range = match (
+            nodes.get(at + 1),
+            at.checked_sub(1).and_then(|before| nodes.get(before)),
+        ) {
+            (Some(next), _) => {
+                usize::from(item.text_range().start())..usize::from(next.text_range().start())
+            }
+            (None, Some(before)) => {
+                usize::from(before.text_range().end())..usize::from(item.text_range().end())
+            }
+            (None, None) => {
+                usize::from(item.text_range().start())..usize::from(item.text_range().end())
+            }
+        };
+        Some(range)
     };
     for item in root.descendants().filter_map(ast::Fn::cast) {
         if item.name().is_none_or(|name| name.text() != function) {
@@ -1469,15 +1501,13 @@ pub fn drop_leading_argument(
             continue;
         };
         let params: Vec<ast::Param> = list.params().collect();
-        if let Some(first) = params.first()
-            && first
-                .pat()
-                .is_some_and(|pat| named(pat.syntax().text().to_string()))
+        if params
+            .get(at)
+            .and_then(ast::Param::pat)
+            .is_some_and(|pat| named(pat.syntax().text().to_string()))
         {
-            cuts.push(leading(
-                first.syntax(),
-                params.get(1).map(ra_ap_syntax::AstNode::syntax),
-            ));
+            let nodes: Vec<_> = params.iter().map(|param| param.syntax().clone()).collect();
+            cuts.extend(cut_of(&nodes));
         }
     }
     for call in root.descendants().filter_map(ast::CallExpr::cast) {
@@ -1497,18 +1527,18 @@ pub fn drop_leading_argument(
             continue;
         };
         let args: Vec<ast::Expr> = list.args().collect();
-        if let Some(first) = args.first()
-            && named(first.syntax().text().to_string())
+        if args
+            .get(at)
+            .is_some_and(|arg| named(arg.syntax().text().to_string()))
         {
-            cuts.push(leading(
-                first.syntax(),
-                args.get(1).map(ra_ap_syntax::AstNode::syntax),
-            ));
+            let nodes: Vec<_> = args.iter().map(|arg| arg.syntax().clone()).collect();
+            cuts.extend(cut_of(&nodes));
         }
     }
     cuts.extend(
         leading_in_macros(&root, function)
             .into_iter()
+            .filter(|_| at == 0)
             .filter(|cut| {
                 source
                     .get(cut.clone())

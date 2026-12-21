@@ -335,8 +335,8 @@ pub fn drop_subscription(
         // would contain.
         (
             &|calls: &[crate::fetch::Call<'_>]| crate::fetch::spend(answering, calls),
-            || {
-                crate::race::repo_slug(Path::new("."))
+            &|| {
+                crate::race::repo_slug(cache, Path::new("."))
                     .as_deref()
                     .and_then(owner_repo)
             },
@@ -351,7 +351,7 @@ type Spend<'a> = &'a dyn Fn(&[crate::fetch::Call<'_>]) -> Result<Vec<crate::fetc
 
 /// This clone's owner/repo, read only once an endpoint, tool and template are
 /// declared.
-type Slug = fn() -> Option<(String, String)>;
+type Slug<'a> = &'a dyn Fn() -> Option<(String, String)>;
 
 /// [`drop_subscription`] once the session and its credential are in hand: ask
 /// the endpoint through `spend`, and attest only an accepted answer. `slug` is
@@ -366,7 +366,7 @@ fn ask_endpoint(
     host: &Host,
     (session, token): (&str, &str),
     pr: u64,
-    (spend, slug): (Spend<'_>, Slug),
+    (spend, slug): (Spend<'_>, Slug<'_>),
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let (Some(endpoint), Some(tool), Some(template)) = (
@@ -607,7 +607,7 @@ mod tests {
                 &host,
                 ("cse_a", "t0ken"),
                 489,
-                (spend, || None),
+                (spend, &|| None),
                 &mut out,
             )
             .unwrap();

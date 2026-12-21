@@ -85,6 +85,7 @@ pub fn is_family(family: &str) -> bool {
 /// is missing, an undeclared `[[pattern]]` row, or any input the family cannot
 /// look at — the refusals are each family's own, named below.
 pub fn reading(
+    cache: &crate::config::ParseCache,
     family: &str,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
@@ -95,8 +96,8 @@ pub fn reading(
         "done" => done(inputs, root, stdin),
         "done-pr" => done_pr(inputs, stdin),
         "duplicate-close" => duplicate_close(inputs, stdin),
-        "deferral" => deferral(inputs, patterns, root, stdin),
-        "closing-key" => closing_key(inputs, patterns, root, stdin),
+        "deferral" => deferral(cache, inputs, patterns, root, stdin),
+        "closing-key" => closing_key(cache, inputs, patterns, root, stdin),
         _ => Err(UsageError::raise(format!(
             "record derive: no reading is declared for family `{family}`"
         ))),
@@ -589,11 +590,17 @@ fn without_code_spans(text: &str) -> String {
 ///
 /// **Empty where there is no branch**, which is `claim keys`' own fail-open: an
 /// unresolvable claim subtracts nothing, so every owner a paragraph names stands.
-fn claimed(root: &Path, base: &str, body: &str, grammar: &Grammar) -> Vec<String> {
+fn claimed(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    base: &str,
+    body: &str,
+    grammar: &Grammar,
+) -> Vec<String> {
     let Some(branch) = crate::git::current_branch(root).ok().flatten() else {
         return Vec::new();
     };
-    let log = crate::race::authored_log(root, base);
+    let log = crate::race::authored_log(cache, root, base);
     crate::race::claimed_from(&branch, "", &log, body, grammar, crate::race::Source::All)
 }
 
@@ -609,6 +616,7 @@ fn claimed(root: &Path, base: &str, body: &str, grammar: &Grammar) -> Vec<String
 /// Inputs: `shape`, the `[[pattern]]` row naming the deferral phrases, and
 /// `base`, the trunk the authored log is read against.
 fn deferral(
+    cache: &crate::config::ParseCache,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
     root: &Path,
@@ -623,7 +631,7 @@ fn deferral(
     writeln!(
         record,
         "claimed\t{}",
-        column(&claimed(root, base, stdin, &grammar))
+        column(&claimed(cache, root, base, stdin, &grammar))
     )?;
     let mut counted = 0usize;
     for (index, paragraph) in paragraphs(stdin).iter().enumerate() {
@@ -681,6 +689,7 @@ fn marker_lines<'a>(hold: &Regex, body: &'a str) -> Vec<&'a str> {
 /// subtraction is not circular. Inputs: `hold`, the `[[pattern]]` row naming the
 /// line-anchored marker, and `base`. An empty body is could-not-look.
 fn closing_key(
+    cache: &crate::config::ParseCache,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
     root: &Path,
@@ -710,7 +719,7 @@ fn closing_key(
         Some(branch) => by_ordinal(crate::race::claimed_from(
             &branch,
             "",
-            &crate::race::authored_log(root, base),
+            &crate::race::authored_log(cache, root, base),
             "",
             &grammar,
             crate::race::Source::RefsFirstOnly,

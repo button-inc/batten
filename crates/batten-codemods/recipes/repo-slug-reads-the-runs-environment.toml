@@ -1,0 +1,85 @@
+requires = "^1.18"
+summary = "The remote a repository's slug is read from, and the base a branch's authored log was published as, are read from the run's environment (CLOUD-2904 AU30): `race::repo_slug` and `race::authored_log` take the run's parse cache and read through `cache.env()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/race.rs",
+  "crates/batten/src/release_guard.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/tracker_reading.rs",
+  "crates/batten/src/attestation.rs",
+  "crates/batten/src/release_state.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/release.rs",
+  "crates/batten/src/forge_query.rs",
+  "crates/batten/src/unsubscribe.rs",
+  "crates/batten/src/ci_signal.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "repo_slug",
+    "crate::race::repo_slug",
+    "authored_log",
+    "race::authored_log",
+    "crate::race::authored_log",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "repo_slug",
+    "authored_log",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn authored_log(dir: &std::path::Path, base: &str) -> String {
+    authored_log_from(dir, base, batten_ambient::host::var(crate::speculation::PUBLISHED_AS))
+}
+
+pub fn authored_log_from(dir: &std::path::Path, base: &str, published: Option<String>) -> String {
+    let note = "batten_ambient::host::var(PUBLISHED_AS)"; // a decoy in a string
+    String::new()
+}
+
+pub fn repo_slug(root: &std::path::Path) -> Option<String> {
+    let name = batten_ambient::host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+    Some(name)
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    let slug = crate::race::repo_slug(root);
+    let local = repo_slug(root);
+    let log = race::authored_log(root, "main");
+    let named = other::repo_slug(root);
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("LAND_LOCK_REMOTE")
+}
+"""
+after = """
+pub fn authored_log(cache: &crate::config::ParseCache, dir: &std::path::Path, base: &str) -> String {
+    authored_log_from(dir, base, cache.env().var(crate::speculation::PUBLISHED_AS))
+}
+
+pub fn authored_log_from(dir: &std::path::Path, base: &str, published: Option<String>) -> String {
+    let note = "batten_ambient::host::var(PUBLISHED_AS)"; // a decoy in a string
+    String::new()
+}
+
+pub fn repo_slug(cache: &crate::config::ParseCache, root: &std::path::Path) -> Option<String> {
+    let name = cache.env().var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+    Some(name)
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    let slug = crate::race::repo_slug(cache, root);
+    let local = repo_slug(cache, root);
+    let log = race::authored_log(cache, root, "main");
+    let named = other::repo_slug(root);
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("LAND_LOCK_REMOTE")
+}
+"""

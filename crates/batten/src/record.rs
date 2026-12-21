@@ -553,7 +553,11 @@ pub fn forge_body(
 /// written. A forge that could not be read is could-not-look: nothing is
 /// recorded and the answer is [`ExitCode::Internal`].
 pub fn run_forge(
-    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
+    (cache, files, fixture): (
+        &crate::config::ParseCache,
+        &dyn crate::fsio::files::Files,
+        &crate::rest::Fixture,
+    ),
     root: &Path,
     input: &mut crate::input::Input,
     reference: &str,
@@ -562,7 +566,7 @@ pub fn run_forge(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     if let Some(fetch) = fetch {
-        return run_forge_fetch(files, fixture, root, reference, fetch, err);
+        return run_forge_fetch(cache, files, fixture, root, reference, fetch, err);
     }
     let text = verdict_lines(input)?;
     // RESOLVED, never taken literally, because the reader keys on a sha and a
@@ -636,6 +640,7 @@ fn forge_fetch(
 /// `record forge --fetch`: read the commit's check-runs from the forge and
 /// record their answered conclusions, gated on the fan-in.
 fn run_forge_fetch(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -648,7 +653,7 @@ fn run_forge_fetch(
             "`{reference}` resolves to no commit, so there is no sha to key this verdict to"
         )));
     };
-    let Some(repo) = crate::race::repo_slug(root) else {
+    let Some(repo) = crate::race::repo_slug(cache, root) else {
         writeln!(
             err,
             "batten: record forge: could not look: no forge remote names the repository"
@@ -947,7 +952,7 @@ pub fn run(
         } => {
             let fetch = forge_fetch(fetch, fanin, answered.as_deref())?;
             run_forge(
-                (cache.files(), fixture),
+                (cache, cache.files(), fixture),
                 Path::new("."),
                 input,
                 &reference,
@@ -1010,7 +1015,7 @@ pub fn run(
             exclude_jobs,
             verdict_steps,
         } => crate::ci_signal::run_nonverdict(
-            (cache.stores(), cache.files(), fixture),
+            (cache, cache.stores(), cache.files(), fixture),
             window.as_deref(),
             &required_checks,
             &exclude_jobs,
@@ -2258,7 +2263,7 @@ pub fn derive_reading(
         tracker if crate::tracker_reading::is_family(tracker) => {
             let config = resolve::resolve(cache, root, overrides)?;
             let stdin = document_or_stdin(input, document)?;
-            crate::tracker_reading::reading(tracker, inputs, &config.patterns, root, &stdin)?
+            crate::tracker_reading::reading(cache, tracker, inputs, &config.patterns, root, &stdin)?
         }
         // AN UNKNOWN FAMILY IS A USAGE ERROR, never a record written under a name
         // nothing reads. A producer whose family was renamed would otherwise go on

@@ -354,6 +354,43 @@
           ]
         },
         {
+          "description": "The parameter `first` of each of `functions` joins the tuple parameter\nright after it, `(first, a, b): (F, A, B)`, and each call's argument in\nits place joins the tuple literal after it (schema 1.18): a value\nthreaded beside one a function already takes paired.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "description": "Its position at a call, for a file holding no definition. Absent,\nsuch a file is left.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "default": null,
+              "minimum": 0
+            },
+            "first": {
+              "description": "The parameter that joins the tuple, by its pattern.",
+              "type": "string"
+            },
+            "functions": {
+              "description": "The functions, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "join-tuple-argument"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions",
+            "first"
+          ]
+        },
+        {
           "description": "Each argument-less method call `recv.m()`, `m` one of `methods`,\nbecomes `{to}m(&recv)` (schema 1.17): `path.exists()` asked of the seam\na function holds as `files.exists(&path)`.",
           "type": "object",
           "properties": {
@@ -609,6 +646,13 @@
           "description": "Each of `functions` loses its first parameter and each bare call of it\nits first argument: `add-leading-argument` undone (schema 1.10). Only\na parameter pattern or argument text listed in `only` goes, so a re-run\ncuts nothing.",
           "type": "object",
           "properties": {
+            "at": {
+              "description": "The position that goes (schema 1.19): absent, the first. A later\none takes the comma before it, a value taken twice taken once.",
+              "type": "integer",
+              "format": "uint",
+              "default": 0,
+              "minimum": 0
+            },
             "functions": {
               "description": "The functions, by name.",
               "type": "array",

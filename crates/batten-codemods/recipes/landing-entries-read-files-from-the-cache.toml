@@ -1,0 +1,63 @@
+requires = "^1.19"
+summary = "The landing's entry reconciliation and its landed check took the run's filesystem beside the parse cache that already carries it, which put them over clippy's length limit (CLOUD-2904 AU30): the second argument is dropped and the body binds the filesystem from the cache"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "reconcile_at_entry",
+    "landed_for_real",
+  ], only = [
+    "files",
+    "cache.files()",
+  ], at = 1 },
+  { primitive = "bind-at-entry", within = [
+    "reconcile_at_entry",
+    "landed_for_real",
+  ], statement = "let files = cache.files();" },
+]
+
+[[fixtures]]
+before = """
+fn reconcile_at_entry(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> Result<()> {
+    files.exists(root);
+    Ok(())
+}
+
+fn landed_for_real(cache: &ParseCache, kept: &dyn Files, here: &Path) -> bool {
+    kept.is_file(here)
+}
+
+fn caller(cache: &crate::config::ParseCache, other: &dyn Files, root: &Path) {
+    reconcile_at_entry(cache, cache.files(), root);
+    reconcile_at_entry(cache, other, root);
+    landing.reconcile_at_entry(cache, cache.files(), root);
+    elsewhere::reconcile_at_entry(cache, cache.files(), root);
+    let note = "reconcile_at_entry(cache, cache.files(), root)";
+}
+"""
+after = """
+fn reconcile_at_entry(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> Result<()> {
+    let files = cache.files();
+    files.exists(root);
+    Ok(())
+}
+
+fn landed_for_real(cache: &ParseCache, kept: &dyn Files, here: &Path) -> bool {
+    kept.is_file(here)
+}
+
+fn caller(cache: &crate::config::ParseCache, other: &dyn Files, root: &Path) {
+    reconcile_at_entry(cache, root);
+    reconcile_at_entry(cache, other, root);
+    landing.reconcile_at_entry(cache, cache.files(), root);
+    elsewhere::reconcile_at_entry(cache, cache.files(), root);
+    let note = "reconcile_at_entry(cache, cache.files(), root)";
+}
+"""

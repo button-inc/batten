@@ -1046,6 +1046,41 @@ fn a_leading_argument_is_dropped_again() {
     );
 }
 
+/// A value passed twice (CLOUD-2904 AU30): a function taking the run's cache
+/// and `cache.files()` beside it loses the second, at position `at`. The
+/// parameter and argument at `at` go with the comma before them, the last one
+/// of a list included; one at `at` whose text is not named, a method of the
+/// same name and another module's function are left, and a re-run, which finds
+/// the position holding the next argument, cuts nothing.
+///
+/// Fails by: the first argument cut instead of the one at `at`, a cut leaving
+/// a dangling comma, an unnamed argument at `at` cut, or a re-run cutting
+/// again.
+#[test]
+fn an_argument_past_the_first_is_dropped_at_its_position() {
+    const ONLY: &[&str] = &["files", "cache.files()"];
+    const SOURCE: &str = "fn twice(cache: &C, files: &dyn Files, root: &Path) {}\n\
+                          fn last(cache: &C, files: &dyn Files) {}\n\
+                          fn a(cache: &C) { twice(cache, cache.files(), root); last(cache, cache.files()); }\n\
+                          fn b(cache: &C) { twice(cache, other, root); x.twice(cache, cache.files(), root); m::twice(cache, cache.files(), root); }\n";
+    let drop = |source: &str| {
+        ["twice", "last"]
+            .iter()
+            .fold(source.to_owned(), |text, function| {
+                codemod::drop_argument_at(&text, Edition::E2024, function, ONLY, 1).expect("parses")
+            })
+    };
+    let once = drop(SOURCE);
+    assert_eq!(
+        once,
+        "fn twice(cache: &C, root: &Path) {}\n\
+         fn last(cache: &C) {}\n\
+         fn a(cache: &C) { twice(cache, root); last(cache); }\n\
+         fn b(cache: &C) { twice(cache, other, root); x.twice(cache, cache.files(), root); m::twice(cache, cache.files(), root); }\n"
+    );
+    assert_eq!(drop(&once), once);
+}
+
 /// A threaded first argument bound once under a short name: each bare call
 /// passing one of the named texts passes the name instead. The definition, a
 /// method, another module's call and a call passing something else are left,

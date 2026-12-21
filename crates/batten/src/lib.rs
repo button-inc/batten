@@ -1204,7 +1204,9 @@ pub fn run(
         Some(Command::Hk { command }) => run_hk(cache, Path::new("."), command, mode, out, err),
         // The green verdict (CLOUD-1143). Reads a reading, never the network:
         // the fetch stays with the poller that already holds the body.
-        Some(Command::Checks { command }) => run_checks(fixture, &mut input, command, out, err),
+        Some(Command::Checks { command }) => {
+            run_checks(cache, fixture, &mut input, command, out, err)
+        }
         Some(Command::Pr { command }) => run_pr(
             (cache, &overrides),
             (fixture, Path::new(".")),
@@ -1333,9 +1335,9 @@ pub fn run(
         Some(Command::Record {
             command: cli::RecordCommand::Release { tag, manifest },
         }) => release::run_record(
+            cache,
             cache.stores(),
-            cache.files(),
-            fixture,
+            (cache.files(), fixture),
             std::path::Path::new("."),
             tag.as_deref(),
             &manifest,
@@ -1942,7 +1944,7 @@ fn forge_round(
         writeln!(err, "forge poll: the git common dir does not resolve")?;
         return Ok(ExitCode::Internal);
     };
-    let slug = repo_slug(root).and_then(|slug| {
+    let slug = repo_slug(cache, root).and_then(|slug| {
         let (owner, repo) = slug.split_once('/')?;
         Some((owner.to_owned(), repo.to_owned()))
     });
@@ -8017,7 +8019,7 @@ fn remote_branches(
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> std::result::Result<std::collections::BTreeSet<String>, String> {
-    let Some(slug) = repo_slug(root) else {
+    let Some(slug) = repo_slug(cache, root) else {
         return Err("no remote this can derive a repository from".to_owned());
     };
     let git_dir = crate::git::store_git_dir(root).map_err(|failure| failure.to_string())?;
@@ -8568,6 +8570,7 @@ fn parse_run(line: &str) -> Option<checks_green::Run> {
 /// forever rather than hearing that it could not look.
 //
 fn checks_green_fetch(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     sha: &str,
@@ -8577,7 +8580,7 @@ fn checks_green_fetch(
     let config = pr_watch::Config {
         sha: sha.to_owned(),
         // `--repo` first, then the checkout's remote — `pr watch`'s order.
-        repo: repo.unwrap_or_else(|| repo_or_placeholder(root)),
+        repo: repo.unwrap_or_else(|| repo_or_placeholder(cache, root)),
         interval: pr_watch::DEFAULT_INTERVAL,
         progress: None,
     };
@@ -8600,6 +8603,7 @@ fn checks_green_fetch(
 }
 
 fn run_checks(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     input: &mut input::Input,
     command: ChecksCommand,
@@ -8617,7 +8621,7 @@ fn run_checks(
     } = command;
 
     let runs: Vec<checks_green::Run> = if let Some(sha) = sha {
-        match checks_green_fetch(fixture, Path::new("."), &sha, repo, err)? {
+        match checks_green_fetch(cache, fixture, Path::new("."), &sha, repo, err)? {
             Some(runs) => runs,
             None => return Ok(ExitCode::Internal),
         }
@@ -9750,7 +9754,7 @@ fn run_pr(
         // checkout every other reading in this process comes from. See
         // [`repo_slug`] for why the bare placeholder is a guaranteed 404 rather
         // than a fallback.
-        repo: repo.unwrap_or_else(|| repo_or_placeholder(root)),
+        repo: repo.unwrap_or_else(|| repo_or_placeholder(cache, root)),
         interval,
         progress,
     };
@@ -10261,7 +10265,7 @@ fn run_claim_keys(
         // one reads no authored commits, the same empty log a missing ref gave.
         let trunk = worktree::declared_trunk(cache, repo).ok().flatten();
         let base = trunk.as_ref().map_or("", |trunk| trunk.tracking.as_str());
-        (head, race::authored_log(repo, base))
+        (head, race::authored_log(cache, repo, base))
     };
     let grammar = board_grammar(cache, Path::new("."), overrides)?;
 
@@ -10378,7 +10382,7 @@ fn merged_pr_lines(
     // the remote's branches through it, and two arms asking two repositories —
     // `GH_REPO` or `LAND_LOCK_REMOTE` for one, `origin` for the other — would
     // judge one repository's claims against another's merges.
-    let Some(slug) = repo_slug(repo) else {
+    let Some(slug) = repo_slug(cache, repo) else {
         return Ok(Err(
             "no remote this can derive a repository from (`GH_REPO`, else the \
              `LAND_LOCK_REMOTE` remote, else `origin`)"
@@ -11796,7 +11800,7 @@ impl ClaimSite for Checkout<'_> {
     fn pull_request(&self, branch: &str) -> (fast_forward::Lookup, Option<String>) {
         fast_forward::look_up_pull_request_with_body(
             self.fixture,
-            &repo_or_placeholder(self.repo),
+            &repo_or_placeholder(self.cache, self.repo),
             branch,
         )
     }
@@ -15751,7 +15755,7 @@ fn run_land_linear(
 ///
 /// Only for a stream that will not accept output.
 fn base_moved(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     root: &Path,
     trunk_poll: &mut main_watch::Poll,
     reference: &str,
@@ -15759,7 +15763,7 @@ fn base_moved(
     step: pipeline::Step,
     out: &mut dyn Write,
 ) -> Result<bool> {
-    let Some(slug) = repo_slug(root) else {
+    let Some(slug) = repo_slug(cache, root) else {
         return Ok(false);
     };
     let trunk = trunk_watch(reference, "", &slug, 1);
@@ -16558,11 +16562,11 @@ fn run_land_lap(
         // lock and inside the window, so its forge writes read as in flight
         // (CLOUD-2371): `unwind_lap` is the fast path on a normal return.
         if let Some(code) =
-            record_a_landing_at_entry(cache.files(), fixture, root, url, reference, branch, out)?
+            record_a_landing_at_entry(cache, fixture, root, url, reference, branch, out)?
         {
             return Ok(code);
         }
-        reconcile_at_entry(cache.files(), fixture, root, branch, out)?;
+        reconcile_at_entry(cache, fixture, root, branch, out)?;
         let early = run
             .provisioned
             .as_ref()
@@ -16737,7 +16741,7 @@ fn abandon_runs(
 /// would have: hands the lease back and retires the branch. A trunk the forge
 /// would not show is could-not-look, and the laps run as before.
 fn record_a_landing_at_entry(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -16745,7 +16749,8 @@ fn record_a_landing_at_entry(
     branch: &str,
     out: &mut dyn Write,
 ) -> Result<Option<ExitCode>> {
-    let Some(repo) = repo_slug(root) else {
+    let files = cache.files();
+    let Some(repo) = repo_slug(cache, root) else {
         return Ok(None);
     };
     let Ok(head) = git::head_commit(root) else {
@@ -16799,7 +16804,7 @@ fn publish_at_landing_entry(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<std::result::Result<Option<String>, ExitCode>> {
-    let Some(repo) = repo_slug(root) else {
+    let Some(repo) = repo_slug(cache, root) else {
         return Ok(Ok(None));
     };
     // A THROWAWAY BET, as `land verify` reads one: the lap's own is not
@@ -16873,13 +16878,14 @@ fn publish_at_landing_entry(
 }
 
 fn reconcile_at_entry(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let Some(repo) = repo_slug(root) else {
+    let files = cache.files();
+    let Some(repo) = repo_slug(cache, root) else {
         return Ok(());
     };
     let Some(pr) = fast_forward::open_pull_request(fixture, &repo, branch) else {
@@ -17158,7 +17164,7 @@ fn run_land_laps(
                 // `None` is not merged, or nobody could say. Either way this is
                 // a lap rather than a retirement — see `landed_for_real`.
                 land::Progress::Landed => {
-                    match landed_for_real(cache.files(), here, url, reference, branch, out)? {
+                    match landed_for_real(cache, here, url, reference, branch, out)? {
                         // A RETIREMENT SPENDS EVERY CARRY AND RUNS NONE OF IT
                         // (CLOUD-2996 (c)): the merge happened, so this head is
                         // trunk and `landed_for_real` handed the lease back.
@@ -17528,7 +17534,7 @@ fn run_on_stop(
     // what keeps "this was run" and "this is still owed" from drifting apart.
     let own = pipeline.on_stop(last.take());
     let open = land::carries(cache.files(), root, branch);
-    let repo = repo_or_placeholder(root);
+    let repo = repo_or_placeholder(cache, root);
     let carried = carries_to_run(cache, fixture, root, branch, &repo, open, out)?;
     if own.is_empty() && carried.is_empty() {
         return Ok(());
@@ -18590,14 +18596,15 @@ enum Landing {
 ///
 /// Only for a stream that will not accept output.
 fn landed_for_real(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     (fixture, root): (&crate::rest::Fixture, &Path),
     url: &str,
     reference: &str,
     branch: &str,
     out: &mut dyn Write,
 ) -> Result<Landing> {
-    let repo = repo_or_placeholder(root);
+    let files = cache.files();
+    let repo = repo_or_placeholder(cache, root);
     match merge_state(fixture, &repo, branch) {
         fast_forward::Merged::Yes => {
             writeln!(out, "land: landed")?;
@@ -18643,8 +18650,8 @@ fn landed_for_real(
 
 /// The same reading with the placeholder kept for the sites that only ever
 /// RENDER it, so a message naming the repository still has something to name.
-fn repo_or_placeholder(root: &Path) -> String {
-    repo_slug(root).unwrap_or_else(|| pr_watch::REPO_PLACEHOLDER.to_owned())
+fn repo_or_placeholder(cache: &crate::config::ParseCache, root: &Path) -> String {
+    repo_slug(cache, root).unwrap_or_else(|| pr_watch::REPO_PLACEHOLDER.to_owned())
 }
 
 /// A sha as a reader reads one. Pointer-only either way; this is the short form
@@ -18812,7 +18819,7 @@ fn run_land_fast_forward(
     // open pull request for <branch>". A retirement that moves a spawn in-process
     // inherits the caller's substitutions or it inherits nothing, and this is the
     // one site in the family that did not carry the read across.
-    let repo = repo_or_placeholder(root);
+    let repo = repo_or_placeholder(cache, root);
     let pr = match fast_forward::look_up_pull_request(fixture, &repo, branch) {
         fast_forward::Lookup::Found(pr) => pr,
         fast_forward::Lookup::None => {
@@ -20164,8 +20171,7 @@ fn run_land_verify_gate(
     // alone — the same reading `base_moved` takes for the same missing fact.
     // NO REFERENCE, NO RACE — and no `main` guessed to watch either: the watch
     // was always discarded without one (CLOUD-2188).
-    let raced = reference
-        .and_then(|reference| repo_slug(root).map(|slug| trunk_watch(reference, "", &slug, 1)));
+    let raced = raced_trunk(cache, root, reference);
     let trunk = raced.as_ref().zip(reference);
     // THE ARM THIS GATE RUNS UNDER, one line (CLOUD-2991).
     writeln!(err, "land: boundary {}", boundary.as_str())?;
@@ -20563,7 +20569,7 @@ fn run_lease_guard(
     if let Some(code) = fast_forward_lane(cache, root, overrides, branch, out)? {
         return Ok(code);
     }
-    let repo = repo_or_placeholder(root);
+    let repo = repo_or_placeholder(cache, root);
     let carries = lease_staleness(cache, fixture, root, overrides, &repo, head);
 
     // THE LEASE IS ASKED UNLESS STALENESS ALREADY STOPPED, which is the
@@ -20616,7 +20622,7 @@ fn run_lease_guard_unleased(
     if let Some(code) = fast_forward_lane(cache, root, overrides, branch, out)? {
         return Ok(code);
     }
-    let repo = repo_or_placeholder(root);
+    let repo = repo_or_placeholder(cache, root);
     let carries = lease_staleness(cache, fixture, root, overrides, &repo, head);
     // STALENESS FIRST AND THE LEASE ONLY IF IT DID NOT STOP, which is the same
     // ordering the leased sibling takes and the predecessor's own.
@@ -20792,7 +20798,7 @@ fn run_lease_carries(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let paths = lease_config(cache, root, overrides).map_or_default(|lease| lease.landing_paths);
-    let repo = repo_or_placeholder(root);
+    let repo = repo_or_placeholder(cache, root);
     let trunk = lease_trunk(cache, root);
     let reading = trunk.as_deref().map_or_else(no_lease_trunk, |trunk| {
         lease::carries(fixture, &repo, trunk, head, &paths)
@@ -20835,6 +20841,17 @@ fn run_lease_carries(
 /// The branch is the reference's SHORT NAME, because the endpoint path spells a
 /// ref that way (`git/ref/heads/main`) where the caller carries a full one.
 ///
+/// The trunk a verify gate watches for a race: none without a reference or a
+/// repository slug the run can read.
+fn raced_trunk(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    reference: Option<&str>,
+) -> Option<main_watch::Config> {
+    let reference = reference?;
+    repo_slug(cache, root).map(|slug| trunk_watch(reference, "", &slug, 1))
+}
+
 /// **`land::short_ref`, never a second derivation here** (review of #848). This
 /// said it took "the same derivation the tracking ref above takes" while taking
 /// `rsplit('/')` — the leaf — after `tracking_ref` had been fixed off it. A
@@ -20996,7 +21013,7 @@ fn spend_the_matrix(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let repo = repo_or_placeholder(root);
+    let repo = repo_or_placeholder(cache, root);
     let pr = match fast_forward::look_up_pull_request(fixture, &repo, branch) {
         fast_forward::Lookup::Found(pr) => pr,
         // A BRANCH WITH NO PULL REQUEST IS A STATE, NOT A FAILED READ, so it
@@ -21215,7 +21232,7 @@ fn run_land_entry_gates(
     if gates.is_empty() {
         return Ok(None);
     }
-    let repo = repo_or_placeholder(root);
+    let repo = repo_or_placeholder(cache, root);
     let pr = match fast_forward::look_up_pull_request(fixture, &repo, branch) {
         fast_forward::Lookup::Found(pr) => pr,
         fast_forward::Lookup::None => {
@@ -21502,7 +21519,7 @@ fn run_land_wait(
 
     let config = pr_watch::Config {
         sha: sha.clone(),
-        repo: repo_or_placeholder(root),
+        repo: repo_or_placeholder(cache, root),
         interval: 1,
         progress: None,
     };
@@ -21992,7 +22009,15 @@ fn asks_before_the_step(
             Ok(Answered::Go)
         }
         Some(pipeline::Precheck::BaseMoved)
-            if base_moved(fixture, root, trunk_poll, reference, lap, row.step, out)? =>
+            if base_moved(
+                (cache, fixture),
+                root,
+                trunk_poll,
+                reference,
+                lap,
+                row.step,
+                out,
+            )? =>
         {
             Ok(Answered::Lap)
         }
@@ -22052,7 +22077,7 @@ fn asks_before_the_step(
         // `?`, because the lease is held by now and only the unwind hands it back.
         Some(pipeline::Precheck::BetLive) => {
             let local = git::head_commit(root).ok();
-            let repo = repo_or_placeholder(root);
+            let repo = repo_or_placeholder(cache, root);
             let read = push_read(fixture, &repo, branch);
             let gate = land_push_gate(
                 cache,
@@ -40336,7 +40361,7 @@ fn release_verdict(
     mode: Mode,
     overrides: &Overrides,
 ) -> (Option<release_verify::Release>, release_verify::Verdict) {
-    let Some(slug) = repo_slug(root) else {
+    let Some(slug) = repo_slug(cache, root) else {
         return (
             None,
             release_verify::Verdict::CouldNotLook(String::from(
@@ -40451,7 +40476,7 @@ fn run_release_path(
     } else {
         ExitCode::Success
     };
-    let Some(slug) = repo_slug(here) else {
+    let Some(slug) = repo_slug(cache, here) else {
         if !post && seal.is_none() {
             return Ok(verdict_code);
         }
@@ -40631,9 +40656,9 @@ fn release_assets_missing(
 ) -> Result<Vec<String>, String> {
     const RULE: &str = "release grade other";
     if release::run_record(
+        cache,
         cache.stores(),
-        cache.files(),
-        fixture,
+        (cache.files(), fixture),
         std::path::Path::new("."),
         Some(tag),
         release_verify::SUMS,
@@ -42543,7 +42568,7 @@ fn run_doctor_forge(
         .forge()
         .as_ref()
         .map_or_default(|forge| forge.probe.as_slice());
-    let slug = repo_slug(root);
+    let slug = repo_slug(cache, root);
     preflight::run(
         probes,
         slug.as_deref(),

@@ -288,12 +288,12 @@ pub fn claimed_from(
 /// `origin/main`. The failure direction is the WIDER set, which is the one that
 /// refuses — never the narrower one, which would silently stop catching races.
 #[must_use]
-pub fn authored_log(dir: &std::path::Path, base: &str) -> String {
-    authored_log_from(
-        dir,
-        base,
-        batten_ambient::host::var(crate::speculation::PUBLISHED_AS),
-    )
+pub fn authored_log(
+    cache: &crate::config::ParseCache,
+    dir: &std::path::Path,
+    base: &str,
+) -> String {
+    authored_log_from(dir, base, cache.env().var(crate::speculation::PUBLISHED_AS))
 }
 
 /// [`authored_log`] over the published-as value read from the environment, so
@@ -867,7 +867,7 @@ static TRAILER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 /// `{owner}`/`{repo}` from it, and a second derivation of the slug would be a
 /// second answer to which repository a forge read is about.
 #[must_use]
-pub fn repo_slug(root: &std::path::Path) -> Option<String> {
+pub fn repo_slug(cache: &crate::config::ParseCache, root: &std::path::Path) -> Option<String> {
     if let Some(declared) = crate::lap_env::var(crate::lap_env::REPO)
         && !declared.trim().is_empty()
     {
@@ -880,8 +880,10 @@ pub fn repo_slug(root: &std::path::Path) -> Option<String> {
     // fetch, push and delete against `upstream` while this looked up `origin` —
     // resolving the wrong slug, or none, and falling back to the placeholder this
     // function exists to remove (review of #848).
-    let name =
-        batten_ambient::host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+    let name = cache
+        .env()
+        .var("LAND_LOCK_REMOTE")
+        .unwrap_or_else(|| String::from("origin"));
     let remotes = crate::git::remotes(root).ok()?;
     remotes
         .iter()
@@ -1290,6 +1292,7 @@ mod tests {
     /// replayed commits read as this one's own.
     #[test]
     fn a_published_ancestor_narrows_the_log_and_anything_else_does_not() {
+        let cache = crate::config::ParseCache::off();
         let dir = crate::scratch::scratch("race-authored-log");
         crate::gitwrite::init_on_main(&dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "base").unwrap();
@@ -1311,7 +1314,7 @@ mod tests {
             whole
         );
         assert_eq!(
-            authored_log(&dir, &base),
+            authored_log(&cache, &dir, &base),
             authored_log_from(
                 &dir,
                 &base,

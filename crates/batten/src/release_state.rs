@@ -746,11 +746,12 @@ pub fn read_flight(
 /// The forge slug of the clone at `here`, or the could-not-look line printed
 /// and `None`.
 fn slug_or_say(
+    cache: &crate::config::ParseCache,
     here: &std::path::Path,
     verb: &str,
     err: &mut dyn std::io::Write,
 ) -> std::io::Result<Option<String>> {
-    let slug = crate::race::repo_slug(here);
+    let slug = crate::race::repo_slug(cache, here);
     if slug.is_none() {
         writeln!(
             err,
@@ -780,13 +781,14 @@ fn trunk(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_discard(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_discard_in(fixture, root, tag, out, err)
+    run_discard_in(cache, fixture, root, tag, out, err)
 }
 
 /// [`run_discard`] in the clone at `here`, whose forge remote names the
@@ -795,13 +797,14 @@ pub fn run_discard(
 /// The deletions are [`perform_discard`]'s, the one loop `cut` shares, rather
 /// than a second copy of it (CLOUD-2509).
 fn run_discard_in(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     tag: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let Some(slug) = slug_or_say(here, "discard", err)? else {
+    let Some(slug) = slug_or_say(cache, here, "discard", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
@@ -855,7 +858,7 @@ pub fn run_in_flight(
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
     let here = root;
-    let Some(slug) = slug_or_say(here, "in-flight", err)? else {
+    let Some(slug) = slug_or_say(cache, here, "in-flight", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
@@ -947,7 +950,7 @@ pub fn run_land_state(
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
     let here = root;
-    let Some(slug) = slug_or_say(here, "land-state", err)? else {
+    let Some(slug) = slug_or_say(cache, here, "land-state", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
@@ -983,6 +986,7 @@ fn read_release(slug: &str, tag: &str, get: Get<'_>) -> Result<Read, String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_guard(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
@@ -990,7 +994,7 @@ pub fn run_guard(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let Some(slug) = slug_or_say(root, "guard", err)? else {
+    let Some(slug) = slug_or_say(cache, root, "guard", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
@@ -1151,7 +1155,7 @@ pub fn run_bump_unusable(
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
     let here = root;
-    let Some(slug) = slug_or_say(here, "bump-unusable", err)? else {
+    let Some(slug) = slug_or_say(cache, here, "bump-unusable", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
@@ -1332,7 +1336,7 @@ fn run_cut_in(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let Some(slug) = slug_or_say(here, "cut", err)? else {
+    let Some(slug) = slug_or_say(cache, here, "cut", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
@@ -1532,7 +1536,7 @@ pub const BOOTSTRAP_FILE: &str = "install.sh";
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bake(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     root: &Path,
     tag: &str,
     onto: (Option<&str>, Option<&str>),
@@ -1540,12 +1544,12 @@ pub fn run_bake(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_bake_in(fixture, root, tag, onto, write_only, out, err)
+    run_bake_in((cache, fixture), root, tag, onto, write_only, out, err)
 }
 
 /// [`run_bake`] in the clone at `here`.
 fn run_bake_in(
-    fixture: &crate::rest::Fixture,
+    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
     here: &std::path::Path,
     tag: &str,
     (sha, branch): (Option<&str>, Option<&str>),
@@ -1563,7 +1567,7 @@ fn run_bake_in(
             )));
         }
     };
-    let Some(slug) = slug_or_say(here, "bake", err)? else {
+    let Some(slug) = slug_or_say(cache, here, "bake", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
@@ -1774,7 +1778,7 @@ mod tests {
         let (dir, _) = clone_of("release-state-clone", &[&[("a", "1")]], 0);
         let mut err = Vec::new();
         assert_eq!(
-            slug_or_say(&dir, "x", &mut err).unwrap(),
+            slug_or_say(&cache, &dir, "x", &mut err).unwrap(),
             Some(declared_repo(&cache).unwrap_or_else(|| String::from("o/r")))
         );
         assert!(err.is_empty());
@@ -1787,7 +1791,7 @@ mod tests {
         );
         let bare = crate::scratch::scratch("release-state-no-clone");
         let declared = declared_repo(&cache);
-        assert_eq!(slug_or_say(&bare, "x", &mut err).unwrap(), declared);
+        assert_eq!(slug_or_say(&cache, &bare, "x", &mut err).unwrap(), declared);
         assert_eq!(
             String::from_utf8(err)
                 .unwrap()
@@ -1866,12 +1870,13 @@ mod tests {
 
     #[test]
     fn the_discard_verb_reports_each_outcome() {
+        let cache = crate::config::ParseCache::off();
         let (dir, _) = clone_of("release-discard-clone", &[&[("a", "1")]], 0);
         let run = |fixture: &std::path::Path| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = {
                 let fixture = crate::rest::Fixture::at(fixture);
-                run_discard_in(&fixture, &dir, "v1", &mut out, &mut err).unwrap()
+                run_discard_in(&cache, &fixture, &dir, "v1", &mut out, &mut err).unwrap()
             };
             (
                 code,
@@ -2182,13 +2187,14 @@ mod tests {
 
     #[test]
     fn a_bake_writes_the_lock_and_an_executable_bootstrap_or_commits_them() {
+        let cache = crate::config::ParseCache::off();
         let (dir, shas) = clone_of("release-bake", &[&[("a", "1")]], 0);
         let fixture = published_with_sums("bake-write", &[]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = {
             let fixture = crate::rest::Fixture::at(&fixture);
             run_bake_in(
-                &fixture,
+                (&cache, &fixture),
                 &dir,
                 "v1.0.0",
                 (None, None),
@@ -2225,7 +2231,7 @@ mod tests {
         let code = {
             let fixture = crate::rest::Fixture::at(&fixture);
             run_bake_in(
-                &fixture,
+                (&cache, &fixture),
                 &dir,
                 "v1.0.0",
                 (Some(head), Some("rel")),

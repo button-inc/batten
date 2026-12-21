@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 18, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 19, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -381,6 +381,10 @@ pub enum Step {
         /// The parameter patterns and argument texts that go (`fixture`,
         /// `&fixture`), whitespace ignored.
         only: Vec<String>,
+        /// The position that goes (schema 1.19): absent, the first. A later
+        /// one takes the comma before it, a value taken twice taken once.
+        #[serde(default)]
+        at: usize,
     },
     /// Each bare call of `functions` whose first argument is one of `from`
     /// (whitespace ignored) has it respelled `to`: a threaded value bound once
@@ -706,6 +710,21 @@ fn join_each(
         })
 }
 
+/// `drop-leading-argument` applied to each named function in turn, at `at`.
+fn drop_each(
+    text: &str,
+    edition: crate::codemod::Edition,
+    functions: &[String],
+    (only, at): (&[String], usize),
+) -> Result<String, crate::codemod::CouldNotLook> {
+    let only: Vec<&str> = only.iter().map(String::as_str).collect();
+    functions
+        .iter()
+        .try_fold(text.to_owned(), |text, function| {
+            crate::codemod::drop_argument_at(&text, edition, function, &only, at)
+        })
+}
+
 fn door_step(
     step: &Step,
     text: &str,
@@ -723,14 +742,11 @@ fn door_step(
             first,
             at,
         } => join_each(text, edition, functions, (first, *at)),
-        Step::DropLeadingArgument { functions, only } => {
-            let only: Vec<&str> = only.iter().map(String::as_str).collect();
-            functions
-                .iter()
-                .try_fold(text.to_owned(), |text, function| {
-                    crate::codemod::drop_leading_argument(&text, edition, function, &only)
-                })
-        }
+        Step::DropLeadingArgument {
+            functions,
+            only,
+            at,
+        } => drop_each(text, edition, functions, (only, *at)),
         Step::RespellLeadingArgument {
             functions,
             from,

@@ -798,10 +798,10 @@ fn day_before(now: u64) -> Option<(String, i64)> {
 }
 
 /// The repository slug and git directory, or the could-not-look a missing remote is.
-fn locate() -> Result<(Option<String>, std::path::PathBuf)> {
+fn locate(cache: &crate::config::ParseCache) -> Result<(Option<String>, std::path::PathBuf)> {
     let root = Path::new(".");
     Ok((
-        crate::race::repo_slug(root),
+        crate::race::repo_slug(cache, root),
         crate::git::store_git_dir(root)?,
     ))
 }
@@ -869,7 +869,7 @@ pub fn run_divergence(
         since_at,
         max_pages,
     };
-    let (slug, git_dir) = locate()?;
+    let (slug, git_dir) = locate(cache)?;
     let produced = match slug {
         Some(slug) => divergence(files, &spec, &slug, &git_dir, &|path, etag| {
             crate::rest::get(fixture, path, etag)
@@ -900,7 +900,8 @@ pub fn run_divergence(
 /// written. Could-not-look is [`ExitCode::Internal`], as for
 /// [`run_divergence`].
 pub fn run_nonverdict(
-    (stores, files, fixture): (
+    (cache, stores, files, fixture): (
+        &crate::config::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
         &crate::rest::Fixture,
@@ -938,7 +939,7 @@ pub fn run_nonverdict(
         excluded,
         verdict_steps,
     };
-    let (slug, git_dir) = locate()?;
+    let (slug, git_dir) = locate(cache)?;
     let produced = match slug {
         Some(slug) => nonverdict(files, &spec, &slug, &git_dir, &|path, etag| {
             crate::rest::get(fixture, path, etag)

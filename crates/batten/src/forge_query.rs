@@ -718,7 +718,7 @@ pub fn run(
     let root = Path::new(".");
     let git_dir = crate::git::store_git_dir(root)?;
     let files = cache.files();
-    let slug = crate::race::repo_slug(root);
+    let slug = crate::race::repo_slug(cache, root);
     let transport = |path: &str, etag: Option<&str>| crate::rest::get(fixture, path, etag);
     let produced = match &query.each {
         None => produce(
