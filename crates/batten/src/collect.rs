@@ -204,10 +204,12 @@ pub enum Kept {
 /// process's path only through `kern.procargs2`, which no safe crate reaches
 /// (see [`processes`]), so there a running program is [`Kept::Named`].
 #[must_use]
-pub fn engine_kept() -> Vec<Kept> {
+pub fn engine_kept(cache: &crate::config::ParseCache) -> Vec<Kept> {
     let table = processes().unwrap_or_default();
     let running = std::env::current_exe().ok();
-    let installed = batten_ambient::host::var("PATH")
+    let installed = cache
+        .env()
+        .var("PATH")
         .map(std::ffi::OsString::from)
         .and_then(|path| {
             std::env::split_paths(&path)

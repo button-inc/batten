@@ -7725,7 +7725,7 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
         .iter()
         .filter_map(|setting| setting.env)
     {
-        let value = batten_ambient::host::var(name).map(std::ffi::OsString::from);
+        let value = cache.env().var(name).map(std::ffi::OsString::from);
         frame(
             &mut hasher,
             name,

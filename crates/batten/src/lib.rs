@@ -7265,7 +7265,7 @@ fn run_target(
             .files()
             .remove_file_at(git_dir.join("batten-prune").join("laps.json"));
     }
-    collect_on_demand(input.disk(), here, &declared, mode, err)
+    collect_on_demand(cache, input.disk(), here, &declared, mode, err)
 }
 
 /// ONE FORCED COLLECTION (CLOUD-2198): superseded units, then least recently
@@ -7278,6 +7278,7 @@ fn run_target(
 ///
 /// Free space that cannot be read is could-not-look.
 fn collect_on_demand(
+    cache: &crate::config::ParseCache,
     disk: Option<(&str, &Path)>,
     here: &Path,
     declared: &crate::config_model::Prune,
@@ -7286,7 +7287,7 @@ fn collect_on_demand(
 ) -> Result<ExitCode> {
     let mut free = prune::sampler(here.join(&declared.root), disk.map(|(free, _)| free))?;
     let now = free()?;
-    let kept = collect::engine_kept();
+    let kept = collect::engine_kept(cache);
     let temp = disk.map_or_else(std::env::temp_dir, |(_, temp)| temp.to_path_buf());
     let collected = collect::collect_toward_max_in(
         here,
@@ -16574,7 +16575,7 @@ fn run_land_lap(
         // when the landing does: a lap that dies mid-run keeps what the watcher
         // saw. `record_disk` stays the record's one door; the lines are only
         // echoed here.
-        let watch = disk_watcher(root, prune_rules.as_ref()).map(|mut watch| {
+        let watch = disk_watcher(cache, root, prune_rules.as_ref()).map(|mut watch| {
             let (root, branch) = (root.to_path_buf(), branch.to_owned());
             watch.record = Some(Box::new(move |lines: &[String]| {
                 let _ = land::record_disk(cache.stores(), cache.files(), &root, &branch, lines);
@@ -17279,8 +17280,14 @@ fn room_for_a_lap(cache: &config::ParseCache, owner: &Path, out: &mut dyn Write)
         return Ok(());
     }
     if let Some(prune) = prune.as_ref()
-        && let Some(done) =
-            collect::collect_if_pressed(owner, prune, collect::engine_kept, &mut free, None, true)
+        && let Some(done) = collect::collect_if_pressed(
+            owner,
+            prune,
+            || collect::engine_kept(cache),
+            &mut free,
+            None,
+            true,
+        )
     {
         writeln!(
             out,
@@ -19179,6 +19186,7 @@ fn run_land_replay(
 /// `None` — the run goes unwatched — where no band is declared or free space
 /// cannot be read: the fail-open direction every disk arm takes.
 fn disk_watcher<'a>(
+    cache: &crate::config::ParseCache,
     root: &Path,
     config: Option<&'a crate::config_model::Prune>,
 ) -> Option<disk_watch::DiskWatch<'a>> {
@@ -19188,7 +19196,7 @@ fn disk_watcher<'a>(
         repo: root.to_path_buf(),
         config,
         free_mb: Box::new(free_mb),
-        kept: collect::engine_kept(),
+        kept: collect::engine_kept(cache),
         copies: std::env::temp_dir(),
         record: None,
     })
@@ -19228,7 +19236,7 @@ fn run_step_watched(
     let watch = root
         .as_deref()
         .filter(|_| !covered)
-        .and_then(|root| disk_watcher(root, prune_rules.as_ref()));
+        .and_then(|root| disk_watcher(cache, root, prune_rules.as_ref()));
     let watched = root.as_deref().filter(|_| watch.is_some() || covered);
     // CASE PASSES LEAVE AS THEY LAND (CLOUD-2959, crash-only): the run-wrapper
     // keeps each passing case's row in the checkout's store, a process with no
@@ -19643,7 +19651,7 @@ fn guard_compile(cache: &config::ParseCache, rustc_args: &[std::ffi::OsString]) 
     let _ = collect::collect_if_pressed(
         &repo,
         &pruning,
-        collect::engine_kept,
+        || collect::engine_kept(cache),
         &mut free,
         Some(deadline),
         false,
@@ -24352,7 +24360,7 @@ fn run_mutate_sweep(
         .ok()
         .and_then(|resolved| resolved.prune);
     let (swept, lines) = disk_watch::around(
-        disk_watcher(root, prune_rules.as_ref()),
+        disk_watcher(cache, root, prune_rules.as_ref()),
         || -> Result<ExitCode> {
             let declared = run_declared_sweep(
                 (run_suite, cache),
@@ -24428,7 +24436,7 @@ fn disk_admits(
     if now >= min {
         return Ok(true);
     }
-    let kept = collect::engine_kept();
+    let kept = collect::engine_kept(cache);
     let mut after = now;
     let mut held = Vec::new();
     if let Some(done) =
@@ -27402,7 +27410,7 @@ fn dispatch_envelope(
     let (policy, pruning): (&hook::Policy, _) = (&loaded.0, &loaded.1);
     // THE DISK COLLECTOR, BEFORE THE VERDICT (CLOUD-2197): one free-space read
     // above the declared minimum; below it, a bounded collection, then admit.
-    collect_before_admitting(&envelope, pruning.as_ref(), &mut advice, err);
+    collect_before_admitting(cache, &envelope, pruning.as_ref(), &mut advice, err);
     // THE PERMISSION EVENTS ANSWER AND RETURN HERE (CLOUD-2768): the host sends
     // them only for a call batten allowed at pre-tool, so the answer is the
     // grant that call already had, and nothing below runs again (owner ruling,
@@ -37177,6 +37185,7 @@ fn push_capture_notice(advice: &mut Vec<advisory::Advice>, reason: &str) {
 /// <free_before_mb> <free_after_mb>` to stderr, band declared or not: the trace
 /// is what sizes the band.
 fn collect_before_admitting(
+    cache: &crate::config::ParseCache,
     envelope: &hook::Envelope,
     pruning: Option<&crate::config_model::Prune>,
     advice: &mut Vec<advisory::Advice>,
@@ -37215,7 +37224,7 @@ fn collect_before_admitting(
         collect::collect_if_pressed(
             &repo,
             prune,
-            collect::engine_kept,
+            || collect::engine_kept(cache),
             &mut free,
             Some(deadline),
             false,

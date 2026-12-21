@@ -372,6 +372,7 @@ fn await_reading_a_pipe(pid: u32) {
 
 #[test]
 fn a_unit_a_running_program_executes_is_never_collected() {
+    let cache = batten::loader::config::ParseCache::off();
     // Measured on #1132: a hook collecting during a nextest run removed the
     // test binaries nextest was executing; no `.cargo-lock` was held. The
     // unit's binary here is a copy of the engine, held running by a verb that
@@ -413,7 +414,7 @@ fn a_unit_a_running_program_executes_is_never_collected() {
     // reached, it ran 13 functions fewer on one recording of unchanged code
     // than on the other.
     await_reading_a_pipe(running.id());
-    let kept = batten::collect::engine_kept();
+    let kept = batten::collect::engine_kept(&cache);
     let trees = [root.join("target")];
     let _ = batten::collect::collect(&request(&trees, &kept, u64::MAX));
     let survived = binary.exists();
@@ -422,6 +423,36 @@ fn a_unit_a_running_program_executes_is_never_collected() {
     assert!(
         survived,
         "a binary a process is executing is never collected"
+    );
+}
+
+/// THE INSTALLED ENGINE KEPT IS FOUND ON THE RUN'S OWN `PATH` (AU30): a run
+/// whose `PATH` names a directory holding the engine's binary keeps that file,
+/// and a run whose `PATH` names only an empty directory does not, whatever
+/// the process's own `PATH` holds. The lookup's subject is a real file, so
+/// the binary is placed on disk.
+///
+/// Fails by: `PATH` read back from the process slot, where neither run's
+/// statement is set, so both runs keep the same set.
+#[test]
+fn the_installed_engine_kept_is_found_on_the_runs_path() {
+    let root = common::scratch("kept-on-the-runs-path");
+    let (bin, empty) = (root.join("bin"), root.join("empty"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&empty).unwrap();
+    let engine = bin.join(batten::surface::BINARY);
+    std::fs::write(&engine, b"elf").unwrap();
+    let [placed] = <[batten::collect::Kept; 1]>::try_from(batten::collect::kept(&[engine]))
+        .expect("the placed binary has one identity");
+    let kept_on = |path: &std::path::Path| {
+        let env = batten_ambient::host::HostEnv::default().set("PATH", path.to_str().unwrap());
+        let cache = batten::loader::config::ParseCache::off().with_host_env(env);
+        batten::collect::engine_kept(&cache)
+    };
+    assert!(kept_on(&bin).contains(&placed), "the run's PATH names it");
+    assert!(
+        !kept_on(&empty).contains(&placed),
+        "the run's PATH does not"
     );
 }
 
@@ -1930,6 +1961,7 @@ fn a_traced_watch_writes_its_samples_to_stderr() {
 #[test]
 fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
     use std::io::Write as _;
+    let cache = batten::loader::config::ParseCache::off();
     if !cfg!(target_os = "linux") {
         return;
     }
@@ -1961,7 +1993,7 @@ fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
     let mut config = rules("target");
     config.min_free_mb = Some(10);
     config.max_free_mb = Some(11);
-    let kept = batten::collect::engine_kept();
+    let kept = batten::collect::engine_kept(&cache);
     // A bounded pass, as a hook's or a compile's is: it reads no mutant copy
     // from the shared temp directory.
     let bound = std::time::Instant::now() + Duration::from_secs(3600);
