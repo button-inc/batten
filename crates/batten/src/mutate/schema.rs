@@ -16325,6 +16325,7 @@ const fn engine_id() -> &'static str {
 
 /// This process and the second it first took a key: the run a key names.
 fn run_id() -> &'static str {
+    // PROCESS-WIDE: this process's own identity: its pid and the second it first took a key
     static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     RUN.get_or_init(|| format!("{}@{}", std::process::id(), batten_base::clock::now_unix()))
 }

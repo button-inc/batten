@@ -2033,6 +2033,7 @@ pub const LIBRARY: &[(&str, &str)] = &[(
 /// sweep's suite build a mutated copy ([`crate::preset::library_text`]). Read
 /// once per process.
 fn library() -> &'static [(&'static str, std::borrow::Cow<'static, str>)] {
+    // PROCESS-WIDE: immutable modules compiled into the binary, decoded once
     static LOADED: std::sync::OnceLock<Vec<(&'static str, std::borrow::Cow<'static, str>)>> =
         std::sync::OnceLock::new();
     LOADED.get_or_init(|| {

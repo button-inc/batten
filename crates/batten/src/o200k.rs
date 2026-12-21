@@ -114,6 +114,7 @@ static DFA_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/o200k_dfa.bi
 
 /// The pre-tokenizer: `build.rs`'s serialized sparse DFA, read in place.
 fn dfa() -> Option<&'static regex_automata::dfa::sparse::DFA<&'static [u8]>> {
+    // PROCESS-WIDE: immutable data compiled into the binary, deserialized once
     static DFA: OnceLock<Option<regex_automata::dfa::sparse::DFA<&'static [u8]>>> = OnceLock::new();
     DFA.get_or_init(|| {
         regex_automata::dfa::sparse::DFA::from_bytes(DFA_BYTES)

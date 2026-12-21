@@ -433,6 +433,7 @@ fn resolve(path: &Path) -> PathBuf {
 /// process drew the same name, and one writer's `create_new` or cleanup hit the
 /// other's temp — `exactly_one_of_many_concurrent_creators_wins` red on macOS CI.
 fn temp_beside(target: &Path) -> PathBuf {
+    // PROCESS-WIDE: unique temp names within the process, beside its pid
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

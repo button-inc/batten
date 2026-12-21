@@ -306,6 +306,7 @@ impl std::fmt::Debug for Units {
     }
 }
 
+// PROCESS-WIDE: redb refuses a second open of one file in one process
 /// Each store this process opened through [`open_shared`], by path.
 static SHARED: std::sync::LazyLock<
     std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<Units>>>,

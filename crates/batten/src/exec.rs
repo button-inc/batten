@@ -1031,6 +1031,7 @@ impl ChildSink {
     }
 }
 
+// PROCESS-WIDE: a function the binary installs once at startup, the same for every run
 /// Where this process's output-stall wait is recorded, installed once by the
 /// binary (`install_output_wait`). INJECTED, NEVER IMPORTED (CLOUD-2821), as
 /// `step`'s store calls are: naming the lap record's writer from here would
@@ -1949,6 +1950,7 @@ impl Drop for AdoptionGuard {
     }
 }
 
+// PROCESS-WIDE: run before the process re-raises a terminating signal, which ends every run in it
 /// What must run before Batten dies of a signal it was sent (CLOUD-1747).
 ///
 /// One slot, because one caller needs it: `land` places a speculative bet that
@@ -1960,6 +1962,7 @@ impl Drop for AdoptionGuard {
 static ON_TERMINATE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
     std::sync::Mutex::new(None);
 
+// PROCESS-WIDE: the live forwarders of the signals the kernel delivers to this process
 /// How many forwarders are live: while one is, it owns re-raising a signal after
 /// its group's grace, and `land`'s watcher must not cut that short.
 #[cfg(unix)]
@@ -1985,6 +1988,7 @@ pub(crate) fn on_terminate(work: impl FnOnce() + Send + 'static) {
 /// rather than remembered as installed.
 #[cfg(unix)]
 pub(crate) fn unwind_on_terminating_signals() {
+    // PROCESS-WIDE: whether this process registered its signal watch
     static WATCHING: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     let Ok(mut installed) = WATCHING.lock() else {
         return;
@@ -2702,6 +2706,7 @@ fn keep_only_declared(builder: &mut compio::process::Command, published: &[(Stri
 #[cfg(target_os = "linux")]
 pub(crate) const LAP_PID: &str = "BATTEN_LAND_LAP";
 
+// PROCESS-WIDE: the cgroup leaf this process entered, ended when the process ends
 /// END WITH THE LAP'S STARTER (CLOUD-2955): once any process this one runs
 /// The lap cgroup leaf THIS process entered ([`enter_lap_cgroup`]), for
 /// [`end_own_lap_cgroup`] to end when this process does.
@@ -3022,9 +3027,11 @@ pub(crate) mod lifeline {
     /// What runs once a watched process has exited.
     type Then = Box<dyn FnOnce() + Send>;
 
+    // PROCESS-WIDE: exit watches on this process's own children, for its one listener
     /// Registrations the listener has not yet taken into its set.
     static PENDING: std::sync::Mutex<Vec<(OwnedFd, Then)>> = std::sync::Mutex::new(Vec::new());
 
+    // PROCESS-WIDE: the wake of this process's one child-exit listener
     /// The listener's wake, made with the listener on the first registration.
     static WAKE: std::sync::OnceLock<Option<OwnedFd>> = std::sync::OnceLock::new();
 

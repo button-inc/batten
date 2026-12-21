@@ -246,6 +246,7 @@ struct Hold {
     mode: Mode,
 }
 
+// PROCESS-WIDE: the OS file locks this process holds, which the kernel keys by process
 /// The locks this process holds through [`acquire`], each with the threads
 /// that hold it and their modes.
 ///
@@ -531,6 +532,7 @@ pub const fn helper_args(mode: Mode) -> [&'static str; 2] {
 /// this module stays a leaf.
 pub type Spawner = fn(&Path, Mode) -> std::io::Result<std::process::Child>;
 
+// PROCESS-WIDE: a function the binary installs once at startup, the same for every run
 /// The spawner this process waits through, set once by the binary.
 static SPAWNER: std::sync::OnceLock<Spawner> = std::sync::OnceLock::new();
 

@@ -14,6 +14,7 @@ pub use batten_base::testing::{DeclaredVariants, assert_distinct_nonempty, decla
 
 use syn::visit::Visit;
 
+// PROCESS-WIDE: a test process's one containment of its own state directory
 /// The OS data directory THIS process resolves state under, once a test has
 /// contained it ([`contain_state`]).
 static CONTAINED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -33,6 +34,7 @@ pub fn contain_state(data_dir: &Path) {
     let _ = CONTAINED.set(data_dir.to_path_buf());
 }
 
+// PROCESS-WIDE: a test process's one policy cache, shared across its processes by design
 /// The compiled-policy cache directory a test shares across processes
 /// ([`share_policy_cache`]).
 static SHARED_POLICY_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -60,6 +62,7 @@ pub fn shared_policy_cache() -> Option<&'static Path> {
     SHARED_POLICY_CACHE.get().map(PathBuf::as_path)
 }
 
+// PROCESS-WIDE: a test process's one fence on its own repository discovery
 /// The scratch root a test fenced discovery at ([`fence_discovery`]).
 static FENCED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -116,6 +119,7 @@ pub fn contained_data_dir() -> Option<&'static Path> {
         .or_else(|| UNDER_NEXTEST.get_or_init(nextest_data_dir).as_deref())
 }
 
+// PROCESS-WIDE: the data directory of the test process nextest started
 /// The data directory a process under nextest falls back to when no case
 /// contained it and nothing in its environment names one.
 static UNDER_NEXTEST: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();

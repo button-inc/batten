@@ -309,6 +309,7 @@ pub struct LapCalls {
     pub join_if_written: fn(),
 }
 
+// PROCESS-WIDE: a function table the binary installs once at startup, the same for every run
 static LAP_CALLS: std::sync::OnceLock<LapCalls> = std::sync::OnceLock::new();
 
 /// Install [`LapCalls`] for this process. A second install is ignored.

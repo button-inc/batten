@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 /// collection is open now.
 pub type Collector = fn(Option<&[u8]>, bool) -> bool;
 
+// PROCESS-WIDE: the collector of the process's own three streams
 static COLLECTOR: OnceLock<Collector> = OnceLock::new();
 
 /// Install the collector writes are offered to first. The first call wins;

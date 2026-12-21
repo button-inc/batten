@@ -115,6 +115,7 @@ const REAPING: &str = ".reaping";
 /// A claimed tree whose reaper also died (its thread never finished) is
 /// adopted the same way, so nothing is left for good.
 fn acquire(parent: &Path) -> (PathBuf, Vec<PathBuf>) {
+    // PROCESS-WIDE: the dead trees this process (by its pid) claimed for removal
     static CLAIMED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
     let me = std::process::id();
     let own = parent.join(me.to_string());

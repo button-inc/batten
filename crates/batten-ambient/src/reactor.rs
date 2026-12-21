@@ -15,6 +15,7 @@ use std::sync::mpsc::{Sender, channel};
 /// A job: built on the reactor's thread, so its future need not be `Send`.
 type Job = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()>>> + Send>;
 
+// PROCESS-WIDE: the inbox of the process's one reactor thread
 /// The reactor's inbox, started on first use.
 static INBOX: OnceLock<Option<Sender<Job>>> = OnceLock::new();
 

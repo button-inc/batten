@@ -9,6 +9,7 @@
 
 use std::io;
 
+// PROCESS-WIDE: the OS threads of the one blocking pool every runtime shares
 /// The process's one blocking pool, shared by every [`shared`] runtime.
 static POOL: std::sync::OnceLock<compio::driver::AsyncifyPool> = std::sync::OnceLock::new();
 

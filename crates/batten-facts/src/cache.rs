@@ -76,6 +76,7 @@ const STORE: &str = "facts.redb";
 pub fn root_under(parent: &Path) -> Option<PathBuf> {
     // A binary that cannot name itself has no partition, so it caches nothing
     // (code review of CLOUD-2315).
+    // PROCESS-WIDE: the running binary claims its own partition once per process
     static CLAIMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let name = partition()?;
     let root = parent.join("cache");
@@ -193,6 +194,7 @@ fn row_of(
 /// is filesystem-safe whatever the identity spells. `None` for a binary that
 /// cannot name itself.
 fn partition() -> Option<&'static str> {
+    // PROCESS-WIDE: the running binary's partition, the same for every run of it
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let digest = blake3::hash(running_binary()?.as_bytes()).to_hex();
@@ -373,6 +375,7 @@ fn split_line(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 /// upgrade would read its predecessor's entries (code review of CLOUD-2315).
 #[must_use]
 pub fn running_binary() -> Option<&'static str> {
+    // PROCESS-WIDE: the running binary's own identity, the same for every run of it
     static IDENTITY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     IDENTITY
         .get_or_init(|| {

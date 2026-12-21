@@ -208,6 +208,7 @@ pub fn arm(point: Option<&str>) {
     }
 }
 
+// PROCESS-WIDE: filled by the panic hook, which `std::panic::set_hook` makes the process's
 /// A stop raised on ANY thread of this process that its caller has not
 /// re-raised yet (CLOUD-2904, the trophy): a kill ends every thread at once,
 /// so an in-process stop on a worker the caller never joins (a publish drain,
@@ -221,6 +222,7 @@ static RAISED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// process that arms nothing keeps its own hook untouched.
 #[cfg(debug_assertions)]
 fn watch() {
+    // PROCESS-WIDE: installs the panic hook once, and the panic hook is the process's
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let previous = std::panic::take_hook();

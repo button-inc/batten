@@ -1282,6 +1282,7 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
     Ok(common.join("batten-records").join("units.redb"))
 }
 
+// PROCESS-WIDE: a function the binary installs once at startup, the same for every run
 /// What the binary runs on each open of the unit store (CLOUD-1544): the
 /// publisher's arm, set once at start so this module takes no `land` edge.
 pub static ON_OPEN: std::sync::OnceLock<

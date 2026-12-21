@@ -2701,6 +2701,7 @@ fn finish(
     }
 }
 
+// PROCESS-WIDE: a sequence unique within the process, so two runs in it never share a name
 /// Distinguishes concurrent captures within one process; the pid separates
 /// processes. A counter rather than a random name, so a leftover directory names
 /// the call that made it.
@@ -2798,6 +2799,7 @@ fn kill_group(leader: u32) {
 // An orphaned sweep (CLOUD-2854).
 // ---------------------------------------------------------------------------
 
+// PROCESS-WIDE: the process groups this process leads, which it must end when it is signalled
 /// The suite groups this process leads right now, by leader pid.
 static LIVE_SUITES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 

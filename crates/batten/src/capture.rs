@@ -558,6 +558,7 @@ fn create_store_dir(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result
     Ok(())
 }
 
+// PROCESS-WIDE: a sequence unique within the process, so two runs in it never share a name
 /// Distinguishes one staging file from another within a process.
 ///
 /// See [`store`]: the pid alone collides when two threads of one `batten` write

@@ -7272,6 +7272,7 @@ pub async fn run_step_on(
     settled(step, wall, code, err)
 }
 
+// PROCESS-WIDE: a function table the binary installs once at startup, the same for every run
 /// The installed [`NodeRunner`], if any.
 static NODE_RUNNER: std::sync::OnceLock<NodeRunner> = std::sync::OnceLock::new();
 
