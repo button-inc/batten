@@ -13340,15 +13340,21 @@ pub(crate) const PROGRESS_EVERY: usize = 100;
 /// The sweep's counts to a supervising lap (CLOUD-2982): the mutants it ran,
 /// handed less reused, and its ledger row (plan G1), every handed mutant a
 /// receipt and the reused ones replayed.
-fn mutants_to_supervisor(handed: usize, reused: usize) {
+fn mutants_to_supervisor(cache: &crate::config::ParseCache, handed: usize, reused: usize) {
     let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     crate::lap_counts::to_supervisor(
+        cache,
         None,
         crate::lap_counts::Field::Mutants,
         count(handed.saturating_sub(reused)),
     );
-    crate::lap_counts::to_supervisor(None, crate::lap_counts::Field::Reused, count(reused));
-    crate::lap_counts::to_supervisor(None, crate::lap_counts::Field::Receipts, count(handed));
+    crate::lap_counts::to_supervisor(cache, None, crate::lap_counts::Field::Reused, count(reused));
+    crate::lap_counts::to_supervisor(
+        cache,
+        None,
+        crate::lap_counts::Field::Receipts,
+        count(handed),
+    );
 }
 
 fn judge_all(
@@ -13438,7 +13444,7 @@ fn judge_all(
     // before `line`, which takes the tally.
     let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
     let _ = crate::mutate::progress!(out, "{}", tally.line(todo.len()));
-    mutants_to_supervisor(todo.len(), reused);
+    mutants_to_supervisor(cache, todo.len(), reused);
     let journal = journal
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

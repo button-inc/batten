@@ -59,3 +59,34 @@ fn ci_stated_on_the_run_alone_switches_its_step_cache_off() {
         local.out
     );
 }
+
+/// The lap supervising a step is the one the run names: a count reported
+/// under a task id stated only on the run's environment lands in that task's
+/// record, and a run naming no task writes none. Fails by: the supervisor
+/// read from the process's environment, which names no such task.
+///
+/// The record sits in the git directory the process's working directory
+/// resolves to (task 58 moves it onto the run's root), so the task id is one
+/// no lap takes and the record is cleared before and after.
+#[test]
+fn a_count_reaches_the_supervisor_the_run_names() {
+    use batten::lap_counts::{Field, clear, read, to_supervisor};
+    use batten_ambient::host::HostEnv;
+    use batten_facts::lap_probe::TASK_PID;
+    const TASK: u32 = 4_000_002_904;
+    let git_dir = batten::git::store_git_dir(std::path::Path::new(".")).expect("a checkout");
+    clear(&git_dir, TASK);
+    let report = |env: HostEnv| {
+        let cache = batten::loader::config::ParseCache::off().with_host_env(env);
+        to_supervisor(&cache, Some("probe"), Field::Ran, 1);
+    };
+    report(HostEnv::default().unset(TASK_PID));
+    assert!(
+        read(&git_dir, TASK).is_none(),
+        "a run naming no task wrote one"
+    );
+    report(HostEnv::default().set(TASK_PID, TASK.to_string()));
+    let counts = read(&git_dir, TASK);
+    clear(&git_dir, TASK);
+    assert_eq!(counts.map(|counts| counts.steps), Some(1));
+}

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "90fc360ec7458e0d34f673c86bb4220bca7e05d5c2df65bfa2725feb119338a0" }
+engine = { source = "b51264f767663bd47be5368b27392bf819a903c98f25d6aebfc8d271446ea0e5" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23250,3 +23250,7 @@ file = "crates/batten-codemods/recipes/repo-slug-verbs-fold-the-runs-cache.toml"
 [[codemod]]
 name = "landing-entries-read-files-from-the-cache"
 file = "crates/batten-codemods/recipes/landing-entries-read-files-from-the-cache.toml"
+
+[[codemod]]
+name = "supervisor-reports-read-the-runs-environment"
+file = "crates/batten-codemods/recipes/supervisor-reports-read-the-runs-environment.toml"

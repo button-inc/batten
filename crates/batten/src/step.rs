@@ -437,8 +437,8 @@ fn set(cache: &crate::config::ParseCache, name: &str) -> bool {
 
 /// Say which step a supervising task is on (CLOUD-425). Best-effort:
 /// bookkeeping never changes a verdict, and a pid nothing registered is a no-op.
-fn announce(step: &str) {
-    push_to_supervisor(Path::new("."), crate::task::Signal::Phase, step);
+fn announce(cache: &crate::config::ParseCache, step: &str) {
+    push_to_supervisor(cache, Path::new("."), crate::task::Signal::Phase, step);
 }
 
 /// Say that a long step moved forward without changing which step it is
@@ -447,13 +447,22 @@ fn announce(step: &str) {
 /// in 8,193 s inside the one `mutant:changed` step, past the 240-beat bound,
 /// and the lap was cancelled as stalled while it was still advancing.
 pub(crate) fn advanced(what: &str) {
-    push_to_supervisor(Path::new("."), crate::task::Signal::Sig, what);
+    // THE PROCESS'S OWN, UNTIL `progress!` CARRIES THE RUN (CLOUD-2904 AU30):
+    // the macro is spelled at 52 sweep sites, 20 of them in functions holding
+    // no cache yet, so this one report reads the supervisor the process names.
+    let cache = crate::config::ParseCache::process();
+    push_to_supervisor(cache, Path::new("."), crate::task::Signal::Sig, what);
 }
 
 /// One push to the record of the task exported in [`TASK_PID`]. Best-effort,
 /// like every bookkeeping write: no supervisor, or no repository, is a no-op.
-fn push_to_supervisor(root: &Path, signal: crate::task::Signal, value: &str) {
-    let Some(pid) = batten_ambient::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
+fn push_to_supervisor(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    signal: crate::task::Signal,
+    value: &str,
+) {
+    let Some(pid) = cache.env().var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
@@ -1054,7 +1063,7 @@ fn record_write(
 /// stderr reaches a lap only as a capture handle, and the gate's stderr only
 /// as another, so a count written to stderr alone was one no lap reader and
 /// no conformance case could see. The lap's closing lines carry the sums.
-pub fn counters(err: &mut dyn Write, line: &str) {
+pub fn counters(cache: &crate::config::ParseCache, err: &mut dyn Write, line: &str) {
     use crate::lap_counts::Field;
     let _ = writeln!(err, "{line}");
     let pairs = line
@@ -1072,7 +1081,7 @@ pub fn counters(err: &mut dyn Write, line: &str) {
             _ => continue,
         };
         if let Ok(n) = value.parse::<u64>() {
-            crate::lap_counts::to_supervisor(None, field, n);
+            crate::lap_counts::to_supervisor(cache, None, field, n);
         }
     }
 }
@@ -1291,9 +1300,9 @@ pub fn run_costs(
 /// of one: summed over a lap it is the ratchet a row's stated reason answers
 /// for, and the run minted nothing. A run whose record will close passes the
 /// engine's `receipt-close` stop point (conformance A0b).
-fn before_close(answer: &Answer, err: &mut dyn Write) {
+fn before_close(cache: &crate::config::ParseCache, answer: &Answer, err: &mut dyn Write) {
     if matches!(answer, Answer::Unreceipted(_)) {
-        counters(err, "step counters minted=0 unreceipted=1");
+        counters(cache, err, "step counters minted=0 unreceipted=1");
     }
     if answer.recording().is_some() {
         batten_ambient::stop::at("receipt-close");
@@ -1563,6 +1572,7 @@ fn answer_at_head(
             && current_nonfile(cache, root, row, args, command).is_none_or(|now| now != here.nonfile));
     base_keyed(cache.step_memo(), step, moved);
     base_counters(
+        cache,
         cache.step_memo(),
         err,
         step,
@@ -1577,7 +1587,7 @@ fn answer_at_head(
         answer_for(cache, step, here.key.as_deref()?)
     };
     let commit = crate::lap_counts::Base::Commit;
-    bases_to_supervisor(step, &[commit], answer.is_some().then_some(commit));
+    bases_to_supervisor(cache, step, &[commit], answer.is_some().then_some(commit));
     answer
 }
 
@@ -1625,7 +1635,7 @@ fn base_answer(
     );
     let held = bases.held();
     let Some(inputs) = row.inputs.clone() else {
-        bases_to_supervisor(step, &held, None);
+        bases_to_supervisor(cache, step, &held, None);
         return None;
     };
     let tree = crate::git::tree_of(root, &at.head).ok()?;
@@ -1639,7 +1649,13 @@ fn base_answer(
     let nonfile = current_nonfile(cache, root, &row, args, command)?;
     let keyed = keyed_against(&diffs, &nonfile, record);
     base_keyed(cache.step_memo(), step, keyed);
-    base_counters(cache.step_memo(), err, step, &diff_counters(kind, keyed));
+    base_counters(
+        cache,
+        cache.step_memo(),
+        err,
+        step,
+        &diff_counters(kind, keyed),
+    );
     let answer = if keyed {
         None
     } else {
@@ -1647,6 +1663,7 @@ fn base_answer(
     };
     // THE BASE THAT ANSWERED: the one whose record the comparison used.
     bases_to_supervisor(
+        cache,
         step,
         &held,
         answer.is_some().then(|| bases.answered(record)),
@@ -1657,17 +1674,20 @@ fn base_answer(
 /// A whole-step stage's bases to the supervising lap (CLOUD-3123): which held
 /// a record, and which one answered.
 fn bases_to_supervisor(
+    cache: &crate::config::ParseCache,
     step: &str,
     held: &[crate::lap_counts::Base],
     answered: Option<crate::lap_counts::Base>,
 ) {
     use crate::lap_counts::{Field, to_supervisor};
     to_supervisor(
+        cache,
         Some(step),
         Field::Bases,
         crate::lap_counts::Base::mask(held),
     );
     to_supervisor(
+        cache,
         Some(step),
         Field::BaseAnswer,
         answered.map_or(0, |base| crate::lap_counts::Base::mask(&[base])),
@@ -1698,13 +1718,19 @@ fn target_walk(root: &Path, target: Option<&str>, head: &str) -> Vec<String> {
 /// A base comparison's counters, ONCE A STEP A PROCESS: a miss is compared before
 /// the build and again after it (`before_the_build`), and both are one
 /// comparison of one unit, so counting each doubled `diffs` and `keys`.
-fn base_counters(memo: &StepMemo, err: &mut dyn Write, step: &str, line: &str) {
+fn base_counters(
+    cache: &crate::config::ParseCache,
+    memo: &StepMemo,
+    err: &mut dyn Write,
+    step: &str,
+    line: &str,
+) {
     let first = memo
         .base_reported
         .lock()
         .map_or(true, |mut reported| reported.insert(step.to_owned()));
     if first {
-        counters(err, line);
+        counters(cache, err, line);
     }
 }
 
@@ -2787,7 +2813,7 @@ fn check(
     command: Option<&[String]>,
     (artifacts, at): (Option<&Artifacts>, Option<&AtCommit>),
 ) -> Answer {
-    announce(step);
+    announce(cache, step);
     if bypassed(cache) {
         return Answer::Off;
     }
@@ -3112,7 +3138,7 @@ fn record_as(
     }
     // A RECEIPT WRITTEN IS ONE MINTED (CLOUD-3043's `minted`), counted
     // only once it is durable.
-    counters(err, "step counters minted=1");
+    counters(cache, err, "step counters minted=1");
     if let Some(git_dir) = git_dir.as_deref() {
         // Housekeeping after the receipt is durable, so its failure costs disk,
         // never the receipt just written.
@@ -3316,11 +3342,12 @@ pub fn run_step(
                 err,
             ))
         });
-    settled(cache.step_memo(), step, wall, code, err)
+    settled(cache, cache.step_memo(), step, wall, code, err)
 }
 
 /// A step's run timed into the ledger and its code folded to the one table.
 fn settled(
+    cache: &crate::config::ParseCache,
     memo: &StepMemo,
     step: &str,
     wall: std::time::Instant,
@@ -3328,6 +3355,7 @@ fn settled(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     crate::lap_counts::to_supervisor(
+        cache,
         Some(step),
         crate::lap_counts::Field::Millis,
         u64::try_from(wall.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -3481,7 +3509,7 @@ async fn run_step_once(
         err,
     )
     .await;
-    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Ran, 1);
+    crate::lap_counts::to_supervisor(cache, Some(step), crate::lap_counts::Field::Ran, 1);
     after_miss(cache.stores(), root, archive, journaled.as_ref());
     let elapsed = started.elapsed();
     // EVERY JOURNALED RUN SEEDS ITS PASSED CASES (CLOUD-2842, CLOUD-2961); the
@@ -3551,10 +3579,10 @@ async fn run_step_once(
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis_of(elapsed))));
     // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
     // passing one, so the same commit answers red without running.
-    before_close(&answer, err);
+    before_close(cache, &answer, err);
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
         record_close(cache, root, (step, args), command, start, value);
-        counters(err, &records_line(cache.step_memo(), step));
+        counters(cache, err, &records_line(cache.step_memo(), step));
     }
     ran
 }
@@ -3579,7 +3607,7 @@ fn before_the_build(
         && declared(cache, root, step).as_ref().is_some_and(qualifies)
         && let Some(answer) = base_answer(cache, root, (step, args), command, at, err)
     {
-        announce(step);
+        announce(cache, step);
         let _ = writeln!(err, "{}", answer.line(step));
         if let Some(done) = answered(cache, (step, args), command, start, &answer, err) {
             return Some(done);
@@ -3638,7 +3666,7 @@ pub fn answer_before_running(
     });
     let answer = match based {
         Some(answer) => {
-            announce(step);
+            announce(cache, step);
             answer
         }
         None => check(cache, root, step, args, Some(command), (None, None)),
@@ -3671,7 +3699,7 @@ pub fn answer_before_running(
     if matches!(answer, Answer::Miss(_) | Answer::Suspect(_))
         && !take_base_keyed(cache.step_memo(), step)
     {
-        counters(err, "step counters keys=1");
+        counters(cache, err, "step counters keys=1");
     }
     if !matches!(answer, Answer::Hit(_) | Answer::Red(..)) {
         return None;
@@ -3720,7 +3748,7 @@ fn answered(
     };
     if let Some(start) = start {
         record_close(cache, Path::new("."), (step, args), command, start, key);
-        counters(err, &records_line(cache.step_memo(), step));
+        counters(cache, err, &records_line(cache.step_memo(), step));
     }
     match answer {
         Answer::Red(_, failure) => Some(answer_red(cache, step, key, failure, err)),
@@ -3913,9 +3941,9 @@ fn answer_hit(
     }
     // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
     // keyed nothing new and ran nothing, and a zero-change lap says so.
-    counters(err, "step counters diffs=0 keys=0 minted=0");
-    counters(err, &records_line(cache.step_memo(), step));
-    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
+    counters(cache, err, "step counters diffs=0 keys=0 minted=0");
+    counters(cache, err, &records_line(cache.step_memo(), step));
+    crate::lap_counts::to_supervisor(cache, Some(step), crate::lap_counts::Field::Hit, 1);
     record_pass(cache.stores(), root, step);
     ExitCode::Success
 }
@@ -5263,7 +5291,7 @@ fn answer_red(
         .and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
     red_to_supervisor(cache, Path::new("."), step);
-    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
+    crate::lap_counts::to_supervisor(cache, Some(step), crate::lap_counts::Field::Red, 1);
     // A REPLAYED RED FOLDS AS A FRESH ONE DOES (rule 5's one table): a code
     // outside 0/1/2/3 is `Violation`, its raw value said here and kept in the
     // receipt. Unfolded, a step answered its recorded 7 and run afresh its 2.
@@ -7164,7 +7192,7 @@ fn graph_phase<'a>(
         let _ = writeln!(err, "step graph: {line}");
         let _ = err.flush();
     };
-    schedule(group, rows, bound, done, &run, &mut emit)
+    schedule(cache, group, rows, bound, done, &run, &mut emit)
 }
 
 /// THE RUN'S OWN ACCOUNT ON A RED (F5, 17 Dec): its exec lines (how it ended,
@@ -7362,7 +7390,7 @@ pub async fn run_step_on(
         err,
     )
     .await;
-    settled(cache.step_memo(), step, wall, code, err)
+    settled(cache, cache.step_memo(), step, wall, code, err)
 }
 
 // PROCESS-WIDE: a function table the binary installs once at startup, the same for every run
@@ -7481,6 +7509,7 @@ type RowRun<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = (i32, Optio
 /// per row: a spawned row awaits its child there, and a row run in process is
 /// the runtime's blocking pool's ([`run_node`]).
 fn schedule<'a>(
+    cache: &crate::config::ParseCache,
     group: &str,
     rows: &[&'a Step],
     bound: usize,
@@ -7533,7 +7562,12 @@ fn schedule<'a>(
                 let (_, row) = waiting.remove(at);
                 lines.push(format!("{} skipped ({dependency} {how})", row.id));
                 // A SKIPPED ROW IS ONE OF THE GRAPH'S REDS, counted here.
-                crate::lap_counts::to_supervisor(Some("-"), crate::lap_counts::Field::Red, 1);
+                crate::lap_counts::to_supervisor(
+                    cache,
+                    Some("-"),
+                    crate::lap_counts::Field::Red,
+                    1,
+                );
                 let reason = if how == "failed" { "red" } else { how };
                 because.insert(row.id.clone(), format!("({dependency} {reason})"));
                 done.insert(row.id.clone(), SKIPPED);
@@ -7583,7 +7617,12 @@ fn schedule<'a>(
             // could report, or refused by its trace lint, is red here and
             // nowhere else. Counted under no step, so no ledger row moves.
             if code != 0 {
-                crate::lap_counts::to_supervisor(Some("-"), crate::lap_counts::Field::Red, 1);
+                crate::lap_counts::to_supervisor(
+                    cache,
+                    Some("-"),
+                    crate::lap_counts::Field::Red,
+                    1,
+                );
             }
             lines.push(format!("{id} ran {code} {seconds:.3}"));
             worst = worst.max(code);
@@ -7803,7 +7842,13 @@ mod tests {
             .unwrap()
             .insert(b"unit\0head\0run".to_vec());
         let mut said = Vec::new();
-        super::base_counters(cache.step_memo(), &mut said, "unit", "step counters keys=1");
+        super::base_counters(
+            &cache,
+            cache.step_memo(),
+            &mut said,
+            "unit",
+            "step counters keys=1",
+        );
         super::base_keyed(cache.step_memo(), "unit", true);
         cache
             .step_memo()
@@ -7816,6 +7861,7 @@ mod tests {
         );
         let mut another_said = Vec::new();
         super::base_counters(
+            &cache,
             another.step_memo(),
             &mut another_said,
             "unit",
@@ -9457,6 +9503,7 @@ mod tests {
     /// run that never returns once every row has answered.
     #[test]
     fn a_graph_runs_within_its_bound_and_skips_past_a_failure() {
+        let cache = crate::config::ParseCache::off();
         let row = |id: &str, after: &[&str]| -> Step {
             let after: Vec<String> = after.iter().map(|id| format!("\"{id}\"")).collect();
             toml::from_str(&format!(
@@ -9483,7 +9530,7 @@ mod tests {
         for bound in [1, 2] {
             let mut done = BTreeMap::new();
             let mut emitted = Vec::new();
-            let scheduled = schedule("g", &rows, bound, &mut done, &run, &mut |line| {
+            let scheduled = schedule(&cache, "g", &rows, bound, &mut done, &run, &mut |line| {
                 emitted.push(line);
             });
             assert_eq!(scheduled.peak, bound, "a and b may start together");

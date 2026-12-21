@@ -7149,6 +7149,9 @@ fn run_entered(
     // state is fresh and ends with it, so nothing a run armed outlives it.
     let _run = batten::land::receipts::Run::<batten::land::receipts::Publishes>::begin();
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    // THE RUN'S TAIL READS THE RUN'S CACHE (CLOUD-2904 AU30): the one the case
+    // handed, else the process's, as the binary's `main` hands it.
+    let tail_cache = entry.parse_cache();
     // IN PROCESS, AND SAYING SO (#1276): with no lap scope of its caller's,
     // the engine took itself for the binary and spawned its gate's `batten`
     // by name, which no test PATH carries (CLOUD-1951). The scope is the
@@ -7179,7 +7182,12 @@ fn run_entered(
                 })
             };
             // MAIN'S TAIL TOO: what the binary prints after its verb.
-            batten::finish_run(&mut err);
+            batten::finish_run(
+                tail_cache
+                    .as_deref()
+                    .unwrap_or_else(|| batten::loader::config::ParseCache::process()),
+                &mut err,
+            );
             (answered, out, err)
         })
     }));

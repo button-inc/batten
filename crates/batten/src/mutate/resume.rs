@@ -382,7 +382,7 @@ pub fn journaled(
     // stage that starts over a run that never settled was killed.
     let killed = killed_before(&state);
     let selected = select(cache, root, &state, &resources, command, whole_tree);
-    probes_to_supervisor(step_id, killed, selected.as_ref().ok());
+    probes_to_supervisor(cache, step_id, killed, selected.as_ref().ok());
     let line = census_said(selected.as_ref());
     let _ = std::io::Write::write_all(&mut crate::exec::stderr(), line.as_bytes());
     record_census(cache, root, step_id, &line);
@@ -630,22 +630,28 @@ pub fn killed_before(state: &Path) -> bool {
 /// What selection saw, held and dropped, and whether it could look, to the
 /// supervising lap under `step` (CLOUD-3123). `None` is a FAILED selection,
 /// told apart from one that found nothing.
-pub fn probes_to_supervisor(step: &str, killed: bool, census: Option<&Census>) {
+pub fn probes_to_supervisor(
+    cache: &crate::config::ParseCache,
+    step: &str,
+    killed: bool,
+    census: Option<&Census>,
+) {
     use crate::lap_counts::{Field, to_supervisor};
     let n = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
-    to_supervisor(Some(step), Field::Killed, u64::from(killed));
+    to_supervisor(cache, Some(step), Field::Killed, u64::from(killed));
     let Some(census) = census else {
-        to_supervisor(Some(step), Field::Unread, 1);
+        to_supervisor(cache, Some(step), Field::Unread, 1);
         return;
     };
-    to_supervisor(Some(step), Field::Unread, u64::from(census.unswept));
-    to_supervisor(Some(step), Field::Seen, n(census.sealed));
+    to_supervisor(cache, Some(step), Field::Unread, u64::from(census.unswept));
+    to_supervisor(cache, Some(step), Field::Seen, n(census.sealed));
     to_supervisor(
+        cache,
         Some(step),
         Field::Dropped,
         n(census.unreadable + census.flags + census.version + census.unread),
     );
-    to_supervisor(Some(step), Field::Held, n(census.held));
+    to_supervisor(cache, Some(step), Field::Held, n(census.held));
 }
 
 /// `ids` as one `path\tid` line each.
@@ -739,7 +745,7 @@ pub fn settle(
     // M6 IS READ BEFORE ANY REWRITE (CLOUD-3123): a replayed case's reported
     // time replaced by its recorded time would make M6h read 1 every lap.
     if let Ok(state) = step_state(root, step) {
-        bare_to_supervisor(root, step, &state);
+        bare_to_supervisor(cache, root, step, &state);
         let _ = crate::durable::replace(state.join(FINISHED), "");
     }
     // BEFORE ANY OTHER READER: a held case's report time is its sealed duration.
@@ -751,6 +757,7 @@ pub fn settle(
     let _ = std::io::Write::write_fmt(err, format_args!("{}\n", closing_line(step, held, ran)));
     // THE CASES THIS RUN RAN, to a supervising lap (CLOUD-2982).
     crate::lap_counts::to_supervisor(
+        cache,
         Some(step),
         crate::lap_counts::Field::Cases,
         u64::try_from(ran).unwrap_or(u64::MAX),
@@ -758,8 +765,9 @@ pub fn settle(
     // AND ITS LEDGER ROW (plan G1): the cases it held are receipts reused, and
     // held plus ran is the stage's receipt count `N_s`.
     let held = u64::try_from(held).unwrap_or(u64::MAX);
-    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Reused, held);
+    crate::lap_counts::to_supervisor(cache, Some(step), crate::lap_counts::Field::Reused, held);
     crate::lap_counts::to_supervisor(
+        cache,
         Some(step),
         crate::lap_counts::Field::Receipts,
         held.saturating_add(u64::try_from(ran).unwrap_or(u64::MAX)),
@@ -3722,10 +3730,11 @@ fn ran_times(state: &Path) -> std::collections::BTreeMap<String, u64> {
 
 /// M3's and M6's probes for `step`'s run under `state`, read before the
 /// report is rewritten.
-fn bare_to_supervisor(root: &Path, step: &str, state: &Path) {
+fn bare_to_supervisor(cache: &crate::config::ParseCache, root: &Path, step: &str, state: &Path) {
     use crate::lap_counts::{Field, to_supervisor};
     let starts = std::fs::read_dir(state.join(HELD_STARTS)).map_or(0, Iterator::count);
     to_supervisor(
+        cache,
         Some(step),
         Field::HeldStarts,
         u64::try_from(starts).unwrap_or(u64::MAX),
@@ -3742,10 +3751,10 @@ fn bare_to_supervisor(root: &Path, step: &str, state: &Path) {
             .collect(),
         &ran_times(state),
     );
-    to_supervisor(Some(step), Field::RunNext, run_next);
-    to_supervisor(Some(step), Field::RunWrap, run_wrap);
-    to_supervisor(Some(step), Field::HeldNext, held_next);
-    to_supervisor(Some(step), Field::HeldSeal, held_seal);
+    to_supervisor(cache, Some(step), Field::RunNext, run_next);
+    to_supervisor(cache, Some(step), Field::RunWrap, run_wrap);
+    to_supervisor(cache, Some(step), Field::HeldNext, held_next);
+    to_supervisor(cache, Some(step), Field::HeldSeal, held_seal);
 }
 
 /// Rewrite the journaled run's report in the checkout at `root` so each case

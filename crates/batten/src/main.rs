@@ -103,7 +103,7 @@ fn main() -> ExitCode {
     // the next start pushes what is left, and the land lap joins at its end
     // and refuses green while anything is unexported.
     let outcome = real_main(mode, &args, &mut err);
-    batten::finish_run(&mut err);
+    batten::finish_run(cache, &mut err);
     // THE HOOK'S CONTRACT, NOT THE VERB'S: `0`, or `2` (`hook-command-failed`)
     // for a run that decided anything else, as a spawned command's exit was
     // mapped. An internal failure keeps its report and its code.

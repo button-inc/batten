@@ -459,6 +459,14 @@ impl Entry {
         self
     }
 
+    /// The parse cache this run was handed, if any: the in-process door reads
+    /// the run's tail ([`finish_run`]) through the same one.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn parse_cache(&self) -> Option<std::sync::Arc<config::ParseCache>> {
+        self.parse_cache.clone()
+    }
+
     /// The filesystem this run reads and writes: the one handed, else the disk.
     #[must_use]
     pub fn files(&self) -> &dyn fsio::files::Files {
@@ -727,9 +735,9 @@ mod own_surface_tests {
 /// prints is never missing in process. Measured 17 Dec: the door skipped the
 /// drainer's `step counters unpushed=…` line, so every in-process lap read
 /// `unpushed` as absent (conformance X7's K3).
-pub fn finish_run(err: &mut dyn Write) {
+pub fn finish_run(cache: &crate::config::ParseCache, err: &mut dyn Write) {
     if let Some(line) = land::receipts::pushed_line() {
-        step::counters(err, &line);
+        step::counters(cache, err, &line);
     }
 }
 
@@ -23989,7 +23997,12 @@ fn run_mutate_cargo(
     // JUDGING (CLOUD-2789): sliced here, each shard built a different schema
     // and paid its own build and reach run, which one job now pays for all.
     let listed = mutate::list_mutants(run_suite, root, &runner, listing)?;
-    mutate_counters(err, (baseline.as_deref(), base.as_deref()), listed.len());
+    mutate_counters(
+        cache,
+        err,
+        (baseline.as_deref(), base.as_deref()),
+        listed.len(),
+    );
     let scope = mutate::schema::Scope { shard, phase };
     let Some(judges) = judges_on(machine, listed.len(), &sources, (out, err))? else {
         return Ok(ExitCode::Internal);
@@ -24163,6 +24176,7 @@ fn mutate_scope<'d>(
 /// many mutants it keyed. A run with no base reads the whole workspace and
 /// names no base.
 fn mutate_counters(
+    cache: &crate::config::ParseCache,
     err: &mut dyn Write,
     (baseline, chosen): (Option<&str>, Option<&str>),
     keys: usize,
@@ -24174,7 +24188,7 @@ fn mutate_counters(
         Some(_) => format!("step counters diff_base=target keys={keys}"),
         None => format!("step counters keys={keys}"),
     };
-    step::counters(err, &line);
+    step::counters(cache, err, &line);
 }
 
 /// Whether `chunk` holds a nextest pass line, plain or coloured.

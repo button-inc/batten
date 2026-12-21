@@ -1,0 +1,81 @@
+requires = "^1.19"
+summary = "Which lap supervises a step, and the step and shard it reports under, are read from the run's environment (CLOUD-2904 AU30): `lap_counts::to_supervisor` and `step::push_to_supervisor` take the run's parse cache and read through `cache.env()`, and every caller up to a holder of the cache takes it, `main` and the in-process door's `finish_run` included"
+edition = "2024"
+roots = [
+  "crates/batten/src/lap_counts.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/main.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "to_supervisor",
+    "crate::lap_counts::to_supervisor",
+    "push_to_supervisor",
+    "counters",
+    "step::counters",
+    "probes_to_supervisor",
+    "bare_to_supervisor",
+    "mutants_to_supervisor",
+    "bases_to_supervisor",
+    "announce",
+    "settled",
+    "schedule",
+    "base_counters",
+    "before_close",
+    "mutate_counters",
+    "finish_run",
+    "batten::finish_run",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "to_supervisor",
+    "push_to_supervisor",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_graph_runs_within_its_bound_and_skips_past_a_failure",
+  ], statement = "let cache = crate::config::ParseCache::off();" },
+]
+
+[[fixtures]]
+before = """
+pub fn to_supervisor(step: Option<&str>, field: Field, n: u64) {
+    let note = "batten_ambient::host::var(TASK_PID)";
+    let Some(pid) = batten_ambient::host::var(TASK_PID) else {
+        return;
+    };
+}
+
+pub fn counters(err: &mut dyn Write, line: &str) {
+    crate::lap_counts::to_supervisor(None, Field::Keys, 1);
+}
+
+fn holder(cache: &crate::config::ParseCache, err: &mut dyn Write) {
+    counters(err, "step counters keys=1");
+    gauge.counters(err, "kept");
+    pinned::settled(err);
+    let host = batten_ambient::host::var("HOME");
+}
+"""
+after = """
+pub fn to_supervisor(cache: &crate::config::ParseCache, step: Option<&str>, field: Field, n: u64) {
+    let note = "batten_ambient::host::var(TASK_PID)";
+    let Some(pid) = cache.env().var(TASK_PID) else {
+        return;
+    };
+}
+
+pub fn counters(cache: &crate::config::ParseCache, err: &mut dyn Write, line: &str) {
+    crate::lap_counts::to_supervisor(cache, None, Field::Keys, 1);
+}
+
+fn holder(cache: &crate::config::ParseCache, err: &mut dyn Write) {
+    counters(cache, err, "step counters keys=1");
+    gauge.counters(err, "kept");
+    pinned::settled(err);
+    let host = batten_ambient::host::var("HOME");
+}
+"""
