@@ -103,6 +103,7 @@ const GLOB_SYNTAX: [char; 7] = ['*', '?', '[', ']', '{', '}', '\\'];
 /// [`Selector::new`]), and it is shared by reference count, so a hit costs a
 /// map lookup and a clone. Bounded by the distinct patterns a config declares.
 fn compiled(glob: &globset::Glob) -> globset::GlobMatcher {
+    // PROCESS-WIDE: a pure compile keyed by the pattern alone; any run asking for that pattern is owed this matcher
     static COMPILED: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<String, globset::GlobMatcher>>,
     > = std::sync::LazyLock::new(Default::default);

@@ -124,6 +124,7 @@ pub fn rust_tree(
         ra_ap_syntax::Edition,
         ra_ap_syntax::Parse<ra_ap_syntax::SourceFile>,
     )>;
+    // PROCESS-WIDE: a pure parse keyed by the whole text and edition; any run asking with them is owed this tree
     static LAST: std::sync::Mutex<Last> = std::sync::Mutex::new(None);
     let look = |parse: &ra_ap_syntax::Parse<ra_ap_syntax::SourceFile>| {
         if parse.errors().is_empty() {

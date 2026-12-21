@@ -4096,6 +4096,7 @@ pub(crate) fn piped_argv_status(
 /// the CLI's handle derivable by the caller that spawned it, which is what makes
 /// a live capture addressable at all without printing a pid.
 fn next_run() -> u64 {
+    // PROCESS-WIDE: a process-unique sequence, so no two runs in one process share a capture key
     static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
