@@ -16074,11 +16074,6 @@ fn run_land_singleton<'run>(
 /// is a test that needs a wider margin than production.
 const SINGLETON_RECHECK: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// The engine this lap runs, and the engine-source digest it was built from:
-/// set when the lap starts (`run_land_lap`), and replaced when a lap rebuilds
-/// the engine after a replay moved it (CLOUD-2783).
-static LAP_ENGINE: std::sync::Mutex<Option<(PathBuf, String)>> = std::sync::Mutex::new(None);
-
 /// The running binary and the engine digest of `root`, when `cargo run` just
 /// built this binary from `root`: cargo sets `CARGO_MANIFEST_DIR` for a binary
 /// it runs, and the lap's tree is clean at its start, so the binary is that
@@ -16219,7 +16214,7 @@ fn lap_engine(
     cache: &crate::config::ParseCache,
     root: &Path,
 ) -> Option<(Option<String>, EngineUse)> {
-    let mut cell = LAP_ENGINE.lock().ok()?;
+    let mut cell = cache.lap_memo().engine().lock().ok()?;
     let now = engine::digest(root).ok()?;
     // A LAP NOTHING SEEDED RUNS THE PIN, NEVER A BUILD (8 Dec, owner: "the
     // pin decides the engine"; "You only need a new release build if you need
@@ -16311,19 +16306,14 @@ fn gate_copy_attested(
     Some(copy)
 }
 
-#[cfg(test)]
-/// A case that hands the lap a binary which cannot answer `--version` (this
-/// test process) answers its attestation here instead; this process's.
-static ATTESTED_FOR_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Whether `binary` says it was built from the tree whose source digest is
 /// `digest` (CLOUD-2971): its `--version` identity carries a build digest that
 /// prefixes `digest`, as [`engine::stamp_refusal`] asks before any stamp. A
-/// binary that will not answer attests nothing.
+/// binary that will not answer attests nothing. A run given its own answer
+/// ([`land::LapMemo::attested`]) asks no binary.
 fn attests(cache: &crate::config::ParseCache, root: &Path, binary: &Path, digest: &str) -> bool {
-    #[cfg(test)]
-    if ATTESTED_FOR_TEST.load(std::sync::atomic::Ordering::Relaxed) {
-        return true;
+    if let Some(answer) = cache.lap_memo().attested() {
+        return answer(binary, digest);
     }
     // A PROBE OF WHAT THIS BINARY IS MUST NEVER BECOME A BUILD OF ANOTHER
     // (8 Dec: lap 2 on `a89453b` spent `secs=1405 stages=0` in one). The
@@ -16406,7 +16396,7 @@ fn run_land_lap(
     // THE LAP RUNS THE PINNED ENGINE, NEVER A BUILD OR A FOLLOW (8 Dec, owner):
     // a pin is frozen; only a hand `batten engine install` builds, and moving
     // the pin is how newer code runs (`03ea9b5d6`'s follow removed).
-    if let Ok(mut cell) = LAP_ENGINE.lock() {
+    if let Ok(mut cell) = cache.lap_memo().engine().lock() {
         *cell = lap_engine_at_start(root);
     }
     // THE COMPOSITION, VALIDATED BEFORE A LAP SPENDS ANYTHING. A pipeline that
@@ -17726,7 +17716,7 @@ fn settle_the_bet(
     // trunk, and on a stale ref `base_on_main` reads FALSE for a base that has in
     // fact landed — which sends `speculation::settle` toward `Lost` and unwinds a
     // bet that actually won. See `advance_trunk`.
-    advance_trunk(fixture, root, reference);
+    advance_trunk(cache.lap_memo(), fixture, root, reference);
     // `land::tracking_ref`, not a second spelling of it — and the second
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
@@ -18151,49 +18141,19 @@ fn note_the_cooldown(
 /// **ONCE PER PRECHECK** (CLOUD-2253 A8). Settling, unwinding and placing a bet
 /// each asked for a fresh trunk, and the Replay that follows them on the same
 /// row fetched it a fourth time; the first fetch answers all of them, and
-/// [`trunk_advanced`] hands it to that Replay.
-fn advance_trunk(fixture: &crate::rest::Fixture, root: &Path, reference: &str) {
+/// [`land::LapMemo::take_advanced`] hands it to that Replay.
+fn advance_trunk(
+    memo: &land::LapMemo,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    reference: &str,
+) {
     let tracking = crate::lease::tracking_ref(reference);
-    advance_trunk_with(&tracking, || {
+    memo.advance_with(&tracking, || {
         lease::terms(root).ok().and_then(|terms| {
             land::advance(fixture, root, &terms.remote, reference, &tracking).ok()
         })
     });
-}
-
-/// The tracking ref this lap's `BetSettled` precheck already advanced, if any
-/// (CLOUD-2253 A8). Forgotten at the start of every such precheck and taken by
-/// the Replay after it, so it never outlives the row that fetched it.
-static TRUNK_ADVANCED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// [`advance_trunk`] over `fetch`, which answers the tip or could-not-look:
-/// the fetch runs only when this precheck has not already advanced `tracking`.
-fn advance_trunk_with(tracking: &str, fetch: impl FnOnce() -> Option<String>) {
-    let Ok(mut advanced) = TRUNK_ADVANCED.lock() else {
-        return;
-    };
-    if advanced.as_deref() == Some(tracking) {
-        return;
-    }
-    if fetch().is_some() {
-        *advanced = Some(tracking.to_owned());
-    }
-}
-
-/// Forget any advance an earlier precheck made: a new row reads a new trunk.
-fn forget_trunk_advance() {
-    if let Ok(mut advanced) = TRUNK_ADVANCED.lock() {
-        *advanced = None;
-    }
-}
-
-/// Whether this precheck already advanced `tracking`, consuming the answer.
-fn trunk_advanced(tracking: &str) -> bool {
-    TRUNK_ADVANCED
-        .lock()
-        .ok()
-        .and_then(|mut advanced| advanced.take())
-        .is_some_and(|advanced| advanced == tracking)
 }
 
 fn unwind_the_bet(
@@ -18207,7 +18167,7 @@ fn unwind_the_bet(
 ) -> Result<Option<ExitCode>> {
     // BEFORE THE TRACKING REF IS READ, because the arm below rebases onto it and
     // the drop set is computed from it. See `advance_trunk`.
-    advance_trunk(fixture, root, reference);
+    advance_trunk(cache.lap_memo(), fixture, root, reference);
     // DERIVED HERE rather than handed in, which is one argument and one
     // duplicated derivation fewer: both are functions of what this already
     // holds, and the caller's copies are the same two calls.
@@ -18323,7 +18283,7 @@ fn unwind_the_bet(
 /// — which is CLOUD-862's state exactly, and the whole reason [`settle_the_bet`]
 /// opens by asking git.
 fn place_the_bet(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     bet: &mut speculation::Bet,
@@ -18335,7 +18295,7 @@ fn place_the_bet(
     if bet.live() {
         return Ok(());
     }
-    let Some(candidate) = holder_head(files, fixture, root, branch) else {
+    let Some(candidate) = holder_head(cache.files(), fixture, root, branch) else {
         return Ok(());
     };
     if !bet.would_rebet(&candidate) {
@@ -18345,7 +18305,7 @@ fn place_the_bet(
     // trunk and were being asked of the previous lap's. See `advance_trunk`: the
     // second guard's own comment reasons that "`run_land_replay` immediately
     // fetches a fresh trunk", which it does — one step AFTER this runs.
-    advance_trunk(fixture, root, reference);
+    advance_trunk(cache.lap_memo(), fixture, root, reference);
     // THIS LANDING ALREADY DECLINED TO PUBLISH ONE (CLOUD-1681). The `Push`
     // precheck unwound a bet that reached the publish, so betting again buys
     // nothing before this branch lands and costs another unwind at the same row.
@@ -19123,7 +19083,7 @@ fn run_land_replay(
         // THE TIP THIS LAP'S BET PRECHECK FETCHED A MOMENT AGO IS THE TIP
         // (CLOUD-2253 A8): fetched again here it bought a round trip and no fact.
         let tracking = crate::lease::tracking_ref(reference);
-        let replayed = if trunk_advanced(&tracking) {
+        let replayed = if cache.lap_memo().take_advanced(&tracking) {
             land::replay_onto(cache, root, &tracking, branch, resolve)?
         } else {
             land::replay(cache, fixture, root, url, reference, branch, resolve)?
@@ -21042,7 +21002,9 @@ fn spend_the_matrix(
     let spend = land::buys_a_matrix(Some(is_draft), reading.as_ref());
     // KEPT FOR THE WAIT ONLY WHEN THIS READY BUYS NOTHING (CLOUD-2253 A7): a
     // ready that fires starts runs this reading never saw.
-    keep_ready_reading(ready_reading_kept(read, spend, &repo, &head));
+    cache
+        .lap_memo()
+        .keep_reading(ready_reading_kept(read, spend, &repo, &head));
     // THE RECEIPTS `gh pr ready` OWES, asked of this ready too (CLOUD-2293), and
     // only when a ready will actually fire: a lap that readies nothing — the
     // pull request already ready, its run answered or on its way — buys no
@@ -21322,12 +21284,6 @@ fn retire_the_branch(
     Ok(())
 }
 
-/// The check-runs reading Ready took, kept for the Wait over the same head
-/// (CLOUD-2253 A7): `(repo, sha, reading)`. Cleared by every Ready and taken by
-/// the Wait, so it never outlives the lap that read it.
-static READY_READING: std::sync::Mutex<Option<(String, String, rest::Answer)>> =
-    std::sync::Mutex::new(None);
-
 /// What Ready keeps for the Wait: its reading of `head` in `repo`, only when
 /// this ready buys `Nothing`, since a ready that fires starts runs the reading
 /// never saw (CLOUD-2253 A7).
@@ -21339,20 +21295,6 @@ fn ready_reading_kept<V>(
 ) -> Option<(String, String, rest::Answer)> {
     read.filter(|_| spend == land::Spend::Nothing)
         .map(|(_, raw)| (repo.to_owned(), head.to_owned(), raw))
-}
-
-/// Keep `reading` for the next Wait over `sha` in `repo`, or clear the slot.
-fn keep_ready_reading(kept: Option<(String, String, rest::Answer)>) {
-    if let Ok(mut slot) = READY_READING.lock() {
-        *slot = kept;
-    }
-}
-
-/// Take Ready's reading if it is of `sha` in `repo`. A reading of another head
-/// — a push moved it since — is dropped, never handed over.
-fn take_ready_reading(repo: &str, sha: &str) -> Option<rest::Answer> {
-    let taken = READY_READING.lock().ok()?.take()?;
-    (taken.0 == repo && taken.1 == sha).then_some(taken.2)
 }
 
 /// What the required checks say about a sha the CALLER names, or `None`.
@@ -21531,7 +21473,10 @@ fn run_land_wait(
     // CI path longer than it was abandoned on every lap.
     let trunk = trunk_watch(reference, &base, &config.repo, config.interval);
     let holding = Heartbeat::for_clone(cache.files(), fixture, root);
-    let primed = wait_primer(take_ready_reading(&config.repo, &sha), fresh_ready);
+    let primed = wait_primer(
+        cache.lap_memo().take_reading(&config.repo, &sha),
+        fresh_ready,
+    );
     let (waited, red) = land::wait_reading(
         fixture,
         (&config, &roster, &trunk),
@@ -21975,7 +21920,7 @@ fn asks_before_the_step(
         // THE BET IS SETTLED BEFORE ANYTHING IS SPENT, and before the replay that
         // would otherwise build on somebody else's commits.
         Some(pipeline::Precheck::BetSettled) => {
-            forget_trunk_advance();
+            cache.lap_memo().forget_advance();
             if let Some(code) = settle_the_bet(
                 (cache, fixture),
                 root,
@@ -21990,7 +21935,7 @@ fn asks_before_the_step(
             // AND ONLY THEN IS A NEW ONE PLACED. Placing before settling would
             // stack a second borrowed range on an unsettled first, and the undo
             // point recorded for the second would already be speculative.
-            place_the_bet(cache.files(), fixture, root, bet, reference, branch, out)?;
+            place_the_bet(cache, fixture, root, bet, reference, branch, out)?;
             Ok(Answered::Go)
         }
         Some(pipeline::Precheck::BaseMoved)
@@ -44946,15 +44891,23 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &["Cargo.toml".to_owned()], "fixture").unwrap();
         let now = crate::engine::digest(&repo).expect("the manifest is an engine input");
         let exe = repo.join("engine");
-        *super::LAP_ENGINE.lock().unwrap() = Some((exe.clone(), String::from("moved-from")));
-        let (engine, used) = super::lap_engine(&crate::config::ParseCache::off(), &repo)
-            .expect("a lap engine is set");
+        let cache = crate::config::ParseCache::off();
+        *cache.lap_memo().engine().lock().unwrap() =
+            Some((exe.clone(), String::from("moved-from")));
+        assert_eq!(
+            super::lap_engine(&crate::config::ParseCache::off(), &repo),
+            None,
+            "another run's lap has no engine of this one's"
+        );
+        let (engine, used) = super::lap_engine(&cache, &repo).expect("a lap engine is set");
         assert_eq!(used, super::EngineUse::Built, "moved sources are built");
         // NO BINARY ATTESTS THIS TREE (CLOUD-2971): the fixture builds a
         // library and `engine` is never written, so none is handed to a gate.
         assert_eq!(engine, None, "an unattested engine is never handed over");
         assert_eq!(
-            super::LAP_ENGINE
+            cache
+                .lap_memo()
+                .engine()
                 .lock()
                 .unwrap()
                 .as_ref()
@@ -44962,8 +44915,7 @@ mod tests {
             Some(now),
             "the lap's engine now stands at the built digest"
         );
-        let (engine, used) = super::lap_engine(&crate::config::ParseCache::off(), &repo)
-            .expect("a lap engine is set");
+        let (engine, used) = super::lap_engine(&cache, &repo).expect("a lap engine is set");
         assert_eq!(used, super::EngineUse::Reused, "unmoved sources are reused");
         // NO BINARY ATTESTS THIS TREE (CLOUD-2971): the fixture builds a
         // library and `engine` is never written, so none is handed to a gate.
@@ -45268,27 +45220,27 @@ mod tests {
             .join("batten-lap-engine")
             .join(format!("batten-{digest}"));
         let handed = handed.to_str().map(str::to_owned);
-        if let Ok(mut cell) = super::LAP_ENGINE.lock() {
-            *cell = Some((exe.clone(), digest));
-        }
-        super::ATTESTED_FOR_TEST.store(true, std::sync::atomic::Ordering::Relaxed);
+        let cache = crate::config::ParseCache::off();
+        *cache.lap_memo().engine().lock().unwrap() = Some((exe.clone(), digest));
+        cache.lap_memo().answer_attestation(|_, _| true);
+        assert!(
+            super::gate_engine(&crate::config::ParseCache::off(), root).is_empty(),
+            "another run's gates get none of this lap's engine"
+        );
         assert_eq!(
-            super::lap_engine(&crate::config::ParseCache::off(), root),
+            super::lap_engine(&cache, root),
             Some((handed.clone(), super::EngineUse::Reused))
         );
         // AND THE BODY AND ENTRY GATES GET THE SAME ENGINE (CLOUD-2253 A5).
         assert_eq!(
-            super::gate_engine(&crate::config::ParseCache::off(), root),
+            super::gate_engine(&cache, root),
             vec![(String::from("BATTEN_BIN"), handed)]
         );
-        if let Ok(mut cell) = super::LAP_ENGINE.lock() {
-            *cell = None;
-        }
+        *cache.lap_memo().engine().lock().unwrap() = None;
         assert!(
-            super::gate_engine(&crate::config::ParseCache::off(), root).is_empty(),
+            super::gate_engine(&cache, root).is_empty(),
             "no lap engine publishes nothing, so the inherited pin stands"
         );
-        super::ATTESTED_FOR_TEST.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// A LAP NOTHING SEEDED RUNS THE ENGINE ITS TREE BUILDS (CLOUD-2904): the
@@ -45421,30 +45373,32 @@ mod tests {
             fetches.set(fetches.get() + 1);
             Some(String::from("tip"))
         };
-        super::forget_trunk_advance();
-        super::advance_trunk_with("refs/remotes/origin/main", fetch);
-        super::advance_trunk_with("refs/remotes/origin/main", fetch);
-        super::advance_trunk_with("refs/remotes/origin/main", fetch);
+        let memo = crate::land::LapMemo::new();
+        let another = crate::land::LapMemo::new();
+        memo.advance_with("refs/remotes/origin/main", fetch);
+        memo.advance_with("refs/remotes/origin/main", fetch);
+        memo.advance_with("refs/remotes/origin/main", fetch);
         assert_eq!(fetches.get(), 1, "one fetch per precheck");
-        assert!(!super::trunk_advanced("refs/remotes/origin/other"));
-        super::advance_trunk_with("refs/remotes/origin/main", fetch);
-        assert!(super::trunk_advanced("refs/remotes/origin/main"));
         assert!(
-            !super::trunk_advanced("refs/remotes/origin/main"),
+            !another.take_advanced("refs/remotes/origin/main"),
+            "another run's memo holds none of this one's"
+        );
+        assert!(!memo.take_advanced("refs/remotes/origin/other"));
+        memo.advance_with("refs/remotes/origin/main", fetch);
+        assert!(memo.take_advanced("refs/remotes/origin/main"));
+        assert!(
+            !memo.take_advanced("refs/remotes/origin/main"),
             "taken once"
         );
-        super::forget_trunk_advance();
-        super::advance_trunk_with("refs/remotes/origin/main", || None);
+        memo.forget_advance();
+        memo.advance_with("refs/remotes/origin/main", || None);
         assert!(
-            !super::trunk_advanced("refs/remotes/origin/main"),
+            !memo.take_advanced("refs/remotes/origin/main"),
             "a fetch that failed advanced nothing"
         );
-        super::advance_trunk_with("refs/remotes/origin/main", fetch);
-        super::forget_trunk_advance();
-        assert!(
-            !super::trunk_advanced("refs/remotes/origin/main"),
-            "forgotten"
-        );
+        memo.advance_with("refs/remotes/origin/main", fetch);
+        memo.forget_advance();
+        assert!(!memo.take_advanced("refs/remotes/origin/main"), "forgotten");
     }
 
     /// A BET PRECHECK'S TRUNK FETCH MOVES THE TRACKING REF AND IS RECORDED for
@@ -45505,8 +45459,9 @@ mod tests {
             None,
             "the tracking ref starts absent"
         );
-        super::forget_trunk_advance();
+        let cache = crate::config::ParseCache::off();
         super::advance_trunk(
+            cache.lap_memo(),
             &crate::rest::Fixture::live().with_answering(answering),
             &repo,
             "main",
@@ -45516,7 +45471,16 @@ mod tests {
             Some(tip),
             "the fetch moved the tracking ref"
         );
-        assert!(super::trunk_advanced(&tracking), "the Replay is told");
+        assert!(
+            !crate::config::ParseCache::off()
+                .lap_memo()
+                .take_advanced(&tracking),
+            "another run is not told"
+        );
+        assert!(
+            cache.lap_memo().take_advanced(&tracking),
+            "the Replay is told"
+        );
     }
 
     /// Ready's reading reaches the Wait over the same head once, and never the
@@ -45535,25 +45499,23 @@ mod tests {
             headers: std::collections::BTreeMap::new(),
         };
         let kept = || Some((String::from("o/r"), String::from("aaa"), raw.clone()));
-        super::keep_ready_reading(kept());
-        assert_eq!(super::take_ready_reading("o/r", "aaa"), Some(raw.clone()));
-        assert_eq!(super::take_ready_reading("o/r", "aaa"), None, "taken once");
-        super::keep_ready_reading(kept());
+        let memo = crate::land::LapMemo::new();
+        memo.keep_reading(kept());
         assert_eq!(
-            super::take_ready_reading("o/r", "bbb"),
+            crate::land::LapMemo::new().take_reading("o/r", "aaa"),
             None,
-            "another head"
+            "another run's Wait is handed nothing"
         );
-        assert_eq!(super::take_ready_reading("o/r", "aaa"), None, "and dropped");
-        super::keep_ready_reading(kept());
-        assert_eq!(
-            super::take_ready_reading("x/y", "aaa"),
-            None,
-            "another repo"
-        );
-        super::keep_ready_reading(kept());
-        super::keep_ready_reading(None);
-        assert_eq!(super::take_ready_reading("o/r", "aaa"), None, "cleared");
+        assert_eq!(memo.take_reading("o/r", "aaa"), Some(raw.clone()));
+        assert_eq!(memo.take_reading("o/r", "aaa"), None, "taken once");
+        memo.keep_reading(kept());
+        assert_eq!(memo.take_reading("o/r", "bbb"), None, "another head");
+        assert_eq!(memo.take_reading("o/r", "aaa"), None, "and dropped");
+        memo.keep_reading(kept());
+        assert_eq!(memo.take_reading("x/y", "aaa"), None, "another repo");
+        memo.keep_reading(kept());
+        memo.keep_reading(None);
+        assert_eq!(memo.take_reading("o/r", "aaa"), None, "cleared");
     }
 
     /// Ready keeps its reading for the Wait only when the ready buys nothing

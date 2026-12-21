@@ -5922,6 +5922,105 @@ fn graphql_took(answer: Option<&crate::rest::Answer>) -> bool {
         .is_ok_and(|document| document.get("errors").is_none())
 }
 
+/// What one lap's rows hand the rows after them, held by the run (CLOUD-2904
+/// AU30): never a process slot, so two runs in one process never read each
+/// other's fetch or reading.
+#[derive(Debug, Default)]
+pub struct LapMemo {
+    /// The tracking ref this lap's `BetSettled` precheck already advanced
+    /// (CLOUD-2253 A8): forgotten at the start of every such precheck and taken
+    /// by the Replay after it, so it never outlives the row that fetched it.
+    advanced: std::sync::Mutex<Option<String>>,
+    /// The check-runs reading Ready took, kept for the Wait over the same head
+    /// (CLOUD-2253 A7): `(repo, sha, reading)`. Cleared by every Ready and taken
+    /// by the Wait.
+    reading: std::sync::Mutex<Option<(String, String, crate::rest::Answer)>>,
+    /// The engine this lap runs, and the engine-source digest it was built
+    /// from: set when the lap starts, and replaced when a lap rebuilds the
+    /// engine after a replay moved it (CLOUD-2783).
+    engine: std::sync::Mutex<Option<(std::path::PathBuf, String)>>,
+    /// How this run answers whether a binary was built from a tree, where it
+    /// does not run the binary's `--version`: unset, the binary is asked.
+    attested: std::sync::OnceLock<fn(&std::path::Path, &str) -> bool>,
+}
+
+impl LapMemo {
+    /// A memo holding nothing.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            advanced: std::sync::Mutex::new(None),
+            reading: std::sync::Mutex::new(None),
+            engine: std::sync::Mutex::new(None),
+            attested: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The engine this lap runs and the digest it was built from.
+    #[must_use]
+    pub const fn engine(&self) -> &std::sync::Mutex<Option<(std::path::PathBuf, String)>> {
+        &self.engine
+    }
+
+    /// This run's answer to whether a binary attests a tree, if it was given
+    /// one instead of asking the binary.
+    #[must_use]
+    pub fn attested(&self) -> Option<fn(&std::path::Path, &str) -> bool> {
+        self.attested.get().copied()
+    }
+
+    /// Answer attestation with `answer` for this run, never by running the
+    /// binary: a case's stand-in, as a forge stand-in answers a fetch.
+    #[cfg(test)]
+    pub fn answer_attestation(&self, answer: fn(&std::path::Path, &str) -> bool) {
+        let _ = self.attested.set(answer);
+    }
+
+    /// Run `fetch`, which answers the tip or could-not-look, only when this
+    /// precheck has not already advanced `tracking`; record a fetch that answered.
+    pub fn advance_with(&self, tracking: &str, fetch: impl FnOnce() -> Option<String>) {
+        let Ok(mut advanced) = self.advanced.lock() else {
+            return;
+        };
+        if advanced.as_deref() == Some(tracking) {
+            return;
+        }
+        if fetch().is_some() {
+            *advanced = Some(tracking.to_owned());
+        }
+    }
+
+    /// Forget any advance an earlier precheck made: a new row reads a new trunk.
+    pub fn forget_advance(&self) {
+        if let Ok(mut advanced) = self.advanced.lock() {
+            *advanced = None;
+        }
+    }
+
+    /// Whether this precheck already advanced `tracking`, consuming the answer.
+    pub fn take_advanced(&self, tracking: &str) -> bool {
+        self.advanced
+            .lock()
+            .ok()
+            .and_then(|mut advanced| advanced.take())
+            .is_some_and(|advanced| advanced == tracking)
+    }
+
+    /// Keep `kept` for the next Wait, or clear the slot with `None`.
+    pub fn keep_reading(&self, kept: Option<(String, String, crate::rest::Answer)>) {
+        if let Ok(mut slot) = self.reading.lock() {
+            *slot = kept;
+        }
+    }
+
+    /// Take Ready's reading if it is of `sha` in `repo`. A reading of another
+    /// head — a push moved it since — is dropped, never handed over.
+    pub fn take_reading(&self, repo: &str, sha: &str) -> Option<crate::rest::Answer> {
+        let taken = self.reading.lock().ok()?.take()?;
+        (taken.0 == repo && taken.1 == sha).then_some(taken.2)
+    }
+}
+
 /// What readying this head would buy.
 ///
 /// **`Refire` is a state, not a retry**, which is the distinction the shell's

@@ -3705,6 +3705,10 @@ pub struct ParseCache {
     /// What this run's rules acquired and cost, see [`crate::rules::RuleCensus`]:
     /// held on this value (AU30), so `-vv` and a case read this run's alone.
     rule_census: crate::rules::RuleCensus,
+    /// What one lap's rows hand the rows after them, see
+    /// [`crate::land::LapMemo`]: held on this value (AU30), so two runs in one
+    /// process never read each other's trunk fetch or Ready reading.
+    lap: crate::land::LapMemo,
 }
 
 /// The entry filed at `path` under exactly `key`, in the run's unit stores.
@@ -3744,6 +3748,7 @@ impl ParseCache {
             pins: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             census: std::sync::OnceLock::new(),
             rule_census: crate::rules::RuleCensus::new(),
+            lap: crate::land::LapMemo::new(),
         }
     }
 
@@ -3815,6 +3820,12 @@ impl ParseCache {
     #[must_use]
     pub fn findings_memo(&self) -> &std::sync::Mutex<crate::findings::Memo> {
         &self.findings
+    }
+
+    /// What this run's lap rows hand the rows after them.
+    #[must_use]
+    pub const fn lap_memo(&self) -> &crate::land::LapMemo {
+        &self.lap
     }
 
     /// The toolchain pin's answers as this run repaired them.
