@@ -6944,6 +6944,14 @@ impl InProcess {
         if let Some(forge) = self.forge {
             entry = entry.with_forge(forge);
         }
+        // THE CASE'S ENVIRONMENT ON ITS RUN (AU30): the run's cache carries the
+        // scope, so a reader the rings moved reads it there; the process slot
+        // stays for the readers not yet moved.
+        entry = entry.with_parse_cache(std::sync::Arc::new(
+            batten::loader::config::ParseCache::process()
+                .for_one_run()
+                .with_host_env(self.env.clone()),
+        ));
         let ran = batten_ambient::host::with_env(self.env, || run_in_entry(&dir, &args, entry));
         Ok(Output {
             status: exit_status(ran.code),

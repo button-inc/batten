@@ -1,0 +1,61 @@
+requires = "^1.16"
+summary = "Inside lib.rs functions that already hold the run's parse cache, a host environment read goes through the run's environment (CLOUD-2904 AU30): `host::var` becomes `cache.env().var`, so a case's stated scope reaches the read as a value of its run, never through the process slot"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "host::var",
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "adopt_engine_key",
+    "carry",
+    "engine_install",
+    "install_source",
+    "install_wanted",
+    "lease_trunk",
+    "narrow_to_change",
+    "note_release",
+    "place_download",
+    "publish_in_flight",
+    "refresh_tasks_link",
+    "retain_shared_at_entry",
+    "run_attribution_identity",
+    "run_land_linear",
+    "run_lease",
+    "run_mutate_cargo",
+    "run_mutate_sweep",
+    "run_release",
+    "rustc_wrapped",
+    "verify_stall",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run_lease(cache: &config::ParseCache, root: &Path) -> Option<String> {
+    let note = "host::var(\\"HOME\\")"; // a decoy in a string
+    // host::var("HOME") in a comment
+    let other = elsewhere::host::var("HOME");
+    let method = env.var("HOME");
+    assert!(host::var("BATTEN_X").is_none());
+    host::var("BATTEN_STATE_REPO")
+}
+
+fn unlisted(cache: &config::ParseCache) -> Option<String> {
+    host::var("BATTEN_STATE_REPO")
+}
+"""
+after = """
+fn run_lease(cache: &config::ParseCache, root: &Path) -> Option<String> {
+    let note = "host::var(\\"HOME\\")"; // a decoy in a string
+    // host::var("HOME") in a comment
+    let other = elsewhere::host::var("HOME");
+    let method = env.var("HOME");
+    assert!(cache.env().var("BATTEN_X").is_none());
+    cache.env().var("BATTEN_STATE_REPO")
+}
+
+fn unlisted(cache: &config::ParseCache) -> Option<String> {
+    host::var("BATTEN_STATE_REPO")
+}
+"""

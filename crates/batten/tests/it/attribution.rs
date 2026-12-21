@@ -554,6 +554,34 @@ fn a_denied_identity_is_replaced_by_the_session_owner() {
     assert!(!stderr(&out).contains("no-reply.example"));
 }
 
+/// THE RUN'S ENVIRONMENT REACHES THE OWNER'S READ (AU30): a run handed a
+/// stated scope on its parse cache, and no process-wide scope, writes the
+/// session owner that scope states.
+///
+/// Fails by: the identity verb reading the owner through the process slot,
+/// empty here, so the host's owner or none is written in its place.
+#[test]
+fn the_session_owner_is_read_from_the_runs_environment() {
+    let dir = fixture("attribution-identity-run-env");
+    git_in(&dir, &["config", "user.name", "Vendorbot"]);
+    git_in(&dir, &["config", "user.email", "bot@no-reply.example"]);
+    let forge = batten::rest::routed("attribution-identity-run-env-forge", &[OWNER_USER]);
+    let env = batten_ambient::host::HostEnv::default()
+        .set(OWNER.0, "run-owner@example.test")
+        .set("GIT_CONFIG_GLOBAL", "/dev/null")
+        .set("GIT_CONFIG_SYSTEM", "/dev/null");
+    let entry = batten::Entry::in_process()
+        .with_forge(batten::rest::Fixture::at(forge))
+        .with_parse_cache(std::sync::Arc::new(
+            batten::loader::config::ParseCache::process()
+                .for_one_run()
+                .with_host_env(env),
+        ));
+    let ran = crate::common::run_in_entry(&dir, &["attribution", "identity"], entry);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(local(&dir, "user.email"), "run-owner@example.test");
+}
+
 #[test]
 fn with_no_session_owner_the_forge_user_is_written() {
     let dir = fixture("attribution-identity-forge");

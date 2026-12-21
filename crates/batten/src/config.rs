@@ -3694,6 +3694,9 @@ pub struct ParseCache {
     /// being the host's; a case hands a fake it moves, so no case moves
     /// another's.
     clock: Option<batten_ambient::clock::Clock>,
+    /// The run's host environment (CLOUD-2904 AU30): set when the run is
+    /// built; a case hands the scope it states, so no case reads another's.
+    env: Option<batten_ambient::host::HostEnv>,
     /// The findings store's records as last read, see [`crate::findings::Memo`]:
     /// held on this value (AU30, AU31), so two runs in one process never answer
     /// from each other's store.
@@ -3757,6 +3760,7 @@ impl ParseCache {
             last_canonical: std::sync::Mutex::new(None),
             stores: None,
             clock: None,
+            env: None,
             findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             pins: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             census: std::sync::OnceLock::new(),
@@ -3820,6 +3824,24 @@ impl ParseCache {
     #[must_use]
     pub fn clock(&self) -> batten_ambient::clock::Clock {
         self.clock.clone().unwrap_or_default()
+    }
+
+    /// This run reading the host environment through `env` (CLOUD-2904 AU30):
+    /// the scope a case states, so no case reads another's.
+    #[must_use]
+    pub fn with_host_env(mut self, env: batten_ambient::host::HostEnv) -> Self {
+        self.env = Some(env);
+        self
+    }
+
+    /// The run's host environment: the one handed; else, while readers still
+    /// move off it, the scope the process slot holds; else the host's own.
+    #[must_use]
+    pub fn env(&self) -> std::borrow::Cow<'_, batten_ambient::host::HostEnv> {
+        self.env.as_ref().map_or_else(
+            || std::borrow::Cow::Owned(batten_ambient::host::current().unwrap_or_default()),
+            std::borrow::Cow::Borrowed,
+        )
     }
 
     /// This cache reading through `files` rather than the disk (CLOUD-2904
@@ -3926,6 +3948,8 @@ impl ParseCache {
             shares: self.shares,
             files: self.files.clone(),
             stores: self.stores.clone(),
+            clock: self.clock.clone(),
+            env: self.env.clone(),
             ..Self::off()
         }
     }

@@ -50,6 +50,83 @@ impl HostEnv {
     pub const fn is_sealed(&self) -> bool {
         self.1
     }
+
+    /// The host's own environment: no name stated, every name read from the
+    /// process. The real side of the seam (CLOUD-2904 AU30).
+    #[must_use]
+    pub const fn open() -> Self {
+        Self(BTreeMap::new(), false)
+    }
+
+    /// This scope's answer for `name`: `Some(answer)` where it states the name
+    /// or is sealed, `None` where the host answers.
+    #[must_use]
+    pub fn answer(&self, name: &str) -> Option<Option<String>> {
+        self.0
+            .get(name)
+            .cloned()
+            .or_else(|| self.is_sealed().then_some(None))
+    }
+
+    /// `$name`, as this scope answers it, else as the host's environment holds
+    /// it.
+    #[must_use]
+    pub fn var(&self, name: &str) -> Option<String> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one read of the host, under the scope (CLOUD-3135)"
+        )]
+        self.answer(name)
+            .unwrap_or_else(|| std::env::var(name).ok())
+    }
+
+    /// `$name` as an `OsString`, as this scope answers it, else as the host's
+    /// environment holds it: a path cargo hands a build script need not be
+    /// UTF-8.
+    #[must_use]
+    pub fn var_os(&self, name: &str) -> Option<std::ffi::OsString> {
+        if let Some(answer) = self.answer(name) {
+            return answer.map(std::ffi::OsString::from);
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one read of the host, under the scope (CLOUD-3135)"
+        )]
+        std::env::var_os(name)
+    }
+
+    /// Every name this scope states, `Some(value)` set and `None` unset: what a
+    /// spawned child's environment takes.
+    #[must_use]
+    pub fn stated(&self) -> Vec<(String, Option<String>)> {
+        self.0.clone().into_iter().collect()
+    }
+
+    /// The whole environment as this scope answers it: the host's variables
+    /// with every stated name set or unset over them, none of the host's where
+    /// sealed.
+    #[must_use]
+    pub fn vars_os(&self) -> std::vec::IntoIter<(std::ffi::OsString, std::ffi::OsString)> {
+        let stated = self.stated();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one read of the host, under the scope (CLOUD-3135)"
+        )]
+        let host = std::env::vars_os();
+        let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = host
+            .filter(|_| !self.is_sealed())
+            .filter(|(name, _)| !stated.iter().any(|(scoped, _)| name == scoped.as_str()))
+            .collect();
+        vars.extend(stated.into_iter().filter_map(|(name, value)| {
+            value.map(|value| {
+                (
+                    std::ffi::OsString::from(name),
+                    std::ffi::OsString::from(value),
+                )
+            })
+        }));
+        vars.into_iter()
+    }
 }
 
 /// The scope [`with_env`] installed in this process, if any.
@@ -59,14 +136,10 @@ static SCOPED: std::sync::Mutex<Option<HostEnv>> = std::sync::Mutex::new(None);
 /// `None` where no scope does.
 #[must_use]
 pub fn scoped(name: &str) -> Option<Option<String>> {
-    SCOPED.lock().ok().and_then(|scoped| {
-        scoped.as_ref().and_then(|env| {
-            env.0
-                .get(name)
-                .cloned()
-                .or_else(|| env.is_sealed().then_some(None))
-        })
-    })
+    SCOPED
+        .lock()
+        .ok()
+        .and_then(|scoped| scoped.as_ref().and_then(|env| env.answer(name)))
 }
 
 /// Whether the scope in force is [`HostEnv::sealed`]: a child then starts from
@@ -81,7 +154,7 @@ pub fn is_sealed() -> bool {
 /// the host as the in-process caller stated it (CLOUD-2904).
 #[must_use]
 pub fn overrides() -> Vec<(String, Option<String>)> {
-    current().map_or_else(Vec::new, |env| env.0.into_iter().collect())
+    current().map_or_else(Vec::new, |env| env.stated())
 }
 
 /// This thread's scope, if any: what a caller hands a thread it spawns, so
@@ -94,11 +167,7 @@ pub fn current() -> Option<HostEnv> {
 /// `$name`, as the scope answers it, else as the environment holds it.
 #[must_use]
 pub fn var(name: &str) -> Option<String> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the one read of the host, under the scope (CLOUD-3135)"
-    )]
-    scoped(name).unwrap_or_else(|| std::env::var(name).ok())
+    scoped(name).unwrap_or_else(|| HostEnv::open().var(name))
 }
 
 /// [`var`] as `std::env::var` shapes it: `Err(NotPresent)` where unset, so a
@@ -117,14 +186,7 @@ pub fn var_result(name: &str) -> Result<String, std::env::VarError> {
 /// holds it: a path cargo hands a build script need not be UTF-8.
 #[must_use]
 pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
-    if let Some(answer) = scoped(name) {
-        return answer.map(std::ffi::OsString::from);
-    }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the one read of the host, under the scope (CLOUD-3135)"
-    )]
-    std::env::var_os(name)
+    current().unwrap_or_default().var_os(name)
 }
 
 /// The whole environment as the scope answers it: the host's variables with
@@ -132,26 +194,7 @@ pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
 /// declared-environment digest) sees what [`var`] sees (CLOUD-2904).
 #[must_use]
 pub fn vars_os() -> std::vec::IntoIter<(std::ffi::OsString, std::ffi::OsString)> {
-    let overrides = overrides();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the one read of the host, under the scope (CLOUD-3135)"
-    )]
-    let host = std::env::vars_os();
-    let sealed = is_sealed();
-    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = host
-        .filter(|_| !sealed)
-        .filter(|(name, _)| !overrides.iter().any(|(scoped, _)| name == scoped.as_str()))
-        .collect();
-    vars.extend(overrides.into_iter().filter_map(|(name, value)| {
-        value.map(|value| {
-            (
-                std::ffi::OsString::from(name),
-                std::ffi::OsString::from(value),
-            )
-        })
-    }));
-    vars.into_iter()
+    current().unwrap_or_default().vars_os()
 }
 
 /// Run `body` with `env` answering on this thread, the previous scope restored
@@ -194,6 +237,26 @@ mod tests {
         });
         assert_eq!(var("PATH"), host);
         assert_eq!(var("BATTEN_HOST_ENV_CASE"), None);
+    }
+
+    /// A SCOPE IS A VALUE (AU30): two scopes held side by side each answer
+    /// their own names, sealed or open, with nothing installed for the
+    /// process, and the open scope reads the host as the slot-less reader does.
+    ///
+    /// Fails by: a scope's read going through the process slot, so the second
+    /// value answers the first one's names, or neither answers without it.
+    #[test]
+    fn a_scope_value_answers_its_own_names_without_the_process_slot() {
+        let mine = HostEnv::default().set("BATTEN_HOST_ENV_CASE", "mine");
+        let other = HostEnv::default()
+            .set("BATTEN_HOST_ENV_CASE", "other")
+            .sealed();
+        let host = HostEnv::open().var("PATH");
+        assert!(host.is_some(), "the suite runs with a PATH");
+        assert_eq!(mine.var("BATTEN_HOST_ENV_CASE").as_deref(), Some("mine"));
+        assert_eq!(other.var("BATTEN_HOST_ENV_CASE").as_deref(), Some("other"));
+        assert_eq!(other.var("PATH"), None, "a sealed value reads only its own");
+        assert_eq!(mine.var("PATH"), host, "an open value reads the host");
     }
 
     /// A SEALED SCOPE IS THE WHOLE ENVIRONMENT (AU14): a name the host holds

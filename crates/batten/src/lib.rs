@@ -3255,7 +3255,11 @@ fn engine_install(
     // (CLOUD-2123) — not dirty every developer's tree with their own version.
     let bootstraps = !engine::is_installed(
         &crate::own_image::named_image()?,
-        host::var("PATH").map(std::ffi::OsString::from).as_deref(),
+        cache
+            .env()
+            .var("PATH")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
         root.as_deref(),
     );
     let installs_itself = want == Want::Running && bootstraps;
@@ -3287,7 +3291,7 @@ fn install_wanted(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let exe = crate::own_image::named_image()?;
-    let path = host::var("PATH").map(std::ffi::OsString::from);
+    let path = cache.env().var("PATH").map(std::ffi::OsString::from);
     let installed = engine::is_installed(&exe, path.as_deref(), root.as_deref());
     if !installed {
         return place_download(cache, answering, &exe, want, repository, out);
@@ -3338,7 +3342,7 @@ fn place_download(
     repository: &str,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let var = |name: &str| host::var(name).filter(|value| !value.is_empty());
+    let var = |name: &str| cache.env().var(name).filter(|value| !value.is_empty());
     let on_path = path_dirs();
     let user = var("XDG_BIN_HOME")
         .map(std::path::PathBuf::from)
@@ -3441,7 +3445,11 @@ fn install_source(
     // on #1132: the floor's one repair ran, exited 0 and changed nothing.
     let behind: Vec<std::path::PathBuf> = engine::install_targets(
         &binary,
-        host::var("PATH").map(std::ffi::OsString::from).as_deref(),
+        cache
+            .env()
+            .var("PATH")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
         root,
     )
     .into_iter()
@@ -4495,7 +4503,7 @@ fn run_release(
     // that a release matrix names targets; WHICH file declares one is a fact
     // about this lane, so it comes off `[ci] release_workflow`. The environment
     // override stays for the suite, which points the verb at a fixture.
-    let declared = match host::var("BATTEN_RELEASE_WORKFLOW") {
+    let declared = match cache.env().var("BATTEN_RELEASE_WORKFLOW") {
         Some(path) => Some(path),
         None => resolve::resolve(cache, Path::new("."), overrides)?
             .ci
@@ -8885,7 +8893,7 @@ fn carry(
     overrides: &Overrides,
 ) -> Result<Carried> {
     let here = root;
-    let value = host::var(session::STATE_REPO_ENV);
+    let value = cache.env().var(session::STATE_REPO_ENV);
     let origin = git::remotes(here)
         .unwrap_or_default()
         .into_iter()
@@ -9007,7 +9015,7 @@ fn publish_in_flight(
     let stores = cache.stores();
     let _ = (|| -> Result<()> {
         let here = root;
-        let value = host::var(session::STATE_REPO_ENV);
+        let value = cache.env().var(session::STATE_REPO_ENV);
         let origin = git::remotes(here)
             .unwrap_or_default()
             .into_iter()
@@ -9143,7 +9151,7 @@ fn retain_shared_at_entry(
 ) {
     // THE SHARED SIDE, BY THE SAME RULE AND BUDGET (CLOUD-1544): inert where
     // the state repository is unset, and never a verdict.
-    let value = host::var(session::STATE_REPO_ENV);
+    let value = cache.env().var(session::STATE_REPO_ENV);
     let origin = git::remotes(root)
         .unwrap_or_default()
         .into_iter()
@@ -14996,7 +15004,10 @@ fn run_lease(
             return run_lease_unremoted(command, (cache, fixture), root, overrides, out, err);
         }
         Err(reason) => {
-            let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+            let name = cache
+                .env()
+                .var("LAND_LOCK_REMOTE")
+                .unwrap_or_else(|| String::from("origin"));
             writeln!(err, "::error:: lease: {}", reason.say(&name))?;
             // THE DATA CHANNEL STILL EMITS, and this is the arm where it is
             // easiest to forget: the terms fail BEFORE any arm runs, so a
@@ -15641,7 +15652,10 @@ fn run_land_linear(
     // cancels it the moment the trunk moves (`land::verify_raced`), so a second
     // fetch here bought a round trip and no fact. Outside a lap, or with no
     // tracking ref to read, the fetch is still what makes this current.
-    let lapped = host::var(land::LAP_GATE).is_some_and(|marker| !marker.trim().is_empty());
+    let lapped = cache
+        .env()
+        .var(land::LAP_GATE)
+        .is_some_and(|marker| !marker.trim().is_empty());
     let fetched = if lapped {
         match git::resolve_ref(root, &tracking) {
             Ok(Some(tip)) => Ok(tip),
@@ -19335,7 +19349,9 @@ pub fn rustc_wrapped(
     // verb carries a path separator. So is a bare name the environment names
     // as the workspace wrapper (`RUSTC_WORKSPACE_WRAPPER=sccache`): cargo leaves
     // it set for the wrappers it spawns.
-    let named = host::var("RUSTC_WORKSPACE_WRAPPER")
+    let named = cache
+        .env()
+        .var("RUSTC_WORKSPACE_WRAPPER")
         .map(std::ffi::OsString::from)
         .is_some_and(|set| &set == first);
     let workspace_wrapper = (Path::new(first).components().count() > 1 || named)
@@ -19383,15 +19399,18 @@ pub fn rustc_wrapped(
         .file_stem()
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or_default();
-    let manifest_dir = host::var("CARGO_MANIFEST_DIR").map(std::ffi::OsString::from);
+    let manifest_dir = cache
+        .env()
+        .var("CARGO_MANIFEST_DIR")
+        .map(std::ffi::OsString::from);
     let capped = capped_args(
         &args,
         manifest_dir.as_deref().map(Path::new),
         cargo_home().as_deref(),
-        host::var(CAP_LINTS).as_deref(),
+        cache.env().var(CAP_LINTS).as_deref(),
     );
     let args = capped.as_ref().unwrap_or(&args);
-    let next = host::var(RUSTC_NEXT).map(std::ffi::OsString::from);
+    let next = cache.env().var(RUSTC_NEXT).map(std::ffi::OsString::from);
     if let Some(next) = chained_wrapper(
         stem,
         manifest_dir.as_deref().map(Path::new),
@@ -19704,15 +19723,21 @@ fn verify_stall(
     root: &Path,
     registered: Option<u32>,
 ) -> Option<land::Stall> {
-    let beats = host::var("LAND_SELF_STALL_BEATS")
+    let beats = cache
+        .env()
+        .var("LAND_SELF_STALL_BEATS")
         .and_then(|raw| raw.trim().parse::<u32>().ok())
         .unwrap_or(0);
     // `0` SWITCHES OFF THE STALL BOUND AND NOTHING ELSE (CLOUD-2253 C12).
     // `land::stalled` never fires on `0` beats, so the arm still runs and still
     // reads the red slot; returning `None` here dropped the red reader with it,
     // and a known-red gate then ran its whole fan.
-    let pid = registered
-        .or_else(|| host::var(step::TASK_PID).and_then(|raw| raw.trim().parse::<u32>().ok()))?;
+    let pid = registered.or_else(|| {
+        cache
+            .env()
+            .var(step::TASK_PID)
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+    })?;
     let beat = lease::terms(root)
         .ok()
         .map(|terms| terms.beat)
@@ -19728,7 +19753,9 @@ fn verify_stall(
     // case judging the arm at the process boundary drives it as data rather
     // than waiting out real seconds. Read here and nowhere else: the lease's
     // heartbeat, and every reader of it, keep their seconds.
-    let beat = host::var("LAND_STALL_BEAT_MS")
+    let beat = cache
+        .env()
+        .var("LAND_STALL_BEAT_MS")
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|ms| *ms > 0)
         .map_or_else(
@@ -19737,7 +19764,9 @@ fn verify_stall(
         );
     // THE RED SLOT'S CADENCE, WHERE ASKED (CLOUD-2904): `$LAND_STALL_RED_MS`,
     // for the same reason and the same reader as the beat above.
-    let red_every = host::var("LAND_STALL_RED_MS")
+    let red_every = cache
+        .env()
+        .var("LAND_STALL_RED_MS")
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|ms| *ms > 0)
         .map_or(land::RED_EVERY, std::time::Duration::from_millis);
@@ -20703,7 +20732,7 @@ fn lease_staleness(
 /// is could-not-look, which is exit `3`, which the caller reads as run — the
 /// direction this gate already takes for every reading it cannot make.
 fn lease_trunk(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
-    host::var("LEASE_TRUNK").or_else(|| {
+    cache.env().var("LEASE_TRUNK").or_else(|| {
         worktree::declared_trunk(cache, root)
             .ok()
             .flatten()
@@ -23037,7 +23066,7 @@ fn note_release(cache: &crate::config::ParseCache, root: &Path) {
     note_declared(
         cache,
         root,
-        &host::var("LEASE_STOP_NOTE").unwrap_or_default(),
+        &cache.env().var("LEASE_STOP_NOTE").unwrap_or_default(),
     );
 }
 
@@ -23290,7 +23319,7 @@ fn narrow_to_change(
     };
     // THE INCREMENTAL RANGE (CLOUD-2973): an unsharded sweep judges head
     // against its last passing run where one is recorded in `base..head`.
-    let base = if mutate::shard_set(host::var(mutate::SHARD)).is_none() {
+    let base = if mutate::shard_set(cache.env().var(mutate::SHARD)).is_none() {
         let head = crate::git::head_commit(root)?;
         let resolved = crate::git::rev_ids(root, &[base.as_str()])?
             .into_iter()
@@ -23834,7 +23863,7 @@ fn run_mutate_cargo(
     let stores = cache.stores();
     // THE REACH SEED IS DETACHED ON PURPOSE (CLOUD-2842): it outlives the step
     // that spawned it, so it is dispatched before the orphan watch below.
-    if host::var(mutate::resume::SEED_ENV).is_some() {
+    if cache.env().var(mutate::resume::SEED_ENV).is_some() {
         return run_reach_seed(cache, fixture, run_suite, root, out, err);
     }
     // AN ORPHANED SWEEP ENDS ITSELF (CLOUD-2854), its suites and its lock too.
@@ -24269,7 +24298,7 @@ fn run_mutate_sweep(
     // ran the `ci` job past its 87-minute bound on #1132; so `$MUTANT_SHARD`
     // slices them as it slices the registered runner's mutants. BY ROW
     // (CLOUD-2533): by gate, a 45-row gate held one shard past its own bound.
-    let parsed = match mutate::shard_set(host::var(mutate::SHARD))
+    let parsed = match mutate::shard_set(cache.env().var(mutate::SHARD))
         .as_deref()
         .map(mutate::shard_parsed)
         .transpose()
@@ -24280,7 +24309,9 @@ fn run_mutate_sweep(
             return Ok(ExitCode::Usage);
         }
     };
-    let runner = host::var(mutate::RUNNER)
+    let runner = cache
+        .env()
+        .var(mutate::RUNNER)
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
     // ONE PASS RECORD OVER BOTH HALVES (CLOUD-2588): a change that already
@@ -25811,7 +25842,7 @@ fn run_attribution_identity(
     let policy = attribution_policy(cache, root, overrides)?;
     // The process environment, read here so the resolver takes it as an input
     // and a case can fence it (CLOUD-2659).
-    let env = |var: &str| host::var(var).filter(|value| !value.is_empty());
+    let env = |var: &str| cache.env().var(var).filter(|value| !value.is_empty());
     let outcome = attribution::set_identity(fixture, root, &policy, &env)?;
     // The report goes to stderr: this is a statement about what Batten did to the
     // clone, not a verdict about the repository, and §6 keeps those channels
@@ -30100,7 +30131,9 @@ fn adopt_engine_key(
 ) -> Result<Option<String>> {
     // An override names ANOTHER authority than `root`'s file, so a clean load
     // under it says nothing about the bytes this would write.
-    if overrides.config_from.is_some() || overrides.config_in.is_some() || host::var("CI").is_some()
+    if overrides.config_from.is_some()
+        || overrides.config_in.is_some()
+        || cache.env().var("CI").is_some()
     {
         return Ok(None);
     }
@@ -33441,7 +33474,11 @@ fn refresh_tasks_link(cache: &config::ParseCache, root: &Path, envelope: &hook::
     let source = crate::transcript::tasks_dir(
         template,
         session,
-        host::var("HOME").map(std::ffi::OsString::from).as_deref(),
+        cache
+            .env()
+            .var("HOME")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
     );
     // CONSUMED ON A PLATFORM THAT CANNOT LINK, because the only real reader below
     // is `#[cfg(unix)]`. An `is_dir` check used to consume it unconditionally
