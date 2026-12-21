@@ -1,0 +1,85 @@
+requires = "^1.16"
+summary = "Every lease verb, landing step and recorder column that reads a clone's lease bookkeeping hands on the run's filesystem (AU31): the lease identity, heartbeat and adjudication callers take it first, and the functions holding the run's parse cache hand its filesystem"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/recorder.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "lease_identity",
+    "lease::beat",
+    "lease::adjudicate",
+    "crate::lease::adjudicate",
+    "bet_liveness",
+    "holder_head",
+    "lease_reading",
+    "run_lease_status",
+    "run_lease_held",
+    "note_the_cooldown",
+    "still_holds_lease",
+    "no_rival_holds_lease",
+    "place_the_bet",
+    "reconcile_at_entry",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "lease_identity",
+    "bet_liveness",
+    "lease_reading",
+    "run_lease_status",
+    "run_lease_held",
+    "place_the_bet",
+    "still_holds_lease",
+    "no_rival_holds_lease",
+    "reconcile_at_entry",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run_on_stop",
+    "settle_the_bet",
+    "publish_at_landing_entry",
+    "run_lease",
+    "asks_before_the_step",
+    "run_land_lap",
+    "reconcile_at_entry_caller",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "note_the_cooldown",
+  ], from = [
+    "files",
+  ], to = "lap.cache.files()", within = [
+    "after_the_step",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::lease::adjudicate",
+  ], from = [
+    "files",
+  ], to = "context.cache.files()", within = [
+    "evaluate",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run_lease(cache: &ParseCache, fixture: &Fixture, root: &Path) -> Result<ExitCode> {
+    let note = "run_lease_held(fixture, root)"; // a decoy in a string
+    run_lease_held(fixture, root)
+}
+fn run_lease_held(fixture: &Fixture, root: &Path) -> Result<ExitCode> {
+    let (local, holder) = match lease_identity(root) {
+        Ok(found) => found,
+        Err(_) => return Ok(ExitCode::Internal),
+    };
+    Ok(ExitCode::Success)
+}
+"""
+after = """
+fn run_lease(cache: &ParseCache, fixture: &Fixture, root: &Path) -> Result<ExitCode> {
+    let note = "run_lease_held(fixture, root)"; // a decoy in a string
+    run_lease_held(cache.files(), fixture, root)
+}
+fn run_lease_held(files: &dyn crate::fsio::files::Files, fixture: &Fixture, root: &Path) -> Result<ExitCode> {
+    let (local, holder) = match lease_identity(files, root) {
+        Ok(found) => found,
+        Err(_) => return Ok(ExitCode::Internal),
+    };
+    Ok(ExitCode::Success)
+}
+"""

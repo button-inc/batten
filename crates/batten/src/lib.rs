@@ -14914,10 +14914,12 @@ fn run_lease(
         }
         cli::LeaseCommand::Check => run_lease_check(fixture, &terms, now, out, err),
         cli::LeaseCommand::Status { json } => {
-            run_lease_status(fixture, root, &terms, json, now, out, err)
+            run_lease_status((cache.files(), root), fixture, &terms, json, now, out, err)
         }
         cli::LeaseCommand::Peek { field } => run_lease_peek(fixture, &terms, &field, now, out, err),
-        cli::LeaseCommand::Held => run_lease_held(fixture, root, &terms, now, out, err),
+        cli::LeaseCommand::Held => {
+            run_lease_held(cache.files(), fixture, root, &terms, now, out, err)
+        }
         cli::LeaseCommand::Acquire { branch } => run_lease_acquire(
             (cache.files(), fixture),
             root,
@@ -16400,7 +16402,7 @@ fn run_land_lap(
         {
             return Ok(code);
         }
-        reconcile_at_entry(fixture, root, branch, out)?;
+        reconcile_at_entry(cache.files(), fixture, root, branch, out)?;
         let early = run
             .provisioned
             .as_ref()
@@ -16647,7 +16649,7 @@ fn publish_at_landing_entry(
     let local = git::head_commit(root).ok();
     let read = push_read(fixture, &repo, branch);
     let rival = || {
-        let reading = lease_reading(fixture, root);
+        let reading = lease_reading(cache.files(), fixture, root);
         lease_rival(
             reading
                 .as_ref()
@@ -16710,6 +16712,7 @@ fn publish_at_landing_entry(
 }
 
 fn reconcile_at_entry(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -16742,7 +16745,7 @@ fn reconcile_at_entry(
     };
     // ASKED LAST, only once there is something to undo: the lease read is a
     // round trip to the remote, and most entries have nothing to reconcile.
-    if !no_rival_holds_lease(fixture, root) {
+    if !no_rival_holds_lease(files, fixture, root) {
         return Ok(());
     }
     abandon_runs(
@@ -16790,7 +16793,7 @@ fn after_the_step(
     let basis = land::Basis::of(bet.live());
     note_the_poison(step, code, basis, bet);
     if land::poisons_this_clone(step, code, seen, basis) {
-        note_the_cooldown(lap.root, lap.reference, out, err)?;
+        note_the_cooldown(lap.cache.files(), lap.root, lap.reference, out, err)?;
     }
     Ok(basis)
 }
@@ -17365,7 +17368,9 @@ fn run_on_stop(
     }
     // ONE OBSERVATION FOR TWO QUESTIONS. Whether this clone owns the pull request
     // and whether it owes the lease back are the same fact.
-    let holder = lease_identity(root).ok().map(|(_, holder)| holder);
+    let holder = lease_identity(cache.files(), root)
+        .ok()
+        .map(|(_, holder)| holder);
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
     let mine = match (&holder, lease::terms(root)) {
         // THROUGH `lease::holds_now`, the one reading of "is it still mine": a
@@ -17588,7 +17593,7 @@ fn settle_the_bet(
     // of the trunk is true whoever placed the bet, and both arms below would
     // misread it.
     let base_on_main = speculation::carries(root, &base, &tracking);
-    let live = bet_liveness(fixture, root, branch, &base);
+    let live = bet_liveness(cache.files(), fixture, root, branch, &base);
 
     match speculation::settle(bet, main_now.as_deref(), base_on_main, live) {
         speculation::Settle::Landed => {
@@ -17631,6 +17636,7 @@ fn settle_the_bet(
 /// whether the base is still on that branch. Failing open here would make a
 /// network blip the thing that lands somebody else's work.
 fn bet_liveness(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -17661,7 +17667,7 @@ fn bet_liveness(
     // that is this function's own fail-closed spelling: `Live::decide` treats
     // anything but a confirmed yes as stale, so an unreadable identity settles
     // the bet instead of silently keeping it.
-    let Ok((_, ours)) = lease_identity(root) else {
+    let Ok((_, ours)) = lease_identity(files, root) else {
         return speculation::Live::Unreadable;
     };
     if speculation::bettable(&body.branch, &body.holder, branch, &ours).is_none() {
@@ -17936,6 +17942,7 @@ fn note_the_poison(
 /// only through a git resolution and a filesystem write is a decision nothing
 /// tests.
 fn note_the_cooldown(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     reference: &str,
     out: &mut dyn Write,
@@ -17949,7 +17956,7 @@ fn note_the_cooldown(
         )?;
         return Ok(());
     };
-    match lease_identity(root).and_then(|(local, _)| {
+    match lease_identity(files, root).and_then(|(local, _)| {
         local
             .poison(&tracking, &trunk)
             .map_err(|why| format!("cannot record the poison cooldown: {why}"))
@@ -18165,6 +18172,7 @@ fn unwind_the_bet(
 /// — which is CLOUD-862's state exactly, and the whole reason [`settle_the_bet`]
 /// opens by asking git.
 fn place_the_bet(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     bet: &mut speculation::Bet,
@@ -18176,7 +18184,7 @@ fn place_the_bet(
     if bet.live() {
         return Ok(());
     }
-    let Some(candidate) = holder_head(fixture, root, branch) else {
+    let Some(candidate) = holder_head(files, fixture, root, branch) else {
         return Ok(());
     };
     if !bet.would_rebet(&candidate) {
@@ -18287,7 +18295,12 @@ fn place_the_bet(
 /// else is landing right now*: no terms, no lease, a lease naming nobody, and a
 /// lease this branch holds itself. [`place_the_bet`]'s header says why they all
 /// take the same exit.
-fn holder_head(fixture: &crate::rest::Fixture, root: &Path, branch: &str) -> Option<String> {
+fn holder_head(
+    files: &dyn crate::fsio::files::Files,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    branch: &str,
+) -> Option<String> {
     let terms = lease::terms(root).ok()?;
     let observed = lease::observe(fixture, &terms).ok()?;
     // A LIVE HOLD ONLY (CLOUD-2242). Every lap of #1132 speculated on a branch
@@ -18305,7 +18318,7 @@ fn holder_head(fixture: &crate::rest::Fixture, root: &Path, branch: &str) -> Opt
     // say whose the hold is, and reading it as "not ours" is exactly what
     // produced that measurement. Declining costs one lap of speculation;
     // guessing wrong costs a lap AND a diagnosis pointing at the wrong branch.
-    let Ok((_, ours)) = lease_identity(root) else {
+    let Ok((_, ours)) = lease_identity(files, root) else {
         return None;
     };
     let hold = speculation::bettable(&body.branch, &body.holder, branch, &ours)?;
@@ -21115,7 +21128,7 @@ fn hand_back_the_lease(
     let Ok(terms) = lease::terms(root) else {
         return;
     };
-    let Ok((_, holder)) = lease_identity(root) else {
+    let Ok((_, holder)) = lease_identity(files, root) else {
         return;
     };
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
@@ -21361,7 +21374,7 @@ fn run_land_wait(
     // or on a forge fault; a budget of asks was a deadline in other units, and a
     // CI path longer than it was abandoned on every lap.
     let trunk = trunk_watch(reference, &base, &config.repo, config.interval);
-    let holding = Heartbeat::for_clone(fixture, root);
+    let holding = Heartbeat::for_clone(cache.files(), fixture, root);
     let primed = wait_primer(take_ready_reading(&config.repo, &sha), fresh_ready);
     let (waited, red) = land::wait_reading(
         fixture,
@@ -21578,6 +21591,8 @@ fn say_what_the_wait_saw(
 /// only binder was the shell heartbeat that `policy/shell-retirement.rego`
 /// retired, leaving one reader and no writer.
 struct Heartbeat<'clone> {
+    /// The run's filesystem, where this clone's lease bookkeeping is kept.
+    files: &'clone dyn crate::fsio::files::Files,
     root: &'clone Path,
     /// The run's forge, whose credential every beat's lease write carries.
     fixture: &'clone crate::rest::Fixture,
@@ -21602,8 +21617,13 @@ struct Heartbeat<'clone> {
 }
 
 impl<'clone> Heartbeat<'clone> {
-    fn for_clone(fixture: &'clone crate::rest::Fixture, root: &'clone Path) -> Self {
+    fn for_clone(
+        files: &'clone dyn crate::fsio::files::Files,
+        fixture: &'clone crate::rest::Fixture,
+        root: &'clone Path,
+    ) -> Self {
         Self {
+            files,
             root,
             fixture,
             terms: lease::terms(root).ok(),
@@ -21686,9 +21706,14 @@ impl<'clone> Heartbeat<'clone> {
         // that looks at the lease every few seconds. Latched here and honoured at
         // the lap boundary — never here, where a release would drop the lease
         // inside this holder's own matrix and let a second lander start.
-        if let lease::Beat::StandDown(from) =
-            lease::beat(self.fixture, self.root, terms, progress.as_deref(), now)
-            && let Ok(mut asked) = self.stood_down.lock()
+        if let lease::Beat::StandDown(from) = lease::beat(
+            self.files,
+            self.fixture,
+            self.root,
+            terms,
+            progress.as_deref(),
+            now,
+        ) && let Ok(mut asked) = self.stood_down.lock()
         {
             asked.get_or_insert(from);
         }
@@ -21809,7 +21834,7 @@ fn asks_before_the_step(
             // AND ONLY THEN IS A NEW ONE PLACED. Placing before settling would
             // stack a second borrowed range on an unsettled first, and the undo
             // point recorded for the second would already be speculative.
-            place_the_bet(fixture, root, bet, reference, branch, out)?;
+            place_the_bet(cache.files(), fixture, root, bet, reference, branch, out)?;
             Ok(Answered::Go)
         }
         Some(pipeline::Precheck::BaseMoved)
@@ -21817,7 +21842,7 @@ fn asks_before_the_step(
         {
             Ok(Answered::Lap)
         }
-        Some(pipeline::Precheck::LeaseHeld) if !still_holds_lease(fixture, root) => {
+        Some(pipeline::Precheck::LeaseHeld) if !still_holds_lease(cache.files(), fixture, root) => {
             // The refusal is written HERE rather than by the caller, because the
             // lap's arms are then one shape: unwind, then lap or stop. Pointer
             // only (rule 4) — the branch and the reason, never the lease body.
@@ -21904,8 +21929,12 @@ fn asks_before_the_step(
 /// will not read, a ref that will not fetch: the rest of the lease surface fails
 /// open on these because the cost is a wasted matrix, but the cost here is two
 /// landers writing one trunk (`pipeline::Precheck::LeaseHeld`).
-fn still_holds_lease(fixture: &crate::rest::Fixture, root: &Path) -> bool {
-    lease_reading(fixture, root)
+fn still_holds_lease(
+    files: &dyn crate::fsio::files::Files,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+) -> bool {
+    lease_reading(files, fixture, root)
         .is_some_and(|(observed, holder, now)| lease::holds_now(&observed, &holder, now))
 }
 
@@ -21914,11 +21943,12 @@ fn still_holds_lease(fixture: &crate::rest::Fixture, root: &Path) -> bool {
 /// complementary questions of. `None` is could-not-look, which both read as
 /// `false`.
 fn lease_reading(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> Option<(lease::Observed, String, i64)> {
     let terms = lease::terms(root).ok()?;
-    let (_, holder) = lease_identity(root).ok()?;
+    let (_, holder) = lease_identity(files, root).ok()?;
     let observed = lease::observe(fixture, &terms).ok()?;
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
     Some((observed, holder, now))
@@ -21932,8 +21962,12 @@ fn lease_reading(
 /// **Could-not-look is `false`**, so an unreadable lease leaves the forge as it
 /// is: the cost of acting wrongly is another lander's matrix, of not acting a
 /// matrix this landing's own push makes moot.
-fn no_rival_holds_lease(fixture: &crate::rest::Fixture, root: &Path) -> bool {
-    lease_reading(fixture, root).is_some_and(|(observed, holder, now)| {
+fn no_rival_holds_lease(
+    files: &dyn crate::fsio::files::Files,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+) -> bool {
+    lease_reading(files, fixture, root).is_some_and(|(observed, holder, now)| {
         lease::authorises_this_clone(&observed, &holder, now)
     })
 }
@@ -22040,9 +22074,10 @@ fn report_health(
 /// records `-`, and the preset allows — which is the lease's whole asymmetry:
 /// waving one matrix through costs one matrix, and stopping the fleet over a
 /// question about THIS clone costs every branch in it.
+/// `clone` is this clone's filesystem and root: where its holder id is kept.
 fn run_lease_status(
+    clone: (&dyn crate::fsio::files::Files, &Path),
     fixture: &crate::rest::Fixture,
-    root: &Path,
     terms: &lease::Terms,
     json: bool,
     now: i64,
@@ -22154,7 +22189,8 @@ fn run_lease_status(
     // the reason its own header gives: the `lease-status` recorder column asks
     // the identical question, and two spellings of it are how the shell and the
     // engine came to disagree about one lease.
-    let holder = match lease_identity(root) {
+    let (files, root) = clone;
+    let holder = match lease_identity(files, root) {
         Ok((_, holder)) => holder,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -22265,6 +22301,7 @@ fn run_lease_peek(
 /// proves it is alive: with a beat left, either the heartbeat renews and the lease
 /// keeps rolling, or it does not and this check would have failed anyway.
 fn run_lease_held(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -22272,7 +22309,7 @@ fn run_lease_held(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (local, holder) = match lease_identity(root) {
+    let (local, holder) = match lease_identity(files, root) {
         Ok(pair) => pair,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -22322,7 +22359,7 @@ fn run_lease_acquire(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (local, holder) = match lease_identity(root) {
+    let (local, holder) = match lease_identity(files, root) {
         Ok(pair) => pair,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -22544,7 +22581,7 @@ fn run_lease_renew(
     now: i64,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (_, holder) = match lease_identity(root) {
+    let (_, holder) = match lease_identity(files, root) {
         Ok(pair) => pair,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -22599,7 +22636,7 @@ fn run_lease_hold(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (_, holder) = match lease_identity(root) {
+    let (_, holder) = match lease_identity(files, root) {
         Ok(pair) => pair,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;
@@ -22896,7 +22933,7 @@ fn run_lease_release(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (_, holder) = match lease_identity(root) {
+    let (_, holder) = match lease_identity(files, root) {
         Ok(pair) => pair,
         Err(reason) => {
             writeln!(err, "::error:: lease: {reason}")?;

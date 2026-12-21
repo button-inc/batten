@@ -2514,6 +2514,7 @@ pub enum Asked {
 /// is never "is this current", it is "do these two answers describe one lease".
 #[must_use]
 pub fn adjudicate(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     asked: Asked,
     root: &Path,
@@ -2539,7 +2540,7 @@ pub fn adjudicate(
             let Ok(git_dir) = crate::git::store_git_dir(root) else {
                 return unknown;
             };
-            let Ok(holder) = Local::under(&git_dir).holder() else {
+            let Ok(holder) = Local::under(files, &git_dir).holder() else {
                 return unknown;
             };
             // A REF THAT WILL NOT PARSE IS COULD-NOT-LOOK ON THIS COLUMN, never
@@ -2817,13 +2818,14 @@ pub enum Beat {
 
 #[must_use]
 pub fn beat(
+    files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &Terms,
     progress: Option<&str>,
     now: i64,
 ) -> Beat {
-    let Ok((_, holder)) = identity(root) else {
+    let Ok((_, holder)) = identity(files, root) else {
         return Beat::Quiet;
     };
     let Ok(observed) = observe(fixture, terms) else {
@@ -3009,13 +3011,13 @@ fn nonce() -> String {
 /// its own. Two values are the same bookkeeping when they name the same
 /// directory; the store is how it is reached, not what it is.
 #[derive(Clone)]
-pub struct Local {
+pub struct Local<'files> {
     /// `$GIT_DIR/batten-land-lock`.
     pub dir: std::path::PathBuf,
-    files: std::sync::Arc<dyn crate::fsio::files::Files>,
+    files: &'files dyn crate::fsio::files::Files,
 }
 
-impl std::fmt::Debug for Local {
+impl std::fmt::Debug for Local<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Local")
@@ -3024,27 +3026,18 @@ impl std::fmt::Debug for Local {
     }
 }
 
-impl PartialEq for Local {
+impl PartialEq for Local<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.dir == other.dir
     }
 }
 
-impl Eq for Local {}
+impl Eq for Local<'_> {}
 
-impl Local {
-    /// The bookkeeping directory under a git dir, kept on the disk.
-    #[must_use]
-    pub fn under(git_dir: &std::path::Path) -> Self {
-        Self::under_in(std::sync::Arc::new(crate::fsio::files::Disk), git_dir)
-    }
-
+impl<'files> Local<'files> {
     /// The bookkeeping directory under a git dir, kept in `files`.
     #[must_use]
-    pub fn under_in(
-        files: std::sync::Arc<dyn crate::fsio::files::Files>,
-        git_dir: &std::path::Path,
-    ) -> Self {
+    pub fn under(files: &'files dyn crate::fsio::files::Files, git_dir: &std::path::Path) -> Self {
         Self {
             dir: git_dir.join("batten-land-lock"),
             files,
@@ -4733,10 +4726,13 @@ pub fn carries(
 /// # Errors
 ///
 /// The repository cannot be read, or no holder id can be minted.
-pub fn identity(root: &Path) -> std::result::Result<(Local, String), String> {
+pub fn identity<'files>(
+    files: &'files dyn crate::fsio::files::Files,
+    root: &Path,
+) -> std::result::Result<(Local<'files>, String), String> {
     let git_dir = crate::git::store_git_dir(root)
         .map_err(|err| format!("cannot read this repository: {err}"))?;
-    let local = Local::under(&git_dir);
+    let local = Local::under(files, &git_dir);
     let holder = local
         .holder()
         .map_err(|err| format!("cannot mint a holder id: {err}"))?;
@@ -4920,9 +4916,12 @@ mod tests {
 
     /// This clone's own holder id.
     fn own_holder(root: &Path) -> String {
-        Local::under(&crate::git::git_dir(root).expect("git dir"))
-            .holder()
-            .expect("holder")
+        Local::under(
+            &crate::fsio::files::Disk,
+            &crate::git::git_dir(root).expect("git dir"),
+        )
+        .holder()
+        .expect("holder")
     }
 
     /// Fails by: a `200` discovery read as a failure.
@@ -5094,11 +5093,23 @@ mod tests {
         let reference = Terms::default().reference;
         let stand = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(stand.forge(), Asked::Status, &mine, 0),
+            adjudicate(
+                &crate::fsio::files::Disk,
+                stand.forge(),
+                Asked::Status,
+                &mine,
+                0
+            ),
             Some((0, String::new()))
         );
         assert_eq!(
-            adjudicate(stand.forge(), Asked::Successor, &mine, 0),
+            adjudicate(
+                &crate::fsio::files::Disk,
+                stand.forge(),
+                Asked::Successor,
+                &mine,
+                0
+            ),
             Some((0, String::from("feature/next\n")))
         );
 
@@ -5106,7 +5117,13 @@ mod tests {
         let lease = lease_of(&held_by("somebody-else", ""));
         let stand = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(stand.forge(), Asked::Status, &theirs, 0),
+            adjudicate(
+                &crate::fsio::files::Disk,
+                stand.forge(),
+                Asked::Status,
+                &theirs,
+                0
+            ),
             Some((crate::exit::ExitCode::Violation.code(), String::new()))
         );
 
@@ -5114,27 +5131,51 @@ mod tests {
         let junk = lease_object("not a lease\n", 1).expect("mint");
         let stand = standing(&[(&reference, &junk.id)], vec![junk.clone()]);
         assert_eq!(
-            adjudicate(stand.forge(), Asked::Status, &garbled, 0),
+            adjudicate(
+                &crate::fsio::files::Disk,
+                stand.forge(),
+                Asked::Status,
+                &garbled,
+                0
+            ),
             Some((crate::exit::ExitCode::Internal.code(), String::new()))
         );
 
         let free = leased_clone("adjudicate-free");
         let stand = standing(&[], Vec::new());
         assert_eq!(
-            adjudicate(stand.forge(), Asked::Successor, &free, 0),
+            adjudicate(
+                &crate::fsio::files::Disk,
+                stand.forge(),
+                Asked::Successor,
+                &free,
+                0
+            ),
             Some((0, String::from("\n")))
         );
         let lease = lease_of(&held_by("a", "renewed-next"));
         let restood = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            adjudicate(restood.forge(), Asked::Successor, &free, 0),
+            adjudicate(
+                &crate::fsio::files::Disk,
+                restood.forge(),
+                Asked::Successor,
+                &free,
+                0
+            ),
             Some((0, String::from("\n"))),
             "the free root's reading is reused"
         );
         assert!(restood.borrow().asked.is_empty(), "and nothing is re-read");
         assert_eq!(stand.borrow().asked.len(), 1, "one discovery, no lease ref");
         assert_eq!(
-            adjudicate(restood.forge(), Asked::Successor, &mine, 0),
+            adjudicate(
+                &crate::fsio::files::Disk,
+                restood.forge(),
+                Asked::Successor,
+                &mine,
+                0
+            ),
             Some((0, String::from("renewed-next\n"))),
             "another root takes its own"
         );
@@ -5150,7 +5191,14 @@ mod tests {
         let lease = lease_of(&held_by(&holder, ""));
         let stand = standing(&[(&terms.reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
-            beat(stand.forge(), &dir, &terms, Some("1.2"), 0),
+            beat(
+                &crate::fsio::files::Disk,
+                stand.forge(),
+                &dir,
+                &terms,
+                Some("1.2"),
+                0
+            ),
             Beat::Renewed
         );
         assert!(
@@ -5163,7 +5211,17 @@ mod tests {
         );
         let theirs = lease_of(&held_by("somebody-else", ""));
         let stand = standing(&[(&terms.reference, &theirs.id)], vec![theirs.clone()]);
-        assert_eq!(beat(stand.forge(), &dir, &terms, None, 0), Beat::Quiet);
+        assert_eq!(
+            beat(
+                &crate::fsio::files::Disk,
+                stand.forge(),
+                &dir,
+                &terms,
+                None,
+                0
+            ),
+            Beat::Quiet
+        );
     }
 
     /// Fails by: a process whose command line does not carry the marker read
@@ -6239,10 +6297,8 @@ mod tests {
 
     #[test]
     fn a_first_sighting_is_zero_and_the_second_measures_from_it() {
-        let local = Local::under_in(
-            std::sync::Arc::new(crate::fsio::files::Memory::new()),
-            Path::new("/memory/sighting/.git"),
-        );
+        let files = crate::fsio::files::Memory::new();
+        let local = Local::under(&files, Path::new("/memory/sighting/.git"));
         assert_eq!(local.held_for("seen", "abc", 100), 0);
         assert_eq!(local.held_for("seen", "abc", 130), 30);
         // A CHANGED VALUE RESTARTS THE CLOCK, which is what makes this evidence
@@ -6256,9 +6312,9 @@ mod tests {
         // `hold`, `held` and `release` are separate processes from the `acquire`
         // that won, so a per-process id would leave the holder unable to
         // recognise its own lease.
-        let files: std::sync::Arc<dyn crate::fsio::files::Files> =
-            std::sync::Arc::new(crate::fsio::files::Memory::new());
-        let local = Local::under_in(files.clone(), Path::new("/memory/holder/.git"));
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let local = Local::under(&files, Path::new("/memory/holder/.git"));
         let first = local.holder().expect("mint");
         assert_eq!(local.holder().expect("read"), first);
         assert!(!first.is_empty());
@@ -6267,7 +6323,7 @@ mod tests {
             "the id is kept in the store the bookkeeping was handed"
         );
         // Two clones never share an id, and each names the process that minted it.
-        let other = Local::under_in(files, Path::new("/memory/holder-other/.git"))
+        let other = Local::under(&files, Path::new("/memory/holder-other/.git"))
             .holder()
             .expect("mint");
         assert_ne!(other, first);
@@ -7239,8 +7295,8 @@ mod tests {
     #[test]
     fn a_poison_reads_back_only_whole() {
         use crate::fsio::files::FilesAt as _;
-        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
-        let local = Local::under_in(files.clone(), Path::new("/memory/lease-poisoned/.git"));
+        let files = crate::fsio::files::Memory::new();
+        let local = Local::under(&files, Path::new("/memory/lease-poisoned/.git"));
         assert_eq!(local.poisoned(), None, "never poisoned");
         local.poison("refs/heads/main", "abc").expect("poison");
         assert_eq!(

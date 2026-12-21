@@ -556,8 +556,9 @@ fn a_red_wait_on_this_clones_own_base_is_what_poisons_it() {
 /// module away.
 #[test]
 fn the_poison_record_names_the_ref_it_resolved_not_only_the_sha() {
-    let local = batten::lease::Local::under_in(
-        std::sync::Arc::new(batten::fsio::files::Memory::new()),
+    let files = batten::fsio::files::Memory::new();
+    let local = batten::lease::Local::under(
+        &files,
         std::path::Path::new("/memory/lease-poison-record/.git"),
     );
 
@@ -600,9 +601,9 @@ fn the_poison_record_names_the_ref_it_resolved_not_only_the_sha() {
 #[test]
 fn an_empty_or_untabbed_poison_record_reads_as_unpoisoned() {
     use batten::fsio::files::FilesAt as _;
-    let files = std::sync::Arc::new(batten::fsio::files::Memory::new());
-    let local = batten::lease::Local::under_in(
-        files.clone(),
+    let files = batten::fsio::files::Memory::new();
+    let local = batten::lease::Local::under(
+        &files,
         std::path::Path::new("/memory/lease-poison-malformed/.git"),
     );
     files
@@ -935,5 +936,32 @@ fn a_wider_base_may_enumerate_fewer_objects_than_a_narrower_one() {
         whole.len(),
         narrow.len(),
         wide.len()
+    );
+}
+
+/// **A clone's holder id lives in the filesystem its run carries.** The public
+/// identity resolves the repository's own git directory (a git subject, on the
+/// disk) and mints the holder id into the in-memory store handed to it: the
+/// second ask reads the same id back from that store, and nothing reaches the
+/// disk. Fails by: `Local::holder` reading or writing the disk directly.
+#[test]
+fn a_clones_holder_id_is_minted_and_read_back_in_the_run_filesystem() {
+    use batten::fsio::files::Files as _;
+
+    let dir = common::scratch("lease-holder-in-memory");
+    gix::init(&dir).expect("init");
+    let files = batten::fsio::files::Memory::new();
+
+    let (local, first) = batten::lease::identity(&files, &dir).expect("an identity");
+    let (_, second) = batten::lease::identity(&files, &dir).expect("an identity");
+
+    assert_eq!(first, second, "the second ask reads the minted id back");
+    assert!(
+        files.is_file(&local.dir.join("holder")),
+        "the holder id is in the run's filesystem"
+    );
+    assert!(
+        !local.dir.join("holder").exists(),
+        "nothing reached the disk"
     );
 }
