@@ -1978,6 +1978,7 @@ fn record_agent_context(
         .as_ref()
         .and_then(|declared| declared.path.as_deref());
     let agent = match crate::transcript::resolve(
+        cache.files(),
         root,
         declared,
         config

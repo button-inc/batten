@@ -1391,7 +1391,12 @@ impl Stream {
 /// [`parse`] is unchanged and still refuses a stream containing a line that does
 /// not decode: nothing here hands anyone a partial transcript.
 #[must_use]
-pub fn resolve(root: &Path, configured: Option<&str>, harness: Option<Harness>) -> Capability {
+pub fn resolve(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    configured: Option<&str>,
+    harness: Option<Harness>,
+) -> Capability {
     let Some(relative) = configured else {
         return Capability::Unconfigured;
     };
@@ -1408,7 +1413,7 @@ pub fn resolve(root: &Path, configured: Option<&str>, harness: Option<Harness>) 
         TranscriptShape::Unsurveyed(owes) => return Capability::Unsurveyed(owes),
     };
     let path = root.join(relative);
-    let Ok(body) = crate::fsio::stream::source_text(&path) else {
+    let Ok(body) = files.source_text(&path) else {
         // Unopenable and absent are one answer on purpose: both mean the file
         // yielded nothing, and distinguishing a missing file from a permission
         // failure would report an access problem as a parse failure. A file that
@@ -1923,11 +1928,15 @@ fn authored_content(content: &Value) -> bool {
 /// repository can be pointed at, and no path, session id or byte of one leaves
 /// this function.
 #[must_use]
-pub fn census(root: &std::path::Path, exclude: Option<&str>) -> usize {
+pub fn census(
+    files: &dyn crate::fsio::files::Files,
+    root: &std::path::Path,
+    exclude: Option<&str>,
+) -> usize {
     let mut seen = std::collections::BTreeSet::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(next) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&next) else {
+        let Ok(entries) = files.list(&next) else {
             // One unreadable directory is not a failed census of the rest.
             continue;
         };
@@ -1939,10 +1948,13 @@ pub fn census(root: &std::path::Path, exclude: Option<&str>) -> usize {
         // a symlinked directory cycle under the root never terminated. The
         // retired program's `find` never descended through a link either (`-P`).
         let mut names: Vec<_> = entries
-            .flatten()
-            .map(|entry| {
-                let real_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-                (entry.path(), real_dir)
+            .into_iter()
+            .map(|name| {
+                let path = next.join(name);
+                let real_dir = files
+                    .symlink_meta(&path)
+                    .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::Dir);
+                (path, real_dir)
             })
             .collect();
         names.sort();
@@ -1954,7 +1966,7 @@ pub fn census(root: &std::path::Path, exclude: Option<&str>) -> usize {
             if path.extension().is_none_or(|ext| ext != "jsonl") {
                 continue;
             }
-            let Ok(body) = crate::fsio::stream::lines(&path) else {
+            let Ok(body) = files.open(&path).map(crate::fsio::stream::lines_of) else {
                 continue;
             };
             // THE FIRST AUTHORED ID IN THE FILE IDENTIFIES IT; a file with none
@@ -2359,12 +2371,23 @@ mod tests {
         )
     }
 
-    fn census_root(name: &str, files: &[(&str, String)]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-transcript-census-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch root");
+    /// A root only the case's in-memory store holds: no disk read can find a
+    /// stale copy there, so a read that bypasses the store goes red.
+    fn memory_root() -> std::path::PathBuf {
+        std::path::PathBuf::from("/memory")
+    }
+
+    fn census_root(
+        store: &dyn crate::fsio::files::Files,
+        name: &str,
+        files: &[(&str, String)],
+    ) -> std::path::PathBuf {
+        let dir = memory_root().join(format!("batten-transcript-census-{name}"));
+        store.create_dir_all_at(&dir).expect("scratch root");
         for (leaf, body) in files {
-            std::fs::write(dir.join(leaf), body).expect("write transcript");
+            store
+                .write_at(dir.join(leaf), body)
+                .expect("write transcript");
         }
         dir
     }
@@ -2425,16 +2448,20 @@ mod tests {
 
     #[test]
     fn two_files_carrying_one_session_are_one_session() {
+        let store = crate::fsio::files::Memory::new();
         let root = census_root(
+            &store,
             "one-session",
             &[("a.jsonl", authored("zeta")), ("b.jsonl", authored("zeta"))],
         );
-        assert_eq!(census(&root, None), 1);
+        assert_eq!(census(&store, &root, None), 1);
     }
 
     #[test]
     fn three_distinct_sessions_are_three() {
+        let store = crate::fsio::files::Memory::new();
         let root = census_root(
+            &store,
             "three",
             &[
                 ("a.jsonl", authored("one")),
@@ -2442,7 +2469,7 @@ mod tests {
                 ("c.jsonl", authored("three")),
             ],
         );
-        assert_eq!(census(&root, None), 3);
+        assert_eq!(census(&store, &root, None), 3);
     }
 
     /// COUNTING YOURSELF IS WORSE THAN COUNTING NOTHING: a literal fitted to the
@@ -2450,9 +2477,10 @@ mod tests {
     /// method exists to prevent.
     #[test]
     fn excluding_the_asking_session_turns_its_own_transcript_into_zero() {
-        let root = census_root("exclude", &[("a.jsonl", authored("self"))]);
-        assert_eq!(census(&root, Some("self")), 0);
-        assert_eq!(census(&root, None), 1);
+        let store = crate::fsio::files::Memory::new();
+        let root = census_root(&store, "exclude", &[("a.jsonl", authored("self"))]);
+        assert_eq!(census(&store, &root, Some("self")), 0);
+        assert_eq!(census(&store, &root, None), 1);
     }
 
     /// ABSENT AND PRESENT-BUT-EMPTY ARE DIFFERENT CLAIMS, which is why the
@@ -2460,30 +2488,43 @@ mod tests {
     /// session is ever named by the empty string, so it can never match.
     #[test]
     fn an_explicitly_empty_exclusion_excludes_nothing() {
-        let root = census_root("empty-exclusion", &[("a.jsonl", authored("eta"))]);
-        assert_eq!(census(&root, Some("")), 1);
+        let store = crate::fsio::files::Memory::new();
+        let root = census_root(&store, "empty-exclusion", &[("a.jsonl", authored("eta"))]);
+        assert_eq!(census(&store, &root, Some("")), 1);
     }
 
     #[test]
     fn an_empty_root_is_zero_independent_sessions_which_is_an_answer() {
-        let root = census_root("empty", &[("keep.txt", "not a transcript".to_owned())]);
-        assert_eq!(census(&root, None), 0);
+        let store = crate::fsio::files::Memory::new();
+        let root = census_root(
+            &store,
+            "empty",
+            &[("keep.txt", "not a transcript".to_owned())],
+        );
+        assert_eq!(census(&store, &root, None), 0);
     }
 
     /// One unreadable or absent directory is not a failed census of the rest.
     #[test]
     fn an_absent_root_counts_nothing_rather_than_panicking() {
-        assert_eq!(census(std::path::Path::new("/nowhere/at/all"), None), 0);
+        let store = crate::fsio::files::Memory::new();
+        assert_eq!(
+            census(&store, std::path::Path::new("/nowhere/at/all"), None),
+            0
+        );
     }
 
     /// Nested directories are walked: a host shards transcripts by project.
     #[test]
     fn transcripts_in_subdirectories_are_counted() {
-        let root = census_root("nested", &[("a.jsonl", authored("outer"))]);
+        let store = crate::fsio::files::Memory::new();
+        let root = census_root(&store, "nested", &[("a.jsonl", authored("outer"))]);
         let inner = root.join("project");
-        std::fs::create_dir_all(&inner).expect("nested dir");
-        std::fs::write(inner.join("b.jsonl"), authored("inner")).expect("nested transcript");
-        assert_eq!(census(&root, None), 2);
+        store.create_dir_all_at(&inner).expect("nested dir");
+        store
+            .write_at(inner.join("b.jsonl"), authored("inner"))
+            .expect("nested transcript");
+        assert_eq!(census(&store, &root, None), 2);
     }
 
     /// POINTER-ONLY (rule 4), and here it is a security property: a transcript
@@ -2491,13 +2532,14 @@ mod tests {
     /// what comes back is a number.
     #[test]
     fn the_census_carries_no_byte_of_any_transcript() {
+        let store = crate::fsio::files::Memory::new();
         let secret = format!(
             "{}\n{}",
             r#"{"type":"user","sessionId":"theta","message":{"role":"user","content":"SUPERSECRETSTRING"}}"#,
             authored("theta")
         );
-        let root = census_root("secret", &[("a.jsonl", secret)]);
-        let counted = census(&root, None);
+        let root = census_root(&store, "secret", &[("a.jsonl", secret)]);
+        let counted = census(&store, &root, None);
         assert_eq!(counted, 1);
         assert!(!format!("{counted}").contains("SUPERSECRET"));
     }
@@ -3321,13 +3363,15 @@ mod tests {
 
     #[test]
     fn an_absent_or_unconfigured_path_are_different_answers() {
-        let dir = std::env::temp_dir();
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root();
         assert_eq!(
-            resolve(&dir, None, Some(Harness::ClaudeCode)),
+            resolve(&store, &dir, None, Some(Harness::ClaudeCode)),
             Capability::Unconfigured
         );
         assert_eq!(
             resolve(
+                &store,
                 &dir,
                 Some("no-such-transcript-here.jsonl"),
                 Some(Harness::ClaudeCode)
@@ -3347,11 +3391,14 @@ mod tests {
     /// parsed the bytes with the wrong grammar.
     #[test]
     fn an_unsurveyed_harness_is_could_not_look_rather_than_a_clean_parse() {
-        let dir = std::env::temp_dir().join("batten-transcript-unsurveyed");
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        std::fs::write(dir.join("s.jsonl"), SAMPLE).expect("fixture transcript");
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root().join("batten-transcript-unsurveyed");
+        store.create_dir_all_at(&dir).expect("fixture dir");
+        store
+            .write_at(dir.join("s.jsonl"), SAMPLE)
+            .expect("fixture transcript");
 
-        let resolved = resolve(&dir, Some("s.jsonl"), Some(Harness::Cursor));
+        let resolved = resolve(&store, &dir, Some("s.jsonl"), Some(Harness::Cursor));
         let Capability::Unsurveyed(owes) = resolved else {
             panic!(
                 "an unsurveyed host must not resolve to {}",
@@ -3370,11 +3417,15 @@ mod tests {
     /// host still parse to the same stream they always did.
     #[test]
     fn a_surveyed_harness_still_parses_the_same_bytes() {
-        let dir = std::env::temp_dir().join("batten-transcript-surveyed");
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        std::fs::write(dir.join("s.jsonl"), SAMPLE).expect("fixture transcript");
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root().join("batten-transcript-surveyed");
+        store.create_dir_all_at(&dir).expect("fixture dir");
+        store
+            .write_at(dir.join("s.jsonl"), SAMPLE)
+            .expect("fixture transcript");
 
-        let Capability::Present(stream) = resolve(&dir, Some("s.jsonl"), Some(Harness::ClaudeCode))
+        let Capability::Present(stream) =
+            resolve(&store, &dir, Some("s.jsonl"), Some(Harness::ClaudeCode))
         else {
             panic!("a surveyed host parses its own shape");
         };
@@ -3387,11 +3438,17 @@ mod tests {
     /// and report the zero events that yields as a clean session.
     #[test]
     fn an_unnamed_harness_chooses_no_grammar_at_all() {
-        let dir = std::env::temp_dir().join("batten-transcript-unnamed");
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        std::fs::write(dir.join("s.jsonl"), SAMPLE).expect("fixture transcript");
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root().join("batten-transcript-unnamed");
+        store.create_dir_all_at(&dir).expect("fixture dir");
+        store
+            .write_at(dir.join("s.jsonl"), SAMPLE)
+            .expect("fixture transcript");
 
-        assert_eq!(resolve(&dir, Some("s.jsonl"), None), Capability::Unnamed);
+        assert_eq!(
+            resolve(&store, &dir, Some("s.jsonl"), None),
+            Capability::Unnamed
+        );
         assert_eq!(Capability::Unnamed.as_str(), "unnamed");
     }
 
@@ -3401,9 +3458,11 @@ mod tests {
     /// one that is merely true would send a reader to the wrong one.
     #[test]
     fn an_unsurveyed_harness_outranks_an_absent_file() {
-        let dir = std::env::temp_dir();
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root();
         assert!(matches!(
             resolve(
+                &store,
                 &dir,
                 Some("no-such-transcript-here.jsonl"),
                 Some(Harness::CodexCli)
@@ -3417,13 +3476,15 @@ mod tests {
     /// as facts, which is the whole reason `resolve` is total instead of raising.
     #[test]
     fn an_undecodable_line_resolves_to_unreadable_with_a_pointer() {
-        let dir = std::env::temp_dir().join("batten-transcript-unreadable");
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        std::fs::write(dir.join("s.jsonl"), "{\"type\":\"user\"}\nnot json\n")
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root().join("batten-transcript-unreadable");
+        store.create_dir_all_at(&dir).expect("fixture dir");
+        store
+            .write_at(dir.join("s.jsonl"), "{\"type\":\"user\"}\nnot json\n")
             .expect("fixture transcript");
 
         let Capability::Unreadable(pointer) =
-            resolve(&dir, Some("s.jsonl"), Some(Harness::ClaudeCode))
+            resolve(&store, &dir, Some("s.jsonl"), Some(Harness::ClaudeCode))
         else {
             panic!("an undecodable line is neither absent nor present");
         };

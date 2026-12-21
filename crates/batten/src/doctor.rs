@@ -1705,7 +1705,12 @@ fn transcript_reason(cache: &crate::config::ParseCache, root: &Path) -> Option<C
         .transcript?;
     let configured = declared.path.clone()?;
     Some(
-        match crate::transcript::resolve(root, Some(configured.as_str()), declared.harness) {
+        match crate::transcript::resolve(
+            cache.files(),
+            root,
+            Some(configured.as_str()),
+            declared.harness,
+        ) {
             // POINTER-ONLY: the capability carries a `<label>:<line>` and this
             // takes none of it. The reason id says WHAT is wrong; the line is the
             // rule-4 payload a diagnostic must not republish.

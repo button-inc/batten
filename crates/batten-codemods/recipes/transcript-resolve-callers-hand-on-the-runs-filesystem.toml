@@ -1,0 +1,35 @@
+requires = "^1.16"
+summary = "Every caller of `transcript::resolve` and `transcript::census` hands on its parse cache's filesystem (AU31); only the qualified calls are threaded, so no other `resolve` in these files is touched"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/receipt.rs",
+  "crates/batten/src/doctor.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "transcript::resolve",
+    "transcript::census",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn transcript_reason(cache: &ParseCache, root: &Path) -> Option<String> {
+    let note = "crate::transcript::resolve(root, None, None)"; // a decoy
+    let other = resolve(root);
+    match crate::transcript::resolve(root, Some(configured.as_str()), declared.harness) {
+        _ => None,
+    }
+}
+"""
+after = """
+fn transcript_reason(cache: &ParseCache, root: &Path) -> Option<String> {
+    let note = "crate::transcript::resolve(root, None, None)"; // a decoy
+    let other = resolve(root);
+    match crate::transcript::resolve(cache.files(), root, Some(configured.as_str()), declared.harness) {
+        _ => None,
+    }
+}
+"""

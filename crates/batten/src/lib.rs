@@ -38871,6 +38871,7 @@ fn register_transcript_detectors(
         .as_ref()
         .and_then(|declared| declared.path.as_deref());
     let capability = transcript::resolve(
+        cache.files(),
         repo,
         declared,
         config
@@ -40965,6 +40966,7 @@ fn run_rules(
     // file rather than tearing a byte of it.
     let capability = if live {
         transcript::resolve(
+            cache.files(),
             &root,
             config
                 .transcript

@@ -2173,7 +2173,7 @@ pub fn derive_reading(
             // the empty string is saying "exclude nothing". `--input exclude=`
             // is the second, and omitting the flag is the first.
             let exclude = inputs.get("exclude").map(String::as_str);
-            let sessions = crate::transcript::census(root, exclude);
+            let sessions = crate::transcript::census(cache.files(), root, exclude);
             format!("sessions {sessions}\nthreshold {threshold}\n")
         }
         "evaluator-closure" => {
