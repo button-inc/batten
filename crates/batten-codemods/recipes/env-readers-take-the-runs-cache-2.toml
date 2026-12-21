@@ -1,0 +1,130 @@
+requires = "^1.18"
+summary = "Engine readers of the host environment whose callers outside test cases all hold the run's parse cache take it (CLOUD-2904 AU30): each named function gains a leading `cache` parameter and reads through `cache.env()`; each test case calling one binds a fresh cache of its own (Meszaros, Fresh Fixture), whose environment is the case's stated scope"
+edition = "2024"
+roots = ["crates/batten/src"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "declared_repo",
+    "super::declared_repo",
+    "nextest_env",
+    "super::nextest_env",
+    "record_series",
+    "super::record_series",
+    "perf::record_series",
+    "run_env",
+    "super::run_env",
+    "crate::step::run_env",
+    "run_suites",
+    "super::run_suites",
+    "transcript_evidence",
+    "super::transcript_evidence",
+    "traceable_where_required",
+    "super::traceable_where_required",
+    "external_facts",
+    "super::external_facts",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "bind-at-entry", within = [
+    "the_slug_and_the_trunk_are_the_clone_s_own",
+    "every_runner_builds_the_one_lap_profile_in_its_own_directory",
+    "a_series_is_recorded_from_the_declared_trunk_only",
+    "the_env_line_is_answered_in_process",
+    "the_bats_corpus_is_printed_or_written_as_asked",
+    "a_linux_host_untraced_with_strace_on_path_has_a_tracer",
+    "a_process_a_tracer_holds_reads_as_traced",
+    "an_untraced_process_is_offered_the_strace_on_its_path",
+    "an_undeclared_external_row_acquires_nothing",
+    "an_unset_root_is_a_different_cause_from_an_absent_file",
+    "only_a_tree_policy_rows_external_rows_are_acquired",
+  ], statement = "let cache = crate::config::ParseCache::off();" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "declared_repo",
+    "nextest_env",
+    "record_series",
+    "run_env",
+    "run_suites",
+    "transcript_evidence",
+    "traceable_where_required",
+    "external_facts",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::vars_os",
+  ], to = "cache.env().vars_os", within = [
+    "declared_repo",
+    "nextest_env",
+    "record_series",
+    "run_env",
+    "run_suites",
+    "transcript_evidence",
+    "traceable_where_required",
+    "external_facts",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var_os",
+  ], to = "cache.env().var_os", within = [
+    "declared_repo",
+    "nextest_env",
+    "record_series",
+    "run_env",
+    "run_suites",
+    "transcript_evidence",
+    "traceable_where_required",
+    "external_facts",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn declared_repo(root: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    batten_ambient::host::var("BATTEN_REPO")
+}
+
+fn caller(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    other::declared_repo(root);
+    declared_repo(root)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_slug_and_the_trunk_are_the_clone_s_own() {
+        let root = std::path::Path::new("/r");
+        assert!(super::declared_repo(root).is_none());
+    }
+
+    #[test]
+    fn unlisted_case() {
+        let note = "declared_repo(root)";
+    }
+}
+"""
+after = """
+fn declared_repo(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    cache.env().var("BATTEN_REPO")
+}
+
+fn caller(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    other::declared_repo(root);
+    declared_repo(cache, root)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_slug_and_the_trunk_are_the_clone_s_own() {
+        let cache = crate::config::ParseCache::off();
+        let root = std::path::Path::new("/r");
+        assert!(super::declared_repo(&cache, root).is_none());
+    }
+
+    #[test]
+    fn unlisted_case() {
+        let note = "declared_repo(root)";
+    }
+}
+"""

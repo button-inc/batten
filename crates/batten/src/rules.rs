@@ -2539,6 +2539,7 @@ fn run(
     // own: both are "declared files this run may open", and two budgets over one
     // resource is two numbers that can disagree.
     let external = external_facts(
+        cache,
         cache.rule_census(),
         cache.stores(),
         cache.files(),
@@ -4891,6 +4892,7 @@ fn project_uses(
 /// the read budget, the counter and the error mapping the document family
 /// already has.
 fn external_facts(
+    cache: &crate::config::ParseCache,
     census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
@@ -4922,7 +4924,9 @@ fn external_facts(
             // path against the process's working directory, which is a different
             // file on every invocation and exactly the ambient read this fact
             // exists to refuse.
-            let Some(dir) = batten_ambient::host::var(&row.root)
+            let Some(dir) = cache
+                .env()
+                .var(&row.root)
                 .map(std::ffi::OsString::from)
                 .filter(|value| !value.is_empty())
             else {
@@ -12336,6 +12340,7 @@ mod tests {
 
     #[test]
     fn an_unset_root_is_a_different_cause_from_an_absent_file() {
+        let cache = crate::config::ParseCache::off();
         let files = crate::fsio::files::Memory::new();
         // THE CAUSE DISTINCTION (CLOUD-1167), asserted here because it is not
         // observable through the binary: `tree_document`'s causes are the
@@ -12377,6 +12382,7 @@ mod tests {
         ];
 
         let acquired = super::external_facts(
+            &cache,
             &super::RuleCensus::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
@@ -12404,6 +12410,7 @@ mod tests {
 
     #[test]
     fn an_undeclared_external_row_acquires_nothing() {
+        let cache = crate::config::ParseCache::off();
         let files = crate::fsio::files::Memory::new();
         // THE ANTI-SCANNER HALF, one level below the compiled-binary tier: a run
         // whose rows declare no `[[rule.external]]` reads no environment variable
@@ -12414,6 +12421,7 @@ mod tests {
         rule.scope = RuleScope::Tree;
         assert!(
             super::external_facts(
+                &cache,
                 &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
@@ -17517,6 +17525,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: the kind-and-scope conjunction disjoined.
     #[test]
     fn only_a_tree_policy_rows_external_rows_are_acquired() {
+        let cache = crate::config::ParseCache::off();
         let files = crate::fsio::files::Memory::new();
         let external = vec![crate::facts::Rooted {
             id: String::from("e"),
@@ -17530,6 +17539,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         };
         let acquired = |rule: Rule| {
             external_facts(
+                &cache,
                 &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,

@@ -2269,7 +2269,11 @@ pub fn on_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Result<Option
 /// # Errors
 ///
 /// Records that are not records, or a note that will not land.
-pub fn record_series(repo: &Path, records: &str) -> Result<String> {
+pub fn record_series(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    records: &str,
+) -> Result<String> {
     // ONLY RECORDS. A stray line would enter the series as a datum nothing can
     // parse, and the series is read by machine as well as by eye.
     let body: Vec<&str> = records
@@ -2292,8 +2296,10 @@ pub fn record_series(repo: &Path, records: &str) -> Result<String> {
 
     let commit = crate::git::head_commit(repo)?;
     let metric = env_or(METRIC_VAR, "wall-clock");
-    let runner =
-        batten_ambient::host::var(RUNNER_VAR).unwrap_or_else(|| String::from("unknown-runner"));
+    let runner = cache
+        .env()
+        .var(RUNNER_VAR)
+        .unwrap_or_else(|| String::from("unknown-runner"));
     let note = format!("metric={metric} runner={runner}\n{}", body.join("\n"));
 
     crate::git::append_note(repo, NOTES_REF, &commit, &note)?;
@@ -5902,6 +5908,7 @@ mod tests {
     /// inverted.
     #[test]
     fn a_series_is_recorded_from_the_declared_trunk_only() -> Result<()> {
+        let cache = crate::config::ParseCache::off();
         let repo = perf_scratch("on-trunk");
         crate::gitwrite::init_on_main(&repo)?;
         std::fs::write(
@@ -5912,7 +5919,7 @@ mod tests {
         assert_eq!(on_trunk(&crate::config::ParseCache::off(), &repo)?, None);
 
         let head = crate::git::head_commit(&repo)?;
-        let said = record_series(&repo, "path=noop p50=1\n  \npath=check p50=2\n")?;
+        let said = record_series(&cache, &repo, "path=noop p50=1\n  \npath=check p50=2\n")?;
         assert_eq!(
             said,
             format!(
@@ -5921,8 +5928,8 @@ mod tests {
                 short(&head)
             )
         );
-        assert!(record_series(&repo, "\n  \n").is_err());
-        let Err(stray) = record_series(&repo, "path=noop\nnoise\n") else {
+        assert!(record_series(&cache, &repo, "\n  \n").is_err());
+        let Err(stray) = record_series(&cache, &repo, "path=noop\nnoise\n") else {
             bail!("a stray line must not enter the series");
         };
         assert!(stray.to_string().contains("(noise)"), "{stray}");

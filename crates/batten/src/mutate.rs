@@ -3278,16 +3278,20 @@ fn overlay_features(root: &Path) -> Vec<String> {
 ///
 /// [`spawn_as`] scrubs every OTHER inherited `NEXTEST_*` variable from a child
 /// this env reaches, because it names nextest's profile ([`scrubbed`]).
-fn nextest_env(root: &Path, staged: &Path) -> Vec<(String, String)> {
+fn nextest_env(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    staged: &Path,
+) -> Vec<(String, String)> {
     let mut env = suite_env(root);
     env.push(trusted_staged(
         staged,
-        batten_ambient::host::var("MISE_TRUSTED_CONFIG_PATHS"),
+        cache.env().var("MISE_TRUSTED_CONFIG_PATHS"),
     ));
     if let Some(overlay) = Overlay::declared(root) {
         env.push((overlay.env, overlay.dir.to_string_lossy().into_owned()));
     }
-    if let Some(profile) = declared_profile(staged, batten_ambient::host::var("NEXTEST_PROFILE"))
+    if let Some(profile) = declared_profile(staged, cache.env().var("NEXTEST_PROFILE"))
         && let Some((_, value)) = env.iter_mut().find(|(key, _)| key == "NEXTEST_PROFILE")
     {
         *value = profile;
@@ -3516,7 +3520,7 @@ fn run_row_suite(
     let overlaid =
         row_overlay(root, row, prebuilt).is_some_and(|o| o.path_of(&row.source).is_some());
     let reuse = prebuilt.filter(|built| cargo && (overlaid || !built.embeds(&row.source)));
-    let env = nextest_env(root, dir);
+    let env = nextest_env(cache, root, dir);
     // Where a `JUnit` report lands for the one arm whose verdict is a file
     // rather than a stream. Beside the captures, never inside the tree under
     // judgement.
@@ -5850,7 +5854,7 @@ fn build_if_owed(
     let (binaries, metadata) = run_suite.reach().prebuilt(
         staged.dir(),
         &overlay_features(root),
-        &nextest_env(root, staged.dir()),
+        &nextest_env(cache, root, staged.dir()),
     )?;
     crate::durable::replace(&prebuilt.binaries, &binaries).ok()?;
     crate::durable::replace(&prebuilt.metadata, &metadata).ok()?;
@@ -8577,8 +8581,9 @@ mod tests {
     /// each flip rebuilds the workspace crates.
     #[test]
     fn every_runner_builds_the_one_lap_profile_in_its_own_directory() {
+        let cache = crate::config::ParseCache::off();
         let suite = suite_env(Path::new("/repo"));
-        let nextest = nextest_env(Path::new("/repo"), Path::new("/staged"));
+        let nextest = nextest_env(&cache, Path::new("/repo"), Path::new("/staged"));
         for env in [&suite, &nextest] {
             assert!(
                 !env.iter().any(|(key, _)| key.starts_with("CARGO_PROFILE_")),

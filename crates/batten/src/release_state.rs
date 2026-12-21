@@ -1714,8 +1714,11 @@ mod tests {
 
     /// The slug `GH_REPO` declares, which outranks any remote, so a runner
     /// that sets it is answered too.
-    fn declared_repo() -> Option<String> {
-        batten_ambient::host::var("GH_REPO").filter(|declared| !declared.trim().is_empty())
+    fn declared_repo(cache: &crate::config::ParseCache) -> Option<String> {
+        cache
+            .env()
+            .var("GH_REPO")
+            .filter(|declared| !declared.trim().is_empty())
     }
 
     /// A clone whose `origin` names `o/r` with `main` its default branch:
@@ -1767,11 +1770,12 @@ mod tests {
 
     #[test]
     fn the_slug_and_the_trunk_are_the_clone_s_own() {
+        let cache = crate::config::ParseCache::off();
         let (dir, _) = clone_of("release-state-clone", &[&[("a", "1")]], 0);
         let mut err = Vec::new();
         assert_eq!(
             slug_or_say(&dir, "x", &mut err).unwrap(),
-            Some(declared_repo().unwrap_or_else(|| String::from("o/r")))
+            Some(declared_repo(&cache).unwrap_or_else(|| String::from("o/r")))
         );
         assert!(err.is_empty());
         assert_eq!(
@@ -1782,7 +1786,7 @@ mod tests {
             ))
         );
         let bare = crate::scratch::scratch("release-state-no-clone");
-        let declared = declared_repo();
+        let declared = declared_repo(&cache);
         assert_eq!(slug_or_say(&bare, "x", &mut err).unwrap(), declared);
         assert_eq!(
             String::from_utf8(err)

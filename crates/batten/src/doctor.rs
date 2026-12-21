@@ -3333,6 +3333,7 @@ enum TaskEvidence {
 /// **A TEMPLATE WITHOUT `{session}` CANNOT BE MATCHED** to a session, so it
 /// answers [`TaskEvidence::Unknown`].
 fn transcript_evidence(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     transcript: &crate::config_model::TranscriptConfig,
@@ -3386,7 +3387,9 @@ fn transcript_evidence(
     let expected = crate::transcript::tasks_dir(
         template,
         session,
-        batten_ambient::host::var("HOME")
+        cache
+            .env()
+            .var("HOME")
             .map(std::ffi::OsString::from)
             .as_deref(),
     );
@@ -3419,6 +3422,7 @@ fn transcript_evidence(
 /// and a link that will not read is no pointer at all, which is not the same
 /// fact as a pointer at nothing.
 fn absent_store_is_zero(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     transcript: &crate::config_model::TranscriptConfig,
@@ -3441,7 +3445,7 @@ fn absent_store_is_zero(
     if maybe_present() {
         return false;
     }
-    match transcript_evidence(files, dir, transcript, &target) {
+    match transcript_evidence(cache, files, dir, transcript, &target) {
         // RE-CHECKED AFTER THE READ: a task call racing this verb can create the
         // store before its line reaches the transcript, so a store present now
         // was written while we looked. Timing the suite cannot pin; the arm stays
@@ -3510,7 +3514,7 @@ pub fn diagnose_session(cache: &crate::config::ParseCache, dir: &Path) -> Sessio
     let files = cache.files();
     let names = match files.list(&link) {
         Ok(names) => names,
-        Err(_) if absent_store_is_zero(files, dir, transcript, &link) => {
+        Err(_) if absent_store_is_zero(cache, files, dir, transcript, &link) => {
             return SessionReport {
                 version: config::VERSION,
                 open: Some(0),

@@ -515,6 +515,7 @@ mod startup_bootstrap;
 mod state_repo_gate;
 mod statics_ratchet;
 mod step_cover;
+mod step_env;
 #[cfg(unix)]
 mod step_graph;
 mod step_journal;

@@ -1529,7 +1529,7 @@ pub fn run(
                 crate::step::run_lap_base(cache, std::path::Path::new("."), out, err)
             }
             cli::StepCommand::Env { exclude, patterns } => {
-                crate::step::run_env(&exclude, &patterns, out, err)
+                crate::step::run_env(cache, &exclude, &patterns, out, err)
             }
             cli::StepCommand::Exists { specs } => {
                 crate::step::run_exists(std::path::Path::new("."), &specs, out, err)
@@ -14782,7 +14782,7 @@ fn run_perf(
             }
             let mut text = String::new();
             input.read_into(&mut text)?;
-            match perf::record_series(root, &text) {
+            match perf::record_series(cache, root, &text) {
                 Ok(pointer) => {
                     writeln!(out, "{pointer}")?;
                     Ok(ExitCode::Success)

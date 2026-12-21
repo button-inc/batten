@@ -772,6 +772,7 @@ fn profile_or_default(named: Option<String>) -> String {
 /// all four are could-not-look and none is an empty corpus. An internal error
 /// when the corpus cannot be written.
 pub fn run_suites(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     write: bool,
@@ -797,7 +798,7 @@ pub fn run_suites(
     // reads on the row it is posted to, and `--write`'s committed corpus is the
     // bats lane's contract alone.
     if tracked.is_empty() {
-        let profile = profile_or_default(batten_ambient::host::var("NEXTEST_PROFILE"));
+        let profile = profile_or_default(cache.env().var("NEXTEST_PROFILE"));
         let (rows, text) = crate::suites::derive_nextest(files, root, &profile)?;
         write!(out, "{text}")?;
         if write {
@@ -929,7 +930,7 @@ pub fn run(
     let (stores, files) = (cache.stores(), cache.files());
     match command {
         crate::cli::RecordCommand::Suites { write } => {
-            run_suites(files, Path::new("."), write, out, err)
+            run_suites(cache, files, Path::new("."), write, out, err)
         }
         crate::cli::RecordCommand::Tool { id } => run_tool(cache, input, &id, overrides),
         crate::cli::RecordCommand::ToolPicked { id, pick } => {
@@ -3869,6 +3870,7 @@ mod tests {
     /// or printing when asked to write.
     #[test]
     fn the_bats_corpus_is_printed_or_written_as_asked() {
+        let cache = crate::config::ParseCache::off();
         let repo = enter_repo(
             "record-suites",
             &[("tests/a.bats", "@test \"a\" { true; }\n")],
@@ -3884,6 +3886,7 @@ mod tests {
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
         run_suites(
+            &cache,
             &crate::fsio::files::Disk,
             Path::new("."),
             false,
@@ -3896,6 +3899,7 @@ mod tests {
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
         run_suites(
+            &cache,
             &crate::fsio::files::Disk,
             Path::new("."),
             true,

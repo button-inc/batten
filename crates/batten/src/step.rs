@@ -2310,6 +2310,7 @@ fn after<'a>(tool: &'a [String], head: &[&str]) -> Option<&'a [String]> {
 ///
 /// `out` or `err` cannot be written.
 pub fn run_env(
+    cache: &crate::config::ParseCache,
     exclude: &[String],
     patterns: &[String],
     out: &mut dyn Write,
@@ -2322,7 +2323,7 @@ pub fn run_env(
         )?;
         return Ok(ExitCode::Usage);
     };
-    let Some(lines) = env_lines(&declared, batten_ambient::host::vars_os()) else {
+    let Some(lines) = env_lines(&declared, cache.env().vars_os()) else {
         writeln!(err, "step env: a keyed variable's value is not Unicode")?;
         return Ok(ExitCode::Internal);
     };
@@ -9638,6 +9639,7 @@ mod tests {
     /// verb prints exactly what the key hashes.
     #[test]
     fn the_env_line_is_answered_in_process() {
+        let cache = crate::config::ParseCache::off();
         let root = crate::scratch::scratch("step-env-in-process");
         let line = |words: &[&str]| -> Vec<String> {
             crate::mutate::resume::ENV
@@ -9658,7 +9660,7 @@ mod tests {
         );
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = run_env(&[], &[absent.to_owned()], &mut out, &mut err).unwrap();
+        let code = run_env(&cache, &[], &[absent.to_owned()], &mut out, &mut err).unwrap();
         assert_eq!(code, ExitCode::Success);
         assert_eq!(
             String::from_utf8(out).unwrap(),
@@ -9678,6 +9680,7 @@ mod tests {
         }
         let mut out = Vec::new();
         let code = run_env(
+            &cache,
             &[String::from("A*")],
             &[absent.to_owned()],
             &mut out,
