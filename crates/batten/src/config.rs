@@ -3687,6 +3687,9 @@ pub struct ParseCache {
     last_canonical: std::sync::Mutex<Option<(Asked, String)>>,
     /// Where this value files its entries, see [`Entries`].
     entries: Entries,
+    /// Where the run keeps its unit stores (CLOUD-2904 AU31): set when the
+    /// run is built, `None` being the disk; a case hands an in-memory one.
+    stores: Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
     /// The findings store's records as last read, see [`crate::findings::Memo`]:
     /// held on this value (AU30, AU31), so two runs in one process never answer
     /// from each other's store.
@@ -3756,8 +3759,29 @@ impl ParseCache {
             files: None,
             last_canonical: std::sync::Mutex::new(None),
             entries: Entries::OnDisk,
+            stores: None,
             findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }
+    }
+
+    /// This run keeping its unit stores in `stores` rather than on disk
+    /// (CLOUD-2904 AU31): an in-memory set in a case, so no case shares a
+    /// store with another or reaches a file.
+    #[must_use]
+    pub fn with_stores(
+        mut self,
+        stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
+    ) -> Self {
+        self.stores = Some(stores);
+        self
+    }
+
+    /// Where this run keeps its unit stores: the set handed, else the disk.
+    #[must_use]
+    pub fn stores(&self) -> &dyn batten_facts::unit_store::Stores {
+        self.stores
+            .as_deref()
+            .unwrap_or(&batten_facts::unit_store::OnDisk)
     }
 
     /// This cache filing its entries in `store` rather than on disk (CLOUD-2904

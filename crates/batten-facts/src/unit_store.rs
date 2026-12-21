@@ -370,6 +370,76 @@ pub fn forget_all_shared() {
     }
 }
 
+/// WHERE A RUN KEEPS ITS UNIT STORES (CLOUD-2904 AU31): the seam a run
+/// carries, set when the run is built and never chosen at run time. Its real
+/// implementation is [`OnDisk`]; its double, [`InMemory`], holds each store
+/// over redb's own `InMemoryBackend`, so a case judges every store behaviour
+/// with no file. A store is named by path in both: a path keys the store, and
+/// only the disk ever makes a file at it.
+///
+/// Why not a redb backend over the run's filesystem: redb's `StorageBackend`
+/// writes at an offset into an existing file and sets its length, and the
+/// filesystem double (`vfs` 0.13 `MemoryFS`) offers neither, so the seam is
+/// one level up, at the store.
+pub trait Stores: Send + Sync + std::fmt::Debug {
+    /// The store at `path`, made if absent, opened once and shared by every
+    /// caller after.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`].
+    fn open(&self, path: &Path) -> Result<std::sync::Arc<Units>, OpenError>;
+
+    /// Remove the store at `path` with every row it holds; the next
+    /// [`Stores::open`] there finds it empty.
+    fn remove(&self, path: &Path);
+}
+
+/// The unit stores on the disk: one open of each file per process, as redb
+/// requires ([`open_shared`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OnDisk;
+
+impl Stores for OnDisk {
+    fn open(&self, path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
+        open_shared(path)
+    }
+
+    fn remove(&self, path: &Path) {
+        forget_shared(path);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(length_sidecar(path));
+    }
+}
+
+/// The unit stores in memory: one redb `InMemoryBackend` store per path,
+/// owned by this value, so two runs share nothing.
+#[derive(Debug, Default)]
+pub struct InMemory {
+    held: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<Units>>>,
+}
+
+impl Stores for InMemory {
+    fn open(&self, path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
+        let mut held = self
+            .held
+            .lock()
+            .map_err(|_| OpenError::Other("the in-memory stores are poisoned".to_owned()))?;
+        if let Some(units) = held.get(path) {
+            return Ok(std::sync::Arc::clone(units));
+        }
+        let units = std::sync::Arc::new(open_in_memory(&path.to_string_lossy())?);
+        held.insert(path.to_path_buf(), std::sync::Arc::clone(&units));
+        Ok(units)
+    }
+
+    fn remove(&self, path: &Path) {
+        if let Ok(mut held) = self.held.lock() {
+            held.remove(path);
+        }
+    }
+}
+
 /// The unit store a reach directory holds for its own case records
 /// (CLOUD-2979): one `reach` row per finished case, keyed by the case's
 /// directory name, so the directory travels whole with its records.
@@ -1490,6 +1560,84 @@ fn record_len(path: &Path) {
     reason = "a fixture that cannot be written is a broken test, not a reachable path"
 )]
 mod tests {
+    /// What one script of opens, puts, reads, deletes and removals observes
+    /// through `stores` at `path`, in order.
+    fn store_transcript(stores: &dyn super::Stores, path: &std::path::Path) -> Vec<String> {
+        let mut seen = Vec::new();
+        let units = stores.open(path).expect("open");
+        units.put(super::STEP, b"a", b"one", "c1").expect("put a");
+        units.put(super::STEP, b"b", b"two", "c1").expect("put b");
+        units
+            .put(super::REACH, b"a", b"other table", "c2")
+            .expect("put reach");
+        units
+            .put(super::STEP, b"a", b"one again", "c3")
+            .expect("rewrite a");
+        seen.push(format!(
+            "{:?}",
+            units.get(super::STEP, b"a").expect("get a")
+        ));
+        seen.push(format!(
+            "{:?}",
+            units.get(super::STEP, b"z").expect("get absent")
+        ));
+        seen.push(format!("{:?}", units.scan(super::STEP).expect("scan")));
+        units.delete(super::STEP, b"b").expect("delete b");
+        let again = stores.open(path).expect("reopen");
+        seen.push(format!("shared {}", std::sync::Arc::ptr_eq(&units, &again)));
+        seen.push(format!(
+            "{:?}",
+            again.scan(super::STEP).expect("scan after delete")
+        ));
+        seen.push(format!(
+            "{:?}",
+            again.scan(super::REACH).expect("scan reach")
+        ));
+        drop((units, again));
+        stores.remove(path);
+        let fresh = stores.open(path).expect("open after removal");
+        seen.push(format!(
+            "{:?}",
+            fresh.scan(super::STEP).expect("scan fresh")
+        ));
+        seen.push(format!(
+            "{:?}",
+            fresh.scan(super::REACH).expect("scan fresh reach")
+        ));
+        fresh
+            .put(super::STEP, b"c", b"three", "c4")
+            .expect("put after removal");
+        seen.push(format!(
+            "{:?}",
+            fresh.scan(super::STEP).expect("scan refilled")
+        ));
+        drop(fresh);
+        stores.remove(path);
+        seen
+    }
+
+    // CONTRACT: unit_stores
+    /// THE IN-MEMORY STORES ANSWER WHAT THE DISK'S DO (CLOUD-2904 AU31): the
+    /// same script of opens, puts, a rewrite, reads, a delete, a reopen and a
+    /// removal, run against `OnDisk` and `InMemory`, observes the same rows:
+    /// a reopen is the same shared store, and a removed store opens empty.
+    ///
+    /// Fails by: the double keeping a first write over a rewrite, mixing
+    /// tables, opening a second store at one path, or keeping rows past a
+    /// removal.
+    #[test]
+    fn the_in_memory_stores_answer_what_the_disk_stores_answer() {
+        let root =
+            std::env::temp_dir().join(format!("batten-stores-contract-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join(super::REACH_FILE);
+        let disk = store_transcript(&super::OnDisk, &path);
+        let _ = std::fs::remove_dir_all(&root);
+        let memory = store_transcript(&super::InMemory::default(), &path);
+        assert_eq!(memory, disk, "the in-memory stores answer as the disk's");
+        assert!(!path.exists(), "the in-memory stores made no file");
+    }
+
     /// An in-memory store holds what a file store holds (CLOUD-2904): a put
     /// reads back, a rewrite at the key replaces it, and the row waits for
     /// export until marked, with no file made at its name.

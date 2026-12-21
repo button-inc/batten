@@ -285,6 +285,7 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("clock_fake", "Fake", "on_host_clock"),
     ("rest_fixture", "at", "live"),
     ("files", "Memory", "Disk"),
+    ("unit_stores", "InMemory", "OnDisk"),
 ];
 
 /// THE RECORDED BASE EACH CONTRACT REPLAYS (`rules/rust.md`, slice step 2):
@@ -310,6 +311,7 @@ const UNRECORDED: &[&str] = &[
     "lap_env",
     "clock_fake",
     "files",
+    "unit_stores",
 ];
 
 /// EVERY FAKE'S CONTRACT REPLAYS A RECORDING, or is owed one on a list that
