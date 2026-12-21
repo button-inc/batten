@@ -61,6 +61,9 @@ pub struct Sources {
     unheld: std::sync::atomic::AtomicUsize,
     /// Every dependency index built over this tree ([`Sources::indexes_built`]).
     indexed: std::sync::atomic::AtomicUsize,
+    /// Each case's [`Parts`], where this tree was opened to collect them
+    /// ([`Sources::collecting`]); none otherwise.
+    parts: Option<std::sync::Mutex<std::collections::BTreeMap<Case, Parts>>>,
 }
 
 impl Sources {
@@ -73,7 +76,32 @@ impl Sources {
             derivations: std::sync::atomic::AtomicUsize::new(0),
             unheld: std::sync::atomic::AtomicUsize::new(0),
             indexed: std::sync::atomic::AtomicUsize::new(0),
+            parts: None,
         }
+    }
+
+    /// The tree at `root`, nothing read yet, collecting each case's
+    /// [`Parts`] its digests are taken with ([`Sources::take_parts`]).
+    ///
+    /// ON THE VALUE, NEVER A PROCESS SLOT (AU30): a census collects the
+    /// parts of the digests taken over its own tree, and never those another
+    /// run takes meanwhile.
+    #[must_use]
+    pub fn collecting(root: &std::path::Path) -> Self {
+        Self {
+            parts: Some(std::sync::Mutex::default()),
+            ..Self::new(root)
+        }
+    }
+
+    /// Every case's [`Parts`] collected so far, taken; none where this tree
+    /// collects none.
+    #[must_use]
+    pub fn take_parts(&self) -> std::collections::BTreeMap<Case, Parts> {
+        self.parts
+            .as_ref()
+            .and_then(|parts| parts.lock().ok())
+            .map_or_else(Default::default, |mut parts| std::mem::take(&mut *parts))
     }
 
     /// How many case digests were derived over this tree ([`case_digests`])
@@ -10576,17 +10604,17 @@ fn name_token(name: &str, items: &BTreeSet<String>) -> blake3::Hash {
 
 /// A case's reads into its digest ([`case_digests`]): each path it touched
 /// with that path's content id, or, for a case no trace read, the whole tree.
-fn key_reads(hasher: &mut blake3::Hasher, depends: &Depends<'_>, case: &Case) {
+fn key_reads(root: &Sources, hasher: &mut blake3::Hasher, depends: &Depends<'_>, case: &Case) {
     if let Some(paths) = depends.read.get(case) {
         for path in paths {
             hasher.update(format!("\x1a{path}\x1f").as_bytes());
             hasher.update(resource_id(depends.resources, path).as_bytes());
         }
-        note_part(case, "read", hasher);
+        note_part(root, case, "read", hasher);
     } else {
         hasher.update(b"\x19");
         hasher.update(depends.untraced.as_bytes());
-        note_part(case, "untraced", hasher);
+        note_part(root, case, "untraced", hasher);
     }
 }
 
@@ -10666,7 +10694,7 @@ pub fn case_digests<'c>(
                 hasher.update(b"\x1c");
                 hasher.update(digest.as_bytes());
             }
-            note_part(case, "ran", &hasher);
+            note_part(root, case, "ran", &hasher);
             // The test's own text and its module's helpers, from the first source
             // that holds it: what a shared module is reached FROM.
             let (own, unfound) = own_texts(
@@ -10675,7 +10703,7 @@ pub fn case_digests<'c>(
                 (case, depends.derived),
                 &mut parsed,
             );
-            note_part(case, "own", &hasher);
+            note_part(root, case, "own", &hasher);
             let reached = crate_part(
                 &mut hasher,
                 (root, package_dirs),
@@ -10691,7 +10719,7 @@ pub fn case_digests<'c>(
             // so the walk's order is the names', and each name's items are hashed
             // once. A case's own text starts the walk too (CLOUD-2904): a `const`
             // a test names directly is in no probe's names.
-            note_part(case, "crate", &hasher);
+            note_part(root, case, "crate", &hasher);
             let outside = case_outside(
                 root,
                 (own.as_deref(), &unfound, reached.as_ref()),
@@ -10702,7 +10730,7 @@ pub fn case_digests<'c>(
             });
             hasher.update(b"\x1b");
             hasher.update(named.as_bytes());
-            note_part(case, "named", &hasher);
+            note_part(root, case, "named", &hasher);
             // AND WHERE ITS OWN UNPROBED TEXT CALLS AN OBSERVER FROM (CLOUD-2904):
             // a test's files are keyed by their text, which a line above the call
             // leaves alone while the location the observer reports moves.
@@ -10713,13 +10741,13 @@ pub fn case_digests<'c>(
                 ran,
                 &defined,
             );
-            note_part(case, "compiled", &hasher);
+            note_part(root, case, "compiled", &hasher);
             let callers = observed || reached.as_ref().is_some_and(|reached| reached.observes);
             if callers {
                 key_callers(&mut hasher, (root, package_dirs), case, shared.get(binary));
             }
-            note_part(case, "callers", &hasher);
-            key_reads(&mut hasher, depends, case);
+            note_part(root, case, "callers", &hasher);
+            key_reads(root, &mut hasher, depends, case);
             let read = CaseRead {
                 callers,
                 taken: reached.and_then(|reached| reached.taken),
@@ -16895,7 +16923,7 @@ pub type Census = (
 );
 
 /// Each case's selection digest over `root` and the parts it was taken with
-/// ([`test_digests`], [`collecting_parts`]), read from the machine-wide
+/// ([`test_digests`] over a [`Sources::collecting`] tree), read from the machine-wide
 /// store where a census over the same cases, resources and format was kept
 /// ([`census_held`]); else taken, over `index` or one built here, and kept.
 ///
@@ -16921,8 +16949,9 @@ pub fn census_over(
             computed = dependency_index(root, format)?;
             &computed
         };
-        let (now, parts) =
-            collecting_parts(|| test_digests(root, index, &format.dirs, cases, resources));
+        let collecting = Sources::collecting(&root.root);
+        let now = test_digests(&collecting, index, &format.dirs, cases, resources);
+        let parts = collecting.take_parts();
         Ok((now.into_iter().collect(), parts.into_iter().collect()))
     };
     // AS PAIRS, NEVER A MAP KEYED BY A CASE: JSON keys are strings, so a map
@@ -17126,33 +17155,13 @@ pub fn tree_ids_digest(resources: &std::collections::BTreeMap<String, String>) -
 /// against a sealed record's own, the first prefix that differs names the
 /// component that moved (#1276, 10 Dec: a census that said only "12547 tested
 /// digest moved" took a frozen store, two scratch trees and two probes to
-/// attribute). Collected only inside [`collecting_parts`].
+/// attribute). Collected only over a [`Sources::collecting`] tree.
 pub type Parts = Vec<(String, String)>;
 
-/// The parts [`collecting_parts`] gathers, while it runs.
-static PART_LOG: std::sync::Mutex<Option<std::collections::BTreeMap<Case, Parts>>> =
-    std::sync::Mutex::new(None);
-
-/// Run `body`, collecting each case's [`Parts`] its digests are taken with.
-pub fn collecting_parts<T>(
-    body: impl FnOnce() -> T,
-) -> (T, std::collections::BTreeMap<Case, Parts>) {
-    if let Ok(mut parts) = PART_LOG.lock() {
-        *parts = Some(std::collections::BTreeMap::new());
-    }
-    let out = body();
-    let parts = PART_LOG
-        .lock()
-        .ok()
-        .and_then(|mut parts| parts.take())
-        .unwrap_or_default();
-    (out, parts)
-}
-
-/// Note `case`'s prefix after component `name`, where parts are collected.
-fn note_part(case: &Case, name: &'static str, hasher: &blake3::Hasher) {
-    if let Ok(mut parts) = PART_LOG.lock()
-        && let Some(parts) = parts.as_mut()
+/// Note `case`'s prefix after component `name`, where `root` collects parts.
+fn note_part(root: &Sources, case: &Case, name: &'static str, hasher: &blake3::Hasher) {
+    if let Some(parts) = &root.parts
+        && let Ok(mut parts) = parts.lock()
     {
         parts.entry(case.clone()).or_default().push((
             name.to_owned(),
@@ -17298,6 +17307,7 @@ fn test_digests_in(
         out.insert(
             case.clone(),
             selection_digest(
+                root,
                 index,
                 (&graph, &mut walk),
                 (case, closure.as_ref()),
@@ -17363,6 +17373,7 @@ fn workspace_closure(
 
 /// [`test_digests`] for one case past [`case_digests`]'s `base`.
 fn selection_digest(
+    root: &Sources,
     index: &DependencyIndex,
     (graph, walk): (&Graph<'_>, &mut Walk),
     (case, closure): (&Case, Option<&BTreeSet<String>>),
@@ -17403,7 +17414,7 @@ fn selection_digest(
     // the label only says so in the census.
     hasher.update(b"tc1\x1f");
     hasher.update(base?.as_bytes());
-    note_part(case, "base", &hasher);
+    note_part(root, case, "base", &hasher);
     let mut includes: BTreeSet<String> = BTreeSet::new();
     let mut include = |held: Option<&Option<BTreeSet<String>>>| match held {
         Some(None) => false,
@@ -17437,14 +17448,14 @@ fn selection_digest(
             hasher.update(index.keyed.get(*id).map_or("", String::as_str).as_bytes());
         }
     }
-    note_part(case, "names", &hasher);
+    note_part(root, case, "names", &hasher);
     for definition in graph.defined(&nodes) {
         let key = graph.definitions[definition];
         for digest in index.items.get(key).into_iter().flatten() {
             hasher.update(format!("\x1b{key}\x1f{digest}").as_bytes());
         }
     }
-    note_part(case, "items", &hasher);
+    note_part(root, case, "items", &hasher);
     // A SAME-NAMED FUNCTION THE CASE NEVER RAN IS KEYED BY ITS SIGNATURE,
     // ITS BODY NEVER (`tc2`), AND A FILE ITS BODY INCLUDES IS ITS BODY (#1276,
     // 11 Dec): taken for every same-named probe, `Derived::at`'s
@@ -17464,7 +17475,7 @@ fn selection_digest(
         hasher.update(format!("\x17{path}\x1f").as_bytes());
         hasher.update(resource_id(resources, &path).as_bytes());
     }
-    note_part(case, "includes", &hasher);
+    note_part(root, case, "includes", &hasher);
     Some(hasher.finalize().to_hex().to_string())
 }
 
@@ -18338,6 +18349,50 @@ mod tests {
             selection(&root, &format, &ran, Some(&[]), &none).as_deref(),
             Some(held.as_str()),
             "a function named as the case's code calls"
+        );
+    }
+
+    /// A census's parts are collected on its own tree (AU30): digests taken
+    /// over another `Sources` meanwhile — collecting or not — add nothing to
+    /// it, and a tree not collecting keeps none.
+    ///
+    /// Fails by: one process-wide parts log, which gathers every run's notes
+    /// into whichever census takes it.
+    #[test]
+    fn a_censuss_parts_are_collected_on_its_own_tree() {
+        let none = std::collections::BTreeMap::new();
+        let (root, format) = selection_tree("schema-parts-own", SELECTED, "");
+        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let ran: BTreeSet<String> = ["run", "helper", "checks"]
+            .iter()
+            .flat_map(|name| index.digests_of(name))
+            .collect();
+        let case = (String::from("tests::checks"), String::from("fix"));
+        let cases: std::collections::BTreeMap<Case, Ran> =
+            [(case.clone(), (ran, Some(BTreeSet::new())))].into();
+        let plain = Sources::new(&root);
+        let other = Sources::collecting(&root);
+        let own = Sources::collecting(&root);
+        for tree in [&plain, &other, &own] {
+            assert!(test_digests(tree, &index, &format.dirs, &cases, &none)[&case].is_some());
+        }
+        let parts = own.take_parts();
+        let names: Vec<&str> = parts[&case].iter().map(|(name, _)| name.as_str()).collect();
+        let once: BTreeSet<&str> = names.iter().copied().collect();
+        assert!(!names.is_empty(), "the census collects its case's parts");
+        assert_eq!(
+            names.len(),
+            once.len(),
+            "each component once, no other run's: {names:?}"
+        );
+        assert_eq!(
+            other.take_parts(),
+            parts,
+            "the other census collected its own alike"
+        );
+        assert!(
+            plain.take_parts().is_empty(),
+            "a tree not collecting keeps none"
         );
     }
 
