@@ -1607,6 +1607,20 @@ pub fn walker(root: &Path) -> ignore::WalkBuilder {
 ///
 /// An I/O failure while walking propagates as an internal error (→ exit `3`).
 pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
+    tree_files_on(root, &batten_ambient::clock::Clock::host())
+}
+
+/// [`tree_files`], its walk memo judged settled against `clock` (AU30): the
+/// host's in production, where no run value reaches `batten-core` yet; a fake a
+/// case moves past the racy window.
+///
+/// # Errors
+///
+/// An I/O failure while walking propagates as an internal error (→ exit `3`).
+pub fn tree_files_on(
+    root: &Path,
+    clock: &batten_ambient::clock::Clock,
+) -> anyhow::Result<Vec<String>> {
     // IN A LAP TREE THE INDEX IS THE TREE (8 Dec): a lap checks out one
     // commit and writes nothing tracked, so its index lists exactly the files
     // the walk would, without probing `<dir>/.git`, `.gitignore` and
@@ -1701,7 +1715,7 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
     let found = std::sync::Mutex::new(Vec::new());
     let directories = std::sync::Mutex::new(Vec::new());
     let failed = std::sync::Mutex::new(None);
-    let started = batten_facts::cache::now();
+    let started = batten_facts::cache::now(clock);
     walker.build_parallel().run(|| {
         Box::new(|entry| {
             let entry = match entry {
@@ -9524,33 +9538,33 @@ mod tests {
         // A WALL CLOCK PAST THE FIXTURE'S OWN CHANGE TICK: every directory the
         // fixture made is settled, so the memo is kept and believed.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
-        batten_facts::cache::clock::at(later, || {
-            let walks = || PARALLEL_WALKS.load(Relaxed);
-            let first = tree_files(&root).expect("walk");
-            let before = walks();
-            let again = tree_files(&root).expect("memo");
-            let unchanged = (walks() - before, again == first);
-            fs::write(root.join("d5/new.txt"), "n").expect("an add");
-            let added = tree_files(&root).expect("walk");
-            let after_add = (
-                walks() - before,
-                added.contains(&String::from("d5/new.txt")),
-            );
-            fs::remove_file(root.join("d5/new.txt")).expect("a delete");
-            let removed = tree_files(&root).expect("walk");
-            let after_delete = (walks() - before, removed == first);
-            fs::write(root.join(".gitignore"), "d6/\n").expect("an ignore");
-            let ignored = tree_files(&root).expect("walk");
-            let after_ignore = (
-                walks() - before,
-                ignored.iter().any(|path| path.starts_with("d6/")),
-            );
-            assert_eq!(
-                (unchanged, after_add, after_delete, after_ignore),
-                ((0, true), (1, true), (2, true), (3, false)),
-                "an unchanged tree walks no more; an add, a delete and an ignore each walk once"
-            );
-        });
+        let clock = batten_ambient::clock::Clock::fake_at(later);
+        let walk = || tree_files_on(&root, &clock).expect("walk");
+        let walks = || PARALLEL_WALKS.load(Relaxed);
+        let first = walk();
+        let before = walks();
+        let again = walk();
+        let unchanged = (walks() - before, again == first);
+        fs::write(root.join("d5/new.txt"), "n").expect("an add");
+        let added = walk();
+        let after_add = (
+            walks() - before,
+            added.contains(&String::from("d5/new.txt")),
+        );
+        fs::remove_file(root.join("d5/new.txt")).expect("a delete");
+        let removed = walk();
+        let after_delete = (walks() - before, removed == first);
+        fs::write(root.join(".gitignore"), "d6/\n").expect("an ignore");
+        let ignored = walk();
+        let after_ignore = (
+            walks() - before,
+            ignored.iter().any(|path| path.starts_with("d6/")),
+        );
+        assert_eq!(
+            (unchanged, after_add, after_delete, after_ignore),
+            ((0, true), (1, true), (2, true), (3, false)),
+            "an unchanged tree walks no more; an add, a delete and an ignore each walk once"
+        );
     }
 
     /// A linked worktree's marker FILE is no tree file, as the directory form

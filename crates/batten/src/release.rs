@@ -927,12 +927,14 @@ pub fn run_backfill(
         )?;
         return Ok(ExitCode::Internal);
     };
+    // THE HOST'S CLOCK: no run value reaches the backfill yet (AU30).
+    let clock = batten_ambient::clock::Clock::host();
     let forge = Forge {
         get: &|path: &str| crate::rest::get(fixture, path, None),
         post: &|path: &str, body: &batten_facts::json::Value| {
             crate::rest::post_json(fixture, path, body).map(|answer| answer.status)
         },
-        pause: &crate::pr_watch::pause,
+        pause: &|seconds| crate::pr_watch::pause(&clock, seconds),
     };
     sweep(&slug, request, &tags, &forge, out, err)
 }

@@ -1255,6 +1255,8 @@ pub fn wait_reading(
         config.repo, config.sha
     );
     let suites = |etag: Option<&str>| crate::rest::get(fixture, &suites_path, etag);
+    // THE HOST'S CLOCK: no run value reaches the wait yet (AU30).
+    let clock = batten_ambient::clock::Clock::host();
     raced(
         (config, roster, trunk),
         fresh_ready,
@@ -1263,7 +1265,7 @@ pub fn wait_reading(
         &Waiting {
             checks: &|etag| crate::pr_watch::read(fixture, config, etag),
             trunk: &|etag| crate::main_watch::read(fixture, trunk, etag),
-            pause: &crate::pr_watch::pause_until,
+            pause: &|seconds, stop| crate::pr_watch::pause_until(&clock, seconds, stop),
             primed,
             pull: pulls.is_some().then_some(&pull as Reader<'_>),
             suites: Some(&suites),

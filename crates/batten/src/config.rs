@@ -3690,6 +3690,10 @@ pub struct ParseCache {
     /// The parse cache files its own entries there too, so a case holding an
     /// in-memory set caches no parse on the disk.
     stores: Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
+    /// The run's clock (CLOUD-2904 AU30): set when the run is built, `None`
+    /// being the host's; a case hands a fake it moves, so no case moves
+    /// another's.
+    clock: Option<batten_ambient::clock::Clock>,
     /// The findings store's records as last read, see [`crate::findings::Memo`]:
     /// held on this value (AU30, AU31), so two runs in one process never answer
     /// from each other's store.
@@ -3752,6 +3756,7 @@ impl ParseCache {
             files: None,
             last_canonical: std::sync::Mutex::new(None),
             stores: None,
+            clock: None,
             findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             pins: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             census: std::sync::OnceLock::new(),
@@ -3801,6 +3806,20 @@ impl ParseCache {
         self.stores
             .as_deref()
             .unwrap_or(&batten_facts::unit_store::OnDisk)
+    }
+
+    /// This run reading time from `clock` rather than the host's (CLOUD-2904
+    /// AU30): a fake in a case, so no case moves another's clock.
+    #[must_use]
+    pub fn with_clock(mut self, clock: batten_ambient::clock::Clock) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// The run's clock: the one handed, else the host's.
+    #[must_use]
+    pub fn clock(&self) -> batten_ambient::clock::Clock {
+        self.clock.clone().unwrap_or_default()
     }
 
     /// This cache reading through `files` rather than the disk (CLOUD-2904
@@ -4186,7 +4205,7 @@ pub fn read_text(cache: &ParseCache, path: &Path) -> io::Result<std::sync::Arc<S
     {
         return Ok(std::sync::Arc::clone(text));
     }
-    let at = crate::cache::now();
+    let at = crate::cache::now(&cache.clock());
     let text = std::sync::Arc::new(files.source_text(path)?);
     // THE DIGEST THE PARSE KEY TAKES, ONLY WHILE THE PARSE CACHE IS ON (CLOUD-2608):
     // the hook re-hashed this 956 KB text on every call to key its parse entry.
@@ -5597,6 +5616,14 @@ mod tests {
             .with_stores(std::sync::Arc::new(
                 batten_facts::unit_store::InMemory::default(),
             ))
+            .with_clock(batten_ambient::clock::Clock::fake_at(
+                std::time::SystemTime::now(),
+            ))
+    }
+
+    /// Set the case's own clock to `at` (AU30): the fake its cache carries.
+    fn clock_at(cache: &ParseCache, at: std::time::SystemTime) {
+        assert!(cache.clock().set(at), "premise: the case's clock is a fake");
     }
 
     /// `path`'s stamp, as the case's filesystem reports it.
@@ -5650,7 +5677,8 @@ mod tests {
         path: &Path,
         at: std::time::SystemTime,
     ) -> std::sync::Arc<String> {
-        crate::cache::clock::at(at, || read_text(cache, path)).unwrap()
+        clock_at(cache, at);
+        read_text(cache, path).unwrap()
     }
 
     /// Fails by: a second declaration over unchanged bytes slicing the whole
@@ -5667,14 +5695,15 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed)
         };
         let before = slices();
-        crate::cache::clock::at(later, || declared_forge(&cache, &dir));
+        clock_at(&cache, later);
+        let _first = declared_forge(&cache, &dir);
         assert_eq!(
             slices(),
             before + 1,
             "premise: the first declaration slices"
         );
         forget_reads(&cache);
-        crate::cache::clock::at(later, || declared_forge(&cache, &dir));
+        let _second = declared_forge(&cache, &dir);
         if cfg!(unix) {
             assert_eq!(slices(), before + 1, "the second answered from the cache");
         }

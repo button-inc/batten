@@ -207,11 +207,15 @@ pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
 /// the key's read and again after it. A keyed file that appeared, vanished or
 /// changed while the key was read would leave stamps about a different set of
 /// files than the key hashed, so stamps are recorded only where both passes
-/// agree (code review of CLOUD-2440).
-pub(crate) fn stamped_key(configs: &[PathBuf]) -> Option<(String, Stamps)> {
-    let before = stamped(configs, crate::cache::now());
+/// agree (code review of CLOUD-2440). Each pass is judged settled against
+/// `clock`.
+pub(crate) fn stamped_key(
+    configs: &[PathBuf],
+    clock: &batten_ambient::clock::Clock,
+) -> Option<(String, Stamps)> {
+    let before = stamped(configs, crate::cache::now(clock));
     let key = key(configs)?;
-    let after = stamped(configs, crate::cache::now());
+    let after = stamped(configs, crate::cache::now(clock));
     Some((key, settled(before, &after)))
 }
 
@@ -618,7 +622,10 @@ fn memoised(
 /// should not have to infer it.
 #[must_use]
 pub fn record(root: &Path, configs: &[PathBuf], programs: &BTreeSet<String>) -> bool {
-    let (Some((key, stamps)), Some(path)) = (stamped_key(configs), record_path(root)) else {
+    // THE HOST'S CLOCK: no run value reaches the record's writers yet (AU30).
+    let clock = batten_ambient::clock::Clock::host();
+    let (Some((key, stamps)), Some(path)) = (stamped_key(configs, &clock), record_path(root))
+    else {
         return false;
     };
     let record = Record {
@@ -968,7 +975,8 @@ mod tests {
         let dir = crate::scratch::scratch(name);
         std::fs::write(dir.join("tools.toml"), "[tools]\n").expect("manifest");
         let configs = vec![dir.join("tools.toml")];
-        let later = crate::cache::now() + std::time::Duration::from_hours(1);
+        let later = crate::cache::now(&batten_ambient::clock::Clock::host())
+            + std::time::Duration::from_hours(1);
         (dir, configs, later)
     }
 

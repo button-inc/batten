@@ -282,7 +282,7 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("git_cli", "run_with", "scripted_fixture_read_only"),
     ("smart_http", "answer", "scripted_fixture_writable"),
     ("lap_env", "with_env", "lap_env_child"),
-    ("clock_fake", "Fake", "on_host_clock"),
+    ("clock_fake", "fake_at", "Clock::host"),
     ("rest_fixture", "at", "live"),
     ("files", "Memory", "Disk"),
     ("unit_stores", "InMemory", "OnDisk"),

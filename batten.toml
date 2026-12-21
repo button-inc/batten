@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "42c078581a0ee496f09c91340e5c71c76dd62f273e40954e7e706c11745babfc" }
+engine = { source = "015329a4e60bbada9c445cf342ab20de5d77ef284d05cbd0544faf77880e9176" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23162,3 +23162,7 @@ file = "crates/batten-codemods/recipes/selection-parts-on-the-run.toml"
 [[codemod]]
 name = "lease-reading-on-the-evaluation"
 file = "crates/batten-codemods/recipes/lease-reading-on-the-evaluation.toml"
+
+[[codemod]]
+name = "pauses-hold-on-the-runs-clock"
+file = "crates/batten-codemods/recipes/pauses-hold-on-the-runs-clock.toml"

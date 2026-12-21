@@ -523,12 +523,14 @@ pub fn watch(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    // THE HOST'S CLOCK: no run value reaches the watch yet (AU30).
+    let clock = batten_ambient::clock::Clock::host();
     watch_with(
         config,
         roster,
         &Pacing {
             read: &|config, etag| read(fixture, config, etag),
-            pause: &pause,
+            pause: &|seconds| pause(&clock, seconds),
         },
         out,
         err,
@@ -885,8 +887,8 @@ fn record(progress: &Progress, signal: &str, value: &str) {
 /// PUBLIC FOR THE SAME REASON [`read`] IS (CLOUD-1338): a caller driving one
 /// poll at a time needs the interval the server asked for, and re-deriving the
 /// pause at the call site would put a second clock in the crate.
-pub fn pause(seconds: f64) {
-    pause_until(seconds, &std::sync::atomic::AtomicBool::new(false));
+pub fn pause(clock: &batten_ambient::clock::Clock, seconds: f64) {
+    pause_until(clock, seconds, &std::sync::atomic::AtomicBool::new(false));
 }
 
 /// The longest a raced arm sleeps before it re-reads the stop flag.
@@ -917,10 +919,14 @@ const STOP_CHECK_SLICE: f64 = 1.0 / 128.0;
 /// exemption lives on [`clock`]. So this does not add a wait — it serves
 /// the same one in slices, checking between them. An arm that is never stopped
 /// sleeps the identical total.
-pub fn pause_until(seconds: f64, stop: &std::sync::atomic::AtomicBool) {
+pub fn pause_until(
+    clock: &batten_ambient::clock::Clock,
+    seconds: f64,
+    stop: &std::sync::atomic::AtomicBool,
+) {
     let runtime = batten_ambient::runtime::shared().ok();
     sliced(seconds, stop, &|slice| {
-        batten_ambient::clock::hold(std::time::Duration::from_secs_f64(slice), runtime.as_ref());
+        clock.hold(std::time::Duration::from_secs_f64(slice), runtime.as_ref());
     });
 }
 
@@ -999,9 +1005,9 @@ mod tests {
         assert_eq!(slices(5.0, 2), vec![STOP_CHECK_SLICE; 2]);
     }
 
-    /// The holds this process has served through `batten_ambient::clock::hold`.
-    fn held() -> u32 {
-        batten_ambient::clock::held()
+    /// The holds `clock`, the case's own, has served (AU30).
+    fn held(clock: &batten_ambient::clock::Clock) -> u32 {
+        clock.held()
     }
 
     /// The real pause serves its wait through the crate's one clock, and a
@@ -1009,25 +1015,39 @@ mod tests {
     /// outcome, never read off the clock (CLOUD-2789, `wall_clock.rs`).
     #[test]
     fn a_pause_holds_until_its_flag_is_raised() {
+        let clock = batten_ambient::clock::Clock::host();
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let before = held();
-        pause_until(STOP_CHECK_SLICE / 2.0, &stop);
-        assert_eq!(held() - before, 1, "a pause under one slice is one hold");
+        let before = held(&clock);
+        pause_until(&clock, STOP_CHECK_SLICE / 2.0, &stop);
+        assert_eq!(
+            held(&clock) - before,
+            1,
+            "a pause under one slice is one hold"
+        );
         // AND THE FLAG ENDS IT: ten minutes over a flag already raised holds
         // nothing. A pause that ignored the flag never returns, and the
         // mutation judge's per-case cut files that as the timeout it is.
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let before = held();
-        pause_until(600.0, &stop);
-        assert_eq!(held() - before, 0, "a raised flag ends the pause unheld");
+        let before = held(&clock);
+        pause_until(&clock, 600.0, &stop);
+        assert_eq!(
+            held(&clock) - before,
+            0,
+            "a raised flag ends the pause unheld"
+        );
     }
 
     /// The unstoppable pause serves its wait through the clock too.
     #[test]
     fn a_pause_with_no_flag_holds_its_thread() {
-        let before = held();
-        pause(STOP_CHECK_SLICE / 2.0);
-        assert_eq!(held() - before, 1, "a pause under one slice is one hold");
+        let clock = batten_ambient::clock::Clock::host();
+        let before = held(&clock);
+        pause(&clock, STOP_CHECK_SLICE / 2.0);
+        assert_eq!(
+            held(&clock) - before,
+            1,
+            "a pause under one slice is one hold"
+        );
     }
 
     fn config_for(repo: &str) -> Config<'static> {

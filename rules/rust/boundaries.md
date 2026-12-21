@@ -59,8 +59,9 @@ never):
 - **suite tools:** `Suite` / `LapSuite` · `tests/fixtures/suite/units-list.json`
   · the recording through production's parser · the contract · a fixture crate
   built per case; an argv-matched answer.
-- **clock:** `clock` slot — owed onto the run · — · `clock_fake`, or an event
-  the case controls · — · `sleep N`; a process-wide clock slot.
+- **clock:** `batten_ambient::clock::Clock` (`ParseCache::with_clock`; the
+  waits' free functions owed onto it) · — · `Clock::fake_at`, or an event the
+  case controls · — · `sleep N`; a process-wide clock slot.
 - **config and policy counts:** `ParseCache`, `Bundle` (AU26) · the committed
   config · the value's own counts · — · a process counter read as a delta.
 - **MCP servers:** `mcp::dispatch` · owed · stand-ins, owed a contract · — ·

@@ -436,9 +436,12 @@ fn write(
     tasks: &BTreeMap<String, Option<Vec<String>>>,
     bodies: &BTreeMap<String, Vec<String>>,
 ) -> bool {
-    let (Some((key, stamps)), Some(path)) =
-        (crate::pinned::stamped_key(configs), record_path(root))
-    else {
+    // THE HOST'S CLOCK: no run value reaches the record's writers yet (AU30).
+    let clock = batten_ambient::clock::Clock::host();
+    let (Some((key, stamps)), Some(path)) = (
+        crate::pinned::stamped_key(configs, &clock),
+        record_path(root),
+    ) else {
         return false;
     };
     let record = Record {
@@ -932,7 +935,11 @@ run = ["batten", "check"]
             .unwrap();
         let configs = vec![manifest.clone()];
         assert!(
-            crate::pinned::stamped(&configs, crate::cache::now()).is_empty(),
+            crate::pinned::stamped(
+                &configs,
+                crate::cache::now(&batten_ambient::clock::Clock::host())
+            )
+            .is_empty(),
             "the premise: the manifest yields no stamps"
         );
         let small = sized(&configs, 1024);

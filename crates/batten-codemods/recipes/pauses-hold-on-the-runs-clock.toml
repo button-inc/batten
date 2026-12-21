@@ -1,0 +1,108 @@
+requires = "^1.18"
+summary = "the forge poll's pauses hold on a clock their caller hands them (CLOUD-2904 AU30): `pr_watch::pause` and `pause_until` take the clock, so the holds a pause served are counted on that clock, never on a process-wide counter; a caller no run reaches yet hands the host's, a case its own"
+edition = "2024"
+roots = [
+  "crates/batten-core/src/pr_watch.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "pause_until",
+    "pr_watch::pause_until",
+    "crate::pr_watch::pause_until",
+    "pause",
+    "pr_watch::pause",
+  ], param = "clock: &batten_ambient::clock::Clock", arg = "clock", test_arg = "&clock" },
+  { primitive = "bind-at-entry", within = [
+    "run_forge_poll",
+    "wait_out_the_lease",
+    "run_land_fast_forward",
+    "report_guard",
+  ], statement = "let clock = &batten_ambient::clock::Clock::host();" },
+  { primitive = "bind-at-entry", within = [
+    "a_pause_holds_until_its_flag_is_raised",
+    "a_pause_with_no_flag_holds_its_thread",
+  ], statement = "let clock = batten_ambient::clock::Clock::host();" },
+  { primitive = "add-leading-argument", functions = [
+    "held",
+  ], param = "clock: &batten_ambient::clock::Clock", arg = "clock", test_arg = "&clock" },
+]
+
+[[fixtures]]
+before = """
+pub fn pause(seconds: f64) {
+    pause_until(seconds, &std::sync::atomic::AtomicBool::new(false));
+}
+
+pub fn pause_until(seconds: f64, stop: &std::sync::atomic::AtomicBool) {
+    let note = "pause_until(seconds, stop)"; // a decoy in a string
+    // pause(seconds) in a comment
+    other::pause_until(seconds, stop);
+    self.pause(seconds);
+}
+
+fn wait_out_the_lease(root: &Path, out: &mut dyn Write) -> Result<()> {
+    pr_watch::pause_until(f64::from(pause), &std::sync::atomic::AtomicBool::new(false));
+    Ok(())
+}
+
+fn report_guard(out: &mut dyn Write) {
+    let tick = &mut || pr_watch::pause(CANCEL_TICK_SECONDS);
+    std::thread::yield_now();
+}
+
+#[cfg(test)]
+mod tests {
+    fn held() -> u32 {
+        batten_ambient::clock::held()
+    }
+
+    #[test]
+    fn a_pause_with_no_flag_holds_its_thread() {
+        let before = held();
+        pause(STOP_CHECK_SLICE / 2.0);
+        assert_eq!(held() - before, 1, "one hold");
+        assert_eq!(clock.held(), 1, "a method of the same name");
+    }
+}
+"""
+after = """
+pub fn pause(clock: &batten_ambient::clock::Clock, seconds: f64) {
+    pause_until(clock, seconds, &std::sync::atomic::AtomicBool::new(false));
+}
+
+pub fn pause_until(clock: &batten_ambient::clock::Clock, seconds: f64, stop: &std::sync::atomic::AtomicBool) {
+    let note = "pause_until(seconds, stop)"; // a decoy in a string
+    // pause(seconds) in a comment
+    other::pause_until(seconds, stop);
+    self.pause(seconds);
+}
+
+fn wait_out_the_lease(root: &Path, out: &mut dyn Write) -> Result<()> {
+    let clock = &batten_ambient::clock::Clock::host();
+    pr_watch::pause_until(clock, f64::from(pause), &std::sync::atomic::AtomicBool::new(false));
+    Ok(())
+}
+
+fn report_guard(out: &mut dyn Write) {
+    let clock = &batten_ambient::clock::Clock::host();
+    let tick = &mut || pr_watch::pause(clock, CANCEL_TICK_SECONDS);
+    std::thread::yield_now();
+}
+
+#[cfg(test)]
+mod tests {
+    fn held(clock: &batten_ambient::clock::Clock) -> u32 {
+        batten_ambient::clock::held()
+    }
+
+    #[test]
+    fn a_pause_with_no_flag_holds_its_thread() {
+        let clock = batten_ambient::clock::Clock::host();
+        let before = held(&clock);
+        pause(&clock, STOP_CHECK_SLICE / 2.0);
+        assert_eq!(held(&clock) - before, 1, "one hold");
+        assert_eq!(clock.held(), 1, "a method of the same name");
+    }
+}
+"""

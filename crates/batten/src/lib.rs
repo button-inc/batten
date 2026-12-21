@@ -1873,6 +1873,7 @@ fn run_forge_poll(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let clock = &batten_ambient::clock::Clock::host();
     let memos = hook_call_memos(crate::config_model::Harness::ExitCode);
     let loads = &memos.0;
     // ZERO IS REFUSED BY THE TYPE, NOT BY A GUARD: a `seconds > 0` guard's
@@ -1916,7 +1917,11 @@ fn run_forge_poll(
             &round.to_string(),
             boundary_epoch(),
         );
-        pr_watch::pause_until(std::time::Duration::from_secs(seconds).as_secs_f64(), &stop);
+        pr_watch::pause_until(
+            clock,
+            std::time::Duration::from_secs(seconds).as_secs_f64(),
+            &stop,
+        );
     }
 }
 
@@ -15763,12 +15768,17 @@ fn base_moved(
 ///
 /// Only for a stream that will not accept output.
 fn wait_out_the_lease(root: &Path, out: &mut dyn Write) -> Result<()> {
+    let clock = &batten_ambient::clock::Clock::host();
     let pause = lease_wait_pause(root);
     writeln!(
         out,
         "land: another branch holds the landing lease; waiting {pause}s before asking again"
     )?;
-    pr_watch::pause_until(f64::from(pause), &std::sync::atomic::AtomicBool::new(false));
+    pr_watch::pause_until(
+        clock,
+        f64::from(pause),
+        &std::sync::atomic::AtomicBool::new(false),
+    );
     Ok(())
 }
 
@@ -18759,6 +18769,7 @@ fn run_land_fast_forward(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let clock = &batten_ambient::clock::Clock::host();
     let workflow = lap_env::var(lap_env::WORKFLOW).unwrap_or_default();
     if workflow.trim().is_empty() {
         writeln!(
@@ -18884,6 +18895,7 @@ fn run_land_fast_forward(
                 // escape. It paces a poll whose exit is the bot's answer.
                 || {
                     crate::pr_watch::pause_until(
+                        clock,
                         fast_forward::ANSWER_POLL_SECONDS,
                         &answer_poll_stop,
                     );
@@ -20393,6 +20405,7 @@ fn report_guard(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let clock = &batten_ambient::clock::Clock::host();
     let why = match guarded {
         lease::Guarded::Run { why } => {
             writeln!(out, "lease-precondition: {why}")?;
@@ -20424,7 +20437,7 @@ fn report_guard(
 
     await_cancel(
         run,
-        &mut || pr_watch::pause(CANCEL_TICK_SECONDS),
+        &mut || pr_watch::pause(clock, CANCEL_TICK_SECONDS),
         &mut || cancel_observed(fixture, repo, run),
         err,
     )

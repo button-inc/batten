@@ -589,33 +589,17 @@ pub fn stamp_in(files: &dyn batten_fsio::files::Files, path: &Path) -> Option<St
         .map(|(fields, changed)| Stamp { fields, changed })
 }
 
-/// Now, as a duration since the epoch, for an entry's write time.
+/// Now on `clock`, as a duration since the epoch, for an entry's write time.
+/// The clock is the run's (CLOUD-2904 AU30), so a case pins its own: a case
+/// may not assert the real clock (`wall_clock.rs`), so pinned, the reading is
+/// an input and the conversion of it is what a case holds to account
+/// (CLOUD-2509).
 #[must_use]
-pub fn now() -> std::time::Duration {
-    wall_clock()
+pub fn now(clock: &batten_ambient::clock::Clock) -> std::time::Duration {
+    clock
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-}
-
-/// The wall clock, which a case may pin (CLOUD-2509): a case may not assert
-/// the real clock (`wall_clock.rs`), so pinned, the reading is an input and the
-/// conversion of it is what a case holds to account. THE ONE CLOCK'S
-/// (18 Dec, AU6): pinned through `batten_ambient::clock::fake` for the whole
-/// process, never per thread.
-fn wall_clock() -> std::time::SystemTime {
-    batten_ambient::clock::wall()
-}
-
-/// The instant [`wall_clock`] answers while a case holds it.
-#[cfg(any(test, debug_assertions))]
-pub mod clock {
-    use std::time::SystemTime;
-
-    /// Run `body` with the wall clock reading `at`, the host's again after.
-    pub fn at<T>(at: SystemTime, body: impl FnOnce() -> T) -> T {
-        let _held = batten_ambient::clock::fake::Fake::at(at);
-        body()
-    }
 }
 
 /// `path`'s [`Stamp::fields`], or `None` when it cannot be stat'ed.
@@ -643,8 +627,9 @@ mod tests {
     fn now_is_the_readings_distance_from_the_epoch() {
         let epoch = std::time::UNIX_EPOCH;
         let seven = std::time::Duration::from_secs(7);
-        assert_eq!(clock::at(epoch + seven, now), seven);
-        assert_eq!(clock::at(epoch - seven, now), std::time::Duration::ZERO);
+        let at = |instant| now(&batten_ambient::clock::Clock::fake_at(instant));
+        assert_eq!(at(epoch + seven), seven);
+        assert_eq!(at(epoch - seven), std::time::Duration::ZERO);
     }
 
     /// An entry answers only its own key, and only with the bytes written.

@@ -2,168 +2,245 @@
 //! CLOUD-3135): a pause, and a wait on an event bounded by a duration. Time is
 //! ambient authority as the environment and threads are, so every other crate
 //! forbids `compio::time`'s and `std::thread::sleep`'s own spellings.
+//!
+//! [`Clock`] is the seam a run carries (CLOUD-2904 AU30): the host's clock, or
+//! in a case a fake the case moves. No ecosystem crate fits: `mock_instant`
+//! keeps its fake in a global or thread-local source, and `quanta`'s instance
+//! mock answers monotonic reads only, with no wall time and no async waits
+//! (searched 21 Dec, recorded on CLOUD-2904). The free functions are the
+//! host's clock for readers no run reaches yet.
 
-/// How many [`hold`]s this process has served, for a case to assert a pause
-/// went through the clock without reading the clock itself (CLOUD-2789).
-/// The process's, never a thread's: nextest runs one case to a process.
-static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
 
-/// How many [`hold`]s this process has served.
-#[must_use]
-pub fn held() -> u32 {
-    HELD.load(std::sync::atomic::Ordering::Relaxed)
+/// A run's clock. Its clones are the same clock: a fake's instant and the
+/// holds served are shared by them, never by another run's clock.
+#[derive(Clone, Debug, Default)]
+pub struct Clock {
+    source: Source,
+    held: Arc<AtomicU32>,
 }
 
-/// Wait `duration` on the current compio runtime.
+/// Where a [`Clock`]'s time comes from.
+#[derive(Clone, Debug, Default)]
+enum Source {
+    /// The host's clock.
+    #[default]
+    Host,
+    /// A fake a case moves; compiled into debug builds alone, as every
+    /// stand-in is.
+    #[cfg(any(test, debug_assertions))]
+    Fake(Arc<std::sync::Mutex<fake::Slot>>),
+}
+
+impl Clock {
+    /// The host's clock.
+    #[must_use]
+    pub fn host() -> Self {
+        Self::default()
+    }
+
+    /// A fake clock reading `at`: a hold or pause moves it by its duration and
+    /// returns at once, and a bounded wait resolves on its event or when the
+    /// fake passes its bound, whichever comes first.
+    #[cfg(any(test, debug_assertions))]
+    #[must_use]
+    pub fn fake_at(at: SystemTime) -> Self {
+        Self {
+            source: Source::Fake(Arc::new(std::sync::Mutex::new(fake::Slot::at(at)))),
+            held: Arc::default(),
+        }
+    }
+
+    /// How many [`Clock::hold`]s this clock has served, for a case to assert a
+    /// pause went through the clock without reading the clock itself
+    /// (CLOUD-2789).
+    #[must_use]
+    pub fn held(&self) -> u32 {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// The wall clock.
+    #[must_use]
+    pub fn wall(&self) -> SystemTime {
+        match &self.source {
+            Source::Host => wall(),
+            #[cfg(any(test, debug_assertions))]
+            Source::Fake(slot) => fake::lock(slot).now,
+        }
+    }
+
+    /// Wait `duration`.
+    pub async fn pause_for(&self, duration: Duration) {
+        match &self.source {
+            Source::Host => pause_for(duration).await,
+            #[cfg(any(test, debug_assertions))]
+            Source::Fake(slot) => {
+                let start = fake::lock(slot).now;
+                fake::until(slot, start + duration).await;
+            }
+        }
+    }
+
+    /// `event`'s output, or `None` when `bound` passes first. The event is
+    /// polled first, so one already ended is never reported as timed out.
+    pub async fn within<F: std::future::Future>(
+        &self,
+        bound: Duration,
+        event: F,
+    ) -> Option<F::Output> {
+        match &self.source {
+            Source::Host => within(bound, event).await,
+            #[cfg(any(test, debug_assertions))]
+            Source::Fake(slot) => {
+                let start = fake::lock(slot).now;
+                fake::within(slot, start + bound, event).await
+            }
+        }
+    }
+
+    /// Wait `duration` on `runtime`, or on the thread where none could be
+    /// built; counted in [`Clock::held`].
+    pub fn hold(&self, duration: Duration, runtime: Option<&compio::runtime::Runtime>) {
+        self.held.fetch_add(1, Ordering::Relaxed);
+        match &self.source {
+            Source::Host => hold(duration, runtime),
+            #[cfg(any(test, debug_assertions))]
+            Source::Fake(slot) => {
+                let to = fake::lock(slot).now + duration;
+                fake::move_to(slot, to);
+            }
+        }
+    }
+
+    /// Move a fake clock forward by `by`, waking every wait it passed.
+    /// `false`, moving nothing, on the host's clock.
+    #[cfg(any(test, debug_assertions))]
+    #[must_use = "`false` means this is the host's clock and nothing moved"]
+    pub fn advance(&self, by: Duration) -> bool {
+        match &self.source {
+            Source::Host => false,
+            Source::Fake(slot) => {
+                let to = fake::lock(slot).now + by;
+                fake::move_to(slot, to);
+                true
+            }
+        }
+    }
+
+    /// Set a fake clock to read `at`, waking every wait it reaches; a case
+    /// reading a cache at a chosen instant. `false`, moving nothing, on the
+    /// host's clock.
+    #[cfg(any(test, debug_assertions))]
+    #[must_use = "`false` means this is the host's clock and nothing moved"]
+    pub fn set(&self, at: SystemTime) -> bool {
+        match &self.source {
+            Source::Host => false,
+            Source::Fake(slot) => {
+                fake::move_to(slot, at);
+                true
+            }
+        }
+    }
+}
+
+/// Wait `duration` on the current compio runtime, on the host's clock.
 #[expect(
     clippy::disallowed_methods,
     reason = "the one clock: every other crate forbids its own timer"
 )]
-pub async fn pause_for(duration: std::time::Duration) {
-    #[cfg(any(test, debug_assertions))]
-    if let Some(start) = fake::now() {
-        fake::until(start + duration).await;
-        return;
-    }
+pub async fn pause_for(duration: Duration) {
     compio::time::sleep(duration).await;
 }
 
-/// The wall clock: the [`fake`] while a case holds one, else the host's.
+/// The host's wall clock.
 #[must_use]
-pub fn wall() -> std::time::SystemTime {
-    #[cfg(any(test, debug_assertions))]
-    if let Some(now) = fake::now() {
-        return now;
-    }
-    std::time::SystemTime::now()
+pub fn wall() -> SystemTime {
+    SystemTime::now()
 }
 
-/// `event`'s output, or `None` when `bound` passes first: the one bounded
-/// wait on an event. The event is polled first, so one already ended is
-/// never reported as timed out.
+/// `event`'s output, or `None` when `bound` passes first on the host's clock.
+/// The event is polled first, so one already ended is never reported as
+/// timed out.
 #[expect(
     clippy::disallowed_methods,
     reason = "the one clock: every other crate forbids its own timer"
 )]
-pub async fn within<F: std::future::Future>(
-    bound: std::time::Duration,
-    event: F,
-) -> Option<F::Output> {
-    #[cfg(any(test, debug_assertions))]
-    if let Some(start) = fake::now() {
-        return fake::within(start + bound, event).await;
-    }
+pub async fn within<F: std::future::Future>(bound: Duration, event: F) -> Option<F::Output> {
     compio::time::timeout(bound, event).await.ok()
 }
 
-/// Wait `duration` on `runtime`, or on the thread where none could be built.
+/// Wait `duration` on `runtime`, or on the thread where none could be built,
+/// on the host's clock.
 #[expect(
     clippy::disallowed_methods,
     reason = "the one clock: a thread's sleep only where no runtime could be built"
 )]
-pub fn hold(duration: std::time::Duration, runtime: Option<&compio::runtime::Runtime>) {
-    HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(any(test, debug_assertions))]
-    if fake::advance(duration) {
-        return;
-    }
+pub fn hold(duration: Duration, runtime: Option<&compio::runtime::Runtime>) {
     match runtime {
         Some(runtime) => runtime.block_on(pause_for(duration)),
         None => std::thread::sleep(duration),
     }
 }
 
-/// THE FAKE CLOCK (18 Dec, AU6): time a case moves, never waits on.
-///
-/// While [`fake::Fake`] is held, [`wall`] reads the fake's instant, a
-/// [`hold`] or [`pause_for`] moves it forward by its duration and returns at
-/// once, and [`within`] resolves on its event or when the fake passes its
-/// bound, whichever comes first. One slot for the process, never a
-/// per-thread one: a reader on another thread or a resumed compio
-/// task reads the same instant. nextest gives each case its own process.
-/// Compiled into debug builds alone, as every stand-in is.
+/// THE FAKE CLOCK (AU6, AU30): time a case moves, never waits on, held by the
+/// [`Clock`] the case owns. A reader on another thread or a resumed compio task
+/// reads the same instant through the clock's clones.
 #[cfg(any(test, debug_assertions))]
-pub mod fake {
-    use std::time::{Duration, SystemTime};
+mod fake {
+    use std::time::SystemTime;
 
     /// The fake's instant and the bounded waits parked on it.
-    struct Slot {
-        now: SystemTime,
+    #[derive(Debug)]
+    pub(super) struct Slot {
+        pub(super) now: SystemTime,
         parked: Vec<(SystemTime, std::task::Waker)>,
     }
 
-    static SLOT: std::sync::Mutex<Option<Slot>> = std::sync::Mutex::new(None);
+    impl Slot {
+        pub(super) const fn at(now: SystemTime) -> Self {
+            Self {
+                now,
+                parked: Vec::new(),
+            }
+        }
 
-    fn slot() -> std::sync::MutexGuard<'static, Option<Slot>> {
-        SLOT.lock()
+        /// Take every wait due at the instant now read.
+        fn due(&mut self) -> Vec<(SystemTime, std::task::Waker)> {
+            let now = self.now;
+            let (due, waiting): (Vec<_>, Vec<_>) =
+                self.parked.drain(..).partition(|(at, _)| *at <= now);
+            self.parked = waiting;
+            due
+        }
+    }
+
+    pub(super) fn lock(slot: &std::sync::Mutex<Slot>) -> std::sync::MutexGuard<'_, Slot> {
+        slot.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The fake in force; dropped, the host's clock answers again.
-    #[derive(Debug)]
-    #[must_use = "the fake answers only while it is held"]
-    pub struct Fake(());
-
-    impl Fake {
-        /// Hold the fake clock at `at`.
-        pub fn at(at: SystemTime) -> Self {
-            *slot() = Some(Slot {
-                now: at,
-                parked: Vec::new(),
-            });
-            Self(())
-        }
-    }
-
-    impl Drop for Fake {
-        fn drop(&mut self) {
-            if let Some(ended) = slot().take() {
-                for (_, waker) in ended.parked {
-                    waker.wake();
-                }
-            }
-        }
-    }
-
-    /// The fake's instant, while one is held.
-    #[must_use]
-    pub fn now() -> Option<SystemTime> {
-        slot().as_ref().map(|held| held.now)
-    }
-
-    /// Move the fake forward by `by`, waking every wait it passed. `false`,
-    /// moving nothing, where no fake is held.
-    #[must_use = "`false` means no fake was held and nothing moved"]
-    pub fn advance(by: Duration) -> bool {
+    /// Set the fake to `to`, waking every wait it reached.
+    pub(super) fn move_to(slot: &std::sync::Mutex<Slot>, to: SystemTime) {
         let woken = {
-            let mut held = slot();
-            let Some(held) = held.as_mut() else {
-                return false;
-            };
-            held.now += by;
-            let now = held.now;
-            let (due, waiting): (Vec<_>, Vec<_>) =
-                held.parked.drain(..).partition(|(at, _)| *at <= now);
-            held.parked = waiting;
-            due
+            let mut held = lock(slot);
+            held.now = to;
+            held.due()
         };
         for (_, waker) in woken {
             waker.wake();
         }
-        true
     }
 
     /// Park `waker` until the fake reaches `deadline`, then MOVE THE FAKE TO
     /// THE EARLIEST PARKED DEADLINE, waking only what is due there: a waiting
     /// process has nothing else to do, so time passes to the next timer, and
     /// timers fire in deadline order as the host's do. `true` where `deadline`
-    /// has already passed, or no fake is held.
-    fn park(deadline: SystemTime, waker: &std::task::Waker) -> bool {
+    /// has already passed.
+    fn park(slot: &std::sync::Mutex<Slot>, deadline: SystemTime, waker: &std::task::Waker) -> bool {
         let woken = {
-            let mut held = slot();
-            let Some(held) = held.as_mut() else {
-                return true;
-            };
+            let mut held = lock(slot);
             if held.now >= deadline {
                 return true;
             }
@@ -175,11 +252,7 @@ pub mod fake {
                 .min()
                 .unwrap_or(deadline);
             held.now = held.now.max(next);
-            let now = held.now;
-            let (due, waiting): (Vec<_>, Vec<_>) =
-                held.parked.drain(..).partition(|(at, _)| *at <= now);
-            held.parked = waiting;
-            due
+            held.due()
         };
         for (_, waker) in woken {
             waker.wake();
@@ -188,9 +261,9 @@ pub mod fake {
     }
 
     /// Wait until the fake reaches `deadline`.
-    pub async fn until(deadline: SystemTime) {
+    pub(super) async fn until(slot: &std::sync::Mutex<Slot>, deadline: SystemTime) {
         std::future::poll_fn(|context| {
-            if park(deadline, context.waker()) {
+            if park(slot, deadline, context.waker()) {
                 std::task::Poll::Ready(())
             } else {
                 std::task::Poll::Pending
@@ -201,7 +274,8 @@ pub mod fake {
 
     /// `event`'s output, or `None` once the fake reaches `deadline` first.
     /// The event is polled first, as the host's bounded wait polls it.
-    pub async fn within<F: std::future::Future>(
+    pub(super) async fn within<F: std::future::Future>(
+        slot: &std::sync::Mutex<Slot>,
         deadline: SystemTime,
         event: F,
     ) -> Option<F::Output> {
@@ -210,7 +284,7 @@ pub mod fake {
             if let std::task::Poll::Ready(out) = event.as_mut().poll(context) {
                 return std::task::Poll::Ready(Some(out));
             }
-            if park(deadline, context.waker()) {
+            if park(slot, deadline, context.waker()) {
                 std::task::Poll::Ready(None)
             } else {
                 std::task::Poll::Pending
@@ -223,32 +297,32 @@ pub mod fake {
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "a case's setup fails loudly")]
 mod tests {
-    use super::{fake, hold, pause_for, wall, within};
+    use super::Clock;
     use std::time::{Duration, SystemTime};
 
     const STEP: Duration = Duration::from_millis(5);
 
     /// What each timed wait answers, as a reader of it sees: whether the
     /// clock moved by at least the wait, and which side of a bound won.
-    fn scenario(runtime: &compio::runtime::Runtime) -> [bool; 4] {
-        let before = wall();
-        hold(STEP, Some(runtime));
-        let held = wall().duration_since(before).unwrap_or_default() >= STEP;
-        let ready = runtime.block_on(within(STEP, async { 1 })) == Some(1);
+    fn scenario(clock: &Clock, runtime: &compio::runtime::Runtime) -> [bool; 4] {
+        let before = clock.wall();
+        clock.hold(STEP, Some(runtime));
+        let held = clock.wall().duration_since(before).unwrap_or_default() >= STEP;
+        let ready = runtime.block_on(clock.within(STEP, async { 1 })) == Some(1);
         let outrun = runtime
-            .block_on(within(STEP, pause_for(STEP * 10)))
+            .block_on(clock.within(STEP, clock.pause_for(STEP * 10)))
             .is_none();
-        let before = wall();
-        runtime.block_on(pause_for(STEP));
-        let paused = wall().duration_since(before).unwrap_or_default() >= STEP;
+        let before = clock.wall();
+        runtime.block_on(clock.pause_for(STEP));
+        let paused = clock.wall().duration_since(before).unwrap_or_default() >= STEP;
         [held, ready, outrun, paused]
     }
 
     // CONTRACT: clock_fake
     /// THE FAKE CLOCK ANSWERS AS THE HOST'S DOES (AU6): the same waits, run on
-    /// the host's clock and under `fake::Fake`, give the same answers: a hold
-    /// and a pause move the clock by their duration, an event already done
-    /// wins its bound, and a bound shorter than a pause wins over it.
+    /// the host's clock and on a fake one, give the same answers: a hold and a
+    /// pause move the clock by their duration, an event already done wins its
+    /// bound, and a bound shorter than a pause wins over it.
     ///
     /// Fails by: the fake moving time without the wait (a hold that returns
     /// with the clock unmoved), or firing timers out of deadline order (the
@@ -256,13 +330,34 @@ mod tests {
     #[test]
     fn the_fake_clock_answers_as_the_host_clock_does() {
         let runtime = compio::runtime::Runtime::new().expect("a runtime");
-        let on_host_clock = scenario(&runtime);
-        let real = on_host_clock;
-        let fake = {
-            let _held = fake::Fake::at(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000));
-            scenario(&runtime)
-        };
+        let real = scenario(&Clock::host(), &runtime);
+        let fake = scenario(
+            &Clock::fake_at(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000)),
+            &runtime,
+        );
         assert_eq!(fake, real, "the fake clock answers as the host's does");
         assert_eq!(real, [true; 4], "the host clock itself answers each wait");
+    }
+
+    /// A RUN'S CLOCK IS ITS OWN (AU30): moving one fake, or holding on it,
+    /// moves and counts nothing on another, while a clone is the same clock.
+    ///
+    /// Fails by: a fake or a hold count kept for the process, shared by every
+    /// clock.
+    #[test]
+    fn a_runs_clock_is_its_own() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let (mine, other) = (Clock::fake_at(at), Clock::fake_at(at));
+        let clone = mine.clone();
+        mine.hold(STEP, None);
+        assert!(mine.advance(STEP), "a fake moves");
+        assert_eq!(clone.wall(), at + STEP * 2, "a clone is the same clock");
+        assert_eq!(clone.held(), 1, "a clone counts the same holds");
+        assert_eq!(other.wall(), at, "another clock is unmoved");
+        assert_eq!(other.held(), 0, "another clock counts none of them");
+        assert!(
+            !Clock::host().advance(STEP),
+            "the host's clock is never moved"
+        );
     }
 }

@@ -163,7 +163,13 @@ pub fn describe_cached(
         && let Some(state) = state.as_deref()
         && let Some(path) = path.as_deref()
     {
-        write_cache(stores, path, &cache_key(&tracked, &stamps), &epoch);
+        write_cache(
+            stores,
+            &cache.clock(),
+            path,
+            &cache_key(&tracked, &stamps),
+            &epoch,
+        );
         // The retired record sat beside the state rather than under `cache/`.
         let _ = cache.files().remove_file(&state.join(RETIRED_FILE));
     }
@@ -285,8 +291,14 @@ fn read_cache(
 /// Nothing here can fail the run. A read-only state directory, a full disk, or a
 /// racing writer all leave the epoch already computed and correct — the cache is
 /// an optimization, and an optimization that can refuse the answer is a defect.
-fn write_cache(stores: &dyn batten_facts::unit_store::Stores, path: &Path, key: &str, epoch: &str) {
-    let written = crate::cache::now();
+fn write_cache(
+    stores: &dyn batten_facts::unit_store::Stores,
+    clock: &batten_ambient::clock::Clock,
+    path: &Path,
+    key: &str,
+    epoch: &str,
+) {
+    let written = crate::cache::now(clock);
     let body = format!(
         "{}.{:09} {epoch}",
         written.as_secs(),
@@ -1155,9 +1167,16 @@ mod tests {
             changed,
         };
         let tracked = vec!["batten.toml".to_owned()];
-        let before = crate::cache::now().saturating_sub(std::time::Duration::from_secs(60));
+        let clock = batten_ambient::clock::Clock::host();
+        let before = crate::cache::now(&clock).saturating_sub(std::time::Duration::from_secs(60));
         let key = cache_key(&tracked, &[stamp(before)]);
-        write_cache(&batten_facts::unit_store::OnDisk, &path, &key, "the-epoch");
+        write_cache(
+            &batten_facts::unit_store::OnDisk,
+            &clock,
+            &path,
+            &key,
+            "the-epoch",
+        );
         assert_eq!(
             read_cache(
                 &batten_facts::unit_store::OnDisk,
@@ -1169,7 +1188,7 @@ mod tests {
             Some("the-epoch"),
             "a file changed well before the write is vouched for"
         );
-        let after = crate::cache::now() + std::time::Duration::from_secs(60);
+        let after = crate::cache::now(&clock) + std::time::Duration::from_secs(60);
         assert!(
             read_cache(
                 &batten_facts::unit_store::OnDisk,

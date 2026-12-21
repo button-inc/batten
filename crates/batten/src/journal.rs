@@ -428,7 +428,7 @@ pub fn append(
     let stamped = match entry.at {
         Some(_) => entry.clone(),
         None => Entry {
-            at: Some(now_nanos()),
+            at: Some(now_nanos(&cache.clock())),
             ..entry.clone()
         },
     };
@@ -448,10 +448,10 @@ pub fn append(
 /// field. It is never an error: a journal append must not fail because the clock
 /// did.
 ///
-/// Read through [`crate::cache::now`], whose clock a case can pin, so the case
-/// can hold this conversion to the reading (CLOUD-2509).
-fn now_nanos() -> u64 {
-    u64::try_from(crate::cache::now().as_nanos()).unwrap_or(u64::MAX)
+/// Read from the run's `clock`, which a case pins, so the case can hold this
+/// conversion to the reading (CLOUD-2509, AU30).
+fn now_nanos(clock: &batten_ambient::clock::Clock) -> u64 {
+    u64::try_from(crate::cache::now(clock).as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Append one already-encoded line to a shard, durably.
@@ -1360,12 +1360,10 @@ mod tests {
     #[test]
     fn the_stamp_is_the_readings_nanoseconds() {
         let epoch = std::time::UNIX_EPOCH;
-        assert_eq!(
-            crate::cache::clock::at(epoch + std::time::Duration::from_nanos(4_200), now_nanos),
-            4_200
-        );
+        let at = |instant| now_nanos(&batten_ambient::clock::Clock::fake_at(instant));
+        assert_eq!(at(epoch + std::time::Duration::from_nanos(4_200)), 4_200);
         let beyond = epoch + std::time::Duration::from_secs(u64::MAX / 1_000_000_000 + 1);
-        assert_eq!(crate::cache::clock::at(beyond, now_nanos), u64::MAX);
+        assert_eq!(at(beyond), u64::MAX);
     }
 
     #[test]
