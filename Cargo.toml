@@ -304,7 +304,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # repository's filters is what git itself does — and it is not on any gate's
 # path: the patch identity still reads blobs from the odb and diffs them with
 # `imara-diff` taken directly, exactly as the block below describes.
-gix = { version = "0.87", default-features = false, features = [
+gix = { version = "0.90", default-features = false, features = [
   "revision",
   "sha1",
   "sha256",
