@@ -27,3 +27,35 @@ fn a_keyed_variable_is_read_from_the_runs_environment() {
     assert_eq!(unstated.code, 0, "{}", unstated.err);
     assert!(!unstated.out.contains("on-the-run"), "{}", unstated.out);
 }
+
+/// A forge runner's `CI`, stated only on the run's environment, switches the
+/// step cache off for that run: `step check` answers that the cache is off,
+/// and a run stating `CI` and the bypass unset does not. Fails by: whether a
+/// run is under CI being read from the process's environment, where `CI` is
+/// set for neither run.
+#[test]
+fn ci_stated_on_the_run_alone_switches_its_step_cache_off() {
+    let dir = crate::common::scratch_repo("step-check-run-ci");
+    let run = |env: batten_ambient::host::HostEnv| {
+        let entry = batten::Entry::in_process().with_parse_cache(std::sync::Arc::new(
+            batten::loader::config::ParseCache::process()
+                .for_one_run()
+                .with_host_env(env.unset(batten::step::BYPASS)),
+        ));
+        crate::common::run_in_entry(&dir, &["step", "check", "mystep"], entry)
+    };
+    let under_ci = run(batten_ambient::host::HostEnv::default().set("CI", "true"));
+    assert_eq!(under_ci.code, 0, "{}", under_ci.err);
+    assert!(
+        under_ci.out.contains("the cache is off here"),
+        "{}",
+        under_ci.out
+    );
+    let local = run(batten_ambient::host::HostEnv::default().unset("CI"));
+    assert_eq!(local.code, 0, "{}", local.err);
+    assert!(
+        !local.out.contains("the cache is off here"),
+        "{}",
+        local.out
+    );
+}

@@ -131,8 +131,10 @@ pub fn chosen(
 
 /// Whether this process runs under CI, where the baseline always runs.
 #[must_use]
-pub fn under_ci() -> bool {
-    batten_ambient::host::var("CI")
+pub fn under_ci(cache: &crate::config::ParseCache) -> bool {
+    cache
+        .env()
+        .var("CI")
         .is_some_and(|value| !value.trim().is_empty() && value != "false")
 }
 

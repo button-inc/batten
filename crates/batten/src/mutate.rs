@@ -5296,7 +5296,7 @@ impl ChangePass {
         names: &[String],
         command: &[String],
     ) -> Option<Self> {
-        if crate::step::bypassed() {
+        if crate::step::bypassed(cache) {
             return None;
         }
         let (base, changed) = change?;
@@ -5436,6 +5436,10 @@ pub struct CargoPass {
     root: PathBuf,
     diff: Option<PathBuf>,
     key: String,
+    /// The run's environment and scheme the key was read under, so
+    /// [`CargoPass::record`] re-keys the tree under the same run's settings.
+    env: batten_ambient::host::HostEnv,
+    scheme: u32,
 }
 
 impl CargoPass {
@@ -5443,17 +5447,19 @@ impl CargoPass {
     /// whole workspace where it is `None`; `None` under [`crate::step::bypassed`]
     /// or where a part of the key cannot be read, and the run goes on as before.
     #[must_use]
-    pub fn of(root: &Path, diff: Option<&Path>) -> Option<Self> {
-        if crate::step::bypassed() {
+    pub fn of(cache: &crate::config::ParseCache, root: &Path, diff: Option<&Path>) -> Option<Self> {
+        if crate::step::bypassed(cache) {
             return None;
         }
-        let key = cargo_pass_key(root, diff, crate::step::scheme(), &|name| {
-            batten_ambient::host::var(name)
-        })?;
+        let env = cache.env().into_owned();
+        let scheme = crate::step::scheme(cache);
+        let key = cargo_pass_key(root, diff, scheme, &|name| env.var(name))?;
         Some(Self {
             root: root.to_path_buf(),
             diff: diff.map(Path::to_path_buf),
             key,
+            env,
+            scheme,
         })
     }
 
@@ -5467,12 +5473,9 @@ impl CargoPass {
     /// Record this run as passing whole, ONLY WHERE THE TREE STILL KEYS AS IT
     /// DID WHEN THE RUN BEGAN: an edit made while it ran was never judged.
     pub fn record(&self, stores: &dyn batten_facts::unit_store::Stores) {
-        let now = cargo_pass_key(
-            &self.root,
-            self.diff.as_deref(),
-            crate::step::scheme(),
-            &|name| batten_ambient::host::var(name),
-        );
+        let now = cargo_pass_key(&self.root, self.diff.as_deref(), self.scheme, &|name| {
+            self.env.var(name)
+        });
         if now.as_deref() == Some(self.key.as_str()) {
             record_caught(
                 stores,
@@ -6160,7 +6163,7 @@ pub fn sweep_shard(
     // NOT UNDER CI (#1276), for `ChangePass::of`'s reason: a runner that keeps
     // its workspace would otherwise answer a confirmation from a record. Nothing
     // is replayed and nothing is recorded, so the run judges every row itself.
-    let bypassed = crate::step::bypassed();
+    let bypassed = crate::step::bypassed(cache);
     let record = record_dir(root).join(CAUGHT_RECORD);
     let (recorded, caught) = recorded_and_caught(stores, &record, &work, bypassed);
     let mut staged = Staged::new(root, work)?;

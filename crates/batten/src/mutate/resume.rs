@@ -6302,11 +6302,12 @@ mod tests {
         let command = [String::from("cargo")];
         assert!(
             crate::step::journal_for(
-                &crate::config::ParseCache::off(),
+                &crate::config::ParseCache::off()
+                    .with_host_env(batten_ambient::host::HostEnv::default().set("CI", "true")),
                 std::path::Path::new("."),
                 "suite",
                 &command,
-                (None, true),
+                None,
                 &mut said
             )
             .is_none()

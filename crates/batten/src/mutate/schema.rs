@@ -9166,7 +9166,7 @@ pub fn record_reach(
     let (carried, resumed, reasons) = carried_unless_ci(
         stores,
         &base,
-        (&inputs, crate::step::under_ci()),
+        (&inputs, crate::step::under_ci(cache)),
         identity,
         (&counting, over),
         index,
@@ -14886,7 +14886,7 @@ pub fn sweep(
     let stores = cache.stores();
     let root = tree.path();
     // READ ONCE, HERE (CLOUD-2850): whether no stored verdict may answer.
-    let ci = crate::step::under_ci();
+    let ci = crate::step::under_ci(cache);
     let state = mirror_state(root)?;
     // ONE SWEEP PER MIRROR, FOR THE WHOLE SWEEP: a second one would resync the
     // tree, rebuild into the target and judge under the first, and each would
@@ -16018,7 +16018,7 @@ fn reached(
     // unchanged tip takes none of them again, where the carry used to
     // recompute every candidate's on every lap.
     let memo_file = state.join(DIGEST_MEMO);
-    let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, crate::step::scheme()));
+    let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, crate::step::scheme(cache)));
     let own = |case: &Case| case_own_text(root, &dirs, case);
     let recompute =
         |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,

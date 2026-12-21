@@ -409,15 +409,15 @@ fn shown(key: &str) -> &str {
 /// Whether the cache is switched off here: under a forge runner's `$CI`, or
 /// [`BYPASS`]. Also the rule the mutation pass record follows
 /// (`mutate::ChangePass`), so every local-only answer is off in the same place.
-pub(crate) fn bypassed() -> bool {
-    under_ci() || set(BYPASS)
+pub(crate) fn bypassed(cache: &crate::config::ParseCache) -> bool {
+    under_ci(cache) || set(cache, BYPASS)
 }
 
 /// Whether this is a forge runner's `$CI`: the half of [`bypassed`] under which
 /// no journal answers either (CLOUD-2850). [`BYPASS`] switches off the receipt
 /// alone and keeps the journals, which a fixture needs to drive them.
-pub(crate) fn under_ci() -> bool {
-    under_ci_in(|name| batten_ambient::host::var(name).map(std::ffi::OsString::from))
+pub(crate) fn under_ci(cache: &crate::config::ParseCache) -> bool {
+    under_ci_in(|name| cache.env().var(name).map(std::ffi::OsString::from))
 }
 
 /// [`under_ci`], the environment read through `var`: `CI` set to something,
@@ -426,9 +426,11 @@ pub(crate) fn under_ci_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> b
     var("CI").is_some_and(|value| !value.is_empty())
 }
 
-/// Whether `name` is set to something.
-fn set(name: &str) -> bool {
-    batten_ambient::host::var(name)
+/// Whether `name` is set to something in the run's environment.
+fn set(cache: &crate::config::ParseCache, name: &str) -> bool {
+    cache
+        .env()
+        .var(name)
         .map(std::ffi::OsString::from)
         .is_some_and(|value| !value.is_empty())
 }
@@ -652,10 +654,12 @@ pub const SCHEME: u32 = 6;
 /// conformance case (C8, C13) can show that a rise misses every key without
 /// building a second engine; a release never reads the variable.
 #[must_use]
-pub fn scheme() -> u32 {
+pub fn scheme(cache: &crate::config::ParseCache) -> u32 {
     #[cfg(debug_assertions)]
     {
-        let raise = batten_ambient::host::var(SCHEME_RAISE_ENV)
+        let raise = cache
+            .env()
+            .var(SCHEME_RAISE_ENV)
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(0);
         SCHEME.saturating_add(raise)
@@ -686,7 +690,7 @@ fn material_with(
         "step {}",
         batten_facts::json::to_string(&row.id).ok()?
     )];
-    lines.push(format!("scheme {}", scheme()));
+    lines.push(format!("scheme {}", scheme(cache)));
     // The declaration itself: a receipt earned under one `inputs`/`tools` set
     // never answers under a narrower one.
     lines.push(row_line(row)?);
@@ -887,7 +891,7 @@ fn run_digest(
     // THE SCHEME TOO (CLOUD-3033, conformance C8): a record at this commit
     // answers before any key is taken, so a record of another scheme must
     // never be found, or a rise misses nothing at a commit already lapped.
-    lines.push(format!("scheme {}", scheme()));
+    lines.push(format!("scheme {}", scheme(cache)));
     crate::tools::digest(lines.join("\n").as_bytes())
 }
 
@@ -1154,7 +1158,7 @@ fn record_at_start(
     command: &[String],
     at: &AtCommit,
 ) {
-    if bypassed() || !declared(cache, root, step).as_ref().is_some_and(qualifies) {
+    if bypassed(cache) || !declared(cache, root, step).as_ref().is_some_and(qualifies) {
         return;
     }
     let run = run_digest(cache, args, command, at.shards);
@@ -1307,7 +1311,7 @@ fn record_close(
     start: &AtCommit,
     key: &str,
 ) {
-    if bypassed() {
+    if bypassed(cache) {
         return;
     }
     let Some(row) = declared(cache, root, step).filter(qualifies) else {
@@ -2784,7 +2788,7 @@ fn check(
     (artifacts, at): (Option<&Artifacts>, Option<&AtCommit>),
 ) -> Answer {
     announce(step);
-    if bypassed() {
+    if bypassed(cache) {
         return Answer::Off;
     }
     let row = declared(cache, root, step);
@@ -3008,7 +3012,7 @@ fn record_as(
     said: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    if bypassed() {
+    if bypassed(cache) {
         return Ok(ExitCode::Success);
     }
     let git_dir = crate::git::store_git_dir(root).ok();
@@ -3456,7 +3460,7 @@ async fn run_step_once(
     // BY THE ROW, NEVER BY THE ARGV (CLOUD-2785): `journal = "nextest"`. NOT
     // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
     // journal would answer a case from an earlier run.
-    let journaled = journal_for(cache, root, step, command, (artifacts, under_ci()), err);
+    let journaled = journal_for(cache, root, step, command, artifacts, err);
     let declared_argv = journaled
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
@@ -3570,7 +3574,7 @@ fn before_the_build(
     start: Option<&AtCommit>,
     err: &mut dyn Write,
 ) -> Option<Result<ExitCode>> {
-    if !bypassed()
+    if !bypassed(cache)
         && let Some(at) = start
         && declared(cache, root, step).as_ref().is_some_and(qualifies)
         && let Some(answer) = base_answer(cache, root, (step, args), command, at, err)
@@ -3625,7 +3629,7 @@ pub fn answer_before_running(
     // through `check` its counters line went to a sink, so a step the base
     // answered reported no `diff_base` and the lap measured nothing. `check`
     // is then asked without `at`, so a miss is compared once.
-    let based = start.as_ref().filter(|_| !bypassed()).and_then(|at| {
+    let based = start.as_ref().filter(|_| !bypassed(cache)).and_then(|at| {
         declared(cache, root, step)
             .as_ref()
             .is_some_and(qualifies)
@@ -4055,14 +4059,8 @@ pub fn run_selected(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let held = step_lock(cache, Path::new("."), step);
-    let Some((mut argv, root)) = journal_for(
-        cache,
-        Path::new("."),
-        step,
-        command,
-        (None, under_ci()),
-        err,
-    ) else {
+    let Some((mut argv, root)) = journal_for(cache, Path::new("."), step, command, None, err)
+    else {
         writeln!(
             err,
             "step run: --select needs a journaled nextest row; `{step}` is not one"
@@ -4109,13 +4107,13 @@ pub(crate) fn journal_for(
     root: &Path,
     step: &str,
     command: &[String],
-    (artifacts, ci): (Option<&Artifacts>, bool),
+    artifacts: Option<&Artifacts>,
     err: &mut dyn Write,
 ) -> Option<(crate::mutate::resume::Wrapped, crate::git::WorktreeRoot)> {
     // EVERY OUTCOME IS SAID ON THE STEP'S OWN CHANNEL (9 Dec, plan Phase A):
     // the lap's `test:cargo` ran unjournaled with no line saying why, and a
     // note on the raw process stderr reached no capture a lap shows.
-    if ci {
+    if under_ci(cache) {
         let _ = writeln!(err, "batten note journal unavailable for {step}: CI is set");
         return None;
     }

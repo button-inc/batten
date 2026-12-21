@@ -23344,7 +23344,7 @@ fn narrow_to_change(
                     &mutate_store(root)?,
                     MUTANT_DECLARED,
                     (&baseline, &head),
-                    since::under_ci(),
+                    since::under_ci(cache),
                 )?;
                 if chosen == baseline { base } else { chosen }
             }
@@ -23931,7 +23931,15 @@ fn run_mutate_cargo(
     let head = crate::git::head_commit(root)?;
     let whole_range = shard.is_none() && !mutate::whole_tree(cache);
     let baseline = base.clone();
-    let base = mutate_incremental(cache.files(), root, (&store, &head), base, whole_range, out)?;
+    let base = mutate_incremental(
+        cache,
+        cache.files(),
+        root,
+        (&store, &head),
+        base,
+        whole_range,
+        out,
+    )?;
     let Some((sources, listing)) = mutate_scope(root, &registry, base.as_deref(), &diff, out)?
     else {
         return Ok(ExitCode::Success);
@@ -23939,7 +23947,7 @@ fn run_mutate_cargo(
     // A RUN OVER A TREE ALREADY SEEN PASSING WHOLE IS ANSWERED (CLOUD-2253,
     // C7) before anything is listed, rendered or reached: a land lap's rerun
     // over the same tree paid all of it to find every verdict journaled.
-    let pass = mutate::CargoPass::of(root, listing);
+    let pass = mutate::CargoPass::of(cache, root, listing);
     if passed_whole(stores, pass.as_ref(), out)? {
         return Ok(ExitCode::Success);
     }
@@ -24028,7 +24036,7 @@ fn run_test_replay(
             &store,
             step,
             (&resolved, &head),
-            since::under_ci(),
+            since::under_ci(cache),
         )?
     } else {
         base.to_owned()
@@ -24059,6 +24067,7 @@ fn run_test_replay(
 /// its last passing run where one is in `base..head` (CLOUD-2973), said on
 /// `out` where it is not the baseline; `base` unchanged otherwise.
 fn mutate_incremental(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     (store, head): (&Path, &str),
@@ -24078,7 +24087,7 @@ fn mutate_incremental(
         store,
         MUTANT_CHANGED,
         (&baseline, head),
-        since::under_ci(),
+        since::under_ci(cache),
     )?;
     if chosen != baseline {
         writeln!(
@@ -25397,7 +25406,7 @@ impl ReceiptLedger {
         for facts in walked {
             let key = policy
                 .as_ref()
-                .map(|policy| commit_receipt_key(&material(&facts), policy, step::scheme()));
+                .map(|policy| commit_receipt_key(&material(&facts), policy, step::scheme(cache)));
             let hit = match (&units, &key) {
                 (Some(units), Some(key)) => matches!(
                     units.get(

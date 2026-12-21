@@ -1,0 +1,79 @@
+requires = "^1.18"
+summary = "Whether a run is under CI or bypassed, and the receipt scheme a debug build raises, are read from the run's environment (CLOUD-2904 AU30): `step::under_ci`, `step::bypassed`, `step::scheme`, `since::under_ci` and `mutate_incremental` take the run's parse cache and read through `cache.env()`, and `mutate::CargoPass::of` is handed it; every caller already holds the cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/step.rs",
+  "crates/batten/src/since.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/schema.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "under_ci",
+    "step::under_ci",
+    "crate::step::under_ci",
+    "since::under_ci",
+    "bypassed",
+    "crate::step::bypassed",
+    "scheme",
+    "step::scheme",
+    "crate::step::scheme",
+    "mutate_incremental",
+    "mutate::CargoPass::of",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "under_ci",
+    "scheme",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub(crate) fn under_ci() -> bool {
+    let note = "batten_ambient::host::var(\\"CI\\")"; // a decoy in a string
+    under_ci_in(|name| batten_ambient::host::var(name).map(std::ffi::OsString::from))
+}
+
+pub fn scheme() -> u32 {
+    let raise = batten_ambient::host::var(SCHEME_RAISE_ENV).unwrap_or_default();
+    SCHEME
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    let ci = crate::step::under_ci();
+    let line = format!("scheme {}", scheme());
+    let pass = mutate::CargoPass::of(root);
+    let other = fetch::bypassed(host);
+    let method = self.scheme();
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("CI")
+}
+"""
+after = """
+pub(crate) fn under_ci(cache: &crate::config::ParseCache) -> bool {
+    let note = "batten_ambient::host::var(\\"CI\\")"; // a decoy in a string
+    under_ci_in(|name| cache.env().var(name).map(std::ffi::OsString::from))
+}
+
+pub fn scheme(cache: &crate::config::ParseCache) -> u32 {
+    let raise = cache.env().var(SCHEME_RAISE_ENV).unwrap_or_default();
+    SCHEME
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    let ci = crate::step::under_ci(cache);
+    let line = format!("scheme {}", scheme(cache));
+    let pass = mutate::CargoPass::of(cache, root);
+    let other = fetch::bypassed(host);
+    let method = self.scheme();
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("CI")
+}
+"""
