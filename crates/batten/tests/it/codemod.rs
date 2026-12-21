@@ -550,6 +550,42 @@ fn a_parameter_joins_the_tuple_after_it() {
     );
 }
 
+/// A call inside a macro's token tree joins the same as a parsed call, as
+/// `pair-arguments` and `add-leading-argument` already rewrite there: a recipe
+/// chaining the three otherwise leaves a call in `assert!(…)` half-joined,
+/// `f(x, (y, z))`, which the compiler refuses (AU30, 21 Dec).
+///
+/// Fails by: a call in a macro left unjoined, a nested call's commas taken for
+/// the outer call's, a method or a string of the same name joined, a call
+/// already joined joined again, or a second run rewriting anything.
+#[test]
+fn a_call_in_a_macro_joins_its_tuple() {
+    const SOURCE: &str = "fn v(stores: &S, (files, fixture): (&F, &X), out: u8) -> R { g() }\n\
+                          fn w() { assert!(v(s, (f, g(1, 2)), 1)); let all = vec![s.v(s, (f, x), 1), v((s, f, x), 1)]; assert_eq!(1, 1, \"v(s, (f, x), 1)\"); }\n";
+    const CALLER: &str =
+        "fn t() { assert!(policy::load(&census, (&OnDisk, &Disk), &root).is_err()); }\n";
+    let join = |source: &str| {
+        codemod::join_tuple_argument(source, Edition::E2024, "v", "stores", None).expect("parses")
+    };
+    let once = join(SOURCE);
+    assert_eq!(
+        once,
+        "fn v((stores, files, fixture): (&S, &F, &X), out: u8) -> R { g() }\n\
+         fn w() { assert!(v((s, f, g(1, 2)), 1)); let all = vec![s.v(s, (f, x), 1), v((s, f, x), 1)]; assert_eq!(1, 1, \"v(s, (f, x), 1)\"); }\n"
+    );
+    assert_eq!(join(&once), once, "a second run rewrites nothing");
+    let at = |source: &str| {
+        codemod::join_tuple_argument(source, Edition::E2024, "policy::load", "census", Some(0))
+            .expect("parses")
+    };
+    let joined = at(CALLER);
+    assert_eq!(
+        joined, "fn t() { assert!(policy::load((&census, &OnDisk, &Disk), &root).is_err()); }\n",
+        "a position joins a qualified call in a macro too"
+    );
+    assert_eq!(at(&joined), joined, "and a second run rewrites nothing");
+}
+
 /// Two parameters fold into one tuple, the definition and every bare call
 /// alike (task 58: threading `root` puts a verb over clippy's limit).
 ///

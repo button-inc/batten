@@ -857,11 +857,6 @@ pub fn run(
         config_in,
         command,
     } = cli;
-    // THE EVALUATOR CENSUS IS THIS RUN'S (CLOUD-2904): `-vv` reports what this
-    // verb evaluated, so a second run in one process never reads the first's
-    // counts. Concurrent runs in one process still share it, owed to the run's
-    // own value with the rest of its process-wide state (task 58).
-    policy::reset_run_census();
     batten_core::lease::supply_local_writes(batten_core::lease::LocalWrites {
         write_objects: batten_core::gitwrite::write_objects,
         compare_and_swap_ref: batten_core::gitwrite::compare_and_swap_ref,
@@ -13919,8 +13914,7 @@ fn admission_anchor(
         // set that will not load leaves no honest way to ask who publishes the
         // predicate, and `head()` is never weaker than what shipped.
         let Ok(bundles) = policy::load(
-            cache.stores(),
-            cache.files(),
+            (cache.census(), cache.stores(), cache.files()),
             root,
             &policy_rows,
             policy::Vocabulary::from(config),
@@ -14422,8 +14416,7 @@ fn run_policy_test(
     let stores = cache.stores();
     let config = resolve::resolve(cache, root, overrides)?;
     let bundles = policy::load(
-        stores,
-        cache.files(),
+        (cache.census(), stores, cache.files()),
         root,
         &config.rules,
         policy::Vocabulary {
@@ -14575,7 +14568,7 @@ fn run_policy_test(
     }
     // Which evaluator decided each case (#1276), and how many cases the
     // coverage sweep — a report, never a verdict — ran on the interpreter.
-    report_policy_executions(mode, err)?;
+    report_policy_executions(cache.census(), mode, err)?;
     output::message(
         mode,
         Verbosity::Debug,
@@ -35165,8 +35158,7 @@ fn filed_here_rows(
         .cloned()
         .collect();
     let bundles = policy::load(
-        stores,
-        cache.files(),
+        (cache.census(), stores, cache.files()),
         root,
         &policy_rows,
         policy::Vocabulary::from(&config),
@@ -41093,8 +41085,8 @@ fn announce_config(mode: Mode, err: &mut dyn Write, config: &resolve::Resolved) 
 ///
 /// Pointer-only (non-negotiable rule 4): an id, two counts and a duration. Never
 /// a path, never a scanned byte.
-fn report_rule_costs(mode: Mode, err: &mut dyn Write) -> Result<()> {
-    report_policy_executions(mode, err)?;
+fn report_rule_costs(census: &policy::Census, mode: Mode, err: &mut dyn Write) -> Result<()> {
+    report_policy_executions(census, mode, err)?;
     let costs = rules::rule_costs();
     if costs.is_empty() {
         return Ok(());
@@ -41152,11 +41144,16 @@ fn report_rule_costs(mode: Mode, err: &mut dyn Write) -> Result<()> {
 /// line makes the evaluator visible beside the cost it explains — one line per
 /// bundle that ran on the interpreter, with its [`policy::Fallback`], and one
 /// total. Pointer-only: an id, a reason token and counts.
-fn report_policy_executions(mode: Mode, err: &mut dyn Write) -> Result<()> {
+fn report_policy_executions(
+    census: &policy::Census,
+    mode: Mode,
+    err: &mut dyn Write,
+) -> Result<()> {
     // The total prints even over nothing evaluated: "no verdict ran on the
     // interpreter" is the line a reader looks for, and its absence must not
-    // read the same as a run that never got here.
-    let census = policy::execution_census();
+    // read the same as a run that never got here. The census is the run's
+    // (AU30): what this run's loads evaluated, never another run's.
+    let census = census.counts();
     let (mut bytecode, mut interpreted) = (0usize, 0usize);
     for (id, how, count) in &census {
         match how {
@@ -41278,7 +41275,7 @@ fn run_rules(
         &root,
         opts,
     )?;
-    report_rule_costs(mode, err)?;
+    report_rule_costs(cache.census(), mode, err)?;
     if live {
         perform_requested_sinks(cache.files(), surface, &root, &scan);
     }
@@ -44597,7 +44594,9 @@ mod tests {
             super::policy::compile("census probe", &sources, &batten_facts::json::json!({}))
                 .unwrap();
         let _ = super::policy::deny(&bundle, "{}");
-        let interpreted: usize = super::policy::execution_census()
+        let interpreted: usize = bundle
+            .census()
+            .counts()
             .into_iter()
             .filter(|(_, how, _)| matches!(how, super::policy::Execution::Interpreted(_)))
             .map(|(_, _, count)| count)
@@ -44611,7 +44610,7 @@ mod tests {
             ..super::Mode::default()
         };
         let mut err = Vec::new();
-        super::report_policy_executions(mode, &mut err).unwrap();
+        super::report_policy_executions(bundle.census(), mode, &mut err).unwrap();
         let said = String::from_utf8(err).unwrap();
         assert!(
             said.contains(&format!(" {interpreted} interpreted evaluation(s)")),

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e465e9cefc33651756bc447de389961efa0c9728d27e8bc39b0eb0d48f869cda" }
+engine = { source = "73dfa33ae731aaac2011af5f63c26493983cd704620983f7ac23e4fcaae73760" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23114,3 +23114,11 @@ file = "crates/batten-codemods/recipes/pin-repair-takes-the-runs-cache.toml"
 [[codemod]]
 name = "pin-repair-under-the-argument-limit"
 file = "crates/batten-codemods/recipes/pin-repair-under-the-argument-limit.toml"
+
+[[codemod]]
+name = "policy-bundle-carries-a-census"
+file = "crates/batten-codemods/recipes/policy-bundle-carries-a-census.toml"
+
+[[codemod]]
+name = "policy-load-cases-hand-a-census"
+file = "crates/batten-codemods/recipes/policy-load-cases-hand-a-census.toml"

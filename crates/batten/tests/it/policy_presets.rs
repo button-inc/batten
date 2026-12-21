@@ -233,8 +233,11 @@ fn rows_at_real_scopes(id: &str, name: &str) -> Vec<Rule> {
 fn a_preset_predicate_denies_and_is_green_by_turns() {
     let root = scratch("denies");
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[preset_row("trunk", "trunk-based")],
         policy::Vocabulary::EMPTY,
@@ -279,8 +282,11 @@ fn a_preset_predicate_denies_and_is_green_by_turns() {
 fn the_commit_hygiene_preset_decides_both_ways() {
     let root = scratch("hygiene");
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[preset_row("hygiene", "commit-hygiene")],
         policy::Vocabulary::EMPTY,
@@ -314,8 +320,11 @@ fn the_commit_hygiene_preset_decides_both_ways() {
 fn the_mise_preset_names_the_task_and_fails_open_on_a_stale_receipt() {
     let root = scratch("mise");
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[preset_row("mise", "mise")],
         policy::Vocabulary::EMPTY,
@@ -398,8 +407,11 @@ fn the_mise_preset_names_the_task_and_fails_open_on_a_stale_receipt() {
 fn an_unknown_preset_name_is_refused_at_load() {
     let root = scratch("unknown");
     let err = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[preset_row("typo", "trunk-basd")],
         policy::Vocabulary::EMPTY,
@@ -423,8 +435,11 @@ fn an_unknown_preset_name_is_refused_at_load() {
 fn enabling_no_preset_yields_no_preset_predicates() {
     let root = scratch("opt-in");
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[],
         policy::Vocabulary::EMPTY,
@@ -464,8 +479,11 @@ fn a_preset_id_colliding_with_an_in_repo_id_is_refused_at_load() {
     .expect("an in-repo row");
 
     let err = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[preset_row("trunk", "trunk-based"), mine],
         policy::Vocabulary::EMPTY,
@@ -667,8 +685,11 @@ fn preset_suite_problems(root: &std::path::Path, name: &str) -> Vec<String> {
         // hand-maintained: an advertised name that does not load at its own
         // scope fails here (CLOUD-1269/1279).
         let bundles = policy::load(
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            (
+                &std::sync::Arc::default(),
+                &batten_facts::unit_store::OnDisk,
+                &batten::fsio::files::Disk,
+            ),
             root,
             &[row],
             policy::Vocabulary::EMPTY,
@@ -773,8 +794,11 @@ fn tree_preset_row(id: &str, preset: &str) -> Rule {
 fn loaded(name: &str, row: Rule) -> policy::Bundle {
     let root = scratch(name);
     let mut bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row],
         policy::Vocabulary::EMPTY,
@@ -1067,8 +1091,11 @@ fn a_mediated_module_reading_a_tree_key_is_refused_at_load() {
     .expect("a mediated row");
 
     let err = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[crossed],
         policy::Vocabulary::EMPTY,
@@ -1098,8 +1125,11 @@ fn a_mediated_module_reading_a_tree_key_is_refused_at_load() {
     }))
     .expect("a tree row");
     policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[fine],
         policy::Vocabulary::EMPTY,
@@ -1138,8 +1168,11 @@ fn a_tree_module_reading_a_call_fact_is_refused_at_load() {
     };
 
     let err = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("tree")],
         policy::Vocabulary::EMPTY,
@@ -1160,8 +1193,11 @@ fn a_tree_module_reading_a_call_fact_is_refused_at_load() {
     // THE ANTI-VACUITY MIRROR. The same module, on the surface that emits
     // `facts`, loads — so this refuses a wrong surface rather than a fact.
     policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("mediated_call")],
         policy::Vocabulary::EMPTY,
@@ -1555,8 +1591,11 @@ fn an_excepted_module_lets_a_local_copy_load_without_collision() {
     .expect("an in-repo row");
 
     let collision = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[cloud_row(&[]), copy.clone()],
         policy::Vocabulary::EMPTY,
@@ -1570,8 +1609,11 @@ fn an_excepted_module_lets_a_local_copy_load_without_collision() {
     );
 
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[cloud_row(&["subagent-is-preapproved"]), copy.clone()],
         policy::Vocabulary::EMPTY,
@@ -1588,8 +1630,11 @@ fn an_excepted_module_lets_a_local_copy_load_without_collision() {
     )
     .expect("extend the copy");
     let added = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[cloud_row(&["subagent-is-preapproved"]), copy],
         policy::Vocabulary::EMPTY,
@@ -1604,8 +1649,11 @@ fn an_excepted_module_lets_a_local_copy_load_without_collision() {
 fn an_except_naming_no_module_is_refused_at_load() {
     let root = scratch("except-unknown");
     let err = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[cloud_row(&["plan-mode-refuses-write"])],
         policy::Vocabulary::EMPTY,
@@ -1625,8 +1673,11 @@ fn an_except_naming_no_module_is_refused_at_load() {
     // A module the preset ships at the OTHER scope excepts nothing here either.
     assert!(
         policy::load(
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            (
+                &std::sync::Arc::default(),
+                &batten_facts::unit_store::OnDisk,
+                &batten::fsio::files::Disk
+            ),
             &root,
             &[cloud_row(&["mcp-grants-are-honoured"])],
             policy::Vocabulary::EMPTY,
@@ -1726,8 +1777,11 @@ fn ejecting_plan_mode_refuses_writes_carries_its_call_closure() {
         ]
     );
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &dir,
         config.rules(),
         policy::Vocabulary::EMPTY,

@@ -1,0 +1,35 @@
+requires = "^1.2"
+summary = "every policy bundle built counts its evaluations into a census of its own until a run's load hands it the run's (CLOUD-2904 AU30): the evaluator census is never the process's"
+edition = "2024"
+roots = ["crates/batten/src/policy.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "Bundle", after = "engines", field = "census", value = "std::sync::Arc::default()" },
+]
+fixtures = [
+  { before = """
+// Bundle { engines }
+fn f() -> Bundle {
+    let s = "Bundle { engines: built, }";
+    let o = Other {
+        engines: built,
+    };
+    Bundle {
+        id,
+        engines: built,
+    }
+}
+""", after = """
+// Bundle { engines }
+fn f() -> Bundle {
+    let s = "Bundle { engines: built, }";
+    let o = Other {
+        engines: built,
+    };
+    Bundle {
+        id,
+        engines: built,
+        census: std::sync::Arc::default(),
+    }
+}
+""" },
+]

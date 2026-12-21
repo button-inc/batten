@@ -161,8 +161,11 @@ fn judge() -> &'static Judge {
             }))
             .expect("the row the committed config declares");
         let bundle = batten::policy::load(
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            (
+                &std::sync::Arc::default(),
+                &batten_facts::unit_store::OnDisk,
+                &batten::fsio::files::Disk,
+            ),
             &common::at_root("."),
             &[row],
             batten::policy::Vocabulary::EMPTY,

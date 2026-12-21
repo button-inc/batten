@@ -461,6 +461,9 @@ pub struct Bundle {
     /// besides a lazy interpreter's own count: on the bundle, never the
     /// process (AU26).
     engines: std::sync::atomic::AtomicUsize,
+    /// The census this bundle's evaluations count into ([`Census`]): the run's,
+    /// handed at [`load_from`], else one of its own; shared by its clones.
+    census: std::sync::Arc<Census>,
 }
 
 /// What a bundle reads off the tree input document: see [`Bundle::tree_reads`].
@@ -814,6 +817,20 @@ impl Bundle {
         self
     }
 
+    /// The census this bundle's evaluations count into: the run's where a
+    /// load handed one, else its own (AU30).
+    #[must_use]
+    pub fn census(&self) -> &Census {
+        &self.census
+    }
+
+    /// This bundle counting its evaluations into `census`, a run's, from now on.
+    #[must_use]
+    fn counted_in(mut self, census: &std::sync::Arc<Census>) -> Self {
+        self.census = std::sync::Arc::clone(census);
+        self
+    }
+
     /// The severity a denial from this bundle is reported at.
     ///
     /// Resolved exactly as [`crate::config_model::Rule::severity_for`] resolves it —
@@ -913,6 +930,8 @@ impl Clone for Bundle {
             descriptions: AtomicUsize::new(self.descriptions.load(Ordering::Relaxed)),
             // Likewise the engines: a clone builds none.
             engines: AtomicUsize::new(self.engines.load(Ordering::Relaxed)),
+            // A clone evaluates into the same census: it is the same bundle.
+            census: std::sync::Arc::clone(&self.census),
         }
     }
 }
@@ -1112,8 +1131,7 @@ fn source_key(rule: &Rule) -> Result<&str> {
 /// at the gate, which is the whole reason this function drives a query it throws
 /// away.
 pub fn load(
-    stores: &dyn batten_facts::unit_store::Stores,
-    files: &dyn crate::fsio::files::Files,
+    run: Run<'_>,
     root: &Path,
     rules: &[Rule],
     vocabulary: Vocabulary<'_>,
@@ -1121,7 +1139,7 @@ pub fn load(
     reference: Option<&str>,
 ) -> Result<Vec<Bundle>> {
     load_from(
-        (stores, files),
+        run,
         root,
         rules,
         vocabulary,
@@ -1317,10 +1335,7 @@ fn load_checked(
 /// As [`load`]: a [`UsageError`] (exit `1`) for any module that will not read,
 /// compile or validate where it was read from.
 pub fn load_from(
-    (stores, files): (
-        &dyn batten_facts::unit_store::Stores,
-        &dyn crate::fsio::files::Files,
-    ),
+    (census, stores, files): Run<'_>,
     root: &Path,
     rules: &[Rule],
     vocabulary: Vocabulary<'_>,
@@ -1460,7 +1475,7 @@ pub fn load_from(
             )?;
             let declared = bundle.declared.clone();
             claim_ids(&mut ids, &declared, source_key)?;
-            bundles.push(bundle.with_severity(rule));
+            bundles.push(bundle.with_severity(rule).counted_in(census));
             continue;
         }
 
@@ -1492,7 +1507,7 @@ pub fn load_from(
 
         claim_ids(&mut ids, &declared, where_it_came_from)?;
 
-        bundles.push(bundle.with_severity(rule));
+        bundles.push(bundle.with_severity(rule).counted_in(census));
     }
 
     if checks == ModuleChecks::Run {
@@ -2161,6 +2176,7 @@ fn compile_stripped(
         reads: std::sync::OnceLock::new(),
         descriptions: std::sync::atomic::AtomicUsize::new(0),
         engines: built,
+        census: std::sync::Arc::default(),
     })
 }
 
@@ -2257,6 +2273,7 @@ pub fn compile(
         reads: std::sync::OnceLock::new(),
         descriptions: std::sync::atomic::AtomicUsize::new(0),
         engines: built,
+        census: std::sync::Arc::default(),
     })
 }
 
@@ -2654,44 +2671,51 @@ impl std::fmt::Display for Execution {
     }
 }
 
-/// Every verdict evaluation this process ran, per bundle and evaluator: the
-/// census `-vv` prints and `policy_execution` gates. A counter, never a clock.
-static EXECUTIONS: std::sync::Mutex<BTreeMap<(String, Execution), usize>> =
-    std::sync::Mutex::new(BTreeMap::new());
+/// Every verdict evaluation a run ran, per bundle and evaluator: the census
+/// `-vv` prints and `policy_execution` gates. A counter, never a clock.
+///
+/// THE RUN'S VALUE, NEVER THE PROCESS'S (CLOUD-2904 AU30): a run's loaders hand
+/// every bundle they load the run's census ([`crate::config::ParseCache::census`]),
+/// and a bundle built outside a load counts into one of its own, shared by its
+/// clones, so a case reads the bundles it built and no case beside it moves the
+/// count.
+#[derive(Debug, Default)]
+pub struct Census(std::sync::Mutex<BTreeMap<(String, Execution), usize>>);
 
-/// Start a run's census from nothing: [`execution_census`] then counts only
-/// what the run evaluates (CLOUD-2904).
-pub fn reset_run_census() {
-    if let Ok(mut held) = EXECUTIONS.lock() {
-        held.clear();
-    }
-}
-
-/// Count one verdict evaluation of `bundle`.
-fn record_execution(bundle: &Bundle) {
-    record_as(&bundle.id, bundle.execution());
-}
-
-/// Count one evaluation of bundle `id` against the evaluator `how` that ran it:
-/// a verdict, or a `policy test` case, which decides that verb's verdict.
-fn record_as(id: &str, how: Execution) {
-    if let Ok(mut held) = EXECUTIONS.lock() {
+impl Census {
+    /// Count one evaluation of bundle `id` against the evaluator `how` that ran
+    /// it: a verdict, or a `policy test` case, which decides that verb's verdict.
+    fn record(&self, id: &str, how: Execution) {
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *held.entry((id.to_owned(), how)).or_insert(0) += 1;
     }
+
+    /// Every evaluation counted: `(bundle id, evaluator, count)`, by id (#1276).
+    #[must_use]
+    pub fn counts(&self) -> Vec<(String, Execution, usize)> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|((id, how), count)| (id.clone(), *how, *count))
+            .collect()
+    }
 }
 
-/// Every verdict evaluation this process has run: `(bundle id, evaluator,
-/// count)`, by id (#1276).
-#[must_use]
-pub fn execution_census() -> Vec<(String, Execution, usize)> {
-    EXECUTIONS.lock().map_or_else(
-        |_| Vec::new(),
-        |held| {
-            held.iter()
-                .map(|((id, how), count)| (id.clone(), *how, *count))
-                .collect()
-        },
-    )
+/// What a policy load reads through and counts into: the run's census, unit
+/// stores and filesystem (AU30, AU31) — every one the run's value.
+pub type Run<'a> = (
+    &'a std::sync::Arc<Census>,
+    &'a dyn batten_facts::unit_store::Stores,
+    &'a dyn crate::fsio::files::Files,
+);
+
+/// Count one verdict evaluation of `bundle`, in the census it carries.
+fn record_execution(bundle: &Bundle) {
+    bundle.census.record(&bundle.id, bundle.execution());
 }
 
 /// Evaluate `bundle` over `input`, reading only the rules named (CLOUD-2236).
@@ -4142,6 +4166,7 @@ fn read_cached(
         reads: std::sync::OnceLock::new(),
         descriptions: std::sync::atomic::AtomicUsize::new(0),
         engines: std::sync::atomic::AtomicUsize::new(0),
+        census: std::sync::Arc::default(),
     })
 }
 
@@ -4244,6 +4269,7 @@ fn read_checked(
         reads: std::sync::OnceLock::new(),
         descriptions: std::sync::atomic::AtomicUsize::new(0),
         engines: std::sync::atomic::AtomicUsize::new(0),
+        census: std::sync::Arc::default(),
     };
     Some((bundle, entry.classes))
 }
@@ -4841,7 +4867,7 @@ pub fn rewrite(bundle: &Bundle, input: &str) -> Look<Vec<Rewrite>> {
 pub fn strings(bundle: &Bundle, input: &str, rule: &str) -> Look<Vec<String>> {
     // An arbitrary rule name has no entry point, so this reads the interpreter
     // only — its callers load with every check, never from the cache. Not a
-    // verdict evaluation, so it is not counted in [`execution_census`].
+    // verdict evaluation, so it is not counted in the bundle's [`Census`].
     let Some(engine) = bundle.evaluator.engine() else {
         return Look::CouldNotLook;
     };
@@ -8590,10 +8616,14 @@ fn verdicts(
     for (id, path) in discovered {
         let verdict =
             if let Some(Some(verdict)) = decided.get(&(id.module.as_str(), id.name.as_str())) {
-                record_as(&bundle.id, Execution::Bytecode { cached });
+                bundle
+                    .census
+                    .record(&bundle.id, Execution::Bytecode { cached });
                 *verdict
             } else {
-                record_as(&bundle.id, Execution::Interpreted(why));
+                bundle
+                    .census
+                    .record(&bundle.id, Execution::Interpreted(why));
                 if interpreter.is_none() {
                     let mut fresh = engine.clone();
                     // The document already parsed above, not the text again.
@@ -9066,8 +9096,7 @@ pub fn case(
     // collapse) to the unnarrowed run every `verify` makes: a case is a
     // question about one module, which those cannot change.
     let bundles = load(
-        stores,
-        cache.files(),
+        (cache.census(), stores, cache.files()),
         root,
         std::slice::from_ref(rule),
         Vocabulary {
@@ -9179,8 +9208,7 @@ pub(crate) fn policy_rule_verdict(
     }
     let config = crate::resolve::resolve(cache, root, &crate::resolve::Overrides::default())?;
     let bundles = load(
-        stores,
-        cache.files(),
+        (cache.census(), stores, cache.files()),
         root,
         &config.rules,
         Vocabulary {
@@ -10611,12 +10639,14 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             .unwrap();
         }
         assert!(
-            execution_census()
+            bundle
+                .census()
+                .counts()
                 .iter()
                 .any(|(id, how, _)| id == "suite-cached"
                     && *how == Execution::Bytecode { cached: true }),
             "{:?}",
-            execution_census()
+            bundle.census().counts()
         );
     }
 

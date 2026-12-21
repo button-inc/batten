@@ -4352,9 +4352,10 @@ pub fn pair_arguments(
 /// only when `at` names it. A definition whose next parameter is not a tuple
 /// pattern of a tuple type is left, and so are its calls. A second run
 /// rewrites nothing: the parameter is gone, and each joined call's argument
-/// in its place is now a tuple. A call inside a macro's tokens is left, and a
-/// call passing a tuple held in a binding (`f(x, pair)`) too: the compiler
-/// names each.
+/// in its place is now a tuple. A call inside a macro's tokens joins the same
+/// ([`macro_joins`]), as [`pair_arguments`] and [`add_leading_argument`] rewrite
+/// there too; a call passing a tuple held in a binding (`f(x, pair)`) is left:
+/// the compiler names it.
 ///
 /// # Errors
 ///
@@ -4454,12 +4455,124 @@ pub fn join_tuple_argument(
             format!("({}, {rest})", lead.syntax()),
         ));
     }
+    spans.extend(macro_joins(&root, function, position));
     spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut edited = source.to_owned();
     for (range, text) in spans {
         edited.replace_range(range, &text);
     }
     Ok(edited)
+}
+
+/// The joins for calls `function(..)` inside a macro's token tree
+/// (`assert!(f(x, (y, z)))`), which the parser leaves as tokens, the same as
+/// [`join_tuple_argument`] makes for a parsed call: the argument at `at`,
+/// where it is no tuple and the next one is a parenthesised list with a comma,
+/// joins that list, `(x, y, z)`. A call's arguments are its tree's top-level
+/// items split at commas, as [`macro_pairs`] splits them, so a nested call's
+/// commas never split; a method, and a call preceded by `::` it does not name,
+/// are left.
+fn macro_joins(
+    root: &ra_ap_syntax::SyntaxNode,
+    function: &str,
+    at: usize,
+) -> Vec<(std::ops::Range<usize>, String)> {
+    use ra_ap_syntax::{SyntaxElement, SyntaxKind};
+    let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+    let span = |group: &[SyntaxElement]| -> Option<std::ops::Range<usize>> {
+        Some(
+            usize::from(group.first()?.text_range().start())
+                ..usize::from(group.last()?.text_range().end()),
+        )
+    };
+    // A parenthesised list holding a comma: a tuple, as tokens.
+    let tuple = |group: &[SyntaxElement]| -> Option<ra_ap_syntax::SyntaxNode> {
+        match group {
+            [SyntaxElement::Node(one)]
+                if one.first_token().map(|open| open.kind()) == Some(SyntaxKind::L_PAREN)
+                    && one
+                        .children_with_tokens()
+                        .any(|item| item.kind() == SyntaxKind::COMMA) =>
+            {
+                Some(one.clone())
+            }
+            _ => None,
+        }
+    };
+    let mut spans = Vec::new();
+    for tree in root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::TOKEN_TREE)
+    {
+        let items: Vec<_> = tree
+            .children_with_tokens()
+            .filter(|item| !trivia(item.kind()))
+            .collect();
+        for found in 0..items.len() {
+            let Some(start) = path_start(&items, found, function) else {
+                continue;
+            };
+            let bare = start
+                .checked_sub(1)
+                .and_then(|before| items.get(before))
+                .is_none_or(|before| {
+                    !matches!(
+                        before.kind(),
+                        SyntaxKind::DOT
+                            | SyntaxKind::COLON2
+                            | SyntaxKind::COLON
+                            | SyntaxKind::FN_KW
+                    )
+                });
+            let Some(args) = items.get(found + 1).and_then(|next| next.as_node()) else {
+                continue;
+            };
+            if !bare
+                || args.first_token().map(|open| open.kind()) != Some(SyntaxKind::L_PAREN)
+                || shadowed(&tree, function)
+            {
+                continue;
+            }
+            let inner: Vec<SyntaxElement> = args
+                .children_with_tokens()
+                .filter(|item| !trivia(item.kind()))
+                .collect();
+            let inner = inner.get(1..inner.len().saturating_sub(1)).unwrap_or(&[]);
+            let groups: Vec<&[SyntaxElement]> = inner
+                .split(|item| item.kind() == SyntaxKind::COMMA)
+                .filter(|group| !group.is_empty())
+                .collect();
+            let (Some(lead), Some(next)) = (groups.get(at), groups.get(at + 1)) else {
+                continue;
+            };
+            let Some(list) = tuple(next) else {
+                continue;
+            };
+            if tuple(lead).is_some() {
+                continue;
+            }
+            let (Some(lead_span), Some(next_span)) = (span(lead), span(next)) else {
+                continue;
+            };
+            let offset = usize::from(tree.text_range().start());
+            let whole = tree.text().to_string();
+            let lead_text = &whole[lead_span.start - offset..lead_span.end - offset];
+            let text = list.text().to_string();
+            let Some(rest) = text
+                .trim()
+                .strip_prefix('(')
+                .and_then(|text| text.strip_suffix(')'))
+            else {
+                continue;
+            };
+            let rest = rest.trim().trim_end_matches(',').trim();
+            spans.push((
+                lead_span.start..next_span.end,
+                format!("({lead_text}, {rest})"),
+            ));
+        }
+    }
+    spans
 }
 
 /// The folds for bare calls `function(..)` inside a macro's token tree

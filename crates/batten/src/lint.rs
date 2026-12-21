@@ -714,8 +714,9 @@ fn loaded_from_tree(
     dir: &Path,
     config: &crate::config_model::Config,
 ) -> Result<Vec<crate::policy::Bundle>> {
+    // A census of its own: `config lint` reports no evaluator census.
     let bundles = crate::policy::load_from(
-        (stores, files),
+        (&std::sync::Arc::default(), stores, files),
         dir,
         config.rules(),
         crate::policy::Vocabulary::from(config),
@@ -2258,8 +2259,11 @@ mod tests {
         let (dir, text) = bundle_tree("lint-bundle-waiver");
         let config = config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap();
         let bundles = crate::policy::load(
-            &batten_facts::unit_store::OnDisk,
-            &crate::fsio::files::Disk,
+            (
+                &std::sync::Arc::default(),
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+            ),
             &dir,
             config.rules(),
             crate::policy::Vocabulary::from(&config),

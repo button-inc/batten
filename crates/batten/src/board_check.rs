@@ -396,6 +396,9 @@ pub struct Decided {
     /// The evaluators built for this decision's bundle ([`crate::policy::Bundle::engines`]):
     /// `0` when the preset was read whole from the cache.
     pub engines: usize,
+    /// The evaluations this decision's bundle ran, by evaluator
+    /// ([`crate::policy::Census::counts`]): its own count, never the process's.
+    pub executions: Vec<(String, crate::policy::Execution, usize)>,
 }
 
 impl Decided {
@@ -561,6 +564,7 @@ fn decide(
         notes,
         frontier,
         engines: bundle.engines(),
+        executions: bundle.census().counts(),
     })
 }
 
@@ -1747,12 +1751,12 @@ mod tests {
             super::decide(&batten_facts::unit_store::OnDisk, &root, super::GRAPH, &[]).unwrap();
         assert_eq!(warm.engines, 0, "a warm decision compiles nothing");
         assert!(
-            crate::policy::execution_census()
+            warm.executions
                 .iter()
                 .any(|(id, how, _)| id == super::PRESET
                     && *how == crate::policy::Execution::Bytecode { cached: true }),
             "{:?}",
-            crate::policy::execution_census()
+            warm.executions
         );
     }
 
@@ -1893,6 +1897,7 @@ mod tests {
             notes: notes.iter().map(|note| (*note).to_owned()).collect(),
             frontier: Vec::new(),
             engines: 0,
+            executions: Vec::new(),
         }
     }
 

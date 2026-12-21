@@ -99,8 +99,11 @@ fn load(
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     );
     policy::load(
-        stores,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            stores,
+            &batten::fsio::files::Disk,
+        ),
         root,
         &[row(&id, "cached.rego")],
         vocabulary,
@@ -149,8 +152,11 @@ fn load_as(
         ..policy::Vocabulary::EMPTY
     };
     policy::load(
-        stores,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            stores,
+            &batten::fsio::files::Disk,
+        ),
         root,
         &[row(id, "cached.rego")],
         vocabulary,
@@ -563,8 +569,11 @@ fn mediated_row_answers_alike(slot: usize) {
     let stores = batten_facts::unit_store::InMemory::default();
     let load_at = |checks| {
         policy::load(
-            &stores,
-            &batten::fsio::files::Disk,
+            (
+                &std::sync::Arc::default(),
+                &stores,
+                &batten::fsio::files::Disk,
+            ),
             &repo,
             &rows,
             vocabulary,

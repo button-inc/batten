@@ -71,8 +71,11 @@ fn hold(found: &[String]) {
 fn the_whole_policy_set_loads_under_run_on_bytecode() {
     let (repo, resolved) = policy_rows::resolved();
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &repo,
         &resolved.rules,
         policy_rows::vocabulary(&resolved),
@@ -123,8 +126,11 @@ fn row_at_every_load(slot: usize) {
     .enumerate()
     {
         let bundles = policy::load(
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            (
+                &std::sync::Arc::default(),
+                &batten_facts::unit_store::OnDisk,
+                &batten::fsio::files::Disk,
+            ),
             &repo,
             std::slice::from_ref(row),
             vocabulary,
@@ -300,8 +306,11 @@ fn preset_bundles(slot: usize, label: &str) -> Option<Vec<policy::Bundle>> {
     common::init_repo(&root);
     // A selection with nothing in it is the loader's refusal to make.
     policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row],
         policy::Vocabulary::EMPTY,
@@ -319,8 +328,11 @@ fn row_answers_alike(slot: usize, half: usize) {
         return;
     };
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &repo,
         std::slice::from_ref(row),
         policy_rows::vocabulary(&resolved),
@@ -400,8 +412,11 @@ fn localise_parity_splits() {
     let vocabulary = policy_rows::vocabulary(&resolved);
     let data = batten::pattern::data_document(&resolved.patterns);
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &repo,
         &resolved.rules,
         vocabulary,
@@ -482,8 +497,11 @@ fn every_shipped_preset_module_decides_on_bytecode() {
             // A selection with nothing in it is the loader's refusal to make,
             // not this case's: no module, nothing to evaluate.
             let Ok(bundles) = policy::load(
-                &batten_facts::unit_store::OnDisk,
-                &batten::fsio::files::Disk,
+                (
+                    &std::sync::Arc::default(),
+                    &batten_facts::unit_store::OnDisk,
+                    &batten::fsio::files::Disk,
+                ),
                 &root,
                 &[row],
                 policy::Vocabulary::EMPTY,
@@ -584,7 +602,9 @@ fn a_verdict_evaluation_is_counted_against_its_evaluator() {
         Execution::Interpreted(Fallback::NotOffered)
     );
     let _ = policy::deny(&bundle, "{}");
-    let count = policy::execution_census()
+    let count = bundle
+        .census()
+        .counts()
         .into_iter()
         .find(|(id, how, _)| {
             id == "census probe" && *how == Execution::Interpreted(Fallback::NotOffered)
@@ -594,6 +614,70 @@ fn a_verdict_evaluation_is_counted_against_its_evaluator() {
         count,
         Some(1),
         "one interpreted evaluation, with its reason"
+    );
+}
+
+/// Each run's load counts into that run's census and no other (AU30): two
+/// runs load the same row, only the first evaluates, and the second's census
+/// stays empty while the first's holds its evaluation.
+///
+/// Fails by: the census held by the process rather than the run, or a load
+/// leaving its bundles counting into one of their own.
+#[test]
+fn a_runs_census_counts_only_its_own_loads() {
+    use batten::fsio::files::FilesAt as _;
+
+    let files = batten::fsio::files::Memory::new();
+    let root = files.scratch("census-per-run");
+    files.create_dir_all_at(&root).expect("an in-memory root");
+    files
+        .replace_at(root.join("probe.rego"), PROBE)
+        .expect("the probe is written in memory");
+    let row: batten::config_model::Rule =
+        batten_facts::json::from_value(batten_facts::json::json!({
+            "id": "census run probe",
+            "kind": "policy",
+            "scope": "mediated_call",
+            "module": "probe.rego",
+            "severity": "deny",
+        }))
+        .expect("a policy row the loader accepts");
+    let load = |census: &std::sync::Arc<policy::Census>| {
+        policy::load(
+            (
+                census,
+                &batten_facts::unit_store::InMemory::default(),
+                &files,
+            ),
+            &root,
+            std::slice::from_ref(&row),
+            policy::Vocabulary::EMPTY,
+            ModuleChecks::SkipOnHotPath,
+            None,
+        )
+        .unwrap_or_else(|err| panic!("the probe loads from memory: {err}"))
+    };
+    let (first, second) = (
+        std::sync::Arc::<policy::Census>::default(),
+        std::sync::Arc::<policy::Census>::default(),
+    );
+    let evaluated = load(&first);
+    let _idle = load(&second);
+    let _ = policy::deny(&evaluated[0], "{}");
+    assert_eq!(
+        first
+            .counts()
+            .iter()
+            .map(|(_, _, count)| count)
+            .sum::<usize>(),
+        1,
+        "the evaluating run's census holds its one evaluation: {:?}",
+        first.counts()
+    );
+    assert!(
+        second.counts().is_empty(),
+        "the other run's census holds nothing: {:?}",
+        second.counts()
     );
 }
 
@@ -738,8 +822,11 @@ fn row_cases_alike(slot: usize) {
         return;
     };
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &repo,
         std::slice::from_ref(row),
         policy_rows::vocabulary(&resolved),

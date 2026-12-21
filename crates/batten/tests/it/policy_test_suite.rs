@@ -695,8 +695,11 @@ fn a_registered_module_with_tests_still_loads_and_denies() {
     let dir = Fixture::new("policy-test-still-denies").build();
     fs::write(dir.join("probe.rego"), CORRECT).expect("write module");
     let bundles = policy::load(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         Path::new(&dir),
         &[row("probe", "probe.rego")],
         fixtures(&dir),

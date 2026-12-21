@@ -3698,6 +3698,10 @@ pub struct ParseCache {
     /// on this value (AU30), so two runs in one process never answer from each
     /// other's repair.
     pins: std::sync::Mutex<crate::pinned::Memo>,
+    /// The policy evaluator census this run's loads count into, see
+    /// [`crate::policy::Census`]: held on this value (AU30), so `-vv` reports
+    /// what this run evaluated and no other.
+    census: std::sync::OnceLock<std::sync::Arc<crate::policy::Census>>,
 }
 
 /// The entry filed at `path` under exactly `key`, in the run's unit stores.
@@ -3735,7 +3739,14 @@ impl ParseCache {
             stores: None,
             findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             pins: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            census: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The policy evaluator census this run's loads count into.
+    #[must_use]
+    pub fn census(&self) -> &std::sync::Arc<crate::policy::Census> {
+        self.census.get_or_init(std::sync::Arc::default)
     }
 
     /// This run keeping its unit stores in `stores` rather than on disk

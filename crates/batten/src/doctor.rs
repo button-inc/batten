@@ -3237,9 +3237,9 @@ fn unminted_facts(
     if mediated.is_empty() {
         return Vec::new();
     }
+    // A census of its own: doctor reports no evaluator census.
     let Ok(bundles) = crate::policy::load(
-        stores,
-        files,
+        (&std::sync::Arc::default(), stores, files),
         dir,
         &mediated,
         crate::policy::Vocabulary {

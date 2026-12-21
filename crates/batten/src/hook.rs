@@ -4585,9 +4585,9 @@ impl Policy {
             // (1.638x). Both are the same rule: the mediated call loads and
             // decides; a config fault is reported where config faults are
             // reported.
+            // A census of its own: a mediated call reports no evaluator census.
             bundles: crate::policy::load(
-                stores,
-                files,
+                (&std::sync::Arc::default(), stores, files),
                 root,
                 &resolved
                     .rules
@@ -18419,8 +18419,11 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: crate::policy::load(
-                &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                (
+                    &std::sync::Arc::default(),
+                    &batten_facts::unit_store::OnDisk,
+                    &crate::fsio::files::Disk,
+                ),
                 &dir,
                 &[row],
                 crate::policy::Vocabulary {
@@ -25943,8 +25946,11 @@ deny contains "refused by themodule" if {
             );
         }
         let bundles = crate::policy::load(
-            &batten_facts::unit_store::OnDisk,
-            &crate::fsio::files::Disk,
+            (
+                &std::sync::Arc::default(),
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+            ),
             &dir,
             &loaded,
             crate::policy::Vocabulary {
