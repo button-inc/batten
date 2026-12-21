@@ -2401,6 +2401,7 @@ type TreeMemo = (
     String,
 );
 
+// PROCESS-WIDE: keyed by the tree it read and checked against every keyed path's stat on each read, so it never answers for a tree that moved; any run asking is owed it
 static TREE_MEMO: std::sync::Mutex<Option<TreeMemo>> = std::sync::Mutex::new(None);
 
 /// The tree's [`schema::tree_ids_digest`], read whole only when a stat moved.

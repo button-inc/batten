@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+// PROCESS-WIDE: the test process's containment: the one built batten binary every in-process case names in place of the test binary, set once, as `testing::contain_state` is
 /// The batten binary an in-process case named as this engine's own image
 /// ([`run_as`]).
 static IMAGE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
