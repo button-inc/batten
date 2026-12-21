@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "eb74775fee1e5fc07ec17a16ab50c4437c762df227b741742cc6071847e19f90" }
+engine = { source = "bc5c6f46fd5e5a6ec51da83ba0b6b44050e3d4fd60bb1d00d643ead5aedc600d" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22970,3 +22970,27 @@ file = "crates/batten-codemods/recipes/mutate-carry-takes-the-runs-stores.toml"
 [[codemod]]
 name = "replay-journal-carries-the-runs-stores"
 file = "crates/batten-codemods/recipes/replay-journal-carries-the-runs-stores.toml"
+
+[[codemod]]
+name = "policy-load-defined-with-the-runs-stores"
+file = "crates/batten-codemods/recipes/policy-load-defined-with-the-runs-stores.toml"
+
+[[codemod]]
+name = "policy-test-defined-with-the-runs-stores"
+file = "crates/batten-codemods/recipes/policy-test-defined-with-the-runs-stores.toml"
+
+[[codemod]]
+name = "policy-load-pairs-stores-with-files"
+file = "crates/batten-codemods/recipes/policy-load-pairs-stores-with-files.toml"
+
+[[codemod]]
+name = "rule-run-inputs-carry-the-runs-stores"
+file = "crates/batten-codemods/recipes/rule-run-inputs-carry-the-runs-stores.toml"
+
+[[codemod]]
+name = "board-decide-takes-the-runs-stores"
+file = "crates/batten-codemods/recipes/board-decide-takes-the-runs-stores.toml"
+
+[[codemod]]
+name = "policy-cache-cases-own-their-stores"
+file = "crates/batten-codemods/recipes/policy-cache-cases-own-their-stores.toml"

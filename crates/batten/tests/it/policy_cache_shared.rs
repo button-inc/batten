@@ -115,6 +115,7 @@ fn child_loads_the_module() {
             ..policy::Vocabulary::EMPTY
         };
         let bundle = policy::load(
+            &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
             &root,
             &[row("shared probe")],

@@ -1050,7 +1050,10 @@ fn roots_entry(repo: &gix::Repository) -> Option<(PathBuf, String)> {
 /// The prior answer: `raw`, `tip` and `root` lines, each a hex id. Anything
 /// unreadable is a miss, and the full walk answers instead.
 fn read_roots(path: &Path, cache_key: &str) -> Option<RootsEntry> {
-    let body = String::from_utf8(batten_facts::cache::read(path, cache_key)?.into_vec()).ok()?;
+    let body = String::from_utf8(
+        batten_facts::cache::read(&batten_facts::unit_store::OnDisk, path, cache_key)?.into_vec(),
+    )
+    .ok()?;
     let mut held = RootsEntry {
         raw: Vec::new(),
         tips: Vec::new(),
@@ -1086,7 +1089,12 @@ fn write_roots(path: &Path, cache_key: &str, held: &RootsEntry) {
         body.push_str(root);
         body.push('\n');
     }
-    batten_facts::cache::write(path, cache_key, body.as_bytes());
+    batten_facts::cache::write(
+        &batten_facts::unit_store::OnDisk,
+        path,
+        cache_key,
+        body.as_bytes(),
+    );
 }
 
 /// Open the repository containing `dir`, isolated from the ambient environment.
@@ -1891,7 +1899,7 @@ fn settled_identity(path: &Path, started: std::time::Duration) -> Option<String>
 /// file it read still stands, else `None`.
 fn walk_memo_read(root: &Path) -> Option<Vec<String>> {
     let (entry, key) = walk_memo_entry(root)?;
-    let body = batten_facts::cache::read(&entry, &key)?;
+    let body = batten_facts::cache::read(&batten_facts::unit_store::OnDisk, &entry, &key)?;
     let memo: WalkMemo = batten_facts::json::from_slice(&body).ok()?;
     let stands = |(rel, identity): &(String, String)| {
         settled_identity(&root.join(rel), memo.started).as_deref() == Some(identity.as_str())
@@ -1936,7 +1944,7 @@ fn walk_memo_write(
         started,
     };
     if let Ok(body) = batten_facts::json::to_vec(&memo) {
-        batten_facts::cache::write(&entry, &key, &body);
+        batten_facts::cache::write(&batten_facts::unit_store::OnDisk, &entry, &key, &body);
     }
 }
 
@@ -6126,10 +6134,9 @@ impl IdentityMemo {
                 )
             });
         let mut known = std::collections::HashMap::new();
-        if let Some(body) = entry
-            .as_ref()
-            .and_then(|(path, key)| crate::cache::read(path, key))
-            && let Ok(body) = std::str::from_utf8(&body)
+        if let Some(body) = entry.as_ref().and_then(|(path, key)| {
+            crate::cache::read(&batten_facts::unit_store::OnDisk, path, key)
+        }) && let Ok(body) = std::str::from_utf8(&body)
         {
             for line in body.lines() {
                 // A line that is not a well-formed identity is not remembered,
@@ -6200,7 +6207,12 @@ impl IdentityMemo {
             body.push_str(identity.as_deref().unwrap_or(NO_IDENTITY));
             body.push('\n');
         }
-        crate::cache::write(&path, &key, body.as_bytes());
+        crate::cache::write(
+            &batten_facts::unit_store::OnDisk,
+            &path,
+            &key,
+            body.as_bytes(),
+        );
     }
 }
 
@@ -6395,7 +6407,7 @@ fn merge_base_kept(
     // every pack object on the way inflated again, on every check.
     let entry = merge_base_entry(repo, one, other);
     if let Some((path, key)) = &entry
-        && let Some(body) = batten_facts::cache::read(path, key)
+        && let Some(body) = batten_facts::cache::read(&batten_facts::unit_store::OnDisk, path, key)
         && let Ok(said) = std::str::from_utf8(&body)
     {
         return gix::ObjectId::from_hex(said.as_bytes())
@@ -6408,7 +6420,12 @@ fn merge_base_kept(
         .flatten()
         .map(|found| found.detach().to_string());
     if let Some((path, key)) = &entry {
-        batten_facts::cache::write(path, key, found.as_deref().unwrap_or("none").as_bytes());
+        batten_facts::cache::write(
+            &batten_facts::unit_store::OnDisk,
+            path,
+            key,
+            found.as_deref().unwrap_or("none").as_bytes(),
+        );
     }
     found
 }
@@ -8169,7 +8186,8 @@ pub fn metadata_facts(
             let key = batten_facts::cache::key(COMMIT_META_FORMAT, &[subject.commit.as_bytes()]);
             let cached = cache.as_ref().and_then(|path| {
                 batten_facts::json::from_slice::<CommitMeta>(
-                    &batten_facts::cache::read(path, &key)?.into_vec(),
+                    &batten_facts::cache::read(&batten_facts::unit_store::OnDisk, path, &key)?
+                        .into_vec(),
                 )
                 .ok()
             });
@@ -8181,7 +8199,12 @@ pub fn metadata_facts(
                 let meta = commit_meta(&repo, &subject.commit)?;
                 if let (Some(path), Ok(body)) = (cache.as_ref(), batten_facts::json::to_vec(&meta))
                 {
-                    batten_facts::cache::write(path, &key, &body);
+                    batten_facts::cache::write(
+                        &batten_facts::unit_store::OnDisk,
+                        path,
+                        &key,
+                        &body,
+                    );
                 }
                 Some(meta)
             });
@@ -10199,7 +10222,7 @@ mod tests {
         assert_eq!(root_commits(&dir).unwrap(), std::slice::from_ref(&first));
         let (entry, _) = roots_entry(&open_fresh(&dir).unwrap()).expect("a cache entry path");
         assert!(
-            batten_facts::cache::held(&entry),
+            batten_facts::cache::held(&batten_facts::unit_store::OnDisk, &entry),
             "the roots cache was never written"
         );
         let repo = gix::open(&dir).expect("open");
@@ -10348,7 +10371,12 @@ mod tests {
         let repo = open(&dir).unwrap();
         let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).unwrap();
         let (path, key) = merge_base_entry(&repo, id(&third), id(&second)).expect("a kept entry");
-        batten_facts::cache::write(&path, &key, first.as_bytes());
+        batten_facts::cache::write(
+            &batten_facts::unit_store::OnDisk,
+            &path,
+            &key,
+            first.as_bytes(),
+        );
         // THE DISK LAYER ITSELF (18 Dec): `merge_base_of` answers from the
         // process's memo first (S5), which already holds the walked base, so
         // asking it again never reached the kept entry and this case read the

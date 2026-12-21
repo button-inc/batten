@@ -3710,16 +3710,18 @@ enum Entries {
 
 /// The entry filed at `path` under exactly `key`, from wherever `cache` files.
 fn read_entry(cache: &ParseCache, path: &Path, key: &str) -> Option<crate::cache::Body> {
+    let stores = cache.stores();
     match &cache.entries {
-        Entries::OnDisk => batten_facts::cache::read(path, key),
+        Entries::OnDisk => batten_facts::cache::read(stores, path, key),
         Entries::Held(units) => crate::cache::read_in(units, &held_row(path)?, key),
     }
 }
 
 /// File `body` at `path` under `key`, wherever `cache` files. Best-effort.
 fn write_entry(cache: &ParseCache, path: &Path, key: &str, body: &[u8]) {
+    let stores = cache.stores();
     match &cache.entries {
-        Entries::OnDisk => batten_facts::cache::write(path, key, body),
+        Entries::OnDisk => batten_facts::cache::write(stores, path, key, body),
         Entries::Held(units) => {
             if let Some(row) = held_row(path) {
                 crate::cache::write_in(units, &row, key, body);

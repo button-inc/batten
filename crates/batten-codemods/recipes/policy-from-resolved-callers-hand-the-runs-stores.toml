@@ -1,0 +1,36 @@
+requires = "^1.18"
+summary = "Every call of `Policy::from_resolved` hands where its run keeps its unit stores (AU31), so the policy load it makes opens its compiled-bundle cache there"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "Policy::from_resolved",
+    "hook::Policy::from_resolved",
+    "batten::hook::Policy::from_resolved",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "hook::Policy::from_resolved",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "config_write_breaks",
+    "load_hook_config",
+    "land_ready_owes",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn policy(stores: &dyn Stores, files: &dyn Files) -> Policy {
+    let note = "Policy::from_resolved(files)"; // a decoy in a string
+    let _ = Config::from_resolved(files);
+    hook::Policy::from_resolved(files, &resolved)
+}
+"""
+after = """
+fn policy(stores: &dyn Stores, files: &dyn Files) -> Policy {
+    let note = "Policy::from_resolved(files)"; // a decoy in a string
+    let _ = Config::from_resolved(files);
+    hook::Policy::from_resolved(stores, files, &resolved)
+}
+"""

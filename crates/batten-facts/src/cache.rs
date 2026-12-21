@@ -156,7 +156,10 @@ fn claim_path(units: &crate::unit_store::Units, exe: &str, partition: &str) {
 /// hook call re-parsed the config, recompiled every policy and rewrote both.
 /// Where the path runs through the running binary's own partition, the row
 /// is keyed by everything below `<cache>`, in `<cache>`'s one store.
-fn row_of(path: &Path) -> Option<(std::sync::Arc<crate::unit_store::Units>, Vec<u8>)> {
+fn row_of(
+    stores: &dyn crate::unit_store::Stores,
+    path: &Path,
+) -> Option<(std::sync::Arc<crate::unit_store::Units>, Vec<u8>)> {
     if let Some(own) = partition()
         && let Some(at) = path
             .ancestors()
@@ -170,7 +173,7 @@ fn row_of(path: &Path) -> Option<(std::sync::Arc<crate::unit_store::Units>, Vec<
             .map(|part| part.to_str())
             .collect::<Option<Vec<_>>>()?
             .join("/");
-        let units = crate::unit_store::open_shared(&root.join(STORE)).ok()?;
+        let units = stores.open(&root.join(STORE)).ok()?;
         return Some((units, key.into_bytes()));
     }
     let partition = path.parent()?;
@@ -180,7 +183,7 @@ fn row_of(path: &Path) -> Option<(std::sync::Arc<crate::unit_store::Units>, Vec<
         partition.file_name()?.to_str()?,
         path.file_name()?.to_str()?
     );
-    let units = crate::unit_store::open_shared(&root.join(STORE)).ok()?;
+    let units = stores.open(&root.join(STORE)).ok()?;
     Some((units, key.into_bytes()))
 }
 
@@ -239,8 +242,8 @@ pub fn content_key(format: &str, inputs: &[&[u8]]) -> String {
 /// whether the entry answers this question at all, and the length and digest
 /// decide whether the bytes are the ones written.
 #[must_use]
-pub fn read(path: &Path, key: &str) -> Option<Body> {
-    let (units, row) = row_of(path)?;
+pub fn read(stores: &dyn crate::unit_store::Stores, path: &Path, key: &str) -> Option<Body> {
+    let (units, row) = row_of(stores, path)?;
     read_in(&units, &row, key)
 }
 
@@ -290,8 +293,8 @@ impl std::ops::Deref for Body {
 }
 
 /// Store `body` at `path` under `key`, in one durable transaction.
-pub fn write(path: &Path, key: &str, body: &[u8]) {
-    let Some((units, row)) = row_of(path) else {
+pub fn write(stores: &dyn crate::unit_store::Stores, path: &Path, key: &str, body: &[u8]) {
+    let Some((units, row)) = row_of(stores, path) else {
         return;
     };
     write_in(&units, &row, key, body);
@@ -311,21 +314,21 @@ pub fn write_in(units: &crate::unit_store::Units, row: &[u8], key: &str, body: &
 
 /// Whether an entry is filed at `path`, whatever it holds.
 #[must_use]
-pub fn held(path: &Path) -> bool {
-    raw(path).is_some()
+pub fn held(stores: &dyn crate::unit_store::Stores, path: &Path) -> bool {
+    raw(stores, path).is_some()
 }
 
 /// The bytes filed at `path`, key and check lines included, or `None`.
 #[must_use]
-pub fn raw(path: &Path) -> Option<Vec<u8>> {
-    let (units, row) = row_of(path)?;
+pub fn raw(stores: &dyn crate::unit_store::Stores, path: &Path) -> Option<Vec<u8>> {
+    let (units, row) = row_of(stores, path)?;
     units.get(crate::unit_store::FACTS, &row).ok()?
 }
 
 /// File `bytes` at `path` as they are, unchecked: for a case that forges or
 /// tears an entry. Best-effort, as [`write`] is.
-pub fn put_raw(path: &Path, bytes: &[u8]) {
-    if let Some((units, row)) = row_of(path) {
+pub fn put_raw(stores: &dyn crate::unit_store::Stores, path: &Path, bytes: &[u8]) {
+    if let Some((units, row)) = row_of(stores, path) {
         let _ = units.put(crate::unit_store::FACTS, &row, bytes, "-");
     }
 }
@@ -335,8 +338,8 @@ pub fn put_raw(path: &Path, bytes: &[u8]) {
 /// binary which wrote it, so cannot derive the partition. `None` where no
 /// partition holds one.
 #[must_use]
-pub fn find(root: &Path, name: &str) -> Option<PathBuf> {
-    let units = crate::unit_store::open_shared(&root.join(STORE)).ok()?;
+pub fn find(stores: &dyn crate::unit_store::Stores, root: &Path, name: &str) -> Option<PathBuf> {
+    let units = stores.open(&root.join(STORE)).ok()?;
     let suffix = format!("/{name}");
     units
         .scan(crate::unit_store::FACTS)
@@ -644,9 +647,15 @@ mod tests {
     fn an_entry_answers_its_own_key_with_its_own_bytes() {
         let dir = scratch("roundtrip");
         let path = dir.join("cache").join("0123456789abcdef").join("entry");
-        write(&path, "key-a", b"body");
-        assert_eq!(read(&path, "key-a").as_deref(), Some(&b"body"[..]));
-        assert!(read(&path, "key-b").is_none(), "another key is a miss");
+        write(&crate::unit_store::OnDisk, &path, "key-a", b"body");
+        assert_eq!(
+            read(&crate::unit_store::OnDisk, &path, "key-a").as_deref(),
+            Some(&b"body"[..])
+        );
+        assert!(
+            read(&crate::unit_store::OnDisk, &path, "key-b").is_none(),
+            "another key is a miss"
+        );
     }
 
     /// CLOUD-2904: an entry filed one directory below the running binary's
@@ -660,9 +669,12 @@ mod tests {
         let own = partition().expect("the test binary names itself");
         let cache = dir.join("cache");
         let path = cache.join(own).join("config").join("entry.digest");
-        write(&path, "key", b"body");
+        write(&crate::unit_store::OnDisk, &path, "key", b"body");
         retire_directories(&cache);
-        assert_eq!(read(&path, "key").as_deref(), Some(&b"body"[..]));
+        assert_eq!(
+            read(&crate::unit_store::OnDisk, &path, "key").as_deref(),
+            Some(&b"body"[..])
+        );
     }
 
     /// THE SELF-VALIDATING ENTRY: a body cut short or overwritten in place —
@@ -671,19 +683,25 @@ mod tests {
     fn a_torn_entry_is_a_miss_not_a_wrong_answer() {
         let dir = scratch("torn");
         let path = dir.join("cache").join("0123456789abcdef").join("entry");
-        let (units, row) = row_of(&path).expect("a row");
+        let (units, row) = row_of(&crate::unit_store::OnDisk, &path).expect("a row");
         let table = crate::unit_store::FACTS;
-        write(&path, "key", b"the whole body");
+        write(&crate::unit_store::OnDisk, &path, "key", b"the whole body");
         let mut bytes = units.get(table, &row).expect("read").expect("held");
         bytes.truncate(bytes.len() - 3);
         units.put(table, &row, &bytes, "-").expect("tear");
-        assert!(read(&path, "key").is_none(), "a truncated body is a miss");
-        write(&path, "key", b"the whole body");
+        assert!(
+            read(&crate::unit_store::OnDisk, &path, "key").is_none(),
+            "a truncated body is a miss"
+        );
+        write(&crate::unit_store::OnDisk, &path, "key", b"the whole body");
         let mut bytes = units.get(table, &row).expect("read").expect("held");
         let last = bytes.len() - 1;
         bytes[last] = 0;
         units.put(table, &row, &bytes, "-").expect("zero");
-        assert!(read(&path, "key").is_none(), "a zeroed byte is a miss");
+        assert!(
+            read(&crate::unit_store::OnDisk, &path, "key").is_none(),
+            "a zeroed byte is a miss"
+        );
     }
 
     /// The key moves with every input and with the format tag.

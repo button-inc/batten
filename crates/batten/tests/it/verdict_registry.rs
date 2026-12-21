@@ -64,6 +64,7 @@ fn load(
 ) -> anyhow::Result<Vec<policy::Bundle>> {
     let (root, module) = tree(name, source);
     policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &[row("gate", &module)],
@@ -360,6 +361,7 @@ fn a_vendored_preset_loads_with_no_consumer_rows_at_all() {
     }))
     .expect("a preset row the loader accepts");
     let bundles = policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &[preset],

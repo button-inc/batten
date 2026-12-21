@@ -106,7 +106,15 @@ fn suite_with_scope(source: &str, mediated: bool) -> Suite {
         &batten_facts::json::json!({}),
     )
     .expect("the fixture compiles");
-    match policy::test(&bundle, "{}", mediated, None).expect("the suite runs") {
+    match policy::test(
+        &batten_facts::unit_store::OnDisk,
+        &bundle,
+        "{}",
+        mediated,
+        None,
+    )
+    .expect("the suite runs")
+    {
         Look::Is(suite) => suite,
         Look::IsNot | Look::CouldNotLook => panic!("the suite did not run"),
     }
@@ -687,6 +695,7 @@ fn a_registered_module_with_tests_still_loads_and_denies() {
     let dir = Fixture::new("policy-test-still-denies").build();
     fs::write(dir.join("probe.rego"), CORRECT).expect("write module");
     let bundles = policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         Path::new(&dir),
         &[row("probe", "probe.rego")],

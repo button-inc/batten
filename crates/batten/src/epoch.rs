@@ -127,6 +127,7 @@ pub fn describe_cached(
     dir: &Path,
     base_ref: Option<&str>,
 ) -> Result<(String, Vec<String>)> {
+    let stores = cache.stores();
     // Under `--config-from` the epoch covers a git ref, not the working tree, so
     // a filesystem stamp describes the wrong bytes entirely. Cold path only.
     if base_ref.is_some() {
@@ -148,7 +149,7 @@ pub fn describe_cached(
 
     if let Some(stamps) = stamps.as_ref()
         && let Some(path) = path.as_deref()
-        && let Some(epoch) = read_cache(path, &cache_key(&tracked, stamps), stamps)
+        && let Some(epoch) = read_cache(stores, path, &cache_key(&tracked, stamps), stamps)
     {
         return Ok((epoch, tracked));
     }
@@ -162,7 +163,7 @@ pub fn describe_cached(
         && let Some(state) = state.as_deref()
         && let Some(path) = path.as_deref()
     {
-        write_cache(path, &cache_key(&tracked, &stamps), &epoch);
+        write_cache(stores, path, &cache_key(&tracked, &stamps), &epoch);
         // The retired record sat beside the state rather than under `cache/`.
         let _ = cache.files().remove_file(&state.join(RETIRED_FILE));
     }
@@ -262,8 +263,13 @@ fn cache_path(state: &Path) -> Option<PathBuf> {
 /// strictly older than the entry's write time may have been rewritten in the
 /// same timestamp tick, with every stamped field unchanged, so the entry cannot
 /// vouch for it.
-fn read_cache(path: &Path, key: &str, stamps: &[crate::cache::Stamp]) -> Option<String> {
-    let body = String::from_utf8(crate::cache::read(path, key)?.into_vec()).ok()?;
+fn read_cache(
+    stores: &dyn batten_facts::unit_store::Stores,
+    path: &Path,
+    key: &str,
+    stamps: &[crate::cache::Stamp],
+) -> Option<String> {
+    let body = String::from_utf8(crate::cache::read(stores, path, key)?.into_vec()).ok()?;
     let (written, epoch) = body.split_once(' ')?;
     let (secs, nanos) = written.split_once('.')?;
     let written = std::time::Duration::new(secs.parse().ok()?, nanos.parse().ok()?);
@@ -279,14 +285,14 @@ fn read_cache(path: &Path, key: &str, stamps: &[crate::cache::Stamp]) -> Option<
 /// Nothing here can fail the run. A read-only state directory, a full disk, or a
 /// racing writer all leave the epoch already computed and correct — the cache is
 /// an optimization, and an optimization that can refuse the answer is a defect.
-fn write_cache(path: &Path, key: &str, epoch: &str) {
+fn write_cache(stores: &dyn batten_facts::unit_store::Stores, path: &Path, key: &str, epoch: &str) {
     let written = crate::cache::now();
     let body = format!(
         "{}.{:09} {epoch}",
         written.as_secs(),
         written.subsec_nanos()
     );
-    crate::cache::write(path, key, body.as_bytes());
+    crate::cache::write(stores, path, key, body.as_bytes());
 }
 
 /// The config whose `[epoch] tracked` list governs, from the same place its
@@ -1151,15 +1157,27 @@ mod tests {
         let tracked = vec!["batten.toml".to_owned()];
         let before = crate::cache::now().saturating_sub(std::time::Duration::from_secs(60));
         let key = cache_key(&tracked, &[stamp(before)]);
-        write_cache(&path, &key, "the-epoch");
+        write_cache(&batten_facts::unit_store::OnDisk, &path, &key, "the-epoch");
         assert_eq!(
-            read_cache(&path, &key, &[stamp(before)]).as_deref(),
+            read_cache(
+                &batten_facts::unit_store::OnDisk,
+                &path,
+                &key,
+                &[stamp(before)]
+            )
+            .as_deref(),
             Some("the-epoch"),
             "a file changed well before the write is vouched for"
         );
         let after = crate::cache::now() + std::time::Duration::from_secs(60);
         assert!(
-            read_cache(&path, &key, &[stamp(after)]).is_none(),
+            read_cache(
+                &batten_facts::unit_store::OnDisk,
+                &path,
+                &key,
+                &[stamp(after)]
+            )
+            .is_none(),
             "a file changed at or after the write is racily clean: a miss"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -1207,7 +1225,11 @@ mod tests {
         crate::testing::contain_state(&dir.join("state"));
         describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap();
         let entry = cache_path(&state_dir(&crate::fsio::files::Disk, &dir).unwrap()).unwrap();
-        assert!(crate::cache::held(&entry), "{}", entry.display());
+        assert!(
+            crate::cache::held(&batten_facts::unit_store::OnDisk, &entry),
+            "{}",
+            entry.display()
+        );
         // Whichever case contained the process first, the entry lies under it.
         let contained = crate::testing::contained_data_dir().unwrap();
         assert!(entry.starts_with(contained), "{}", entry.display());

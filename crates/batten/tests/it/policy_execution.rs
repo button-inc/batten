@@ -71,6 +71,7 @@ fn hold(found: &[String]) {
 fn the_whole_policy_set_loads_under_run_on_bytecode() {
     let (repo, resolved) = policy_rows::resolved();
     let bundles = policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
         &resolved.rules,
@@ -122,6 +123,7 @@ fn row_at_every_load(slot: usize) {
     .enumerate()
     {
         let bundles = policy::load(
+            &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
             &repo,
             std::slice::from_ref(row),
@@ -298,6 +300,7 @@ fn preset_bundles(slot: usize, label: &str) -> Option<Vec<policy::Bundle>> {
     common::init_repo(&root);
     // A selection with nothing in it is the loader's refusal to make.
     policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &[row],
@@ -316,6 +319,7 @@ fn row_answers_alike(slot: usize, half: usize) {
         return;
     };
     let bundles = policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
         std::slice::from_ref(row),
@@ -396,6 +400,7 @@ fn localise_parity_splits() {
     let vocabulary = policy_rows::vocabulary(&resolved);
     let data = batten::pattern::data_document(&resolved.patterns);
     let bundles = policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
         &resolved.rules,
@@ -477,6 +482,7 @@ fn every_shipped_preset_module_decides_on_bytecode() {
             // A selection with nothing in it is the loader's refusal to make,
             // not this case's: no module, nothing to evaluate.
             let Ok(bundles) = policy::load(
+                &batten_facts::unit_store::OnDisk,
                 &batten::fsio::files::Disk,
                 &root,
                 &[row],
@@ -732,6 +738,7 @@ fn row_cases_alike(slot: usize) {
         return;
     };
     let bundles = policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
         std::slice::from_ref(row),

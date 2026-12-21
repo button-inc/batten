@@ -1125,6 +1125,36 @@ fn a_named_functions_entry_binds_a_value_named_for_it() {
     assert_eq!(bound(&once), once);
 }
 
+/// A namesake is not the function a binding means: a function of the name
+/// whose body never reads the bound value, or whose parameters already
+/// declare it, is left, while the one that reads it unbound is bound (the
+/// facts-cache ring bound `cache.stores()` into five namesakes of `case` and
+/// `run_config` that hold no cache).
+///
+/// Fails by: the binding inserted where the value is never read, or over a
+/// parameter of the same name.
+#[test]
+fn a_binding_skips_a_namesake_that_never_reads_it_or_already_holds_it() {
+    const SOURCE: &str = "fn case(name: &str) -> String {\n    name.to_owned()\n}\n\
+                          fn case(stores: &dyn S, args: &[String]) -> u8 {\n    run(stores, args)\n}\n\
+                          fn case(cache: &C, rule: &R) -> bool {\n    let s = \"stores\"; // stores\n    \
+                          compile(stores, rule)\n}\n";
+    let once = codemod::bind_at_entry(
+        SOURCE,
+        Edition::E2024,
+        &["case"],
+        "let stores = cache.stores();",
+    )
+    .expect("parses");
+    assert_eq!(
+        once,
+        "fn case(name: &str) -> String {\n    name.to_owned()\n}\n\
+         fn case(stores: &dyn S, args: &[String]) -> u8 {\n    run(stores, args)\n}\n\
+         fn case(cache: &C, rule: &R) -> bool {\n    let stores = cache.stores();\n    \
+         let s = \"stores\"; // stores\n    compile(stores, rule)\n}\n"
+    );
+}
+
 /// A body opening with items (`use …;`) gains the binding below them, never
 /// above: an item after a statement is clippy's `items_after_statements`.
 ///

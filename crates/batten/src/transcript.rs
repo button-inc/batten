@@ -750,6 +750,7 @@ pub struct Tally {
 /// full re-read from byte zero.
 #[must_use]
 pub fn tally_appended(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     path: &Path,
     shape: RecordShape,
@@ -757,13 +758,14 @@ pub fn tally_appended(
     let cache = crate::state::state_root()
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
-    tally_under(files, path, shape, cache.as_deref())
+    tally_under(stores, files, path, shape, cache.as_deref())
 }
 
 /// [`tally_appended`] with its entry under the cache partition `cache`. No
 /// partition is a whole read, never could-not-look: a cache that cannot be
 /// kept must not cost a readable transcript its answer.
 fn tally_under(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     path: &Path,
     shape: RecordShape,
@@ -803,7 +805,7 @@ fn tally_under(
     .to_string();
     let saved = entry
         .as_ref()
-        .and_then(|(at, key)| crate::cache::read(at, key))
+        .and_then(|(at, key)| crate::cache::read(stores, at, key))
         .and_then(|body| batten_facts::json::from_slice::<Tallied>(&body).ok())
         .filter(|saved| saved.head == head && saved.offset <= len);
     let (mut tally, mut read_sessions, offset) = saved.map_or_else(
@@ -841,7 +843,7 @@ fn tally_under(
         && let Some((at, key)) = &entry
         && let Ok(body) = batten_facts::json::to_vec(&advanced)
     {
-        crate::cache::write(at, key, &body);
+        crate::cache::write(stores, at, key, &body);
     }
     let mut read_sessions = advanced.read_sessions;
     if !partial.iter().all(u8::is_ascii_whitespace) {
@@ -2598,7 +2600,13 @@ mod tests {
             written.push_str(line);
             written.push('\n');
             files.write_at(&path, &written).expect("append");
-            let (tally, _) = tally_appended(&files, &path, RecordShape::Jsonl).expect("tallies");
+            let (tally, _) = tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+            )
+            .expect("tallies");
             let expected = whole(&written);
             assert_eq!(tally.counts(), expected.counts());
             assert_eq!(tally.repeats(), expected.repeats());
@@ -2608,20 +2616,38 @@ mod tests {
             .write_at(&path, format!("{written}{{\"type\":\"assi"))
             .expect("half a line");
         assert!(
-            tally_appended(&files, &path, RecordShape::Jsonl).is_none(),
+            tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl
+            )
+            .is_none(),
             "a half-written final line is could-not-look, as a whole parse says"
         );
         let shorter = format!("{}\n", POOL[5]);
         files.write_at(&path, &shorter).expect("truncate");
         assert_eq!(
-            tally_appended(&files, &path, RecordShape::Jsonl).map(|(tally, _)| tally.counts()),
+            tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl
+            )
+            .map(|(tally, _)| tally.counts()),
             Some(whole(&shorter).counts()),
             "a file shorter than the tallied offset is read from the start"
         );
         let replaced = format!("{}\n{}\n", POOL[6], POOL[0]);
         files.write_at(&path, &replaced).expect("replace");
         assert_eq!(
-            tally_appended(&files, &path, RecordShape::Jsonl).map(|(tally, _)| tally.counts()),
+            tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl
+            )
+            .map(|(tally, _)| tally.counts()),
             Some(whole(&replaced).counts()),
             "another first line is another session, read from the start"
         );
@@ -2677,7 +2703,13 @@ mod tests {
             written.push_str(line);
             written.push('\n');
             files.write_at(&path, &written).expect("append");
-            let (_, reads) = tally_appended(&files, &path, RecordShape::Jsonl).expect("tallies");
+            let (_, reads) = tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+            )
+            .expect("tallies");
             assert_eq!(
                 reads,
                 reads_of(&written),
@@ -2742,7 +2774,14 @@ mod tests {
                 .counts()
         };
         let counted = || {
-            tally_under(&files, &path, RecordShape::Jsonl, Some(&cache)).map(|(t, _)| t.counts())
+            tally_under(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+                Some(&cache),
+            )
+            .map(|(t, _)| t.counts())
         };
         files
             .write_at(&path, POOL[0])
@@ -2754,12 +2793,15 @@ mod tests {
                 .to_hex()
                 .as_str(),
         );
-        assert!(!crate::cache::held(&entry), "no whole line, no entry");
+        assert!(
+            !crate::cache::held(&batten_facts::unit_store::OnDisk, &entry),
+            "no whole line, no entry"
+        );
         let long = format!("{}\n{}\n{}\n", POOL[0], POOL[3], POOL[4]);
         files.write_at(&path, &long).expect("append");
         assert_eq!(counted(), Some(whole(&long)));
         assert!(
-            crate::cache::held(&entry),
+            crate::cache::held(&batten_facts::unit_store::OnDisk, &entry),
             "a whole line folded is recorded"
         );
         let short = format!("{}\n", POOL[0]);
@@ -2794,7 +2836,14 @@ mod tests {
         let path = dir.join("session.jsonl");
         let padded = |line: &str| format!("{{\"pad\":\"{}\",{}", "a".repeat(2000), &line[1..]);
         let counted = || {
-            tally_under(&files, &path, RecordShape::Jsonl, Some(&cache)).map(|(t, _)| t.counts())
+            tally_under(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+                Some(&cache),
+            )
+            .map(|(t, _)| t.counts())
         };
         files
             .write_at(&path, format!("{}\n", padded(POOL[0])))
@@ -3051,7 +3100,14 @@ mod tests {
         let text = format!("{}\n{}\n", POOL[0], POOL[1]);
         files.write_at(&path, &text).expect("transcript");
         assert_eq!(
-            tally_under(&files, &path, RecordShape::Jsonl, None).map(|(tally, _)| tally.counts()),
+            tally_under(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+                None
+            )
+            .map(|(tally, _)| tally.counts()),
             Some(
                 parse(&text, "t", RecordShape::Jsonl)
                     .expect("parses")

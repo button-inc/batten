@@ -2066,7 +2066,15 @@ fn run_static_inner(
             ));
         }
     }
-    let bundles = crate::policy::load(cache.files(), root, rules, vocabulary, checks, None)?;
+    let bundles = crate::policy::load(
+        cache.stores(),
+        cache.files(),
+        root,
+        rules,
+        vocabulary,
+        checks,
+        None,
+    )?;
     run(cache, rules, &[], root, &bundles, vocabulary, opts)
 }
 
@@ -2145,7 +2153,15 @@ pub fn run_recorded(
         .iter()
         .partition(|rule| !rule.kind.carries_ambient_authority());
     let evaluable: Vec<Rule> = evaluable.into_iter().cloned().collect();
-    let bundles = crate::policy::load(cache.files(), root, &evaluable, vocabulary, checks, None)?;
+    let bundles = crate::policy::load(
+        cache.stores(),
+        cache.files(),
+        root,
+        &evaluable,
+        vocabulary,
+        checks,
+        None,
+    )?;
     let mut scan = run(
         cache,
         &evaluable,
@@ -2257,7 +2273,15 @@ fn run_all_inner(
             )));
         }
     }
-    let bundles = crate::policy::load(cache.files(), root, rules, vocabulary, checks, None)?;
+    let bundles = crate::policy::load(
+        cache.stores(),
+        cache.files(),
+        root,
+        rules,
+        vocabulary,
+        checks,
+        None,
+    )?;
     let Some(half) = opts.half else {
         return run(cache, rules, provisions, root, &bundles, vocabulary, opts);
     };
@@ -2420,7 +2444,8 @@ fn run(
     // not acquired at all, and `null_live_keys` nulls what remains.
     let tree_half = half == Some(Half::Tree);
     let recorders = vocabulary.recorders;
-    let files = crate::git::tree_files_in(cache.files(), root)?;
+    let (stores, fs) = (cache.stores(), cache.files());
+    let files = crate::git::tree_files_in(fs, root)?;
     // The narrowed selection, computed once beside the walk. Every acquisition
     // below still reads the FULL set: a document a rule declares, a derived fact
     // and the symbol census are all properties of the repository rather than of
@@ -2431,12 +2456,12 @@ fn run(
     // That is the entire point: the shell layer this replaces re-derives because
     // a producer's value cannot cross the boundary, so it pays the extraction
     // per consumer. Here the producer pays once and every reader reads.
-    let derived = resolve_derived(cache.files(), rules, root, &files);
+    let derived = resolve_derived(cache.stores(), cache.files(), rules, root, &files);
     // Resolved ONCE for the whole run, beside the two above and for the same
     // reason (CLOUD-850), and measured onto its own census row. Extracted rather
     // than inline only because it put `run` over `too_many_lines`; the reasoning
     // it carries is the callee's own.
-    let documents = acquire_declared_measured(cache.files(), rules, root, &files, &scoped)?;
+    let documents = acquire_declared_measured(stores, fs, rules, root, &files, &scoped)?;
 
     // WHAT EARLIER RUNS PRODUCED, acquired once for the whole run beside the
     // three above and for the same reason (CLOUD-851). Bounded by DECLARATION —
@@ -2502,7 +2527,7 @@ fn run(
     // It shares `READ_BUDGET` with the document family rather than carrying its
     // own: both are "declared files this run may open", and two budgets over one
     // resource is two numbers that can disagree.
-    let external = external_facts(cache.files(), rules, READ_BUDGET);
+    let external = external_facts(cache.stores(), cache.files(), rules, READ_BUDGET);
     // THE ENGINE'S OWN FINDING STORE (CLOUD-1203 unit B), per declared ref and
     // guarded on the declaration for `produced`'s reason: resolving the store
     // locates the git dir and reads every record file, which a run whose rows ask
@@ -2568,13 +2593,8 @@ fn run(
     // liveness depend on a table it has nothing to do with.
     // `record_key`, not `current_branch`: the key the producers wrote under, which
     // on a detached HEAD (every CI checkout) is the commit rather than nothing.
-    let (records, records_blocked) = crate::recorder::recorded_stores(
-        cache.stores(),
-        cache.files(),
-        root,
-        recorders,
-        vocabulary.records,
-    );
+    let (records, records_blocked) =
+        crate::recorder::recorded_stores(stores, fs, root, recorders, vocabulary.records);
 
     // The union the engine DECIDES against, built once for the run (CLOUD-1220).
     // `registry_for` is the one authority on it, and a vendored class replaces a
@@ -2583,12 +2603,13 @@ fn run(
     // SHARED, never copied, and merged on first read (CLOUD-2904): the run only
     // reads it to render a remedy, and a run that finds nothing never does.
     let registry = Registry::merging(vocabulary.verdicts);
-    let tables = RunTables::new(vocabulary, (cache.files(), root), &files, spill_bound)?;
+    let tables = RunTables::new(vocabulary, (cache, root), &files, spill_bound)?;
 
     let inputs = RunInputs {
         provisions,
         files: &files,
         fs: cache.files(),
+        stores: cache.stores(),
         scoped: &scoped,
         derived: &derived,
         documents: &documents,
@@ -2837,8 +2858,16 @@ fn evaluate_due(
         let reads = Reads::default();
         let mut findings = Vec::new();
         let mut classes = BTreeMap::new();
-        let outcome =
-            isolate(|| run_rule_counted(rule, root, inputs, (&mut findings, &reads), &mut classes));
+        let outcome = isolate(|| {
+            run_rule_counted(
+                inputs.stores,
+                rule,
+                root,
+                inputs,
+                (&mut findings, &reads),
+                &mut classes,
+            )
+        });
         let (files_read, bytes_read) = reads.get();
         Evaluated {
             findings,
@@ -3038,6 +3067,9 @@ struct RunInputs<'a> {
     files: &'a [String],
     /// The run's filesystem, which every declared document is acquired through.
     fs: &'a dyn crate::fsio::files::Files,
+    /// Where the run keeps its unit stores (AU31), which a rule's facts cache
+    /// and its compiled bundles are opened through.
+    stores: &'a dyn batten_facts::unit_store::Stores,
     /// The file set a rule is SELECTED against, which is `files` narrowed by the
     /// caller's declared change-set (CLOUD-519), and `files` itself when no flag
     /// narrowed it.
@@ -3166,15 +3198,17 @@ pub(crate) struct RunTables<'a> {
 }
 
 impl<'a> RunTables<'a> {
-    /// Compile the patterns and walk every declared traversal.
+    /// Compile the patterns and walk every declared traversal, through the
+    /// run's filesystem and its unit stores, both read off its parse cache.
     fn new(
         vocabulary: crate::policy::Vocabulary<'a>,
-        (fs, root): (&'a dyn crate::fsio::files::Files, &'a Path),
+        (cache, root): (&'a crate::config::ParseCache, &'a Path),
         files: &'a [String],
         spill_bound: u64,
     ) -> anyhow::Result<Self> {
+        let (stores, fs) = (cache.stores(), cache.files());
         let patterns = crate::pattern::compiled(vocabulary.patterns);
-        let traversals = walk_traversals(fs, vocabulary, root, files, &patterns)?;
+        let traversals = walk_traversals(stores, fs, vocabulary, root, files, &patterns)?;
         Ok(Self {
             registers: vocabulary.registers,
             patterns,
@@ -3186,6 +3220,7 @@ impl<'a> RunTables<'a> {
 }
 
 fn run_rule_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
     rule: &Rule,
     root: &Path,
     inputs: &RunInputs<'_>,
@@ -3225,7 +3260,7 @@ fn run_rule_counted(
         if rule.severity() == RuleSeverity::Allow {
             return Ok(Some(NotObserved::RuleSkipped));
         }
-        return reference_rule_counted(rule, root, inputs, (findings, reads));
+        return reference_rule_counted(stores, rule, root, inputs, (findings, reads));
     }
     let Some(glob) = rule.glob.as_deref() else {
         // Unreachable for a tree-scoped kind, whose census requires `glob`.
@@ -3300,6 +3335,7 @@ fn run_rule_counted(
         RuleKind::Document => {
             for path in matched {
                 document_in_file_counted(
+                    stores,
                     inputs.fs,
                     rule,
                     root,
@@ -3640,18 +3676,20 @@ pub fn rule_costs() -> Vec<RuleCost> {
 /// `format` is `None` when the caller could not classify the extension; that is
 /// [`NotAcquired::UnknownFormat`] and costs no I/O.
 pub(crate) fn acquire(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     root: &Path,
     rel_path: &str,
     want: Option<Want>,
 ) -> Acquired {
     let mut read = None;
-    acquire_reading(fs, root, rel_path, want, (&mut read, None))
+    acquire_reading(stores, fs, root, rel_path, want, (&mut read, None))
 }
 
 /// [`acquire`], counted in `reads` where a rule is judged: a read a rule
 /// makes, in its own census.
 fn acquire_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     root: &Path,
     rel_path: &str,
@@ -3659,7 +3697,7 @@ fn acquire_counted(
     reads: Option<&Reads>,
 ) -> Acquired {
     let mut read = None;
-    acquire_reading(fs, root, rel_path, want, (&mut read, reads))
+    acquire_reading(stores, fs, root, rel_path, want, (&mut read, reads))
 }
 
 /// [`acquire`], reading the file into `read` only where it holds nothing yet,
@@ -3667,6 +3705,7 @@ fn acquire_counted(
 /// still count each form: each is an acquisition, and the census's numbers do
 /// not move with the read's reuse.
 fn acquire_reading(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     root: &Path,
     rel_path: &str,
@@ -3792,7 +3831,7 @@ fn acquire_reading(
         // The backend seam (CLOUD-1578): the extension routes to the one parser
         // that answers for that language, and a refusal from any of them is
         // `Unparsed`, never an empty node list.
-        Want::Units => match unit_nodes(rel_path, &text) {
+        Want::Units => match unit_nodes(stores, rel_path, &text) {
             Some(nodes) => Acquired::Units(nodes),
             None => Acquired::No(NotAcquired::Unparsed),
         },
@@ -3983,7 +4022,11 @@ pub(crate) fn declared_units(rule: &Rule, files: &[String]) -> anyhow::Result<Ve
 /// A Rust `fn` node's counts gain `tokens`: `o200k_base` over exactly the slice
 /// the capture-view reader would serve, so a fact about a unit agrees with what
 /// a reader of that unit is handed. Comments and strings are not tokenized.
-fn unit_nodes(rel_path: &str, text: &str) -> Option<Vec<batten_facts::json::Value>> {
+fn unit_nodes(
+    stores: &dyn batten_facts::unit_store::Stores,
+    rel_path: &str,
+    text: &str,
+) -> Option<Vec<batten_facts::json::Value>> {
     let extension = rel_path.rsplit_once('.')?.1;
     // MEMOISED PER BLOB, across calls (plan item 4, CLOUD-1008's lazy half): a
     // node list is a pure function of the language and the text, so an unchanged
@@ -4002,14 +4045,14 @@ fn unit_nodes(rel_path: &str, text: &str) -> Option<Vec<batten_facts::json::Valu
     });
     if let Some(nodes) = entry
         .as_ref()
-        .and_then(|(at, key)| crate::cache::read(at, key))
+        .and_then(|(at, key)| crate::cache::read(stores, at, key))
         .and_then(|body| batten_facts::json::from_slice(&body).ok())
     {
         return Some(nodes);
     }
     let nodes = unit_nodes_uncached(extension, rel_path, text)?;
     if let (Some((at, key)), Ok(body)) = (&entry, batten_facts::json::to_vec(&nodes)) {
-        crate::cache::write(at, key, &body);
+        crate::cache::write(stores, at, key, &body);
     }
     Some(nodes)
 }
@@ -4193,6 +4236,7 @@ fn select_declared(
 /// measured it — silently, since a missing census row and a step that cost nothing
 /// read identically.
 fn acquire_declared_measured(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -4202,7 +4246,7 @@ fn acquire_declared_measured(
     costs_lock().clear();
     let started = std::time::Instant::now();
     let (files_before, bytes_before) = (files_read(), bytes_read());
-    let documents = acquire_declared(fs, rules, root, files, line_files)?;
+    let documents = acquire_declared(stores, fs, rules, root, files, line_files)?;
     if !documents.is_empty() {
         costs_lock().push(RuleCost {
             rule: DECLARED_ACQUISITION.to_owned(),
@@ -4220,6 +4264,7 @@ fn acquire_declared_measured(
 /// Reading every tracked `.rs` file's lines to judge the one being committed is
 /// what made the commit-time cfg-gated-test step 4.4 s.
 pub(crate) fn acquire_declared(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -4281,8 +4326,10 @@ pub(crate) fn acquire_declared(
                 }
                 refuse_over_budget(cache.len(), READ_BUDGET)?;
                 let acquired = match crate::git::read_at(root, base, &path) {
-                    Ok(crate::git::BaseBlob::Found { text, .. }) => unit_nodes(&path, &text)
-                        .map_or(Acquired::No(NotAcquired::Unparsed), Acquired::Units),
+                    Ok(crate::git::BaseBlob::Found { text, .. }) => {
+                        unit_nodes(stores, &path, &text)
+                            .map_or(Acquired::No(NotAcquired::Unparsed), Acquired::Units)
+                    }
                     Ok(_) => Acquired::No(NotAcquired::Absent),
                     Err(_) => Acquired::No(NotAcquired::Unreadable),
                 };
@@ -4341,6 +4388,7 @@ pub(crate) fn acquire_declared(
         // private tree into an error message.
         refuse_over_budget(cache.len(), READ_BUDGET)?;
         let acquired = acquire_reading(
+            stores,
             fs,
             root,
             &key.0,
@@ -4819,6 +4867,7 @@ fn project_uses(
 /// the read budget, the counter and the error mapping the document family
 /// already has.
 fn external_facts(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     budget: usize,
@@ -4858,7 +4907,7 @@ fn external_facts(
             let want = want_for(&row.path, Wanted::Document);
             acquired.insert(
                 row.id.clone(),
-                acquire(fs, Path::new(&dir), &row.path, want),
+                acquire(stores, fs, Path::new(&dir), &row.path, want),
             );
         }
     }
@@ -6657,11 +6706,16 @@ struct BlobCounts {
 }
 
 impl BlobCounts {
-    fn load(counter: &[u8], root: &Path, cache: Option<&Path>) -> Self {
+    fn load(
+        stores: &dyn batten_facts::unit_store::Stores,
+        counter: &[u8],
+        root: &Path,
+        cache: Option<&Path>,
+    ) -> Self {
         let entry = count_entry(cache, root, counter, "blobs");
         let counts = entry
             .as_ref()
-            .and_then(|(at, key)| crate::cache::read(at, key))
+            .and_then(|(at, key)| crate::cache::read(stores, at, key))
             .and_then(|body| batten_facts::json::from_slice(&body).ok())
             .unwrap_or_default();
         Self {
@@ -6682,11 +6736,11 @@ impl BlobCounts {
         id.and_then(|id| self.counts.get(id)).copied().unwrap_or(0)
     }
 
-    fn save(&self) {
+    fn save(&self, stores: &dyn batten_facts::unit_store::Stores) {
         if let (true, Some((at, key))) = (self.added, &self.entry)
             && let Ok(body) = batten_facts::json::to_vec(&self.counts)
         {
-            crate::cache::write(at, key, &body);
+            crate::cache::write(stores, at, key, &body);
         }
     }
 }
@@ -6711,11 +6765,16 @@ struct FileCounts {
 }
 
 impl FileCounts {
-    fn load(counter: &[u8], root: &Path, cache: Option<&Path>) -> Self {
+    fn load(
+        stores: &dyn batten_facts::unit_store::Stores,
+        counter: &[u8],
+        root: &Path,
+        cache: Option<&Path>,
+    ) -> Self {
         let entry = count_entry(cache, root, counter, "files");
         let counts = entry
             .as_ref()
-            .and_then(|(at, key)| crate::cache::read(at, key))
+            .and_then(|(at, key)| crate::cache::read(stores, at, key))
             .and_then(|body| batten_facts::json::from_slice(&body).ok())
             .unwrap_or_default();
         Self {
@@ -6738,11 +6797,11 @@ impl FileCounts {
         self.added = true;
     }
 
-    fn save(&self) {
+    fn save(&self, stores: &dyn batten_facts::unit_store::Stores) {
         if let (true, Some((at, key))) = (self.added, &self.entry)
             && let Ok(body) = batten_facts::json::to_vec(&self.counts)
         {
-            crate::cache::write(at, key, &body);
+            crate::cache::write(stores, at, key, &body);
         }
     }
 }
@@ -6805,6 +6864,7 @@ fn signed(count: usize) -> i64 {
 ///
 /// When a row's counter does not compile, or git cannot read the repository.
 pub fn ratchets_at_call(
+    stores: &dyn batten_facts::unit_store::Stores,
     rules: &[&Rule],
     root: &Path,
     target: &str,
@@ -6816,8 +6876,8 @@ pub fn ratchets_at_call(
     if moving.is_empty() {
         return Ok(Vec::new());
     }
-    let mut counters = counter_states(&moving, root, cache)?;
-    let sets = changed_sets(&moving, root, target, cache)?;
+    let mut counters = counter_states(stores, &moving, root, cache)?;
+    let sets = changed_sets(stores, &moving, root, target, cache)?;
     let stamps = working_stamps(&sets, root, target);
     count_base(&sets, &mut counters, root)?;
     count_working(&stamps, &mut counters, root);
@@ -6826,8 +6886,8 @@ pub fn ratchets_at_call(
         .filter_map(|row| judge(row, &sets, &counters, &stamps, target))
         .collect();
     for state in counters.values() {
-        state.blobs.save();
-        state.files.save();
+        state.blobs.save(stores);
+        state.files.save(stores);
     }
     Ok(found)
 }
@@ -6876,6 +6936,7 @@ fn moving_rows<'a>(
 /// ONE COUNTER PER DISTINCT DEFINITION, each with its own persisted tables, so
 /// every blob and file is read once and counted for all of them.
 fn counter_states<'a>(
+    stores: &dyn batten_facts::unit_store::Stores,
     moving: &[Moving<'a>],
     root: &Path,
     cache: Option<&Path>,
@@ -6887,8 +6948,8 @@ fn counter_states<'a>(
             let key = slot.key().clone();
             slot.insert(CounterState {
                 tally: Box::new(ratchet_tally(rule)?),
-                blobs: BlobCounts::load(&key, root, cache),
-                files: FileCounts::load(&key, root, cache),
+                blobs: BlobCounts::load(stores, &key, root, cache),
+                files: FileCounts::load(stores, &key, root, cache),
             });
         }
     }
@@ -6899,6 +6960,7 @@ fn counter_states<'a>(
 /// lookups through one open, so a warm call walks no commit graph and diffs no
 /// tree.
 fn changed_sets<'a>(
+    stores: &dyn batten_facts::unit_store::Stores,
     moving: &[Moving<'a>],
     root: &Path,
     target: &str,
@@ -6915,7 +6977,7 @@ fn changed_sets<'a>(
             continue;
         }
         let base_id = ids.get(index + 1).cloned().flatten().unwrap_or_default();
-        let changed = changed_set(root, &head, base, &base_id, glob, target, cache)?;
+        let changed = changed_set(root, &head, base, &base_id, glob, target, (stores, cache))?;
         sets.insert((*base, *glob), changed);
     }
     Ok(sets)
@@ -7094,7 +7156,7 @@ fn changed_set(
     base_id: &str,
     glob: &str,
     target: &str,
-    cache: Option<&Path>,
+    (stores, cache): (&dyn batten_facts::unit_store::Stores, Option<&Path>),
 ) -> anyhow::Result<Changed> {
     let entry = cache.map(|dir| {
         let at = dir.join("ratchet-changed").join(
@@ -7110,7 +7172,7 @@ fn changed_set(
     });
     let cached = entry
         .as_ref()
-        .and_then(|(at, key)| crate::cache::read(at, key))
+        .and_then(|(at, key)| crate::cache::read(stores, at, key))
         .and_then(|body| batten_facts::json::from_slice::<(String, Changed)>(&body).ok());
     let (merge_base, mut set) = if let Some(cached) = cached {
         cached
@@ -7130,7 +7192,7 @@ fn changed_set(
         if let Some((at, key)) = &entry
             && let Ok(body) = batten_facts::json::to_vec(&(&merge_base, &set))
         {
-            crate::cache::write(at, key, &body);
+            crate::cache::write(stores, at, key, &body);
         }
         (merge_base, set)
     };
@@ -9622,6 +9684,7 @@ fn forbid_in_files_counted(
 /// the consumer's own config text and is what a reader needs to find the row
 /// again; the value at it is the thing that must not travel.
 fn document_in_file_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
@@ -9659,7 +9722,14 @@ fn document_in_file_counted(
     // `Ok(())`, but EACCES/EISDIR is now a could-not-look FINDING rather than
     // `Err` → exit 3. A gate that cannot look reports; it does not abort the
     // run it was one row of.
-    let outcome = acquire_counted(fs, root, rel_path, Some(Want::Parsed(format)), Some(reads));
+    let outcome = acquire_counted(
+        stores,
+        fs,
+        root,
+        rel_path,
+        Some(Want::Parsed(format)),
+        Some(reads),
+    );
     // One arm per acquisition outcome, wildcard-free, so a new `NotAcquired`
     // cause or a new `Acquired` shape has to be decided here rather than
     // defaulting to silence. Two of the arms report the same reason today for
@@ -9774,6 +9844,7 @@ const REGISTER_MALFORMED: &str = "register-cell-malformed";
 /// declared paths match nothing, or whose witness will not parse, is one
 /// finding under [`DOCUMENT_UNREADABLE`] at the path that could not be read.
 fn reference_rule_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
     rule: &Rule,
     root: &Path,
     inputs: &RunInputs<'_>,
@@ -9801,7 +9872,7 @@ fn reference_rule_counted(
                     rule.id
                 ))
             })?;
-        build_register(declared, root, &register_inputs)
+        build_register(stores, declared, root, &register_inputs)
     };
     let target = build(&cites.register)?;
     let within = cites.within.as_deref().map(build).transpose()?;
@@ -9817,7 +9888,15 @@ fn reference_rule_counted(
         })?),
     };
 
-    let Some(citations) = gather_citations(rule, cites, root, inputs, &register_inputs, findings)?
+    let Some(citations) = gather_citations(
+        stores,
+        rule,
+        cites,
+        root,
+        inputs,
+        &register_inputs,
+        findings,
+    )?
     else {
         return Ok(Some(NotObserved::RuleSkipped));
     };
@@ -9877,6 +9956,7 @@ fn reference_rule_counted(
 /// document the frontmatter citer cannot parse is a could-not-look finding
 /// pushed onto `findings`, beside whatever else resolves.
 fn gather_citations(
+    stores: &dyn batten_facts::unit_store::Stores,
     rule: &Rule,
     cites: &crate::register::Cites,
     root: &Path,
@@ -9903,6 +9983,7 @@ fn gather_citations(
         let column = cites.column.unwrap_or(1).saturating_sub(1);
         for path in register_paths(declared, register_inputs)? {
             let Acquired::Lines(lines) = acquire_counted(
+                stores,
                 inputs.fs,
                 root,
                 &path,
@@ -9932,6 +10013,7 @@ fn gather_citations(
             let re = regex::Regex::new(pattern)?;
             for path in matched {
                 let Acquired::Lines(lines) = acquire_counted(
+                    stores,
                     inputs.fs,
                     root,
                     path,
@@ -9952,6 +10034,7 @@ fn gather_citations(
         } else if let (Some(format), Some(node)) = (rule.format, rule.node.as_deref()) {
             for path in matched {
                 match acquire_counted(
+                    stores,
                     inputs.fs,
                     root,
                     path,
@@ -10038,6 +10121,7 @@ fn register_paths(
 
 /// Build one declared register from the tracked tree.
 fn build_register(
+    stores: &dyn batten_facts::unit_store::Stores,
     declared: &crate::register::DeclaredRegister,
     root: &Path,
     inputs: &RegisterInputs<'_>,
@@ -10049,7 +10133,14 @@ fn build_register(
     for path in &paths {
         match &declared.source {
             Source::Table { .. } => {
-                match acquire_counted(inputs.fs, root, path, Some(Want::Lines), inputs.reads) {
+                match acquire_counted(
+                    stores,
+                    inputs.fs,
+                    root,
+                    path,
+                    Some(Want::Lines),
+                    inputs.reads,
+                ) {
                     Acquired::Lines(text) => lines.push((path.clone(), text)),
                     _ => {
                         return Ok(crate::register::Built::CouldNotLook { at: path.clone() });
@@ -10058,6 +10149,7 @@ fn build_register(
             }
             Source::Documents { .. } => {
                 let parsed = match acquire_counted(
+                    stores,
                     inputs.fs,
                     root,
                     path,
@@ -10100,6 +10192,7 @@ fn build_register(
 /// document for one. Each walk reads frontmatter through [`acquire`], the one
 /// acquisition, and only for the nodes it visits.
 fn walk_traversals(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
@@ -10141,11 +10234,12 @@ fn walk_traversals(
             })?;
         registers.insert(
             id.to_owned(),
-            build_register(declared, root, &inputs_for_registers)?,
+            build_register(stores, declared, root, &inputs_for_registers)?,
         );
     }
     let read = |path: &str, field: &str| -> crate::traversal::Read {
         match acquire(
+            stores,
             fs,
             root,
             path,
@@ -10233,6 +10327,7 @@ fn unreadable_document(rule: &Rule, rel_path: &str, node_path: &str) -> anyhow::
 /// node is absent, or whose own input could not be resolved yields
 /// [`crate::facts::Look::CouldNotLook`] — never a value that reads as agreement.
 fn resolve_derived(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -10256,7 +10351,7 @@ fn resolve_derived(
             {
                 continue;
             }
-            resolved.insert(name.to_owned(), derive_one(fs, rule, root, files));
+            resolved.insert(name.to_owned(), derive_one(stores, fs, rule, root, files));
             advanced = true;
         }
         if !advanced {
@@ -10268,6 +10363,7 @@ fn resolve_derived(
 
 /// The value one deriving row publishes: the scalar at its node, three-valued.
 fn derive_one(
+    stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
@@ -10302,7 +10398,7 @@ fn derive_one(
     // fail to acquire was already `CouldNotLook` here, and still is. What moves
     // is that the four causes are now *stated* in one place rather than three
     // `let ... else` arms that happened to agree.
-    match acquire(fs, root, path, Some(Want::Parsed(format))) {
+    match acquire(stores, fs, root, path, Some(Want::Parsed(format))) {
         // Unreachable: this site always asks for `Want::Parsed`. An arm rather
         // than a wildcard, so a caller that ever asks for lines here has to
         // decide what a node path means over them.
@@ -10404,7 +10500,14 @@ fn run_rule(
     findings: &mut Vec<Finding>,
     classes: &mut BTreeMap<String, String>,
 ) -> anyhow::Result<Option<NotObserved>> {
-    run_rule_counted(rule, root, inputs, (findings, &Reads::default()), classes)
+    run_rule_counted(
+        &batten_facts::unit_store::OnDisk,
+        rule,
+        root,
+        inputs,
+        (findings, &Reads::default()),
+        classes,
+    )
 }
 
 #[cfg(test)]
@@ -10438,6 +10541,7 @@ fn document_in_file(
     findings: &mut Vec<Finding>,
 ) -> anyhow::Result<()> {
     document_in_file_counted(
+        &batten_facts::unit_store::OnDisk,
         fs,
         rule,
         root,
@@ -10454,7 +10558,13 @@ fn reference_rule(
     inputs: &RunInputs<'_>,
     findings: &mut Vec<Finding>,
 ) -> anyhow::Result<Option<NotObserved>> {
-    reference_rule_counted(rule, root, inputs, (findings, &Reads::default()))
+    reference_rule_counted(
+        &batten_facts::unit_store::OnDisk,
+        rule,
+        root,
+        inputs,
+        (findings, &Reads::default()),
+    )
 }
 
 #[cfg(test)]
@@ -10536,7 +10646,8 @@ mod tests {
         // that writes it.
         crate::testing::contain_state(&crate::scratch::scratch("rules-units-memo").join("state"));
         let text = "pub fn memo_probe(x: u8) -> u8 { x.saturating_add(1) }\n";
-        let first = super::unit_nodes("memo_probe.rs", text).expect("a parsed file");
+        let first = super::unit_nodes(&batten_facts::unit_store::OnDisk, "memo_probe.rs", text)
+            .expect("a parsed file");
         // FAILS rather than skips without a state root: a suite host always has
         // one, and a case that could pass without asserting proves nothing
         // (`silent_skip.rs`).
@@ -10548,11 +10659,15 @@ mod tests {
         );
         let key = crate::cache::key(super::UNITS_FORMAT, &[b"rs", text.as_bytes()]);
         let held: Vec<batten_facts::json::Value> = batten_facts::json::from_slice(
-            &crate::cache::read(&at, &key).expect("the entry was written"),
+            &crate::cache::read(&batten_facts::unit_store::OnDisk, &at, &key)
+                .expect("the entry was written"),
         )
         .expect("the entry is the node list");
         assert_eq!(held, first);
-        assert_eq!(super::unit_nodes("memo_probe.rs", text), Some(first));
+        assert_eq!(
+            super::unit_nodes(&batten_facts::unit_store::OnDisk, "memo_probe.rs", text),
+            Some(first)
+        );
     }
 
     /// CLOUD-2075 §7 case 21: a `check` finding labels its rule.
@@ -11013,6 +11128,7 @@ mod tests {
 
         let acquire = |name: &str| {
             super::acquire(
+                &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &dir,
                 name,
@@ -11787,6 +11903,7 @@ mod tests {
         };
         let files = vec!["subject.rs".to_owned()];
         let cache = super::acquire_declared(
+            &batten_facts::unit_store::OnDisk,
             &crate::fsio::files::Disk,
             &[as_lines.clone(), as_calls.clone()],
             &dir,
@@ -11993,6 +12110,7 @@ mod tests {
                 provisions: &[],
                 files,
                 fs: &crate::fsio::files::Disk,
+                stores: &batten_facts::unit_store::OnDisk,
                 scoped: files,
                 // The TREE surface, which is what these unit cases exercise: the
                 // mediated arm is driven through the compiled binary in
@@ -12201,7 +12319,12 @@ mod tests {
             },
         ];
 
-        let acquired = super::external_facts(&files, std::slice::from_ref(&rule), READ_BUDGET);
+        let acquired = super::external_facts(
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            std::slice::from_ref(&rule),
+            READ_BUDGET,
+        );
 
         assert!(
             matches!(
@@ -12232,7 +12355,13 @@ mod tests {
         let mut rule = blank("no-external", RuleKind::Policy);
         rule.scope = RuleScope::Tree;
         assert!(
-            super::external_facts(&files, std::slice::from_ref(&rule), READ_BUDGET).is_empty(),
+            super::external_facts(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                std::slice::from_ref(&rule),
+                READ_BUDGET
+            )
+            .is_empty(),
             "a row declaring no out-of-root file must acquire nothing"
         );
     }
@@ -12959,6 +13088,7 @@ mod tests {
         let facts = BareFacts::new();
         let inputs = RunInputs {
             fs: &store,
+            stores: &batten_facts::unit_store::InMemory::default(),
             ..facts.inputs(&files)
         };
         let mut scan = Scan::default();
@@ -16454,13 +16584,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             .create_dir_all_at(dir.join("dir.json"))
             .expect("a directory");
         let want = want_for("dir.json", Wanted::Document);
+        let stores = batten_facts::unit_store::InMemory::default();
         let before = documents_acquired();
         assert!(matches!(
-            acquire(&memory, &dir, "dir.json", want),
+            acquire(&stores, &memory, &dir, "dir.json", want),
             Acquired::No(NotAcquired::Unreadable)
         ));
         assert!(matches!(
-            acquire(&memory, &dir, "absent.json", want),
+            acquire(&stores, &memory, &dir, "absent.json", want),
             Acquired::No(NotAcquired::Absent)
         ));
         assert!(documents_acquired() >= before + 2);
@@ -16508,9 +16639,15 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             documents: vec![String::from("a.json")],
             ..blank("p", RuleKind::Policy)
         };
-        let tree =
-            acquire_declared_measured(&memory, &[row(RuleScope::Tree)], &dir, &files, &files)
-                .expect("acquires");
+        let tree = acquire_declared_measured(
+            &batten_facts::unit_store::OnDisk,
+            &memory,
+            &[row(RuleScope::Tree)],
+            &dir,
+            &files,
+            &files,
+        )
+        .expect("acquires");
         assert_eq!(tree.len(), 1);
         // Exact, for `a_scan_counts_what_it_read_and_what_each_rule_cost`'s reason:
         // one run per process under nextest, which `test:cargo` uses.
@@ -16521,6 +16658,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "the acquisition is its own cost row"
         );
         let mediated = acquire_declared_measured(
+            &batten_facts::unit_store::OnDisk,
             &memory,
             &[row(RuleScope::MediatedCall)],
             &dir,
@@ -17117,16 +17255,23 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             .replace(&root.join("doc.md"), b"---\nid: omega\n---\nbody\n")
             .expect("write");
         let markdown = Some(Want::Parsed(crate::facts::Format::Markdown));
+        let stores = batten_facts::unit_store::InMemory::default();
         assert!(matches!(
-            acquire(&files, &root, "doc.md", markdown),
+            acquire(&stores, &files, &root, "doc.md", markdown),
             Acquired::Parsed(_)
         ));
-        match acquire(&files, &root, "doc.md", Some(Want::Lines)) {
+        match acquire(&stores, &files, &root, "doc.md", Some(Want::Lines)) {
             Acquired::Lines(lines) => assert_eq!(lines, ["---", "id: omega", "---", "body"]),
             _ => panic!("the lines of the in-memory document"),
         }
         assert!(matches!(
-            acquire(&crate::fsio::files::Disk, &root, "doc.md", markdown),
+            acquire(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &root,
+                "doc.md",
+                markdown
+            ),
             Acquired::No(NotAcquired::Absent)
         ));
     }
@@ -17215,8 +17360,10 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-project-declared");
         write(&dir, "d.json", "{\"a\": 1}");
+        let stores = batten_facts::unit_store::InMemory::default();
         let parsed = || {
             acquire(
+                &stores,
                 &memory,
                 &dir,
                 "d.json",
@@ -17297,10 +17444,15 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("r", kind)
         };
         let acquired = |rule: Rule| {
-            external_facts(&files, &[rule], usize::MAX)
-                .into_iter()
-                .map(|(id, outcome)| (id, matches!(outcome, Acquired::No(NotAcquired::RootUnset))))
-                .collect::<Vec<_>>()
+            external_facts(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &[rule],
+                usize::MAX,
+            )
+            .into_iter()
+            .map(|(id, outcome)| (id, matches!(outcome, Acquired::No(NotAcquired::RootUnset))))
+            .collect::<Vec<_>>()
         };
         assert_eq!(
             acquired(row(RuleKind::Policy, RuleScope::Tree)),
@@ -17325,6 +17477,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-project-external");
         write(&dir, "x.json", "{\"k\": 2}");
+        let stores = batten_facts::unit_store::InMemory::default();
         let rooted = |id: &str| crate::facts::Rooted {
             id: id.to_owned(),
             root: String::from("R"),
@@ -17334,6 +17487,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             (
                 String::from("p"),
                 acquire(
+                    &stores,
                     &memory,
                     &dir,
                     "x.json",
@@ -17912,10 +18066,24 @@ violation contains {
                 .flat_map(|set| set.paths.into_iter().map(|(path, _)| path))
                 .collect::<Vec<_>>()
         };
-        let before = changed_sets(&moving, &dir, "t.bats", Some(&cache)).expect("diffed");
+        let before = changed_sets(
+            &batten_facts::unit_store::OnDisk,
+            &moving,
+            &dir,
+            "t.bats",
+            Some(&cache),
+        )
+        .expect("diffed");
         assert_eq!(paths(before), ["b.bats", "t.bats"]);
         point_base(head());
-        let after = changed_sets(&moving, &dir, "t.bats", Some(&cache)).expect("diffed");
+        let after = changed_sets(
+            &batten_facts::unit_store::OnDisk,
+            &moving,
+            &dir,
+            "t.bats",
+            Some(&cache),
+        )
+        .expect("diffed");
         assert_eq!(paths(after), ["t.bats"], "the base now carries b.bats");
     }
 
@@ -18853,6 +19021,7 @@ violation contains {
         let gather = |rule: &Rule| {
             let mut findings = Vec::new();
             let citations = gather_citations(
+                &batten_facts::unit_store::OnDisk,
                 rule,
                 rule.cites.as_ref().expect("cites"),
                 &dir,
@@ -18933,7 +19102,8 @@ violation contains {
             ["a.md", "reg.md"]
         );
         let table = table_register("keys", "reg.md", 2);
-        let built = build_register(&table, &dir, &inputs).expect("builds");
+        let built = build_register(&batten_facts::unit_store::OnDisk, &table, &dir, &inputs)
+            .expect("builds");
         assert_eq!(built.contains("alpha"), Some(true));
         let doc_files = vec![String::from("d.md")];
         let documents = crate::register::DeclaredRegister {
@@ -18945,6 +19115,7 @@ violation contains {
             },
         };
         let built = build_register(
+            &batten_facts::unit_store::OnDisk,
             &documents,
             &dir,
             &RegisterInputs {
@@ -18985,17 +19156,22 @@ violation contains {
             producer("c", "c", Some("nothing"), "a.json"),
             producer("a", "a", None, "a.json"),
         ];
-        let resolved: Vec<(String, Option<String>)> =
-            resolve_derived(&memory, &rules, &dir, &files)
-                .into_iter()
-                .map(|(name, look)| {
-                    let value = match look {
-                        crate::facts::Look::Is(value) => Some(value),
-                        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => None,
-                    };
-                    (name, value)
-                })
-                .collect();
+        let resolved: Vec<(String, Option<String>)> = resolve_derived(
+            &batten_facts::unit_store::InMemory::default(),
+            &memory,
+            &rules,
+            &dir,
+            &files,
+        )
+        .into_iter()
+        .map(|(name, look)| {
+            let value = match look {
+                crate::facts::Look::Is(value) => Some(value),
+                crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => None,
+            };
+            (name, value)
+        })
+        .collect();
         assert_eq!(
             resolved,
             [
@@ -19097,6 +19273,7 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let walked = walk_traversals(
+            &batten_facts::unit_store::OnDisk,
             &memory,
             vocabulary,
             &dir,
@@ -19146,6 +19323,7 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let refused = walk_traversals(
+            &batten_facts::unit_store::OnDisk,
             &files,
             vocabulary,
             &dir,

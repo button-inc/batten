@@ -1852,6 +1852,7 @@ pub fn config_digest(text: &str, parts: &[String]) -> Option<String> {
 /// agree with the index over the file, as for `inputs`; `None` otherwise, or
 /// where the file is absent or unreadable.
 fn config_said(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     ask: &ConfigAsk<'_>,
@@ -1869,10 +1870,12 @@ fn config_said(
     // 58M of a held `step check`'s 297M).
     let oid = &fact.entries.first()?.oid;
     match ask {
-        ConfigAsk::Parts(parts) => config_kept(root, ("config-parts/1", oid, parts), || {
-            config_digest(&read()?, parts)
-        }),
-        ConfigAsk::Raw => config_raw_said(root, oid, read),
+        ConfigAsk::Parts(parts) => {
+            config_kept(stores, root, ("config-parts/1", oid, parts), || {
+                config_digest(&read()?, parts)
+            })
+        }
+        ConfigAsk::Raw => config_raw_said(stores, root, oid, read),
     }
 }
 
@@ -1881,6 +1884,7 @@ fn config_said(
 /// the answer is a pure function of the bytes, so another blob is another
 /// key and a stale answer never serves.
 fn config_kept(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     (format, oid, parts): (&str, &str, &[String]),
     derive: impl FnOnce() -> Option<String>,
@@ -1892,14 +1896,14 @@ fn config_kept(
         .map(|dir| dir.join("config-raw").join("authority"));
     if let Some(said) = entry
         .as_deref()
-        .and_then(|entry| batten_facts::cache::read(entry, &key))
+        .and_then(|entry| batten_facts::cache::read(stores, entry, &key))
     {
         return Some(String::from_utf8_lossy(&said).into_owned());
     }
     let said = derive()?;
     // An economy: an answer that cannot be kept is derived again next check.
     if let Some(entry) = &entry {
-        batten_facts::cache::write(entry, &key, said.as_bytes());
+        batten_facts::cache::write(stores, entry, &key, said.as_bytes());
     }
     Some(said)
 }
@@ -1911,11 +1915,12 @@ fn config_kept(
 /// blob is another key, so a stale answer never serves; the text is read only
 /// on a miss.
 fn config_raw_said(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     oid: &str,
     read: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
-    config_kept(root, ("config-raw/3", oid, &[]), || {
+    config_kept(stores, root, ("config-raw/3", oid, &[]), || {
         crate::config::config_raw(&read()?).map(|raw| format!("config raw {}", key_of(&raw)))
     })
 }
@@ -1934,11 +1939,12 @@ pub fn run_config(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let stores = cache.stores();
     if parts.iter().any(String::is_empty) {
         writeln!(err, "step config: a part name may not be empty")?;
         return Ok(ExitCode::Usage);
     }
-    let Some(lines) = config_said(cache.files(), root, &ConfigAsk::Parts(parts)) else {
+    let Some(lines) = config_said(stores, cache.files(), root, &ConfigAsk::Parts(parts)) else {
         writeln!(
             err,
             "step config: the config is not committed, not TOML, or the worktree disagrees with \
@@ -2115,6 +2121,7 @@ fn tool_said(
     root: &Path,
     tool: &[String],
 ) -> Option<(i32, String)> {
+    let stores = cache.stores();
     let answered =
         |said: Option<String>| Some(said.map_or_else(|| (1, String::new()), |said| (0, said)));
     if inputs_digest(tool) {
@@ -2134,7 +2141,9 @@ fn tool_said(
         return answered(exists_ask(words).and_then(|specs| exists_said(root, specs)));
     }
     if let Some(words) = after(tool, &CONFIG) {
-        return answered(config_ask(words).and_then(|ask| config_said(cache.files(), root, &ask)));
+        return answered(
+            config_ask(words).and_then(|ask| config_said(stores, cache.files(), root, &ask)),
+        );
     }
     if let Some(words) = after(tool, &crate::mutate::resume::ENV) {
         return answered(
@@ -2144,13 +2153,13 @@ fn tool_said(
         );
     }
     if let Some(line) = toolchain_line(root, tool) {
-        if let Some(said) = batten_facts::cache::read(&line.entry, &line.key) {
+        if let Some(said) = batten_facts::cache::read(stores, &line.entry, &line.key) {
             return Some((0, String::from_utf8_lossy(&said).into_owned()));
         }
         let said = crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])?;
         // An economy: an answer that cannot be kept is asked again next check.
         if said.0 == 0 {
-            batten_facts::cache::write(&line.entry, &line.key, said.1.as_bytes());
+            batten_facts::cache::write(stores, &line.entry, &line.key, said.1.as_bytes());
         }
         return Some(said);
     }
@@ -3755,6 +3764,7 @@ fn observed_config_said(
     step: &str,
     command: &[String],
 ) -> Option<String> {
+    let stores = cache.stores();
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let body = crate::record::keyed_read(
         &crate::fsio::files::Disk,
@@ -3779,7 +3789,7 @@ fn observed_config_said(
     {
         return None;
     }
-    let said = config_said(cache.files(), root, &ConfigAsk::Parts(&parts))?;
+    let said = config_said(stores, cache.files(), root, &ConfigAsk::Parts(&parts))?;
     let loads = crate::resolve::committed_here(cache, root).is_ok();
     Some(format!("{said}\nconfig loads {loads}"))
 }
@@ -7674,13 +7684,19 @@ mod tests {
             crate::config::config_raw(text).map(|raw| format!("config raw {}", key_of(&raw)))
         };
         // Each text under its own blob id; a hit reads no bytes at all.
-        let first = config_raw_said(&root, "blob-one", || Some(one.to_owned()));
-        let kept = config_raw_said(&root, "blob-one", || None);
+        let first = config_raw_said(&batten_facts::unit_store::OnDisk, &root, "blob-one", || {
+            Some(one.to_owned())
+        });
+        let kept = config_raw_said(&batten_facts::unit_store::OnDisk, &root, "blob-one", || {
+            None
+        });
         assert_eq!(
             (
                 first == derived(one),
                 kept == first,
-                config_raw_said(&root, "blob-two", || Some(two.to_owned())) == derived(two),
+                config_raw_said(&batten_facts::unit_store::OnDisk, &root, "blob-two", || {
+                    Some(two.to_owned())
+                }) == derived(two),
                 derived(one) != derived(two),
             ),
             (true, true, true, true),
@@ -7698,9 +7714,12 @@ mod tests {
             names.iter().map(|name| (*name).to_owned()).collect()
         };
         let ask = |oid: &str, names: &[String], said: Option<&str>| {
-            config_kept(&root, ("config-parts/1", oid, names), || {
-                said.map(str::to_owned)
-            })
+            config_kept(
+                &batten_facts::unit_store::OnDisk,
+                &root,
+                ("config-parts/1", oid, names),
+                || said.map(str::to_owned),
+            )
         };
         let (step, rule) = (parts(&["step"]), parts(&["rule"]));
         let first = ask("blob-one", &step, Some("config \"step\" one"));
@@ -9583,7 +9602,12 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[String::from(CONFIG_FILE)], "config").unwrap();
         let files = crate::fsio::files::Memory::new();
         assert_eq!(
-            config_said(&files, &root, &ConfigAsk::Raw),
+            config_said(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &root,
+                &ConfigAsk::Raw
+            ),
             None,
             "a config the run's filesystem lacks is unread"
         );
@@ -9592,7 +9616,13 @@ mod tests {
             .replace(&root.join(CONFIG_FILE), b"version = 1\n")
             .unwrap();
         assert!(
-            config_said(&files, &root, &ConfigAsk::Raw).is_some(),
+            config_said(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &root,
+                &ConfigAsk::Raw
+            )
+            .is_some(),
             "the config the run's filesystem holds is read"
         );
     }

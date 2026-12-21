@@ -78,7 +78,11 @@ fn root_with(name: &str, source: &str) -> std::path::PathBuf {
 }
 
 /// One load of the fixture row at `checks`.
-fn load(root: &std::path::Path, checks: policy::ModuleChecks) -> policy::Bundle {
+fn load(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &std::path::Path,
+    checks: policy::ModuleChecks,
+) -> policy::Bundle {
     // The module's own tokens, declared, so the checked load accepts them.
     let verdicts: &'static [batten::config_model::DeclaredVerdict] =
         Box::leak(common::verdicts_in(root).into_boxed_slice());
@@ -95,6 +99,7 @@ fn load(root: &std::path::Path, checks: policy::ModuleChecks) -> policy::Bundle 
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     );
     policy::load(
+        stores,
         &batten::fsio::files::Disk,
         root,
         &[row(&id, "cached.rego")],
@@ -131,7 +136,12 @@ const CALLS: [&str; 5] = [
 ];
 
 /// One load of `root`'s module under the fixed row id `id`, at `checks`.
-fn load_as(root: &std::path::Path, id: &str, checks: policy::ModuleChecks) -> policy::Bundle {
+fn load_as(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &std::path::Path,
+    id: &str,
+    checks: policy::ModuleChecks,
+) -> policy::Bundle {
     let verdicts: &'static [batten::config_model::DeclaredVerdict] =
         Box::leak(common::verdicts_in(root).into_boxed_slice());
     let vocabulary = policy::Vocabulary {
@@ -139,6 +149,7 @@ fn load_as(root: &std::path::Path, id: &str, checks: policy::ModuleChecks) -> po
         ..policy::Vocabulary::EMPTY
     };
     policy::load(
+        stores,
         &batten::fsio::files::Disk,
         root,
         &[row(id, "cached.rego")],
@@ -159,6 +170,7 @@ fn load_as(root: &std::path::Path, id: &str, checks: policy::ModuleChecks) -> po
 /// Fails by: an entry's path derived from the row id alone.
 #[test]
 fn two_modules_under_one_row_id_both_stay_cached() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let id = format!("policy-shared-id-{}", std::process::id());
     let first = root_with("shared-id-first", ANSWERS_EVERY_RULE);
     let second = root_with("shared-id-second", EDITED);
@@ -166,10 +178,10 @@ fn two_modules_under_one_row_id_both_stay_cached() {
         policy::ModuleChecks::SkipOnHotPath,
         policy::ModuleChecks::RunOverSelection,
     ] {
-        let _ = load_as(&first, &id, checks);
-        let _ = load_as(&second, &id, checks);
-        let warm_first = load_as(&first, &id, checks);
-        let warm_second = load_as(&second, &id, checks);
+        let _ = load_as(&stores, &first, &id, checks);
+        let _ = load_as(&stores, &second, &id, checks);
+        let warm_first = load_as(&stores, &first, &id, checks);
+        let warm_second = load_as(&stores, &second, &id, checks);
         assert_eq!(
             warm_first.engines() + warm_second.engines(),
             0,
@@ -178,12 +190,39 @@ fn two_modules_under_one_row_id_both_stay_cached() {
     }
 }
 
+/// A COMPILED BUNDLE IS CACHED IN THE RUN'S OWN STORES (AU31). A run warms
+/// only the unit stores it carries: a second run handed another set compiles
+/// again. Nothing here touches the disk's stores, which every case of the run
+/// shares.
+///
+/// Fails by: the bundle cache opened on the disk whatever stores the run carries.
+#[test]
+fn a_bundle_cached_in_one_runs_stores_is_never_another_runs() {
+    let root = root_with("own-stores", ANSWERS_EVERY_RULE);
+    let id = "policy-own-stores";
+    let checks = policy::ModuleChecks::SkipOnHotPath;
+    let ours = batten_facts::unit_store::InMemory::default();
+    let cold = load_as(&ours, &root, id, checks);
+    assert!(cold.engines() > 0, "THE PREMISE: the cold load compiles");
+    assert_eq!(
+        load_as(&ours, &root, id, checks).engines(),
+        0,
+        "the run's second load reads the bundle its first cached"
+    );
+    let theirs = batten_facts::unit_store::InMemory::default();
+    assert!(
+        load_as(&theirs, &root, id, checks).engines() > 0,
+        "another run's stores hold none of ours"
+    );
+}
+
 #[test]
 fn a_warm_load_compiles_no_engine() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let root = root_with("warm", ANSWERS_EVERY_RULE);
-    let cold = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let cold = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     assert!(cold.engines() > 0, "THE PREMISE: the cold load compiles");
-    let warm = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let warm = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     assert_eq!(
         warm.engines(),
         0,
@@ -200,12 +239,13 @@ fn a_warm_load_compiles_no_engine() {
 /// directory name must resolve that too, or every live call is a miss.
 #[test]
 fn a_warm_load_from_the_working_directory_compiles_no_engine() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let root = root_with("cwd", ANSWERS_EVERY_RULE);
     // nextest runs each case in its own process, so the move is this case's.
     std::env::set_current_dir(&root).expect("enter the scratch root");
     let here = std::path::Path::new(".");
-    let _cold = load(here, policy::ModuleChecks::SkipOnHotPath);
-    let warm = load(here, policy::ModuleChecks::SkipOnHotPath);
+    let _cold = load(&stores, here, policy::ModuleChecks::SkipOnHotPath);
+    let warm = load(&stores, here, policy::ModuleChecks::SkipOnHotPath);
     assert_eq!(
         warm.engines(),
         0,
@@ -221,9 +261,10 @@ fn a_warm_load_from_the_working_directory_compiles_no_engine() {
 /// runs the grant's rules.
 #[test]
 fn one_call_evaluates_each_rule_once() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let root = root_with("once", ANSWERS_EVERY_RULE);
-    let _cold = load(&root, policy::ModuleChecks::SkipOnHotPath);
-    let bundle = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let _cold = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
+    let bundle = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     assert!(bundle.is_bytecode());
     let unscoped: Vec<Decided> = CALLS.iter().map(|input| decided(&bundle, input)).collect();
     let scope = policy::answer_scope();
@@ -270,8 +311,9 @@ fn one_call_evaluates_each_rule_once() {
 
 #[test]
 fn an_edited_module_is_not_answered_from_stale_bytecode() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let root = root_with("edited", ANSWERS_EVERY_RULE);
-    let first = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let first = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     let read = r#"{"call":{"operation":"read"}}"#;
     let Look::Is(before) = policy::deny(&first, read) else {
         panic!("the fixture answers");
@@ -279,7 +321,7 @@ fn an_edited_module_is_not_answered_from_stale_bytecode() {
     assert!(before.is_empty(), "the first module refuses no read");
 
     std::fs::write(root.join("cached.rego"), EDITED).expect("edit module");
-    let second = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let second = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     let Look::Is(after) = policy::deny(&second, read) else {
         panic!("the edited fixture answers");
     };
@@ -313,12 +355,13 @@ violation contains {"rule": "write refused probe", "verdict": "write refused pro
 
 #[test]
 fn a_hook_call_decides_a_literal_binding_as_the_interpreter_does() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let root = root_with("literal", LITERAL_DECIDES);
     // A checked load decides on bytecode too; its interpreter is the reference.
-    let interpreted = load(&root, policy::ModuleChecks::RunOverSelection)
+    let interpreted = load(&stores, &root, policy::ModuleChecks::RunOverSelection)
         .as_interpreted()
         .expect("a checked load keeps its interpreter");
-    let compiled = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let compiled = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     assert!(compiled.is_bytecode(), "the hook path decides on bytecode");
     let read = r#"{"call":{"operation":"read"}}"#;
     let Look::Is(expected) = policy::deny(&interpreted, read) else {
@@ -341,6 +384,7 @@ fn a_hook_call_decides_a_literal_binding_as_the_interpreter_does() {
 /// module answered from the entry its previous text wrote.
 #[test]
 fn an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recompiles() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let compiled = policy::Execution::Bytecode { cached: false };
     let cached = policy::Execution::Bytecode { cached: true };
     // A TEXT NO OTHER CASE COMPILES (CLOUD-2904): every case process shares
@@ -352,7 +396,7 @@ fn an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recomp
         std::time::SystemTime::now()
     );
     let root = root_with("rvm-reuse", &unique);
-    let first = load(&root, policy::ModuleChecks::Run);
+    let first = load(&stores, &root, policy::ModuleChecks::Run);
     assert_eq!(
         first.execution(),
         compiled,
@@ -363,7 +407,7 @@ fn an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recomp
         policy::ModuleChecks::RunOverSelection,
         policy::ModuleChecks::SkipOnHotPath,
     ] {
-        let again = load(&root, checks);
+        let again = load(&stores, &root, checks);
         assert_eq!(again.execution(), cached, "{checks:?} reads the entry");
         for input in CALLS {
             assert_eq!(decided(&again, input), decided(&first, input), "{input}");
@@ -383,7 +427,7 @@ fn an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recomp
             ),
         )
         .expect("edit module");
-        let edited = load(&root, checks);
+        let edited = load(&stores, &root, checks);
         assert_eq!(
             edited.execution(),
             compiled,
@@ -398,12 +442,13 @@ fn an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recomp
 
 #[test]
 fn bytecode_answers_as_the_interpreter_does() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let root = root_with("agree", ANSWERS_EVERY_RULE);
-    let checked = load(&root, policy::ModuleChecks::Run);
+    let checked = load(&stores, &root, policy::ModuleChecks::Run);
     let interpreted = checked
         .as_interpreted()
         .expect("a checked load keeps its interpreter");
-    let compiled = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let compiled = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     assert!(compiled.is_bytecode() && checked.is_bytecode() && !interpreted.is_bytecode());
     let mut refused = 0;
     for input in CALLS {
@@ -425,12 +470,13 @@ fn bytecode_answers_as_the_interpreter_does() {
 /// module (CLOUD-2904). The committed rows are `mediated_rows_over_the_tree`'s.
 #[test]
 fn a_modules_own_cases_reach_the_comparison() {
+    let stores = batten_facts::unit_store::InMemory::default();
     let root = root_with("cases", WITH_CASES);
-    let checked = load(&root, policy::ModuleChecks::RunOverSelection);
+    let checked = load(&stores, &root, policy::ModuleChecks::RunOverSelection);
     let interpreted = checked
         .as_interpreted()
         .expect("a checked load keeps its interpreter");
-    let compiled = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let compiled = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     let cases = policy::case_inputs(&interpreted).expect("its case inputs are readable");
     assert!(!cases.is_empty(), "its `with input as` cases are collected");
     for input in &cases {
@@ -514,8 +560,10 @@ fn mediated_row_answers_alike(slot: usize) {
         traversals: &resolved.traversals,
         records: &resolved.records,
     };
-    let load = |checks| {
+    let stores = batten_facts::unit_store::InMemory::default();
+    let load_at = |checks| {
         policy::load(
+            &stores,
             &batten::fsio::files::Disk,
             &repo,
             &rows,
@@ -527,7 +575,7 @@ fn mediated_row_answers_alike(slot: usize) {
     };
     // A checked load decides on bytecode too now (#1276); its interpreter,
     // kept for the checks, is what the bytecode is compared against.
-    let interpreted: Vec<policy::Bundle> = load(policy::ModuleChecks::RunOverSelection)
+    let interpreted: Vec<policy::Bundle> = load_at(policy::ModuleChecks::RunOverSelection)
         .iter()
         .map(|bundle| {
             bundle
@@ -535,7 +583,7 @@ fn mediated_row_answers_alike(slot: usize) {
                 .expect("a checked load keeps its interpreter")
         })
         .collect();
-    let compiled = load(policy::ModuleChecks::SkipOnHotPath);
+    let compiled = load_at(policy::ModuleChecks::SkipOnHotPath);
     assert_eq!(interpreted.len(), compiled.len());
     assert!(
         !compiled.is_empty(),

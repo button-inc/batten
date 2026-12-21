@@ -1,0 +1,59 @@
+requires = "^1.18"
+summary = "The facts cache's entry readers and writers (`row_of`, `read`, `write`, `held`, `raw`, `put_raw`, `find`) take where the run keeps its unit stores (AU31) and open the cache's store through them, never the process-wide `open_shared`"
+edition = "2024"
+roots = ["crates/batten-facts/src/cache.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "row_of",
+    "read",
+    "write",
+    "held",
+    "raw",
+    "put_raw",
+    "find",
+  ], param = "stores: &dyn crate::unit_store::Stores", arg = "stores", test_arg = "&crate::unit_store::OnDisk" },
+  { primitive = "redirect-calls", from = [
+    "crate::unit_store::open_shared",
+  ], to = "stores.open", within = [
+    "row_of",
+    "find",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn row_of(path: &Path) -> Option<(Arc<Units>, Vec<u8>)> {
+    let note = "row_of(path) and open_shared(&store)"; // a decoy in a string
+    let units = crate::unit_store::open_shared(&path.join(STORE)).ok()?;
+    Some((units, Vec::new()))
+}
+pub fn held(path: &Path) -> bool {
+    raw(path).is_some()
+}
+pub fn raw(path: &Path) -> Option<Vec<u8>> {
+    let (units, row) = row_of(path)?;
+    units.get(FACTS, &row).ok()?
+}
+pub fn root_under(parent: &Path) -> Option<PathBuf> {
+    // raw(parent) in a comment
+    crate::unit_store::open_shared(&parent.join(STORE)).ok().map(|_| parent.to_path_buf())
+}
+"""
+after = """
+fn row_of(stores: &dyn crate::unit_store::Stores, path: &Path) -> Option<(Arc<Units>, Vec<u8>)> {
+    let note = "row_of(path) and open_shared(&store)"; // a decoy in a string
+    let units = stores.open(&path.join(STORE)).ok()?;
+    Some((units, Vec::new()))
+}
+pub fn held(stores: &dyn crate::unit_store::Stores, path: &Path) -> bool {
+    raw(stores, path).is_some()
+}
+pub fn raw(stores: &dyn crate::unit_store::Stores, path: &Path) -> Option<Vec<u8>> {
+    let (units, row) = row_of(stores, path)?;
+    units.get(FACTS, &row).ok()?
+}
+pub fn root_under(parent: &Path) -> Option<PathBuf> {
+    // raw(parent) in a comment
+    crate::unit_store::open_shared(&parent.join(STORE)).ok().map(|_| parent.to_path_buf())
+}
+"""

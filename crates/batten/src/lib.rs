@@ -13872,6 +13872,7 @@ fn admission_anchor(
         // set that will not load leaves no honest way to ask who publishes the
         // predicate, and `head()` is never weaker than what shipped.
         let Ok(bundles) = policy::load(
+            cache.stores(),
             cache.files(),
             root,
             &policy_rows,
@@ -14371,8 +14372,10 @@ fn run_policy_test(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let stores = cache.stores();
     let config = resolve::resolve(cache, root, overrides)?;
     let bundles = policy::load(
+        stores,
         cache.files(),
         root,
         &config.rules,
@@ -14406,8 +14409,14 @@ fn run_policy_test(
     // The same shared acquisition a real `check` does, so a suite's input is the
     // one the engine would build — including the one-read-per-path property
     // (CLOUD-850).
-    let documents =
-        rules::acquire_declared(cache.files(), &config.rules, root, &tracked, &tracked)?;
+    let documents = rules::acquire_declared(
+        stores,
+        cache.files(),
+        &config.rules,
+        root,
+        &tracked,
+        &tracked,
+    )?;
     // ONE PROJECTION PER DISTINCT DECLARATION (CLOUD-2830): rows declaring the
     // same paths are handed the same input, so it is built once for them.
     let mut inputs: std::collections::HashMap<policy::SuiteDeclared, policy::SuiteInput> =
@@ -14455,6 +14464,7 @@ fn run_policy_test(
         // otherwise have to guess a module's surface from its literals, which is
         // the kind of inference `rules-drift` exists to make unnecessary.
         match policy::test(
+            stores,
             bundle,
             &input,
             rule.scope == crate::preset_catalog::RuleScope::MediatedCall,
@@ -26530,7 +26540,7 @@ fn call_facts(
         ),
         prospective: prospective_for(cache.files(), policy, envelope),
         budgeted: budgeted_for(cache.files(), policy, envelope),
-        ratcheted: ratcheted_for(cache.files(), policy, envelope),
+        ratcheted: ratcheted_for(cache.stores(), cache.files(), policy, envelope),
         frontmatter: frontmatter_facts(cache.files(), policy, envelope, hook_authority_root()),
     }
 }
@@ -27307,7 +27317,8 @@ fn dispatch_envelope(
     // `manifest_for` asks the row table first, so a repository declaring no
     // `tracked-artifacts` ceiling — which is every repository today — spawns no
     // git and opens nothing. `None` is could-not-look and allows.
-    let ((tasks, task_bodies), extracted) = session_facts(cache.files(), policy, &envelope);
+    let ((tasks, task_bodies), extracted) =
+        session_facts(cache.stores(), cache.files(), policy, &envelope);
     let call = call_facts(cache, fixture, policy, &envelope, harness);
     let stop = stop::StopFacts::default();
     let facts = hook::Facts {
@@ -28387,6 +28398,7 @@ fn config_write_breaks(
             moved.config_in = Some(scratch.to_string_lossy().into_owned());
             resolve::resolve(cache, root, &moved).and_then(|resolved| {
                 hook::Policy::from_resolved(
+                    cache.stores(),
                     cache.files(),
                     &resolved,
                     harness,
@@ -31576,6 +31588,7 @@ fn report_contract_drift(
 /// arbitrary: a task receipt is minted once per session and a transcript is the
 /// session's own record, so neither is a property of the call being judged.
 fn session_facts(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -31585,7 +31598,7 @@ fn session_facts(
 ) {
     (
         task_facts(policy, envelope),
-        extracted_facts(files, policy, envelope),
+        extracted_facts(stores, files, policy, envelope),
     )
 }
 
@@ -31677,6 +31690,7 @@ pub(crate) fn frontmatter_from(file: impl std::io::Read) -> Option<batten_facts:
 /// so no span of session text is read even internally, which is where rule 4 is
 /// decided for this family.
 fn extracted_facts(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -31700,7 +31714,8 @@ fn extracted_facts(
     // was parsed on every call — 22 ms at 8.7 MB, growing with the session.
     // `transcript::tally_appended` answers what a whole parse answers, including
     // could-not-look on a line that will not decode.
-    let Some((stream, _)) = transcript::tally_appended(files, Path::new(path), shape) else {
+    let Some((stream, _)) = transcript::tally_appended(stores, files, Path::new(path), shape)
+    else {
         return facts::Look::CouldNotLook;
     };
     // PER-EXTRACTION COULD-NOT-LOOK (CLOUD-1344). An extraction this host records
@@ -31804,6 +31819,7 @@ fn projected_write(
 /// (CLOUD-2692). A write no row's glob covers reads nothing; any git failure is
 /// could-not-look, which admits, because `check` judges the tree regardless.
 fn ratcheted_for(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -31825,6 +31841,7 @@ fn ratcheted_for(
     // Every selected row in one pass, so they share the merge base, HEAD and
     // every git read.
     match rules::ratchets_at_call(
+        stores,
         &rows,
         root,
         target,
@@ -33005,7 +33022,7 @@ fn ladder_rungs(
     // A REPORT OF AN UNREAD SESSION (CLOUD-2967), the fourth native Stop
     // refusal, once more only where the three above decided nothing.
     if block.is_none() {
-        *block = unread_session_block(cache.files(), policy, envelope, root);
+        *block = unread_session_block(cache.stores(), cache.files(), policy, envelope, root);
     }
     // A LAP BEHIND THE PUSHED TIP (CLOUD-2904), ahead of the idle check: a
     // turn the operator opened is no reason to leave a stale lap running.
@@ -33951,12 +33968,13 @@ fn unanswered_operator_block(
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
+    let stores = cache.stores();
     let files = cache.files();
     let source = envelope.transcript.as_deref()?;
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let repeats = transcript::tally_appended(files, Path::new(source), shape)?
+    let repeats = transcript::tally_appended(stores, files, Path::new(source), shape)?
         .0
         .repeats();
     if repeats.unanswered_human_calls == 0 {
@@ -34026,6 +34044,7 @@ fn idle_under_lap_block(
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
+    let stores = cache.stores();
     let files = cache.files();
     if !stop_gate_on(cache, root, |gates| gates.idle) || !land_under_way(cache.files(), root).held {
         return None;
@@ -34034,7 +34053,7 @@ fn idle_under_lap_block(
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let stream = transcript::tally_appended(files, Path::new(source), shape)?.0;
+    let stream = transcript::tally_appended(stores, files, Path::new(source), shape)?.0;
     if stream.operator_spoke_this_turn() {
         return None;
     }
@@ -34224,6 +34243,7 @@ const SESSION_ID_PATTERN: &str = "session-id";
 /// records; each is recorded before the refusal is issued, so a second Stop
 /// over the same id passes (CLOUD-889). An unwritable receipt refuses nothing.
 fn unread_session_block(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -34245,7 +34265,7 @@ fn unread_session_block(
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let (_, read) = transcript::tally_appended(files, Path::new(source), shape)?;
+    let (_, read) = transcript::tally_appended(stores, files, Path::new(source), shape)?;
     let git_dir = git::git_dir(root).ok()?;
     let session = envelope.session.as_deref().unwrap_or("-");
     let receipt = recorder::record_path(&git_dir, REPORT_REFUSED, session, None);
@@ -34827,6 +34847,7 @@ fn closed_by_branch(
     branch: &str,
     work: &mut hook_work::Work,
 ) -> std::collections::BTreeSet<String> {
+    let stores = cache.stores();
     // READ AS A DELTA (CLOUD-3141): the set is cached by head and extended
     // by only the commits since, never re-read from trunk on every Stop.
     ready::Grammar::from_compiled(&crate::pattern::compiled(&config.patterns))
@@ -34845,7 +34866,7 @@ fn closed_by_branch(
             let label = root.to_string_lossy();
             let inputs: [&[u8]; 2] = [label.as_bytes(), branch.as_bytes()];
             let saved: Option<hook_work::Closed> =
-                hook_work::load(cache.as_deref(), "closed-rows", &inputs);
+                hook_work::load(stores, cache.as_deref(), "closed-rows", &inputs);
             let closed = hook_work::closed_rows(
                 &hook_work::Checkout(root),
                 &base,
@@ -34853,7 +34874,7 @@ fn closed_by_branch(
                 saved.as_ref(),
                 work,
             )?;
-            hook_work::store(cache.as_deref(), "closed-rows", &inputs, &closed);
+            hook_work::store(stores, cache.as_deref(), "closed-rows", &inputs, &closed);
             Some(closed.rows)
         })
         .unwrap_or_default()
@@ -34871,10 +34892,11 @@ struct FiledScan {
 
 impl FiledScan {
     /// Save the next cursor beside the findings it read, best-effort.
-    fn save(self, flagged: &[String]) {
+    fn save(self, stores: &dyn batten_facts::unit_store::Stores, flagged: &[String]) {
         if let Some(cursor) = self.cursor {
             let keyed: [&[u8]; 2] = [&self.inputs[0], &self.inputs[1]];
             hook_work::store(
+                stores,
                 self.cache.as_deref(),
                 "filed-scan",
                 &keyed,
@@ -34904,7 +34926,7 @@ fn filed_scan(
     let keyed = inputs(&label);
     let keyed: [&[u8]; 2] = [&keyed[0], &keyed[1]];
     let saved: Option<(hook_work::Cursor, Vec<String>)> =
-        hook_work::load(cache.as_deref(), "filed-scan", &keyed);
+        hook_work::load(stores, cache.as_deref(), "filed-scan", &keyed);
     let delta = hook_work::changed_since(
         &hook_work::Checkout(root),
         saved.as_ref().map(|s| &s.0),
@@ -34959,6 +34981,7 @@ fn filed_here_rows(
     overrides: &Overrides,
     root: &Path,
 ) -> Option<(Vec<String>, Vec<String>)> {
+    let stores = cache.stores();
     let config = resolve::resolve(cache, root, overrides).ok()?;
     // THE ROW IS FOUND BY WHAT IT PUBLISHES, NEVER BY ITS ID. A literal id here
     // (`filed-here`) outlived the row's rename to `issue file other`, so
@@ -34972,6 +34995,7 @@ fn filed_here_rows(
         .cloned()
         .collect();
     let bundles = policy::load(
+        stores,
         cache.files(),
         root,
         &policy_rows,
@@ -35041,7 +35065,7 @@ fn filed_here_rows(
         .collect::<std::collections::BTreeSet<String>>()
         .into_iter()
         .collect();
-    filed.save(&flagged);
+    filed.save(stores, &flagged);
     let git_dir = crate::git::found_store_git_dir(root)?;
     let branch = git::current_branch(root).ok()??;
     // EVERY ROW THIS ATTEMPT FILED — the checklist's whole question. The same
@@ -35309,17 +35333,19 @@ pub mod hook_work {
     /// The value of cache entry `name`, keyed by `inputs`, under `cache`.
     #[must_use]
     pub fn load<T: serde::de::DeserializeOwned>(
+        stores: &dyn batten_facts::unit_store::Stores,
         cache: Option<&std::path::Path>,
         name: &str,
         inputs: &[&[u8]],
     ) -> Option<T> {
         let (at, key) = entry(cache?, name, inputs);
-        batten_facts::json::from_slice(&crate::cache::read(&at, &key)?).ok()
+        batten_facts::json::from_slice(&crate::cache::read(stores, &at, &key)?).ok()
     }
 
     /// Write `value` where [`load`] reads it. Best-effort: a cache that cannot
     /// be kept costs the next call a recompute, never an answer.
     pub fn store<T: Serialize>(
+        stores: &dyn batten_facts::unit_store::Stores,
         cache: Option<&std::path::Path>,
         name: &str,
         inputs: &[&[u8]],
@@ -35328,7 +35354,7 @@ pub mod hook_work {
         let Some(cache) = cache else { return };
         let (at, key) = entry(cache, name, inputs);
         if let Ok(body) = batten_facts::json::to_vec(value) {
-            crate::cache::write(&at, &key, &body);
+            crate::cache::write(stores, &at, &key, &body);
         }
     }
 
@@ -35639,13 +35665,30 @@ pub mod hook_work {
                 head: "h".to_owned(),
                 rows: BTreeSet::from(["CLOUD-1".to_owned()]),
             };
-            store(cache.as_deref(), "t", &[b"one"], &value);
+            let stores = batten_facts::unit_store::InMemory::default();
+            store(&stores, cache.as_deref(), "t", &[b"one"], &value);
             assert_eq!(
-                load::<Closed>(cache.as_deref(), "t", &[b"one"]),
+                load::<Closed>(&stores, cache.as_deref(), "t", &[b"one"]),
                 Some(value)
             );
-            assert_eq!(load::<Closed>(cache.as_deref(), "t", &[b"two"]), None);
-            assert_eq!(load::<Closed>(cache.as_deref(), "u", &[b"one"]), None);
+            assert_eq!(
+                load::<Closed>(&stores, cache.as_deref(), "t", &[b"two"]),
+                None
+            );
+            assert_eq!(
+                load::<Closed>(&stores, cache.as_deref(), "u", &[b"one"]),
+                None
+            );
+            assert_eq!(
+                load::<Closed>(
+                    &batten_facts::unit_store::InMemory::default(),
+                    cache.as_deref(),
+                    "t",
+                    &[b"one"]
+                ),
+                None,
+                "another run's stores hold nothing"
+            );
         }
 
         #[test]
@@ -37466,6 +37509,7 @@ fn load_hook_config(
     }
     let resolved = HookLoads::resolve(loads, cache, here, overrides)?;
     let policy = hook::Policy::from_resolved(
+        cache.stores(),
         cache.files(),
         &resolved,
         harness,
@@ -43431,10 +43475,15 @@ pub fn land_ready_owes(
         }
     }
     resolved.rules = kept.into();
-    let built =
-        hook::Policy::from_resolved(cache.files(), &resolved, harness, root, None, &|server| {
-            mcp_answers(cache.files(), &resolved, root, server)
-        })?;
+    let built = hook::Policy::from_resolved(
+        cache.stores(),
+        cache.files(),
+        &resolved,
+        harness,
+        root,
+        None,
+        &|server| mcp_answers(cache.files(), &resolved, root, server),
+    )?;
     let policy = &built;
     // BARE, so no branch name is ever spliced into a command line to be parsed.
     let raw = batten_facts::json::json!({

@@ -1112,6 +1112,7 @@ fn source_key(rule: &Rule) -> Result<&str> {
 /// at the gate, which is the whole reason this function drives a query it throws
 /// away.
 pub fn load(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     rules: &[Rule],
@@ -1120,7 +1121,7 @@ pub fn load(
     reference: Option<&str>,
 ) -> Result<Vec<Bundle>> {
     load_from(
-        files,
+        (stores, files),
         root,
         rules,
         vocabulary,
@@ -1235,6 +1236,7 @@ struct Loading<'a> {
 /// written back. A preset's and a tree module's loads differ only in `origin`
 /// and in the sources the checks cite, so both take this one path.
 fn load_checked(
+    stores: &dyn batten_facts::unit_store::Stores,
     loading: &Loading<'_>,
     rule: &Rule,
     sources: &[(String, String)],
@@ -1255,6 +1257,7 @@ fn load_checked(
     let hit = key.as_deref().and_then(|key| {
         let (text, digest) = pattern_text_of(loading.data);
         read_checked(
+            stores,
             loading.root,
             (rule, key),
             sources,
@@ -1266,6 +1269,7 @@ fn load_checked(
         Some((bundle, classes)) => (bundle, Some(classes)),
         None => (
             compile_for(
+                stores,
                 loading.root,
                 &rule.id,
                 sources,
@@ -1293,7 +1297,13 @@ fn load_checked(
                 (emitted, per_rule),
             )?;
             if let Some(key) = key.as_deref() {
-                write_checked(loading.root, key, &bundle, &emitted_verdicts(&bundle));
+                write_checked(
+                    stores,
+                    loading.root,
+                    key,
+                    &bundle,
+                    &emitted_verdicts(&bundle),
+                );
             }
         }
     }
@@ -1307,7 +1317,10 @@ fn load_checked(
 /// As [`load`]: a [`UsageError`] (exit `1`) for any module that will not read,
 /// compile or validate where it was read from.
 pub fn load_from(
-    files: &dyn crate::fsio::files::Files,
+    (stores, files): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
     root: &Path,
     rules: &[Rule],
     vocabulary: Vocabulary<'_>,
@@ -1437,6 +1450,7 @@ pub fn load_from(
         if let Some(name) = rule.preset.as_deref() {
             let sources = preset_rule_sources(rule, name, checks, &siblings)?;
             let bundle = load_checked(
+                stores,
                 &loading,
                 rule,
                 &sources,
@@ -1466,6 +1480,7 @@ pub fn load_from(
         // are read back and the interpreter compiles only if a reader asks.
         let where_it_came_from = source_key;
         let bundle = load_checked(
+            stores,
             &loading,
             rule,
             &sources,
@@ -1648,6 +1663,7 @@ fn pattern_text_of<'a>(
 /// every check that needs the interpreter's AST, and compiled from source
 /// everywhere else (CLOUD-2236).
 fn compile_for(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     id: &str,
     sources: &[(String, String)],
@@ -1656,7 +1672,15 @@ fn compile_for(
 ) -> Result<Bundle> {
     let (text, digest) = pattern_text_of((pattern_data, pattern_text));
     if checks == ModuleChecks::SkipOnHotPath {
-        compile_cached(root, id, sources, pattern_data, (text, digest), origin)
+        compile_cached(
+            stores,
+            root,
+            id,
+            sources,
+            pattern_data,
+            (text, digest),
+            origin,
+        )
     } else {
         // EVERY LOAD DECIDES ON BYTECODE (#1276). A surface that reports
         // config faults still compiles from source, because its checks read
@@ -1667,6 +1691,7 @@ fn compile_for(
         // tree walker with nothing recording it.
         let bundle = compile(id, sources, pattern_data)?;
         Ok(with_bytecode(
+            stores,
             root,
             (id, sources, origin),
             (pattern_data, text, digest),
@@ -3347,11 +3372,24 @@ fn bound_vars(node: &crate::policy::ast_node::Node, vars: &mut BTreeSet<String>)
 /// # Errors
 ///
 /// [`compile`]'s, on a miss.
-pub fn compile_shipped(root: &Path, id: &str, sources: &[(String, String)]) -> Result<Bundle> {
+pub fn compile_shipped(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    id: &str,
+    sources: &[(String, String)],
+) -> Result<Bundle> {
     let data = batten_facts::json::Value::Object(batten_facts::json::Map::new());
     let text = data.to_string();
     let digest = *blake3::hash(text.as_bytes()).as_bytes();
-    compile_cached(root, id, sources, &data, (&text, &digest), Origin::Shipped)
+    compile_cached(
+        stores,
+        root,
+        id,
+        sources,
+        &data,
+        (&text, &digest),
+        Origin::Shipped,
+    )
 }
 
 /// [`compile`] on the hot path, through the bytecode cache (CLOUD-2236).
@@ -3366,6 +3404,7 @@ pub fn compile_shipped(root: &Path, id: &str, sources: &[(String, String)]) -> R
 /// The cache is best-effort by construction: an unwritable state directory or
 /// an unreadable entry is a miss, never an error.
 fn compile_cached(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     id: &str,
     sources: &[(String, String)],
@@ -3376,12 +3415,13 @@ fn compile_cached(
     let key = cache_key(id, sources, digest, origin);
     if let Some(bundle) = cache_path(root, &key)
         .as_deref()
-        .and_then(|path| read_cached(path, &key, id, sources, text))
+        .and_then(|path| read_cached(stores, path, &key, id, sources, text))
     {
         return Ok(bundle);
     }
     let bundle = compile(id, sources, data)?;
     Ok(with_bytecode(
+        stores,
         root,
         (id, sources, origin),
         (data, text, digest),
@@ -3399,6 +3439,7 @@ fn compile_cached(
 /// checks read the AST. The hot path drops it, so a miss and a hit hand the
 /// mediated call the same shape of bundle.
 fn with_bytecode(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     (id, sources, origin): (&str, &[(String, String)], Origin),
     (data, text, digest): (&batten_facts::json::Value, &str, &[u8; 32]),
@@ -3427,7 +3468,7 @@ fn with_bytecode(
     if keep_ast
         && let Some((_, compiled)) = path
             .as_deref()
-            .and_then(|path| read_program(path, &key, text))
+            .and_then(|path| read_program(stores, path, &key, text))
     {
         return compiled.into_bundle(bundle, keep_ast);
     }
@@ -3447,13 +3488,13 @@ fn with_bytecode(
         Ok(compiled) => compiled,
         Err((why, detail)) => {
             if let Some(path) = path.as_deref() {
-                remember_reads(path, &key, program);
+                remember_reads(stores, path, &key, program);
             }
             return interpreted_because(bundle, why, &detail);
         }
     };
     if let Some(path) = path {
-        write_cached(&path, &key, program, &compiled);
+        write_cached(stores, &path, &key, program, &compiled);
         // THE RETIRED LOCATION GOES ON A MISS (CLOUD-2315): format 1 wrote
         // beside the state rather than under `cache/`, and nothing reads it now.
         // Here, never on a hit, so the warm path pays nothing for the move.
@@ -4041,8 +4082,13 @@ fn data_value(text: &str) -> Option<regorus::Value> {
 
 /// The program the entry at `path` holds under `key`, with its header: `None`
 /// for a miss, an unreadable entry, or one holding only a read set.
-fn read_program(path: &Path, key: &str, data: &str) -> Option<(CacheHeader, Compiled)> {
-    let bytes = crate::cache::read(path, key)?;
+fn read_program(
+    stores: &dyn batten_facts::unit_store::Stores,
+    path: &Path,
+    key: &str,
+    data: &str,
+) -> Option<(CacheHeader, Compiled)> {
+    let bytes = crate::cache::read(stores, path, key)?;
     let split = bytes.iter().position(|byte| *byte == b'\n')?;
     let (head, body) = bytes.split_at(split);
     let header: CacheHeader = batten_facts::json::from_slice(head).ok()?;
@@ -4071,13 +4117,14 @@ fn read_program(path: &Path, key: &str, data: &str) -> Option<(CacheHeader, Comp
 /// The cached bundle for `id`, when the entry at `path` was written from
 /// exactly these inputs.
 fn read_cached(
+    stores: &dyn batten_facts::unit_store::Stores,
     path: &Path,
     key: &str,
     id: &str,
     sources: &[(String, String)],
     data: &str,
 ) -> Option<Bundle> {
-    let (header, compiled) = read_program(path, key, data)?;
+    let (header, compiled) = read_program(stores, path, key, data)?;
     Some(Bundle {
         id: id.to_owned(),
         modules: sources
@@ -4158,21 +4205,25 @@ fn checked_path(root: &Path, key: &str) -> Option<std::path::PathBuf> {
 /// both its checked entry and its bytecode entry were written from exactly
 /// these inputs. The interpreter is compiled only if a reader asks for it.
 fn read_checked(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     (rule, key): (&Rule, &str),
     sources: &[(String, String)],
     (data, text, digest): (&batten_facts::json::Value, &str, &[u8; 32]),
     origin: Origin,
 ) -> Option<(Bundle, BTreeSet<String>)> {
-    let entry: CheckedEntry =
-        batten_facts::json::from_slice(&crate::cache::read(&checked_path(root, key)?, key)?)
-            .ok()?;
+    let entry: CheckedEntry = batten_facts::json::from_slice(&crate::cache::read(
+        stores,
+        &checked_path(root, key)?,
+        key,
+    )?)
+    .ok()?;
     let stripped: Vec<(String, String)> = sources
         .iter()
         .map(|(path, text)| (path.clone(), without_test_rules(text)))
         .collect();
     let program_key = cache_key(&rule.id, &stripped, digest, origin);
-    let (_, compiled) = read_program(&cache_path(root, &program_key)?, &program_key, text)?;
+    let (_, compiled) = read_program(stores, &cache_path(root, &program_key)?, &program_key, text)?;
     let bundle = Bundle {
         id: rule.id.clone(),
         modules: sources
@@ -4197,7 +4248,13 @@ fn read_checked(
 }
 
 /// Record what a checked load concluded about `bundle` under `key`.
-fn write_checked(root: &Path, key: &str, bundle: &Bundle, classes: &BTreeSet<String>) {
+fn write_checked(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    key: &str,
+    bundle: &Bundle,
+    classes: &BTreeSet<String>,
+) {
     let Some(path) = checked_path(root, key) else {
         return;
     };
@@ -4207,7 +4264,7 @@ fn write_checked(root: &Path, key: &str, bundle: &Bundle, classes: &BTreeSet<Str
         classes: classes.clone(),
     };
     if let Ok(bytes) = batten_facts::json::to_vec(&entry) {
-        crate::cache::write(&path, key, &bytes);
+        crate::cache::write(stores, &path, key, &bytes);
     }
 }
 
@@ -4220,8 +4277,13 @@ fn write_checked(root: &Path, key: &str, bundle: &Bundle, classes: &BTreeSet<Str
 /// compiles afresh, still classifies once per key rather than once per half.
 /// Best-effort like every entry: one that cannot be read or written costs a
 /// description, never an answer.
-fn remember_reads(path: &Path, key: &str, bundle: &Bundle) {
-    let held = crate::cache::read(path, key).and_then(|bytes| {
+fn remember_reads(
+    stores: &dyn batten_facts::unit_store::Stores,
+    path: &Path,
+    key: &str,
+    bundle: &Bundle,
+) {
+    let held = crate::cache::read(stores, path, key).and_then(|bytes| {
         let head = bytes.split(|byte| *byte == b'\n').next()?;
         batten_facts::json::from_slice::<CacheHeader>(head).ok()
     });
@@ -4254,12 +4316,18 @@ fn remember_reads(path: &Path, key: &str, bundle: &Bundle) {
         return;
     };
     bytes.push(b'\n');
-    crate::cache::write(path, key, &bytes);
+    crate::cache::write(stores, path, key, &bytes);
 }
 
 /// Write the entry for `bundle`, atomically; a failure leaves the next call a
 /// miss, which costs it the compile and nothing else.
-fn write_cached(path: &Path, key: &str, bundle: &Bundle, compiled: &Compiled) {
+fn write_cached(
+    stores: &dyn batten_facts::unit_store::Stores,
+    path: &Path,
+    key: &str,
+    bundle: &Bundle,
+    compiled: &Compiled,
+) {
     let header = CacheHeader {
         declared: bundle.declared.clone(),
         packages: bundle.packages.clone(),
@@ -4277,7 +4345,7 @@ fn write_cached(path: &Path, key: &str, bundle: &Bundle, compiled: &Compiled) {
     };
     bytes.push(b'\n');
     bytes.extend_from_slice(&program);
-    crate::cache::write(path, key, &bytes);
+    crate::cache::write(stores, path, key, &bytes);
 }
 
 /// The rule names any caller reads off a bundle's answer.
@@ -7933,6 +8001,7 @@ impl SuiteProgram {
     /// no case can decide on bytecode. A compile counts its engines on
     /// `built`, the bundle's own count.
     fn load(
+        stores: &dyn batten_facts::unit_store::Stores,
         built: &AtomicUsize,
         id: &str,
         (engine, ast): (&regorus::Engine, Option<&Ast>),
@@ -7943,19 +8012,24 @@ impl SuiteProgram {
             .zip(key.as_deref())
             .and_then(|(root, key)| cache_path(root, &format!("{key}\0suite")));
         if let (Some(path), Some(key)) = (path.as_deref(), key.as_deref())
-            && let Some(program) = Self::read(path, key, engine)
+            && let Some(program) = Self::read(stores, path, key, engine)
         {
             return Ok(program);
         }
         let program = Self::compile_with(built, engine, ast)?;
         if let (Some(path), Some(key)) = (path.as_deref(), key.as_deref()) {
-            program.write(path, key);
+            program.write(stores, path, key);
         }
         Ok(program)
     }
 
-    fn read(path: &Path, key: &str, engine: &regorus::Engine) -> Option<Self> {
-        let bytes = crate::cache::read(path, key)?;
+    fn read(
+        stores: &dyn batten_facts::unit_store::Stores,
+        path: &Path,
+        key: &str,
+        engine: &regorus::Engine,
+    ) -> Option<Self> {
+        let bytes = crate::cache::read(stores, path, key)?;
         let split = bytes.iter().position(|byte| *byte == b'\n')?;
         let (head, body) = bytes.split_at(split);
         let tests: Vec<PlannedTest> = batten_facts::json::from_slice(head).ok()?;
@@ -7972,7 +8046,7 @@ impl SuiteProgram {
         })
     }
 
-    fn write(&self, path: &Path, key: &str) {
+    fn write(&self, stores: &dyn batten_facts::unit_store::Stores, path: &Path, key: &str) {
         let (Ok(mut bytes), Ok(program)) = (
             batten_facts::json::to_vec(&self.tests),
             self.program.serialize_binary(),
@@ -7981,7 +8055,7 @@ impl SuiteProgram {
         };
         bytes.push(b'\n');
         bytes.extend_from_slice(&program);
-        crate::cache::write(path, key, &bytes);
+        crate::cache::write(stores, path, key, &bytes);
     }
 
     /// Desugar and compile, with batten's refusals of regorus's known
@@ -8316,6 +8390,7 @@ fn parsed_input(input: &str) -> anyhow::Result<regorus::Value> {
 /// kept apart from a test failure because that is CLOUD-202's whole lesson: a
 /// run that could not evaluate must not be reported as one that found nothing.
 pub fn test(
+    stores: &dyn batten_facts::unit_store::Stores,
     bundle: &Bundle,
     input: &str,
     mediated: bool,
@@ -8338,7 +8413,7 @@ pub fn test(
             bundle.pointer()
         ))
     })?;
-    let (mut passed, mut failed) = verdicts(bundle, engine, &document, &discovered, cache);
+    let (mut passed, mut failed) = verdicts(stores, bundle, engine, &document, &discovered, cache);
     let Some((unexercised, swept)) = unexercised(bundle, engine, &document, &discovered, described)
     else {
         return Ok(Look::CouldNotLook);
@@ -8470,6 +8545,7 @@ fn discover(described: &[Described], mediated: bool) -> Discovered {
 /// Each case's verdict over `document`: the cases that passed, then those
 /// that failed, in discovery order.
 fn verdicts(
+    stores: &dyn batten_facts::unit_store::Stores,
     bundle: &Bundle,
     engine: &regorus::Engine,
     document: &regorus::Value,
@@ -8487,7 +8563,13 @@ fn verdicts(
     let program = if discovered.is_empty() {
         Err((Fallback::TestWith, String::from("no case")))
     } else {
-        SuiteProgram::load(&bundle.engines, &bundle.id, (engine, bundle.ast()), cache)
+        SuiteProgram::load(
+            stores,
+            &bundle.engines,
+            &bundle.id,
+            (engine, bundle.ast()),
+            cache,
+        )
     };
     let (decided, cached, why) = match &program {
         Ok(program) => {
@@ -8930,6 +9012,7 @@ pub fn case(
     module: &str,
     case: &str,
 ) -> Result<Option<bool>> {
+    let stores = cache.stores();
     // THE AUTHORITY IS THE CHECKOUT'S, THE MODULES THE STAGED TREE'S (CLOUD-2986).
     // The engine pin admits a tree's own build only when the running binary lives
     // inside the tree holding the `batten.toml`; a sweep's staged copy holds none,
@@ -8982,6 +9065,7 @@ pub fn case(
     // collapse) to the unnarrowed run every `verify` makes: a case is a
     // question about one module, which those cannot change.
     let bundles = load(
+        stores,
         cache.files(),
         root,
         std::slice::from_ref(rule),
@@ -9002,6 +9086,7 @@ pub fn case(
     };
     let tracked = crate::git::tree_files(root)?;
     let documents = crate::rules::acquire_declared(
+        stores,
         cache.files(),
         std::slice::from_ref(rule),
         root,
@@ -9010,6 +9095,7 @@ pub fn case(
     )?;
     let (input, _) = suite_input(rule, &documents, &tracked)?;
     let crate::facts::Look::Is(suite) = test(
+        stores,
         bundle,
         &input,
         rule.scope == crate::preset_catalog::RuleScope::MediatedCall,
@@ -9044,6 +9130,7 @@ pub(crate) fn policy_rule_verdict(
     rule: &str,
     mutated: Option<(&str, &Path)>,
 ) -> Result<Option<bool>> {
+    let stores = cache.stores();
     // AN EMBEDDED SOURCE'S MUTANT IS IN THE SWEEP'S OVERLAY, NOT THE STAGED
     // TREE (CLOUD-2839): `mutated` is the source path and its overlay copy,
     // read in the staged file's place, and receipted only once it read, so
@@ -9091,6 +9178,7 @@ pub(crate) fn policy_rule_verdict(
     }
     let config = crate::resolve::resolve(cache, root, &crate::resolve::Overrides::default())?;
     let bundles = load(
+        stores,
         cache.files(),
         root,
         &config.rules,
@@ -9114,6 +9202,7 @@ pub(crate) fn policy_rule_verdict(
     };
     let tracked = crate::git::tree_files(root)?;
     let documents = crate::rules::acquire_declared(
+        stores,
         cache.files(),
         std::slice::from_ref(row),
         root,
@@ -9591,15 +9680,24 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         let engine = bundle.evaluator.engine().expect("an interpreter");
         let root = crate::scratch::scratch("policy-suite-cache");
-        let Ok(first) =
-            SuiteProgram::load(&bundle.engines, "row", (engine, bundle.ast()), Some(&root))
-        else {
+        let stores = batten_facts::unit_store::InMemory::default();
+        let Ok(first) = SuiteProgram::load(
+            &stores,
+            &bundle.engines,
+            "row",
+            (engine, bundle.ast()),
+            Some(&root),
+        ) else {
             panic!("the suite program compiles");
         };
         assert!(!first.cached, "THE PREMISE: an empty cache holds nothing");
-        let Ok(second) =
-            SuiteProgram::load(&bundle.engines, "row", (engine, bundle.ast()), Some(&root))
-        else {
+        let Ok(second) = SuiteProgram::load(
+            &stores,
+            &bundle.engines,
+            "row",
+            (engine, bundle.ast()),
+            Some(&root),
+        ) else {
             panic!("the suite program loads");
         };
         assert!(second.cached);
@@ -9624,7 +9722,15 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
     }
 
     fn suite_of(bundle: &Bundle, mediated: bool) -> Suite {
-        match test(bundle, "{}", mediated, None).expect("the input parses") {
+        match test(
+            &batten_facts::unit_store::OnDisk,
+            bundle,
+            "{}",
+            mediated,
+            None,
+        )
+        .expect("the input parses")
+        {
             Look::Is(suite) => suite,
             Look::CouldNotLook | Look::IsNot => panic!("the sweep ran"),
         }
@@ -10385,7 +10491,13 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             "bytecode carries no AST to describe"
         );
         assert!(matches!(
-            test(&bundle, "{}", false, None),
+            test(
+                &batten_facts::unit_store::OnDisk,
+                &bundle,
+                "{}",
+                false,
+                None
+            ),
             Ok(Look::CouldNotLook)
         ));
         let tok = Some(vec!["tok".to_owned()]);
@@ -10424,6 +10536,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     ) -> Bundle {
         let text = PatternText::new();
         compile_for(
+            &batten_facts::unit_store::OnDisk,
             root,
             id,
             sources,
@@ -10487,7 +10600,14 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         std::fs::create_dir_all(&root).unwrap();
         let bundle = bundle_of("suite-cached", &[("policy/a.rego", MODULE)]);
         for _ in 0..2 {
-            test(&bundle, "{}", false, Some(&root)).unwrap();
+            test(
+                &batten_facts::unit_store::OnDisk,
+                &bundle,
+                "{}",
+                false,
+                Some(&root),
+            )
+            .unwrap();
         }
         assert!(
             execution_census()
@@ -11448,14 +11568,22 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
         let path = crate::scratch::scratch("policy-interpreted-reads").join("row.rvm");
         let key = cache_key("row", &sources, &[0; 32], Origin::Tree);
         let first = compile("row", &sources, &data).expect("the fixture compiles");
-        remember_reads(&path, &key, &first);
+        remember_reads(&batten_facts::unit_store::OnDisk, &path, &key, &first);
         assert_eq!(first.tree_reads(), known(&["lines"]));
         assert!(
-            read_cached(&path, &key, "row", &sources, "{}").is_none(),
+            read_cached(
+                &batten_facts::unit_store::OnDisk,
+                &path,
+                &key,
+                "row",
+                &sources,
+                "{}"
+            )
+            .is_none(),
             "a read set alone is no bytecode"
         );
         let second = compile("row", &sources, &data).expect("the fixture compiles");
-        remember_reads(&path, &key, &second);
+        remember_reads(&batten_facts::unit_store::OnDisk, &path, &key, &second);
         assert_eq!(second.tree_reads(), known(&["lines"]), "read back");
         // A SENTINEL THE MODULE NEVER READS proves the entry answered, not a
         // fresh description.
@@ -11470,9 +11598,9 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
         };
         let mut bytes = batten_facts::json::to_vec(&header).unwrap();
         bytes.push(b'\n');
-        crate::cache::write(&path, &key, &bytes);
+        crate::cache::write(&batten_facts::unit_store::OnDisk, &path, &key, &bytes);
         let third = compile("row", &sources, &data).expect("the fixture compiles");
-        remember_reads(&path, &key, &third);
+        remember_reads(&batten_facts::unit_store::OnDisk, &path, &key, &third);
         assert_eq!(third.tree_reads(), known(&["sentinel"]));
     }
 
@@ -11869,8 +11997,9 @@ violation contains {\"rule\": \"d\", \"verdict\": \"d\"} if {\n\tinput.call.oper
         };
         assert!(!program.cached);
         let path = crate::scratch::scratch("suite-program-cache").join("row.rvm");
-        program.write(&path, "key");
-        let read = SuiteProgram::read(&path, "key", engine).expect("read back");
+        let stores = batten_facts::unit_store::InMemory::default();
+        program.write(&stores, &path, "key");
+        let read = SuiteProgram::read(&stores, &path, "key", engine).expect("read back");
         assert!(read.cached);
         assert_eq!(read.tests.len(), program.tests.len());
     }

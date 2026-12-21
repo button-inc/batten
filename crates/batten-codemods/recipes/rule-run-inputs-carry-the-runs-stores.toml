@@ -1,0 +1,39 @@
+requires = "^1.2"
+summary = "A rule run's inputs carry where the run keeps its unit stores beside its filesystem (AU31); every case's inputs own a fresh in-memory set"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "RunInputs", after = "fs", field = "stores", value = "&batten_facts::unit_store::InMemory::default()" },
+]
+fixtures = [
+  { before = """
+// RunInputs { fs }
+fn f() {
+    let s = "RunInputs { fs, }";
+    let o = Other {
+        fs,
+    };
+    let i = RunInputs {
+        files,
+        fs: &memory,
+        scoped,
+    };
+    let &RunInputs { files, .. } = inputs;
+}
+""", after = """
+// RunInputs { fs }
+fn f() {
+    let s = "RunInputs { fs, }";
+    let o = Other {
+        fs,
+    };
+    let i = RunInputs {
+        files,
+        fs: &memory,
+        stores: &batten_facts::unit_store::InMemory::default(),
+        scoped,
+    };
+    let &RunInputs { files, .. } = inputs;
+}
+""" },
+]

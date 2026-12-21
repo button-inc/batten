@@ -1,0 +1,27 @@
+requires = "^1.18"
+summary = "Every caller of `policy::test` outside `policy.rs` hands where its run keeps its unit stores (AU31)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "policy::test",
+    "crate::policy::test",
+    "batten::policy::test",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn run(bundle: &Bundle) {
+    let note = "policy::test(bundle)"; // a decoy in a string
+    let _ = suite::test(bundle); // another module's test
+    let _ = policy::test(bundle, "{}");
+}
+"""
+after = """
+fn run(bundle: &Bundle) {
+    let note = "policy::test(bundle)"; // a decoy in a string
+    let _ = suite::test(bundle); // another module's test
+    let _ = policy::test(stores, bundle, "{}");
+}
+"""

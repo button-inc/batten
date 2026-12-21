@@ -902,6 +902,25 @@ pub fn bind_at_entry(
             if squeezed(&list.syntax().text().to_string()).contains(&squeezed(&line)) {
                 return None;
             }
+            // A BINDING ONLY WHERE IT IS READ AND NOT ALREADY HELD: a namesake
+            // `fn` whose body never names the bound value, or whose parameters
+            // already declare it, is not the function the step means, and a
+            // binding there reads a value it does not hold.
+            if let Some(bound) = bound_name(&line) {
+                let names = |node: &ra_ap_syntax::SyntaxNode| {
+                    node.descendants_with_tokens()
+                        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                        .any(|token| {
+                            token.kind() == ra_ap_syntax::SyntaxKind::IDENT && token.text() == bound
+                        })
+                };
+                let held = function
+                    .param_list()
+                    .is_some_and(|params| names(params.syntax()));
+                if held || !names(list.syntax()) {
+                    return None;
+                }
+            }
             let open = list.l_curly_token()?;
             // The indentation of the body's first line, else four spaces past
             // the `fn`'s own.
@@ -940,6 +959,17 @@ pub fn bind_at_entry(
         out.insert_str(at, &text);
     }
     Ok(out)
+}
+
+/// The name a `let` statement binds, for a plain identifier pattern
+/// (`let stores = …;`, `let mut x: T = …;`); `None` for any other statement.
+fn bound_name(statement: &str) -> Option<&str> {
+    let rest = statement.trim_start().strip_prefix("let ")?.trim_start();
+    let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
 }
 
 /// Remove every `const` item named in `names`, with its doc comments and

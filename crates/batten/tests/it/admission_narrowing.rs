@@ -99,6 +99,7 @@ fn load_fixture(root: &Path, rows: &[Rule]) -> Vec<Bundle> {
     common::share_compiled_policy();
     let verdicts = common::verdicts_in(root);
     policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         root,
         rows,
@@ -269,6 +270,7 @@ fn bundles_over_the_tree() {
     // THE MODULES ARE THE CHECKOUT'S: the step-key view holds only the
     // config, so a module path resolves against the repository root.
     let bundles = policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &common::at_root("."),
         &policy_rows,

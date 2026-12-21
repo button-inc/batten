@@ -495,6 +495,7 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
     );
 
     let err = batten::policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
@@ -549,6 +550,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture z probe"} if 
     );
 
     batten::policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
@@ -693,6 +695,7 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
     );
 
     let err = batten::policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
@@ -730,6 +733,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture x probe"} if 
     );
 
     batten::policy::load(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &[tree_row("repo-policy", "policy/", &[])],

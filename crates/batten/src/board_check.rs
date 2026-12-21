@@ -222,7 +222,13 @@ pub fn run(
     if ask.cites {
         let cites = Cites::resolve(declared)?;
         match cites.read(&set, declared).and_then(|reading| {
-            decide(declared.root, CITES, &reading.lines).map(|decided| (reading, decided))
+            decide(
+                declared.cache.stores(),
+                declared.root,
+                CITES,
+                &reading.lines,
+            )
+            .map(|decided| (reading, decided))
         }) {
             Ok((reading, decided)) => match render_cites(&reading, &decided, out, err)? {
                 Some(proven) => refused |= proven,
@@ -237,7 +243,8 @@ pub fn run(
     if ask.refs {
         let refs = Refs::resolve(declared)?;
         match refs.read(&set, declared).and_then(|reading| {
-            decide(declared.root, REFS, &reading.lines).map(|decided| (reading, decided))
+            decide(declared.cache.stores(), declared.root, REFS, &reading.lines)
+                .map(|decided| (reading, decided))
         }) {
             Ok((reading, decided)) => match render_refs(&reading, &decided, out, err)? {
                 Some((proven, gaps)) => {
@@ -493,6 +500,7 @@ fn speaks_over(source: &str, family: &str) -> bool {
 /// `Err` is could-not-look: the preset is missing from the build, will not
 /// compile, or faulted over the reading.
 fn decide(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &std::path::Path,
     family: &str,
     lines: &[String],
@@ -518,8 +526,8 @@ fn decide(
         .collect();
     // Through the content-keyed bytecode cache (CLOUD-2904): a second process
     // deciding the same family loads the compiled program instead of compiling.
-    let bundle = crate::policy::compile_shipped(root, PRESET, &narrowed)
-        .or_else(|_| crate::policy::compile_shipped(root, PRESET, &all))
+    let bundle = crate::policy::compile_shipped(stores, root, PRESET, &narrowed)
+        .or_else(|_| crate::policy::compile_shipped(stores, root, PRESET, &all))
         .map_err(|_| format!("the `{PRESET}` preset does not compile"))?;
     let mut records = batten_facts::json::Map::new();
     records.insert(family.to_owned(), Value::from(lines.to_vec()));
@@ -1051,8 +1059,13 @@ pub fn graph_findings(set: &[Value], declared: &Declared<'_>) -> Result<Vec<Stri
                 .to_owned(),
         )
     })?;
-    let decided = decide(declared.root, GRAPH, &reading.lines)
-        .map_err(|why| UsageError::raise(format!("board check: {why}")))?;
+    let decided = decide(
+        declared.cache.stores(),
+        declared.root,
+        GRAPH,
+        &reading.lines,
+    )
+    .map_err(|why| UsageError::raise(format!("board check: {why}")))?;
     if let Some(class) = decided.unknown(&[GRAPH_REPORT, GRAPH_GAP]) {
         return Err(UsageError::raise(format!(
             "board check: the preset raised `{class}`, which the graph has no lane for"
@@ -1086,7 +1099,12 @@ fn graph(
         )?;
         return Ok(ExitCode::Internal);
     };
-    let decided = match decide(declared.root, GRAPH, &reading.lines) {
+    let decided = match decide(
+        declared.cache.stores(),
+        declared.root,
+        GRAPH,
+        &reading.lines,
+    ) {
         Ok(decided) => decided,
         Err(why) => {
             writeln!(err, "::error:: board check: {why}")?;
@@ -1722,9 +1740,11 @@ mod tests {
         crate::testing::contain_state(&dir.join("state"));
         let root = dir.join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let cold = super::decide(&root, super::GRAPH, &[]).unwrap();
+        let cold =
+            super::decide(&batten_facts::unit_store::OnDisk, &root, super::GRAPH, &[]).unwrap();
         assert!(cold.engines > 0, "THE PREMISE: the first decision compiles");
-        let warm = super::decide(&root, super::GRAPH, &[]).unwrap();
+        let warm =
+            super::decide(&batten_facts::unit_store::OnDisk, &root, super::GRAPH, &[]).unwrap();
         assert_eq!(warm.engines, 0, "a warm decision compiles nothing");
         assert!(
             crate::policy::execution_census()
