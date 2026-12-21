@@ -4706,9 +4706,16 @@ fn leads_with(first: &ast::Expr, passed: &str, param: &str) -> bool {
     // The argument, the parameter's own name, or a borrow of a binding of that
     // name: a case passing its own double (`&files`) already has it.
     let borrowed = format!("&{named}");
+    // OR A FIELD OF THAT NAME (21 Dec): `self.cache`, `input.cache` and
+    // `&run.cache` hand on the value a struct carries for the run, so a second
+    // run must not add the bare name in front of it.
+    let field = format!(".{named}");
     let threaded = |expr: &ast::Expr| {
         let spelt = spelled(&expr.syntax().to_string());
-        same_path(&spelt, &spelled(passed)) || spelt == named || spelt == borrowed
+        same_path(&spelt, &spelled(passed))
+            || spelt == named
+            || spelt == borrowed
+            || spelt.trim_start_matches('&').ends_with(&field)
     };
     threaded(first)
         || matches!(first, ast::Expr::TupleExpr(tuple)

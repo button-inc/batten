@@ -4756,9 +4756,15 @@ mod tests {
         assert!(build(&head, Some(&shared), "head", PAIR_PROFILE)?);
         let binary = shared.join(PAIR_PROFILE_DIR).join("batten");
         let argv = vec![binary.to_string_lossy().into_owned()];
-        let printed =
-            crate::exec::piped_argv(&root, &argv, "", crate::exec::Diagnostics::Drop, &[])
-                .map(|(_, stdout)| stdout);
+        let printed = crate::exec::piped_argv(
+            &crate::config::ParseCache::off(),
+            &root,
+            &argv,
+            "",
+            crate::exec::Diagnostics::Drop,
+            &[],
+        )
+        .map(|(_, stdout)| stdout);
         assert_eq!(
             printed.as_deref().map(str::trim),
             Some("head"),

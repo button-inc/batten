@@ -2156,14 +2156,15 @@ fn tool_said(
         if let Some(said) = batten_facts::cache::read(stores, &line.entry, &line.key) {
             return Some((0, String::from_utf8_lossy(&said).into_owned()));
         }
-        let said = crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])?;
+        let said =
+            crate::exec::piped_argv(cache, root, tool, "", crate::exec::Diagnostics::Drop, &[])?;
         // An economy: an answer that cannot be kept is asked again next check.
         if said.0 == 0 {
             batten_facts::cache::write(stores, &line.entry, &line.key, said.1.as_bytes());
         }
         return Some(said);
     }
-    crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])
+    crate::exec::piped_argv(cache, root, tool, "", crate::exec::Diagnostics::Drop, &[])
 }
 
 /// A toolchain tool line's durable answer: where it is kept and the key it is
@@ -3372,7 +3373,7 @@ async fn run_step_once(
     // the command alone, so a step that waited minutes on its suite's build
     // showed a 9 s run inside a 594 s wall, and nothing named where it went.
     let run: (_, &[(String, String)], _) = (&settings, &published, &mut report);
-    let archived = match archive_timed(run_suite, step, command, run, err).await {
+    let archived = match archive_timed(cache, run_suite, step, command, run, err).await {
         Ok(archived) => archived,
         Err(code) => return code,
     };
@@ -3405,6 +3406,7 @@ async fn run_step_once(
     // a row that declares itself [`UNTRACED`] (CLOUD-2789).
     let traced = traced_for(cache, step, &answer);
     let (ran, trace_files) = run_miss(
+        cache,
         run_suite,
         (step, &running),
         (journaled.as_ref(), archive, shards),
@@ -3420,7 +3422,7 @@ async fn run_step_once(
     // verdict is `ran`'s, save that a run whose own key moved under it fails.
     let ran = journaled
         .as_ref()
-        .and_then(|(_, root)| crate::mutate::resume::settle(step, root, err))
+        .and_then(|(_, root)| crate::mutate::resume::settle(cache, step, root, err))
         .map_or(ran, Ok);
     let passed = matches!(ran, Ok(ExitCode::Success));
     if !passed {
@@ -4012,6 +4014,7 @@ pub fn run_selected(
     let published = published_to(cache, step, None, None);
     let journaled = (argv.clone(), root.clone());
     let (ran, _) = run_miss_now(
+        cache,
         run_suite,
         (step, &argv),
         (Some(&journaled), None, None),
@@ -4021,7 +4024,7 @@ pub fn run_selected(
     );
     journaled.0.run.promoter.join();
     let _ = crate::mutate::resume::promote(cache.stores(), &root);
-    crate::mutate::resume::settle(step, &root, err).map_or(ran, Ok)
+    crate::mutate::resume::settle(cache, step, &root, err).map_or(ran, Ok)
 }
 
 /// `-E <filterset>` into a nextest argv ahead of any `--`, past which nextest
@@ -4227,6 +4230,7 @@ type Archived = (std::path::PathBuf, Artifacts);
 /// build's own failure, or could-not-look where it cannot be archived or read.
 /// [`archive_suite`], timed: a suite that built says `stage <step> built <s>`.
 async fn archive_timed(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
     command: &[String],
@@ -4238,7 +4242,7 @@ async fn archive_timed(
     err: &mut dyn Write,
 ) -> Result<Option<Archived>, Result<ExitCode>> {
     let building = std::time::Instant::now();
-    let archived = archive_suite(run_suite, Path::new("."), command, exec, err).await?;
+    let archived = archive_suite(cache, run_suite, Path::new("."), command, exec, err).await?;
     if archived.is_some() {
         let _ = writeln!(
             err,
@@ -4250,6 +4254,7 @@ async fn archive_timed(
 }
 
 async fn archive_suite(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     command: &[String],
@@ -4315,6 +4320,7 @@ async fn archive_suite(
         },
         None => {
             run_published(
+                cache,
                 Path::new("."),
                 (&archiving, None),
                 settings,
@@ -4334,7 +4340,7 @@ async fn archive_suite(
     }
     let listed = match lap_fake {
         Some(suite) => suite.binaries(&tree, command),
-        None => archived_binaries(&tree, command, published),
+        None => archived_binaries(cache, &tree, command, published),
     };
     let artifacts = match listed {
         Ok(artifacts) => artifacts,
@@ -4413,6 +4419,7 @@ fn build_key(command: &[String]) -> Vec<String> {
 /// rebuild failed, so every nextest row exited 3 with nothing named. Its
 /// stderr is passed through, and the error says which part failed.
 fn archived_binaries(
+    cache: &crate::config::ParseCache,
     root: &Path,
     command: &[String],
     published: &[(String, String)],
@@ -4436,7 +4443,7 @@ fn archived_binaries(
         .map(|(name, value)| (name.clone(), Some(value.clone())))
         .collect();
     let (code, said) =
-        crate::exec::piped_argv(root, &list, "", crate::exec::Diagnostics::Pass, &env)
+        crate::exec::piped_argv(cache, root, &list, "", crate::exec::Diagnostics::Pass, &env)
             .ok_or("`cargo nextest list` did not start")?;
     if code != 0 {
         return Err(format!("`cargo nextest list` exited {code}"));
@@ -4665,6 +4672,7 @@ async fn watch_progress(
 /// command is a journaled nextest run ([`run_sharded`]), else once as
 /// `running`, under the tracer where one answers; with the trace files to lint.
 async fn run_miss(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     (step, running): (&str, &[String]),
     plan: MissPlan<'_>,
@@ -4675,7 +4683,7 @@ async fn run_miss(
     // A LINE EVERY `PROGRESS_EVERY` CASES, NOT AT THE END ALONE (CLOUD-2970
     // part 11): a journaled step was silent for its whole run.
     let root = plan.0.map(|(_, root)| root.path());
-    run_unwatched(run_suite, running, plan, traced, io, err, &|| {
+    run_unwatched((cache, run_suite), running, plan, traced, io, err, &|| {
         progress_beside(step, root)
     })
     .await
@@ -4684,6 +4692,7 @@ async fn run_miss(
 /// [`run_miss`] from a frame not yet async: the one blocking edge, which
 /// leaves once `run_step_once` is awaited by the node (CLOUD-3135).
 fn run_miss_now(
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     command: (&str, &[String]),
     plan: MissPlan<'_>,
@@ -4692,7 +4701,7 @@ fn run_miss_now(
     err: &mut dyn Write,
 ) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
     match batten_ambient::runtime::shared() {
-        Ok(runtime) => runtime.block_on(run_miss(run_suite, command, plan, traced, io, err)),
+        Ok(runtime) => runtime.block_on(run_miss(cache, run_suite, command, plan, traced, io, err)),
         Err(why) => (
             Err(anyhow::Error::new(why).context("step run: build the runtime")),
             Vec::new(),
@@ -4702,7 +4711,7 @@ fn run_miss_now(
 
 /// [`run_miss`] without its progress watcher.
 async fn run_unwatched(
-    run_suite: &crate::mutate::schema::RunSuite,
+    (cache, run_suite): (&crate::config::ParseCache, &crate::mutate::schema::RunSuite),
     running: &[String],
     (journaled, archive, shards): MissPlan<'_>,
     traced: Option<&(String, std::path::PathBuf)>,
@@ -4740,6 +4749,7 @@ async fn run_unwatched(
         .zip(archive);
     if let Some(((count, (argv, root)), archive)) = sharded {
         return run_sharded(
+            cache,
             root.path(),
             (argv, archive),
             (count, progress),
@@ -4755,7 +4765,7 @@ async fn run_unwatched(
             // the bare name: `strace` searches PATH itself, so a pinned tool a
             // run outside the task runner reaches only through the pin read
             // `Cannot find executable 'hk'` and failed the step.
-            let (resolved, mut operands) = resolved_for_trace(Path::new("."), program);
+            let (resolved, mut operands) = resolved_for_trace(cache, Path::new("."), program);
             operands.extend(rest.iter().cloned());
             crate::mutate::trace::adopt_tracer();
             std::iter::once(strace.clone())
@@ -4766,6 +4776,7 @@ async fn run_unwatched(
     };
     (
         run_published(
+            cache,
             Path::new("."),
             (&spawned, progress()),
             settings,
@@ -4779,9 +4790,13 @@ async fn run_unwatched(
 
 /// `program` as the spawn ladder would launch it, from the repository root,
 /// so the tracer runs what the untraced spawn would.
-fn resolved_for_trace(root: &Path, program: &str) -> (String, Vec<String>) {
+fn resolved_for_trace(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    program: &str,
+) -> (String, Vec<String>) {
     let root = crate::git::repo_root(root).ok();
-    crate::exec::resolved_argv(root.as_deref().map(Path::new), program)
+    crate::exec::resolved_argv(cache, root.as_deref().map(Path::new), program)
 }
 
 /// One command of a miss, run at the repository root with the watcher's
@@ -4789,6 +4804,7 @@ fn resolved_for_trace(root: &Path, program: &str) -> (String, Vec<String>) {
 /// on the caller's runtime (CLOUD-3135): the blocking edge moves up a frame at
 /// a time until the in-process node awaits the whole step.
 async fn run_published(
+    cache: &crate::config::ParseCache,
     root: &Path,
     (argv, beside): (&[String], Option<crate::exec::Beside>),
     settings: &crate::config_model::ExecConfig,
@@ -4796,7 +4812,7 @@ async fn run_published(
     report: &mut Vec<u8>,
 ) -> Result<ExitCode> {
     let root = crate::git::repo_root(root)?;
-    crate::exec::run_owned_on(&root, (argv, beside), settings, published, report).await
+    crate::exec::run_owned_on(cache, &root, (argv, beside), settings, published, report).await
 }
 
 /// A sharded miss (CLOUD-2843): over the suite's archive, built once ahead of
@@ -4808,6 +4824,7 @@ async fn run_published(
 /// failing step's code, else could-not-look where the shards do not cover the
 /// list ([`shard_coverage`]); the trace files are the caller's to lint.
 async fn run_sharded(
+    cache: &crate::config::ParseCache,
     root: &Path,
     (journaled, archive): (&[String], &Path),
     (shards, progress): (u32, &dyn Fn() -> Option<crate::exec::Beside>),
@@ -4832,7 +4849,7 @@ async fn run_sharded(
     .map(str::to_owned)
     .to_vec();
     let Some(listed) =
-        crate::exec::piped_argv_on(root, &list, "", crate::exec::Diagnostics::Drop, &[])
+        crate::exec::piped_argv_on(cache, root, &list, "", crate::exec::Diagnostics::Drop, &[])
             .await
             .filter(|(code, _)| *code == 0)
             .and_then(|(_, said)| listed_cases(&said))
@@ -4866,8 +4883,15 @@ async fn run_sharded(
         // A STALE REPORT IS NO SHARD'S: cleared before each, so a shard that
         // wrote none reads as having run nothing.
         crate::mutate::resume::clear_report(root);
-        let outcome =
-            run_published(root, (&spawned, progress()), settings, published, report).await;
+        let outcome = run_published(
+            cache,
+            root,
+            (&spawned, progress()),
+            settings,
+            published,
+            report,
+        )
+        .await;
         if !matches!(outcome, Ok(ExitCode::Success)) {
             return (outcome, shard_traces);
         }
@@ -5295,7 +5319,7 @@ fn after_failure(
 ) {
     let flaky = run
         .root
-        .and_then(|root| report_flaky(cache.stores(), step, root, err));
+        .and_then(|root| report_flaky(cache, step, root, err));
     let cases = run
         .root
         .and_then(|root| failed_cases_said(root.path(), command));
@@ -5636,13 +5660,13 @@ pub fn run_cover(
 /// Returns the suspects and the failed count, which decide whether the
 /// failure receipt re-runs (CLOUD-2253).
 fn report_flaky(
-    stores: &dyn batten_facts::unit_store::Stores,
+    cache: &crate::config::ParseCache,
     step: &str,
     root: &crate::git::WorktreeRoot,
     err: &mut dyn Write,
 ) -> Option<(usize, usize)> {
     use std::fmt::Write as _;
-    let (suspects, failed) = crate::mutate::resume::flaky_suspects(stores, root)?;
+    let (suspects, failed) = crate::mutate::resume::flaky_suspects(cache, cache.stores(), root)?;
     let counts = (suspects.len(), failed);
     let Some(listing) = flaky_listing(trace_file(Path::new("."), step), failed) else {
         return Some(counts);
@@ -6845,6 +6869,7 @@ fn run_graph_over(
 /// in the hook's own process, the graph hands its children the pairs the hook
 /// would have put in a spawned graph's environment.
 async fn spawn_node(
+    cache: &crate::config::ParseCache,
     root: &Path,
     argv: &[String],
     settings: &crate::config_model::ExecConfig,
@@ -6855,7 +6880,7 @@ async fn spawn_node(
     // A NODE OF A GRAPH ALREADY RUNNING (#1276): its `step run` runs in place,
     // never as a lap of its own; a git hook's graph runs in the checkout.
     published.push((GRAPH_NODE.to_owned(), String::from("1")));
-    crate::exec::run_in_with_env_on(&root, argv, settings, &published, report).await
+    crate::exec::run_in_with_env_on(cache, &root, argv, settings, &published, report).await
 }
 
 /// Set on every node a graph spawns: the `step run` it starts is that graph's
@@ -7126,7 +7151,7 @@ async fn run_node(
         .flatten()
         .filter(|_| row.is_keyed() && unnarrowed);
     let Some(runner) = runner else {
-        return spawn_node(root, argv, settings, report).await;
+        return spawn_node(cache, root, argv, settings, report).await;
     };
     // AN IN-PROCESS NODE IS AWAITED ON THE GRAPH'S RUNTIME (CLOUD-3135): the
     // step's body is one future, so the graph's other rows take their turns at

@@ -100,6 +100,10 @@ use crate::facts::Look;
 /// point, and a reader should see it named at every call site.
 pub type PinnedFacts = Look<BTreeSet<String>>;
 
+/// One run's repaired and re-resolved pin answers, by root and the pin's key
+/// as it stood ([`memoised`]); held on the run's parse cache.
+pub type Memo = std::collections::BTreeMap<(PathBuf, Option<String>), PinnedFacts>;
+
 /// The store, beside `batten-receipts/` and deliberately not inside it.
 ///
 /// `pub(crate)` for [`key`]'s reason: [`crate::taskset`] files a second record
@@ -471,8 +475,8 @@ pub fn refresh(root: &Path) -> PinnedFacts {
 ///
 /// Both share the one memo, so a root that asks either way asks once.
 #[must_use]
-pub fn re_resolved(root: &Path) -> PinnedFacts {
-    memoised(root, refresh)
+pub fn re_resolved(memo: &std::sync::Mutex<Memo>, root: &Path) -> PinnedFacts {
+    memoised(memo, root, refresh)
 }
 
 /// [`refresh`], at most once per root per process, and only where a record
@@ -495,7 +499,7 @@ pub fn re_resolved(root: &Path) -> PinnedFacts {
 /// A poisoned lock answers could-not-look rather than panicking: this is a repair,
 /// and a repair that kills the run is worse than one that declines.
 #[must_use]
-pub fn repaired(root: &Path) -> PinnedFacts {
+pub fn repaired(memo: &std::sync::Mutex<Memo>, root: &Path) -> PinnedFacts {
     // NO RECORD IS NOT A STALE ONE, and this narrowing is what keeps the EAGER
     // repair from being a spawn storm. `cached` answers could-not-look for two
     // very different trees: one whose record stopped validating, and one that
@@ -519,7 +523,7 @@ pub fn repaired(root: &Path) -> PinnedFacts {
     if !(record_is_stale(root) || record_lapsed(root)) {
         return Look::CouldNotLook;
     }
-    re_resolved(root)
+    re_resolved(memo, root)
 }
 
 /// Whether this checkout's record is absent where session setup has already
@@ -556,10 +560,16 @@ fn record_lapsed(root: &Path) -> bool {
 /// an install landing) was answered with the toolchain it named before. The
 /// key is the one the on-disk record is checked against, [`key`] over
 /// [`configs`], so the memo is never older than the record it stands in for.
-fn memoised(root: &Path, ask: impl FnOnce(&Path) -> PinnedFacts) -> PinnedFacts {
-    type Memo = std::collections::BTreeMap<(PathBuf, Option<String>), PinnedFacts>;
-    static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
-    let memo = MEMO.get_or_init(|| std::sync::Mutex::new(Memo::new()));
+///
+/// HELD ON THE RUN (CLOUD-2904 AU30): `memo` is the run's
+/// ([`crate::config::ParseCache::pins_memo`]), so two runs in one process —
+/// two in-process cases, a lap and its hook — never answer from each other's
+/// repair.
+fn memoised(
+    memo: &std::sync::Mutex<Memo>,
+    root: &Path,
+    ask: impl FnOnce(&Path) -> PinnedFacts,
+) -> PinnedFacts {
     let at = (root.to_path_buf(), key(&configs(root)));
     if let Ok(seen) = memo.lock()
         && let Some(answer) = seen.get(&at)
@@ -895,6 +905,35 @@ pub(crate) fn toolchain_channel(pin: &Path) -> Option<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// AU30: a repaired pin is one run's answer. Two runs in one process each
+    /// own a parse cache, so the second run asks the toolchain afresh rather
+    /// than reading the first run's memo, while one run never asks twice.
+    #[test]
+    fn a_runs_pin_memo_is_never_another_runs() {
+        let root = Path::new("/memory/pinned-two-runs");
+        let asked = std::cell::Cell::new(0_u32);
+        let spy = |_: &Path| {
+            asked.set(asked.get() + 1);
+            Look::Is(BTreeSet::from(["cargo".to_owned()]))
+        };
+        let first = crate::config::ParseCache::off();
+        let second = crate::config::ParseCache::off();
+
+        let once = memoised(first.pins_memo(), root, spy);
+        let again = memoised(first.pins_memo(), root, spy);
+        assert_eq!(asked.get(), 1, "one run asks the toolchain once");
+        assert_eq!(once, again, "and answers from its memo after");
+
+        let other = memoised(second.pins_memo(), root, spy);
+        assert_eq!(
+            asked.get(),
+            2,
+            "another run never reads the first run's memo"
+        );
+        assert_eq!(other, once);
+    }
+
     #[cfg(test)]
     /// CLOUD-2315: an absent member and a present member holding the absence
     /// token's bytes are two different keys. Unframed, both concatenated to the
@@ -1179,7 +1218,7 @@ mod tests {
         ));
         std::fs::write(&config, "after").expect("config");
         assert!(record_is_stale(&root), "the premise: the record is stale");
-        let _ = repaired(&root);
+        let _ = repaired(&std::sync::Mutex::default(), &root);
         assert!(!record_is_stale(&root));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1348,7 +1387,9 @@ mod tests {
             )
             .expect("write the pin");
         };
-        let answered = |name: &str| memoised(&dir, |_| Look::Is(BTreeSet::from([name.to_owned()])));
+        let memo = std::sync::Mutex::default();
+        let answered =
+            |name: &str| memoised(&memo, &dir, |_| Look::Is(BTreeSet::from([name.to_owned()])));
         pin("1.100.0");
         assert_eq!(
             answered("first"),

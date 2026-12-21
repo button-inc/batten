@@ -6910,7 +6910,7 @@ impl InProcess {
             let mut out = Vec::new();
             let code = batten_ambient::host::with_env(self.env, || {
                 batten::mutate::schema::swept_in(
-                    &batten_facts::unit_store::OnDisk,
+                    &batten::loader::config::ParseCache::off(),
                     &batten::mutate::schema::RunSuite::default(),
                     &dir,
                     (path, jobs, floor),

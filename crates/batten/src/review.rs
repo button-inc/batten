@@ -161,8 +161,9 @@ enum Dispatch {
 /// review unjudged rather than refusing a branch over an environment nobody can
 /// see. `serde_json` rather than a substring scan, so a `"ready": false` beside
 /// a `"nextSteps"` mentioning the word cannot read as true.
-fn ready(root: &Path, row: &crate::facts::ReviewQuery) -> bool {
-    let Some((code, stdout)) = crate::exec::piped(root, Path::new(&row.runner), &row.probe, "")
+fn ready(cache: &crate::config::ParseCache, root: &Path, row: &crate::facts::ReviewQuery) -> bool {
+    let Some((code, stdout)) =
+        crate::exec::piped(cache, root, Path::new(&row.runner), &row.probe, "")
     else {
         return false;
     };
@@ -408,7 +409,7 @@ fn dispatch(
     // batten's customers run reports `ready` alongside `node`, `npm`, `codex` and
     // `auth`, with `nextSteps` attached. An undeclared probe skips this entirely,
     // so a row that says nothing is judged exactly as before.
-    if !row.probe.is_empty() && !ready(root, row) {
+    if !row.probe.is_empty() && !ready(cache, root, row) {
         return Dispatch::NoRunner;
     }
     // THE PROMPT GOES DOWN THE CHANNEL THE RUNNER ACTUALLY READS. A runner that
@@ -422,7 +423,8 @@ fn dispatch(
             String::new()
         }
     };
-    let Some((code, stdout)) = crate::exec::piped(root, Path::new(&row.runner), &args, &stdin)
+    let Some((code, stdout)) =
+        crate::exec::piped(cache, root, Path::new(&row.runner), &args, &stdin)
     else {
         return Dispatch::NoRunner;
     };

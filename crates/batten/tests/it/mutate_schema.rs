@@ -655,7 +655,7 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
         // carried the other's records (format b26a… against 6116…).
         let code = batten_ambient::host::with_env(common::case_env(), || {
             batten::mutate::schema::swept_in(
-                &batten_facts::unit_store::OnDisk,
+                &batten::loader::config::ParseCache::off(),
                 &batten::mutate::schema::RunSuite::default(),
                 &repo,
                 (&file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
@@ -1367,7 +1367,7 @@ fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         batten_ambient::host::with_env(common::case_env(), || {
             batten::mutate::schema::swept_in(
-                &batten_facts::unit_store::OnDisk,
+                &batten::loader::config::ParseCache::off(),
                 &batten::mutate::schema::RunSuite::default(),
                 repo,
                 (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),

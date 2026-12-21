@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "ad1ec4aaa97c6a3fc447bfca7b47622623be1d843590264400c0327f9d1b028d" }
+engine = { source = "e465e9cefc33651756bc447de389961efa0c9728d27e8bc39b0eb0d48f869cda" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23002,3 +23002,115 @@ file = "crates/batten-codemods/recipes/declared-sweep-takes-the-runs-suite.toml"
 [[codemod]]
 name = "declared-sweep-pairs-the-runs-suite"
 file = "crates/batten-codemods/recipes/declared-sweep-pairs-the-runs-suite.toml"
+
+[[codemod]]
+name = "pin-repair-callers-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-callers-take-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-dist-ring-six-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-dist-ring-six-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-doctor-ring-six-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-doctor-ring-six-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-exec-callers-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-exec-callers-take-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-exec-ring-five-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-exec-ring-five-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-exec-ring-four-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-exec-ring-four-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-exec-ring-six-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-exec-ring-six-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-exec-ring-three-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-exec-ring-three-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-exec-run-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-exec-run-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-exec-run-with-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-exec-run-with-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-integration-cases-hand-their-cache"
+file = "crates/batten-codemods/recipes/pin-repair-integration-cases-hand-their-cache.toml"
+
+[[codemod]]
+name = "pin-repair-mcp-ring-seven-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-mcp-ring-seven-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-recorder-render-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-recorder-render-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-resume-settle-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-resume-settle-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-eight-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-eight-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-five-dist-sbom-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-five-dist-sbom-take-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-five-readies-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-five-readies-take-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-five-runs-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-five-runs-take-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-five-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-five-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-four-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-four-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-nine-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-nine-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-seven-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-seven-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-six-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-six-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-ring-three-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-ring-three-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-schema-reached-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-schema-reached-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-spawns-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-spawns-take-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/pin-repair-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "pin-repair-under-the-argument-limit"
+file = "crates/batten-codemods/recipes/pin-repair-under-the-argument-limit.toml"

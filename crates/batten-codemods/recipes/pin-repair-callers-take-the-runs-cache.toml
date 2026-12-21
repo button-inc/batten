@@ -1,0 +1,65 @@
+requires = "^1.18"
+summary = "The second ring of the toolchain pin's repair (AU30): the semver, action, judge, handler and trace callers hand on the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/handler.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "semver::toolchain",
+    "semver::against_rev",
+    "semver::against_rustdoc",
+    "semver::baseline_rustdoc",
+    "semver::current_rustdoc",
+    "action::fire",
+    "judge::invoke",
+    "exec::resolved_argv",
+    "dispatch_writing",
+    "handler::dispatch_writing",
+    "semver_compare",
+    "run_judges",
+    "resolved_for_trace",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn semver_compare(root: &Path, toolchain: &str) -> Option<Compared> {
+    let note = "semver::against_rev(root, toolchain)"; // a decoy in a string
+    // semver::toolchain(root) in a comment
+    let _ = other.semver_compare(root, toolchain);
+    semver::against_rev(root, toolchain)
+}
+fn run_semver_check(cache: &crate::config::ParseCache, root: &Path) {
+    let Some(toolchain) = semver::toolchain(root) else { return };
+    let _ = semver_compare(root, &toolchain);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::semver_compare(Path::new("."), "x");
+    }
+}
+"""
+after = """
+fn semver_compare(cache: &crate::config::ParseCache, root: &Path, toolchain: &str) -> Option<Compared> {
+    let note = "semver::against_rev(root, toolchain)"; // a decoy in a string
+    // semver::toolchain(root) in a comment
+    let _ = other.semver_compare(root, toolchain);
+    semver::against_rev(cache, root, toolchain)
+}
+fn run_semver_check(cache: &crate::config::ParseCache, root: &Path) {
+    let Some(toolchain) = semver::toolchain(cache, root) else { return };
+    let _ = semver_compare(cache, root, &toolchain);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::semver_compare(&crate::config::ParseCache::off(), Path::new("."), "x");
+    }
+}
+"""

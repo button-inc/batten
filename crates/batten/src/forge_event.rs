@@ -380,6 +380,9 @@ pub struct RoundInput<'a> {
     pub common_dir: &'a std::path::Path,
     /// The run's filesystem, which the cursors are read through.
     pub files: &'a dyn crate::fsio::files::Files,
+    /// The run's parse cache, whose pin memo a command source's spawn repairs
+    /// through (AU30).
+    pub cache: &'a crate::config::ParseCache,
     /// The committed `[mcp]` table, where one is declared.
     pub mcp: Option<&'a crate::config_model::McpConfig>,
     /// The forge remote, where one resolves.
@@ -435,6 +438,7 @@ fn available(source: &crate::rest::Source, input: &RoundInput<'_>) -> bool {
         Command => {
             !source.available.is_empty()
                 && crate::exec::piped_argv(
+                    input.cache,
                     input.root,
                     &source.available,
                     "",
@@ -481,8 +485,14 @@ fn read_document(source: &crate::rest::Source, input: &RoundInput<'_>) -> Option
     use crate::rest::SourceKind::{Command, Mcp};
     match source.kind {
         Mcp => {
-            let wiring =
-                crate::mcp::wiring(input.files, input.mcp?, input.root, &source.server).ok()?;
+            let wiring = crate::mcp::wiring(
+                input.cache,
+                input.files,
+                input.mcp?,
+                input.root,
+                &source.server,
+            )
+            .ok()?;
             let template = if source.arguments.is_empty() {
                 "{}"
             } else {
@@ -498,6 +508,7 @@ fn read_document(source: &crate::rest::Source, input: &RoundInput<'_>) -> Option
                 .map(|word| fill_word(word, input.slug))
                 .collect::<Option<Vec<_>>>()?;
             let (code, stdout) = crate::exec::piped_argv(
+                input.cache,
                 input.root,
                 &argv,
                 "",

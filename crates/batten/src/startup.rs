@@ -268,10 +268,15 @@ impl crate::output::Line for Outcome {
 /// reach a report. Under [`Decided::SilentExit`] stdout is read rather than
 /// discarded, and the bound is unchanged — the only thing that leaves this
 /// function is still a `bool`.
-fn ran_clean(root: &Path, argv: &[String], decided_by: Decided) -> Option<bool> {
+fn ran_clean(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    argv: &[String],
+    decided_by: Decided,
+) -> Option<bool> {
     let (program, operands) = argv.split_first()?;
     let rest: Vec<&str> = operands.iter().map(String::as_str).collect();
-    crate::rules::spawn_resolving(Some(root), program, |program, extra| {
+    crate::rules::spawn_resolving(cache, Some(root), program, |program, extra| {
         let mut command = batten_ambient::process::declared(program);
         command
             .args(extra)
@@ -336,7 +341,9 @@ fn ran_unless_unconfigured(
     root: &Path,
     row: &Startup,
 ) -> Result<Option<bool>, Outcome> {
-    ran_unless_unconfigured_with(cache, root, row, &mut ran_clean)
+    ran_unless_unconfigured_with(cache, root, row, &mut |root, argv, decided_by| {
+        ran_clean(cache, root, argv, decided_by)
+    })
 }
 
 /// How a row's argv is run: [`ran_clean`] in production, a case's in-process
@@ -369,7 +376,9 @@ fn ran_unless_unconfigured_with(
 /// of the direction every other fact in this tree fails in.
 #[must_use]
 pub fn repair(cache: &crate::config::ParseCache, root: &Path, rows: &[Startup]) -> Vec<Outcome> {
-    repair_with(cache, root, rows, &mut ran_clean)
+    repair_with(cache, root, rows, &mut |root, argv, decided_by| {
+        ran_clean(cache, root, argv, decided_by)
+    })
 }
 
 /// [`repair`], each argv run through `run` (CLOUD-2904).

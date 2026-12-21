@@ -1,0 +1,49 @@
+requires = "^1.18"
+summary = "The second ring of the toolchain pin's repair inside `exec.rs` (AU30): the piped and batch runners that spawn through the pin take the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/exec.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "piped_through_status",
+    "piped_argv_on",
+    "run_one",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn piped_through_status(root: &Path, program: &str) -> Option<u8> {
+    let note = "piped_argv_on(root, program)"; // a decoy in a string
+    piped_child(cache, root, program)
+}
+async fn piped_argv_on(root: &Path, argv: &[String]) -> Option<u8> {
+    // piped_through_status(root, x) in a comment
+    let _ = self.piped_through_status(root, "x");
+    piped_through_status(root, &argv[0])
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::piped_through_status(Path::new("."), "x");
+    }
+}
+"""
+after = """
+fn piped_through_status(cache: &crate::config::ParseCache, root: &Path, program: &str) -> Option<u8> {
+    let note = "piped_argv_on(root, program)"; // a decoy in a string
+    piped_child(cache, root, program)
+}
+async fn piped_argv_on(cache: &crate::config::ParseCache, root: &Path, argv: &[String]) -> Option<u8> {
+    // piped_through_status(root, x) in a comment
+    let _ = self.piped_through_status(root, "x");
+    piped_through_status(cache, root, &argv[0])
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::piped_through_status(&crate::config::ParseCache::off(), Path::new("."), "x");
+    }
+}
+"""

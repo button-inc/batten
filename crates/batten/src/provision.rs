@@ -3564,6 +3564,7 @@ mod tests {
         assert_eq!(crate::fsio::stream::source_bytes(&binary).unwrap(), body);
         if cfg!(unix) {
             let ran = crate::exec::piped_argv(
+                &crate::config::ParseCache::off(),
                 &dir,
                 &[binary.to_string_lossy().into_owned()],
                 "",

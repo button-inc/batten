@@ -804,6 +804,36 @@ fn a_call_in_a_macro_passing_its_own_double_is_already_threaded() {
     );
 }
 
+/// A call handing on a struct's field of the parameter's name (`self.cache`,
+/// `input.cache`, `&run.cache`) already passes the run's value, so it is left
+/// and a second run adds nothing; a field of another name (`self.files`) or a
+/// method on the field (`input.cache.files()`) is not the value, and the call
+/// gains the argument.
+#[test]
+fn a_call_handing_on_a_field_of_that_name_is_already_threaded() {
+    const FIELDS: &str = "fn w(cache: &C) { piped(self.cache, x); piped(input.cache, x); piped(&run.cache, x); piped(self.files, x); piped(input.cache.files(), x); }\n";
+    let thread = |source: &str| {
+        codemod::add_leading_argument(
+            source,
+            Edition::E2024,
+            "piped",
+            ("cache: &C", "cache", "&C::off()"),
+        )
+        .expect("parses")
+    };
+    let threaded = thread(FIELDS);
+    assert_eq!(
+        threaded,
+        "fn w(cache: &C) { piped(self.cache, x); piped(input.cache, x); piped(&run.cache, x); piped(cache, self.files, x); piped(cache, input.cache.files(), x); }\n",
+        "a field of the parameter's name is the value; another field or a method on it is not"
+    );
+    assert_eq!(
+        thread(&threaded),
+        threaded,
+        "and a second run rewrites nothing"
+    );
+}
+
 /// A qualified call inside a macro's tokens (`matches!(batten::land::verify(..))`)
 /// is threaded by its whole path, once; another path's function of the same
 /// last name is not.

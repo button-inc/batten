@@ -585,6 +585,7 @@ fn an_owned_child_leads_its_own_group_and_carries_the_marker() {
     let dir = Fixture::lean("pgroup-topology").build();
     let (child, note) = reporting_child(&dir);
     let (code, _, _) = batten::exec::run_owned_received(
+        &batten::loader::config::ParseCache::off(),
         &dir,
         &[child.to_str().expect("utf-8").to_owned()],
         &batten::config_model::ExecConfig::DEFAULT,
@@ -792,6 +793,7 @@ fn a_surviving_grandchild_cannot_hang_exec() {
     let _ = common::scratch_state_root();
     let mut report = Vec::new();
     let code = batten::exec::run_in_within(
+        &batten::loader::config::ParseCache::off(),
         &dir,
         &[child.to_str().expect("utf-8").to_owned()],
         &batten::config_model::ExecConfig::DEFAULT,
@@ -864,6 +866,7 @@ fn an_owned_tree_ends_with_its_child_on_a_clean_exit() {
         || tree_life(&life),
         || {
             batten::exec::run_owned_received(
+                &batten::loader::config::ParseCache::off(),
                 &dir,
                 &[child.to_str().expect("utf-8").to_owned()],
                 &batten::config_model::ExecConfig::DEFAULT,
@@ -1072,6 +1075,7 @@ fn the_tree_dies_whole_on(name: &str, nested: bool) {
         },
         || {
             batten::exec::run_owned_received(
+                &batten::loader::config::ParseCache::off(),
                 &dir,
                 &[child.to_str().expect("utf-8").to_owned()],
                 &batten::config_model::ExecConfig::DEFAULT,

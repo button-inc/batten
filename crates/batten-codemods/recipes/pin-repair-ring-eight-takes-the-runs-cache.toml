@@ -1,0 +1,71 @@
+requires = "^1.18"
+summary = "The eighth ring of the toolchain pin's repair (AU30): the uniquely named callers in exec, land, lib, resume and recorder, and the qualified calls of the seventh ring's names from lap_corpus, record, step and replay, take or hand on the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/lap_corpus.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/replay.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_in",
+    "exec::run_in",
+    "crate::exec::run_in",
+    "regenerate",
+    "engine_gate",
+    "run_followed",
+    "run_bench",
+    "held_cases",
+    "crate::mutate::resume::held_cases",
+    "seed_passes",
+    "mutate::resume::seed_passes",
+    "append_all",
+    "crate::recorder::append_all",
+    "crate::exec::run_in_env",
+    "exec::run_in_env",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn regenerate(root: &Path) -> Option<u8> {
+    let note = "regenerate(root)"; // a decoy in a string
+    // regenerate(root) in a comment
+    let _ = tree.regenerate(root);
+    crate::exec::run_in_env(root, &[])
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = regenerate(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::regenerate(Path::new("."));
+    }
+}
+"""
+after = """
+fn regenerate(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "regenerate(root)"; // a decoy in a string
+    // regenerate(root) in a comment
+    let _ = tree.regenerate(root);
+    crate::exec::run_in_env(cache, root, &[])
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = regenerate(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::regenerate(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

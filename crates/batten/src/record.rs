@@ -377,7 +377,7 @@ pub fn run_validate(
         )?;
         return Ok(ExitCode::Success);
     }
-    let code = match crate::exec::run_in(&root, &row.run) {
+    let code = match crate::exec::run_in(cache, &root, &row.run) {
         Ok(ExitCode::Success) => Some(0),
         Ok(_) => None,
         Err(error) => error
@@ -1779,6 +1779,7 @@ fn graph_on_stdin(
 /// resolution that failed or answered something unparseable writes nothing, so
 /// the module reads an absent record as "the producer did not run".
 fn graph_for(
+    cache: &crate::config::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
@@ -1802,7 +1803,7 @@ fn graph_for(
         argv.push(platform.clone());
     }
     let Some((0, raw)) =
-        crate::exec::piped_argv(root, &argv, "", crate::exec::Diagnostics::Drop, &[])
+        crate::exec::piped_argv(cache, root, &argv, "", crate::exec::Diagnostics::Drop, &[])
     else {
         return Err(anyhow::anyhow!(
             "record derive {family}: could not look: `cargo metadata` did not resolve the graph; nothing recorded"
@@ -1929,7 +1930,7 @@ pub fn run_probe(
         ));
     }
     let family = safe_component("family", family)?;
-    let ran = crate::probe::run(command)?;
+    let ran = crate::probe::run(cache, command)?;
     inputs.insert(PROBE_STATUS.to_owned(), ran.status.to_string());
     let derived = derive_reading(
         cache,
@@ -2230,7 +2231,7 @@ pub fn derive_reading(
         "macos-link" => {
             macos_link_reading(cache, root, input, inputs, family, overrides, document)?
         }
-        "crate-reach" => crate_reach_reading(input, inputs, family, document)?,
+        "crate-reach" => crate_reach_reading(cache, input, inputs, family, document)?,
         // The `tracker-hygiene` preset's five readings (CLOUD-843). The module
         // owns the reading; this arm hands it the consumer's pattern table, the
         // checkout it walks, and stdin — nothing here spawns.
@@ -2306,7 +2307,7 @@ fn evaluator_closure_reading(
         family,
         required_input(inputs, family, "bears")?,
     )?;
-    let graph = graph_for(root, input, inputs, family, document)?;
+    let graph = graph_for(cache, root, input, inputs, family, document)?;
 
     // THE SCOPE IS THE EVALUATOR'S SUB-CLOSURE, NOT THE WORKSPACE'S, and
     // that was measured before it was written because the obvious
@@ -2367,13 +2368,14 @@ fn evaluator_closure_reading(
 /// metadata` document; an internal error when a `resolve` the engine ran could
 /// not look.
 fn crate_reach_reading(
+    cache: &crate::config::ParseCache,
     input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
     family: &str,
     document: Option<&str>,
 ) -> Result<String> {
     only_these_inputs(inputs, family, &["resolve"])?;
-    let graph = graph_for(Path::new("."), input, inputs, family, document)?;
+    let graph = graph_for(cache, Path::new("."), input, inputs, family, document)?;
     let members: BTreeMap<String, String> = graph
         .member_roots()
         .into_iter()
@@ -2433,7 +2435,7 @@ fn macos_link_reading(
         family,
         required_input(inputs, family, "vendored")?,
     )?;
-    let graph = graph_for(root, input, inputs, family, document)?;
+    let graph = graph_for(cache, root, input, inputs, family, document)?;
 
     // THE WALK STARTS AT THE WORKSPACE MEMBERS, because the question is
     // about everything this tree builds — unlike `evaluator-closure`,

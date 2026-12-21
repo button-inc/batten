@@ -160,7 +160,7 @@ fn run(
     for argv in run.argvs() {
         let mut command = argv.to_vec();
         command.extend(rest.iter().cloned());
-        match exec::classify_in_env(&root, &command, &[], &settings, &published) {
+        match exec::classify_in_env(cache, &root, &command, &[], &settings, &published) {
             Ok((0, ..)) => {}
             Ok(_) => {
                 let _ = writeln!(err, "batten deny hook-command-failed at {name}");

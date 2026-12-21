@@ -220,7 +220,12 @@ pub const SIGNALLED: i32 = -1;
 /// [`UsageError`] (→ exit `1`) when the program cannot be spawned — the
 /// `command`-kind precedent: a program a config names and `PATH` does not have is
 /// a config error about the invocation, never a policy verdict about the repo.
-pub fn invoke(rule: &str, argv: &[String], payload: &[u8]) -> anyhow::Result<Verdict> {
+pub fn invoke(
+    cache: &crate::config::ParseCache,
+    rule: &str,
+    argv: &[String],
+    payload: &[u8],
+) -> anyhow::Result<Verdict> {
     use std::io::Write as _;
 
     let Some((program, arguments)) = argv.split_first() else {
@@ -237,7 +242,7 @@ pub fn invoke(rule: &str, argv: &[String], payload: &[u8]) -> anyhow::Result<Ver
     // `.` is where its own spawn resolves a relative program name and therefore
     // where rung 3 must read one from.
     let mut child =
-        crate::rules::spawn_resolving(Some(Path::new(".")), program, |program, extra| {
+        crate::rules::spawn_resolving(cache, Some(Path::new(".")), program, |program, extra| {
             batten_ambient::process::declared(program)
                 .args(extra)
                 .args(arguments)
@@ -1022,7 +1027,8 @@ mod tests {
     fn a_program_that_is_not_on_path_is_a_usage_error_naming_it() {
         let judge = runner("batten-judge-stub-that-does-not-exist", None);
         let argv = argv("r", Some(&judge)).unwrap();
-        let err = invoke("r", &argv, b"{}").expect_err("an absent program refuses");
+        let err = invoke(&crate::config::ParseCache::off(), "r", &argv, b"{}")
+            .expect_err("an absent program refuses");
         assert!(
             err.to_string()
                 .contains("batten-judge-stub-that-does-not-exist"),
@@ -1041,7 +1047,7 @@ mod tests {
             "read -r line; case \"$line\" in *PAYLOAD-SENTINEL*) exit 2;; *) exit 9;; esac";
         let argv = vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()];
         assert_eq!(
-            invoke("r", &argv, payload).unwrap(),
+            invoke(&crate::config::ParseCache::off(), "r", &argv, payload).unwrap(),
             Verdict::Raised,
             "the judge saw the payload on stdin, and its 2 is the verdict"
         );
@@ -1053,7 +1059,10 @@ mod tests {
             (3, Verdict::Unresolved(3)),
         ] {
             let argv = vec!["sh".to_owned(), "-c".to_owned(), format!("exit {code}")];
-            assert_eq!(invoke("r", &argv, payload).unwrap(), want);
+            assert_eq!(
+                invoke(&crate::config::ParseCache::off(), "r", &argv, payload).unwrap(),
+                want
+            );
         }
     }
 

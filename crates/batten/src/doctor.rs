@@ -709,7 +709,7 @@ const TARGET_LOCK: &str = ".batten-target-lock";
 /// Returns the merged output and whether it succeeded. A spawn that could not
 /// start at all is `None` — could-not-look, never "the target is absent", which
 /// is the reading that would make a broken toolchain look like a missing target.
-fn rustup(args: &[&str]) -> Option<(bool, String)> {
+fn rustup(cache: &crate::config::ParseCache, args: &[&str]) -> Option<(bool, String)> {
     // THROUGH THE PLACED ADAPTER, not a `Command::new` here (review of #928).
     // `doctor` is not on `policy/spawn-adapters.rego`'s table and must not join
     // it: `exec` already owns the child-process boundary, and `piped_argv` is
@@ -720,6 +720,7 @@ fn rustup(args: &[&str]) -> Option<(bool, String)> {
         .map(ToOwned::to_owned)
         .collect();
     let (code, merged) = crate::exec::piped_argv(
+        cache,
         Path::new("."),
         &invocation,
         "",
@@ -734,13 +735,13 @@ fn rustup(args: &[&str]) -> Option<(bool, String)> {
 /// A WHOLE-LINE match, for `residue`'s reason one function up: a triple can
 /// prefix another, and a substring test would report an uninstalled target as
 /// installed the moment a longer sibling arrived.
-fn rustup_has(target: &str) -> Option<bool> {
-    let (ok, text) = rustup(&["target", "list", "--installed"])?;
+fn rustup_has(cache: &crate::config::ParseCache, target: &str) -> Option<bool> {
+    let (ok, text) = rustup(cache, &["target", "list", "--installed"])?;
     ok.then(|| text.lines().any(|line| line.trim() == target))
 }
 
 /// The toolchain's `lib/rustlib`, from rustc's own sysroot.
-fn rustlib_dir() -> Option<PathBuf> {
+fn rustlib_dir(cache: &crate::config::ParseCache) -> Option<PathBuf> {
     // `Diagnostics::Drop`, where [`rustup`] one function up takes `Keep`. The
     // return value here is a PATH that gets joined and read, so a notice on
     // stderr folded into it would produce a directory nothing can open — and the
@@ -748,6 +749,7 @@ fn rustlib_dir() -> Option<PathBuf> {
     // the answer is parsed (`Diagnostics`' own doc says so).
     let argv = ["rustc", "--print", "sysroot"].map(ToOwned::to_owned);
     let (code, stdout) = crate::exec::piped_argv(
+        cache,
         Path::new("."),
         &argv,
         "",
@@ -769,8 +771,8 @@ fn rustlib_dir() -> Option<PathBuf> {
 /// from [`RustupTarget::Stale`]. `rustup target remove` is asked first and its
 /// failure ignored on purpose: it is the tidy path, and the whole premise here is
 /// that rustup's bookkeeping disagrees with the disk.
-fn purge(rustlib: &Path, target: &str) {
-    drop(rustup(&["target", "remove", target]));
+fn purge(cache: &crate::config::ParseCache, rustlib: &Path, target: &str) {
+    drop(rustup(cache, &["target", "remove", target]));
     drop(std::fs::remove_dir_all(rustlib.join(target)));
     drop(std::fs::remove_file(
         rustlib.join(format!("manifest-rust-std-{target}")),
@@ -950,8 +952,13 @@ pub fn run_gaps(
 /// # Errors
 ///
 /// Propagates a write failure on either channel.
-pub fn run_target(target: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let Some(rustlib) = rustlib_dir() else {
+pub fn run_target(
+    cache: &crate::config::ParseCache,
+    target: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let Some(rustlib) = rustlib_dir(cache) else {
         writeln!(
             err,
             "::error:: doctor target: rustc could not name its sysroot, so there is no toolchain to install into"
@@ -971,7 +978,15 @@ pub fn run_target(target: &str, out: &mut dyn Write, err: &mut dyn Write) -> Res
         crate::exec::LockOutcome::Refused(code) => return Ok(code),
         held => held,
     };
-    install_target(&rustlib, target, &rustup_has, &rustup, out, err)
+    install_target(
+        cache,
+        &rustlib,
+        target,
+        &|target| rustup_has(cache, target),
+        &|args| rustup(cache, args),
+        out,
+        err,
+    )
 }
 
 /// One rustup subcommand's outcome: whether it succeeded, and what it printed.
@@ -985,6 +1000,7 @@ type RustupRun<'a> = &'a dyn Fn(&[&str]) -> Option<(bool, String)>;
 /// success while the target stays absent is CLOUD-220's measured shape, and no
 /// rustup a test can run produces it on demand; probes handed in can.
 fn install_target(
+    cache: &crate::config::ParseCache,
     rustlib: &Path,
     target: &str,
     has: &dyn Fn(&str) -> Option<bool>,
@@ -1009,7 +1025,7 @@ fn install_target(
                 out,
                 "doctor target: {target} is half-installed — purging the residue before reinstalling"
             )?;
-            purge(rustlib, target);
+            purge(cache, rustlib, target);
         }
         RustupTarget::Missing => writeln!(out, "doctor target: {target} missing — installing")?,
     }
@@ -4664,7 +4680,15 @@ mod tests {
                 Some(asked.get() > 1 && after)
             };
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let ran = install_target(&rustlib, "x-unknown-none", &has, &added, &mut out, &mut err);
+            let ran = install_target(
+                &crate::config::ParseCache::off(),
+                &rustlib,
+                "x-unknown-none",
+                &has,
+                &added,
+                &mut out,
+                &mut err,
+            );
             assert_eq!(ran.unwrap(), code);
             let text = format!(
                 "{}{}",
@@ -5135,16 +5159,26 @@ mod probe_tests {
 
     #[test]
     fn rustup_answers_through_the_placed_adapter_by_whole_line() {
-        let (ok, installed) = rustup(&["target", "list", "--installed"]).expect("rustup runs");
+        let (ok, installed) = rustup(
+            &crate::config::ParseCache::off(),
+            &["target", "list", "--installed"],
+        )
+        .expect("rustup runs");
         assert!(ok, "{installed}");
         let triple = installed
             .lines()
             .map(str::trim)
             .find(|line| line.contains('-') && !line.contains(' '))
             .expect("an installed target");
-        assert_eq!(rustup_has(triple), Some(true));
-        assert_eq!(rustup_has("no-such-target-triple"), Some(false));
-        let rustlib = rustlib_dir().expect("the sysroot");
+        assert_eq!(
+            rustup_has(&crate::config::ParseCache::off(), triple),
+            Some(true)
+        );
+        assert_eq!(
+            rustup_has(&crate::config::ParseCache::off(), "no-such-target-triple"),
+            Some(false)
+        );
+        let rustlib = rustlib_dir(&crate::config::ParseCache::off()).expect("the sysroot");
         assert!(rustlib.ends_with("lib/rustlib"), "{}", rustlib.display());
         assert!(rustlib.is_dir(), "{}", rustlib.display());
     }
@@ -5160,7 +5194,7 @@ mod probe_tests {
             format!("rustc\nrust-std-{target}\ncargo\n"),
         )
         .expect("components");
-        purge(&rustlib, target);
+        purge(&crate::config::ParseCache::off(), &rustlib, target);
         assert!(!rustlib.join(target).exists());
         assert!(!rustlib.join(format!("manifest-rust-std-{target}")).exists());
         assert_eq!(

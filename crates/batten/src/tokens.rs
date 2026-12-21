@@ -374,7 +374,12 @@ pub struct Measured {
 /// **A failing step is the normal case, not an error.** `check` exits 2 over
 /// findings and `exec` exits 1 over a promoted zero, and both codes are part of
 /// the answer rather than a harness problem.
-fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)> {
+fn run_arm(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    steps: &[String],
+    binary: &Path,
+) -> Result<(Vec<u8>, i32)> {
     let mut output = Vec::new();
     let mut exit = 0;
     // THE STATE STORE IS THE ARM'S OWN, AND ITS SPELLING IS NOT MEASURED. A stored
@@ -401,9 +406,15 @@ fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)
         // streams with a newline — so a stability comparison still decides
         // exactly what it decided before.
         let argv = ["sh", "-c", step.as_str()].map(ToOwned::to_owned);
-        let (code, text) =
-            crate::exec::piped_argv(dir, &argv, "", crate::exec::Diagnostics::Keep, &published)
-                .with_context(|| format!("token-bench: could not run `{step}`"))?;
+        let (code, text) = crate::exec::piped_argv(
+            cache,
+            dir,
+            &argv,
+            "",
+            crate::exec::Diagnostics::Keep,
+            &published,
+        )
+        .with_context(|| format!("token-bench: could not run `{step}`"))?;
         output.extend_from_slice(text.replace(&spelled, "$XDG_DATA_HOME").as_bytes());
         exit = code;
     }
@@ -415,7 +426,12 @@ fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)
 /// # Errors
 ///
 /// A missing input, a fixture that will not stage, or a step that will not run.
-pub fn measure(root: &Path, binary: &Path, scratch: &Path) -> Result<Vec<Measured>> {
+pub fn measure(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    binary: &Path,
+    scratch: &Path,
+) -> Result<Vec<Measured>> {
     let declared = workloads(root)?;
     let mut measured = Vec::new();
     for workload in &declared.workload {
@@ -439,7 +455,7 @@ pub fn measure(root: &Path, binary: &Path, scratch: &Path) -> Result<Vec<Measure
             let mut runs = Vec::new();
             let mut exit = 0;
             for _ in 0..workload.runs.max(1) {
-                let (bytes, code) = run_arm(&dir, steps, binary)?;
+                let (bytes, code) = run_arm(cache, &dir, steps, binary)?;
                 exit = code;
                 runs.push(bytes);
             }
@@ -1170,7 +1186,13 @@ mod tests {
             "printf ab; exit 5".to_owned(),
             "printf '%s' \"$BATTEN\"; exit 3".to_owned(),
         ];
-        let (output, exit) = run_arm(&dir, &steps, Path::new("/opt/batten")).unwrap();
+        let (output, exit) = run_arm(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &steps,
+            Path::new("/opt/batten"),
+        )
+        .unwrap();
         assert_eq!(String::from_utf8(output).unwrap(), "ab/opt/batten");
         assert_eq!(exit, 3);
     }
@@ -1195,7 +1217,13 @@ mod tests {
              batten = [\"test -d .git && printf git\", \"printf x\"]\n",
         )
         .unwrap();
-        let measured = measure(&root, Path::new("batten"), &scratch).unwrap();
+        let measured = measure(
+            &crate::config::ParseCache::off(),
+            &root,
+            Path::new("batten"),
+            &scratch,
+        )
+        .unwrap();
         let shape: Vec<(&str, Vec<(&str, &Arm)>)> = measured
             .iter()
             .map(|m| {

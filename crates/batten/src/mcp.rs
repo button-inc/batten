@@ -133,6 +133,7 @@ impl CredentialExt for Credential {
 /// non-text key, a command that will not start or exits non-zero, output that
 /// is not a JSON object, and an object without the header or with it empty.
 fn helped(
+    cache: &crate::config::ParseCache,
     row: &Credential,
     id: &str,
     key: &str,
@@ -155,6 +156,7 @@ fn helped(
     // hands back its stdout, with stderr dropped so a helper's notices never
     // reach a refusal. Its `None` is could-not-look, kept as one answer here.
     let (code, stdout) = crate::exec::piped_argv(
+        cache,
         root,
         &shell(&command),
         "",
@@ -258,6 +260,7 @@ impl Secret {
 /// the source id and nothing else** — never the path it expanded to, which is a
 /// machine's home directory, and never a byte of the value.
 fn credential(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     source: &Source,
     entry: &Node,
@@ -268,7 +271,7 @@ fn credential(
     };
     let id = &source.id;
     if let Some(key) = &row.helper {
-        return helped(row, id, key, entry, root).map(Some);
+        return helped(cache, row, id, key, entry, root).map(Some);
     }
     if let Some(name) = &row.env {
         let value = batten_ambient::host::var(name)
@@ -658,6 +661,7 @@ fn by_endpoint<'a>(map: &'a Node, needle: &str) -> Matched<'a> {
 /// Never. The three could-not-look answers are values rather than errors, because
 /// the caller reports them differently and an error would collapse them into one.
 pub fn wiring(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     config: &McpConfig,
     repo_root: &Path,
@@ -672,7 +676,7 @@ pub fn wiring(
         // next source would answer this server's question with another
         // harness's wiring, and dispatching without the credential would send
         // a call the row said must be authenticated.
-        credential: credential(files, source, &entry, repo_root).map_err(|err| {
+        credential: credential(cache, files, source, &entry, repo_root).map_err(|err| {
             Unresolved::CredentialUnusable {
                 source: source.id.clone(),
                 why: err.to_string(),
@@ -2394,7 +2398,14 @@ mod tests {
         // every source that does not use it sends — the silent behaviour change
         // CLOUD-1261's acceptance refuses by name.
         assert_eq!(
-            credential(&files, &source_with(None), &no_entry(), &here()).unwrap(),
+            credential(
+                &crate::config::ParseCache::off(),
+                &files,
+                &source_with(None),
+                &no_entry(),
+                &here()
+            )
+            .unwrap(),
             None
         );
     }
@@ -2438,6 +2449,7 @@ mod tests {
             "this case needs {name} unset to mean anything"
         );
         let err = credential(
+            &crate::config::ParseCache::off(),
             &files,
             &source_with(Some(declared(Some(name), None, ""))),
             &no_entry(),
@@ -2672,6 +2684,7 @@ mod tests {
         let empty = McpConfig::default();
         assert_eq!(
             wiring(
+                &crate::config::ParseCache::off(),
                 &files,
                 &empty,
                 &crate::fixture_root::fixture_root(
@@ -2694,6 +2707,7 @@ mod tests {
         });
         assert_eq!(
             wiring(
+                &crate::config::ParseCache::off(),
                 &files,
                 &declared,
                 &crate::fixture_root::fixture_root(
@@ -2829,6 +2843,7 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let path = path_var();
         let (header, secret) = credential(
+            &crate::config::ParseCache::off(),
             &files,
             &source_with(Some(declared(Some("PATH"), None, ""))),
             &no_entry(),
@@ -2840,6 +2855,7 @@ mod tests {
         assert_eq!(secret.spend(), path.trim());
         // A variable naming no readable file is "will not read", never "unset".
         let err = credential(
+            &crate::config::ParseCache::off(),
             &files,
             &source_with(Some(declared(None, Some("PATH"), ""))),
             &no_entry(),
@@ -2865,6 +2881,7 @@ mod tests {
             r#"printf '{"AUTHORIZATION":null,"Authorization":"Bearer tok"}'"#,
         ] {
             let (header, secret) = credential(
+                &crate::config::ParseCache::off(),
                 &files,
                 &source_with(Some(helper_row("Authorization"))),
                 &helped_entry(printed),
@@ -2887,9 +2904,15 @@ mod tests {
         let mut row = helper_row("X-Token");
         row.scheme = "Token".to_owned();
         let entry = helped_entry(r#"printf '{"X-Token":"abc"}'"#);
-        let (_, secret) = credential(&files, &source_with(Some(row)), &entry, &here())
-            .unwrap()
-            .unwrap();
+        let (_, secret) = credential(
+            &crate::config::ParseCache::off(),
+            &files,
+            &source_with(Some(row)),
+            &entry,
+            &here(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(secret.spend(), "Token abc");
     }
 
@@ -2921,9 +2944,15 @@ mod tests {
                 "printed no `Authorization` header",
             ),
         ] {
-            let err = credential(&files, &source, &entry, &here())
-                .expect_err(why)
-                .to_string();
+            let err = credential(
+                &crate::config::ParseCache::off(),
+                &files,
+                &source,
+                &entry,
+                &here(),
+            )
+            .expect_err(why)
+            .to_string();
             assert!(err.contains(why), "{why}: {err}");
             assert!(err.contains("`headersHelper`"), "names the key: {err}");
             assert!(!err.contains("SECRET"), "never what it printed: {err}");
@@ -3038,7 +3067,14 @@ mod tests {
             .unwrap();
         let mut config = McpConfig::default();
         config.sources.push(source_with(None));
-        let wired = wiring(&files, &config, &dir, "srv").unwrap();
+        let wired = wiring(
+            &crate::config::ParseCache::off(),
+            &files,
+            &config,
+            &dir,
+            "srv",
+        )
+        .unwrap();
         assert_eq!(wired.endpoint, "https://x.invalid/mcp");
         assert_eq!(wired.headers, vec![("X-A".to_owned(), "1".to_owned())]);
     }
@@ -3080,7 +3116,13 @@ mod tests {
         assert!(!ran.exists(), "answering never runs the helper");
         if cfg!(unix) {
             assert!(matches!(
-                wiring(&crate::fsio::files::Disk, &config, &dir, "srv"),
+                wiring(
+                    &crate::config::ParseCache::off(),
+                    &crate::fsio::files::Disk,
+                    &config,
+                    &dir,
+                    "srv"
+                ),
                 Err(Unresolved::CredentialUnusable { .. })
             ));
             assert!(ran.exists(), "dispatch is what runs it");

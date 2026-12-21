@@ -276,8 +276,12 @@ pub(crate) fn published_var(name: &str) -> Option<String> {
 /// from `root`: the resolved executable and any operands it prepends, such as
 /// a runner's, asked without spawning. A program the ladder cannot resolve
 /// stays as written.
-pub(crate) fn resolved_argv(root: Option<&Path>, program: &str) -> (String, Vec<String>) {
-    crate::rules::spawn_resolving(root, program, |resolved, extra| {
+pub(crate) fn resolved_argv(
+    cache: &crate::config::ParseCache,
+    root: Option<&Path>,
+    program: &str,
+) -> (String, Vec<String>) {
+    crate::rules::spawn_resolving(cache, root, program, |resolved, extra| {
         Ok((
             resolved.to_owned(),
             extra
@@ -2368,8 +2372,14 @@ impl Forwarding {
 /// indistinguishable from a command nobody checked. Nothing here returns
 /// [`ExitCode::Violation`] of its own accord; a `2` from this verb came from the
 /// child.
-pub fn run(command: &[String]) -> Result<ExitCode> {
-    run_with(command, &[], &ExecConfig::DEFAULT, &mut std::io::sink())
+pub fn run(cache: &crate::config::ParseCache, command: &[String]) -> Result<ExitCode> {
+    run_with(
+        cache,
+        command,
+        &[],
+        &ExecConfig::DEFAULT,
+        &mut std::io::sink(),
+    )
 }
 
 /// [`run`], with the output predicates to apply and where to report a hit.
@@ -2378,6 +2388,7 @@ pub fn run(command: &[String]) -> Result<ExitCode> {
 ///
 /// As [`run`].
 pub fn run_with(
+    cache: &crate::config::ParseCache,
     command: &[String],
     patterns: &[OutputPattern],
     settings: &ExecConfig,
@@ -2389,7 +2400,7 @@ pub fn run_with(
     // also means a capture taken from a subdirectory lands in the same store as one
     // taken from the top, which is what makes a handle portable within a checkout.
     let root = crate::git::repo_root(Path::new("."))?;
-    run_in_with(&root, command, patterns, settings, report)
+    run_in_with(cache, &root, command, patterns, settings, report)
 }
 
 /// [`run`], with the repository root the capture is stored under.
@@ -2397,8 +2408,12 @@ pub fn run_with(
 /// # Errors
 ///
 /// As [`run`].
-pub fn run_in(repo_root: &Path, command: &[String]) -> Result<ExitCode> {
-    run_in_env(repo_root, command, &[])
+pub fn run_in(
+    cache: &crate::config::ParseCache,
+    repo_root: &Path,
+    command: &[String],
+) -> Result<ExitCode> {
+    run_in_env(cache, repo_root, command, &[])
 }
 
 /// [`run_in`], with variables published into the child's environment.
@@ -2416,11 +2431,13 @@ pub fn run_in(repo_root: &Path, command: &[String]) -> Result<ExitCode> {
 ///
 /// As [`run`].
 pub fn run_in_env(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     command: &[String],
     published: &[(String, String)],
 ) -> Result<ExitCode> {
     run_in_with_env(
+        cache,
         repo_root,
         command,
         &[],
@@ -2436,13 +2453,14 @@ pub fn run_in_env(
 ///
 /// As [`run`].
 pub fn run_in_with(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     command: &[String],
     patterns: &[OutputPattern],
     settings: &ExecConfig,
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
-    run_in_with_env(repo_root, command, patterns, settings, &[], report)
+    run_in_with_env(cache, repo_root, command, patterns, settings, &[], report)
 }
 
 /// [`run_in_with`], with variables published into the child's environment.
@@ -2451,6 +2469,7 @@ pub fn run_in_with(
 ///
 /// As [`run`].
 pub fn run_in_with_env(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     command: &[String],
     patterns: &[OutputPattern],
@@ -2459,7 +2478,7 @@ pub fn run_in_with_env(
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
-    let outcomes = dispatch(repo_root, &bundle, settings, published, next_run())?;
+    let outcomes = dispatch(cache, repo_root, &bundle, settings, published, next_run())?;
     report_bundle(repo_root, &bundle, &outcomes, patterns, settings, report)
 }
 
@@ -2470,6 +2489,7 @@ pub fn run_in_with_env(
 ///
 /// As [`run`].
 pub(crate) async fn run_in_with_env_on(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     command: &[String],
     settings: &ExecConfig,
@@ -2479,6 +2499,7 @@ pub(crate) async fn run_in_with_env_on(
     let bundle = split_bundle(command)?;
     let decided = Decided::observed(settings, PIPE_DRAIN_TIMEOUT);
     let outcomes = dispatch_on(
+        cache,
         repo_root,
         &bundle,
         settings,
@@ -2501,6 +2522,7 @@ pub(crate) async fn run_in_with_env_on(
 /// As [`run`].
 #[doc(hidden)]
 pub fn run_in_within(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     command: &[String],
     settings: &ExecConfig,
@@ -2510,6 +2532,7 @@ pub fn run_in_within(
     let bundle = split_bundle(command)?;
     let decided = Decided::observed(settings, drain);
     let outcomes = dispatch_decided(
+        cache,
         repo_root,
         &bundle,
         settings,
@@ -2550,6 +2573,7 @@ pub fn run_in_within(
 /// As [`run_in_with_env`]: a command that cannot be split or spawned.
 #[doc(hidden)]
 pub fn run_owned_received(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     command: &[String],
     settings: &ExecConfig,
@@ -2562,6 +2586,7 @@ pub fn run_owned_received(
         grace,
     };
     let outcomes = dispatch_decided(
+        cache,
         repo_root,
         &bundle,
         settings,
@@ -2587,6 +2612,7 @@ pub fn run_owned_received(
 ///
 /// A bundle that does not split, a dispatch that fails, or a report unwritten.
 pub(crate) async fn run_owned_on(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     (command, beside): (&[String], Option<Beside>),
     settings: &ExecConfig,
@@ -2601,6 +2627,7 @@ pub(crate) async fn run_owned_on(
     };
     let _beside = beside.map(|start| compio::runtime::spawn(start()));
     let outcomes = dispatch_on(
+        cache,
         repo_root,
         &bundle,
         settings,
@@ -3482,6 +3509,7 @@ pub fn hold(want: Option<&Lock>, err: &mut dyn Write) -> Result<LockOutcome> {
 /// A malformed bundle, or a boundary that could not start the child. A child
 /// that ran and failed is `Ok`, with its code.
 pub(crate) fn classify_in_env(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     command: &[String],
     patterns: &[OutputPattern],
@@ -3489,7 +3517,7 @@ pub(crate) fn classify_in_env(
     published: &[(String, String)],
 ) -> Result<(i32, Vec<Hit>, Vec<String>)> {
     let bundle = split_bundle(command)?;
-    let outcomes = dispatch(repo_root, &bundle, settings, published, next_run())?;
+    let outcomes = dispatch(cache, repo_root, &bundle, settings, published, next_run())?;
     reraise(&outcomes)?;
     let code = bundle_code(&outcomes);
     let mut found: Vec<Hit> = Vec::new();
@@ -3588,6 +3616,7 @@ fn bundle_code(outcomes: &[Outcome]) -> i32 {
 /// can act differently on which. A caller that needs clean-versus-unreadable
 /// apart must not infer it from here.
 pub(crate) fn piped(
+    cache: &crate::config::ParseCache,
     root: &Path,
     program: &Path,
     args: &[String],
@@ -3602,7 +3631,7 @@ pub(crate) fn piped(
     // one.
     // `Drop`: both callers of this entry point parse the string it returns.
     piped_through(
-        root,
+        (cache, root),
         None,
         path.to_str()?,
         args,
@@ -3633,7 +3662,7 @@ pub(crate) fn piped(
 /// have said `ready`. `spawn_resolving`'s third rung reads the shebang and runs
 /// the interpreter.
 fn piped_through(
-    root: &Path,
+    (cache, root): (&crate::config::ParseCache, &Path),
     resolve_root: Option<&Path>,
     program: &str,
     args: &[String],
@@ -3642,7 +3671,7 @@ fn piped_through(
     published: &[(String, Option<String>)],
 ) -> Option<(i32, String)> {
     let (status, output) = piped_through_status(
-        root,
+        (cache, root),
         resolve_root,
         program,
         args,
@@ -3657,7 +3686,7 @@ fn piped_through(
 /// child a signal ended from one that never spawned (CLOUD-3038): `None` here is
 /// only a spawn or wait that failed.
 fn piped_through_status(
-    root: &Path,
+    (cache, root): (&crate::config::ParseCache, &Path),
     resolve_root: Option<&Path>,
     program: &str,
     args: &[String],
@@ -3666,7 +3695,14 @@ fn piped_through_status(
     published: &[(String, Option<String>)],
 ) -> Option<(std::process::ExitStatus, String)> {
     let (runtime, child) = crate::capture::spawned(|| {
-        piped_child(root, resolve_root, (program, args), diagnostics, published)
+        piped_child(
+            cache,
+            root,
+            resolve_root,
+            (program, args),
+            diagnostics,
+            published,
+        )
     })
     .ok()?;
     // TAKEN AND DROPPED EVEN WHEN EMPTY, because a gate that reads stdin blocks
@@ -3684,6 +3720,7 @@ fn piped_through_status(
 /// [`piped_argv`] on the runtime the caller is already driving (CLOUD-3135):
 /// a step's own reads await their child, never nest a `block_on`.
 pub(crate) async fn piped_argv_on(
+    cache: &crate::config::ParseCache,
     root: &Path,
     argv: &[String],
     stdin: &str,
@@ -3692,6 +3729,7 @@ pub(crate) async fn piped_argv_on(
 ) -> Option<(i32, String)> {
     let (program, operands) = argv.split_first()?;
     let child = piped_child(
+        cache,
         root,
         Some(root),
         (program, operands),
@@ -3734,6 +3772,7 @@ fn piped_answer(
 
 /// A piped child of `program` started on the current runtime.
 fn piped_child(
+    cache: &crate::config::ParseCache,
     root: &Path,
     resolve_root: Option<&Path>,
     (program, args): (&str, &[String]),
@@ -3741,7 +3780,7 @@ fn piped_child(
     published: &[(String, Option<String>)],
 ) -> std::io::Result<compio::process::Child> {
     {
-        crate::rules::spawn_resolving(resolve_root, program, |resolved, extra| {
+        crate::rules::spawn_resolving(cache, resolve_root, program, |resolved, extra| {
             let mut command = batten_ambient::process::compio_declared(OsString::from(resolved));
             command
                 .args(extra.iter().map(OsString::from))
@@ -4003,6 +4042,7 @@ impl Diagnostics {
 /// caller's symptom, breaking the callers that read the stream. The answer is the
 /// same both times — the call site says which it wants.
 pub(crate) fn piped_argv(
+    cache: &crate::config::ParseCache,
     root: &Path,
     argv: &[String],
     stdin: &str,
@@ -4015,7 +4055,7 @@ pub(crate) fn piped_argv(
     // That one argument IS the difference between the two entry points, which is
     // why they share [`piped_through`] and not a signature.
     piped_through(
-        root,
+        (cache, root),
         Some(root),
         program,
         operands,
@@ -4028,6 +4068,7 @@ pub(crate) fn piped_argv(
 /// [`piped_argv`] with the child's whole exit status (CLOUD-3038): a run a
 /// signal ended is told apart from one that never spawned.
 pub(crate) fn piped_argv_status(
+    cache: &crate::config::ParseCache,
     root: &Path,
     argv: &[String],
     stdin: &str,
@@ -4036,7 +4077,7 @@ pub(crate) fn piped_argv_status(
 ) -> Option<(std::process::ExitStatus, String)> {
     let (program, operands) = argv.split_first()?;
     piped_through_status(
-        root,
+        (cache, root),
         Some(root),
         program,
         operands,
@@ -4101,6 +4142,7 @@ fn split_bundle(command: &[String]) -> Result<Vec<&[String]>> {
 /// without `continue_on_error` a bundle stops at the first failure, and the
 /// record says how many of how many ran.
 fn dispatch(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     bundle: &[&[String]],
     settings: &ExecConfig,
@@ -4115,7 +4157,15 @@ fn dispatch(
     // received`, which is one answer; owning N groups at once would make it N,
     // and a supervisor that cannot say what it tore down is not one.
     let decided = Decided::observed(settings, PIPE_DRAIN_TIMEOUT);
-    dispatch_decided(repo_root, bundle, settings, published, (run, None), decided)
+    dispatch_decided(
+        cache,
+        repo_root,
+        bundle,
+        settings,
+        published,
+        (run, None),
+        decided,
+    )
 }
 
 /// What [`dispatch`] settled before any command runs: whether Batten owns the
@@ -4173,6 +4223,7 @@ const fn decision_under(
 ///
 /// As [`classify_in_env`].
 pub(crate) fn classify_bounded(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     command: &[String],
     patterns: &[OutputPattern],
@@ -4204,6 +4255,7 @@ pub(crate) fn classify_bounded(
         grace: GROUP_GRACE,
     };
     let outcomes = dispatch_decided(
+        cache,
         repo_root,
         &bundle,
         settings,
@@ -4266,6 +4318,7 @@ async fn all<T>(
 }
 
 fn dispatch_decided(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     bundle: &[&[String]],
     settings: &ExecConfig,
@@ -4279,7 +4332,16 @@ fn dispatch_decided(
     let runtime = batten_ambient::runtime::shared().context("exec: build the runtime")?;
     runtime.block_on(async move {
         let _beside = beside.map(|start| compio::runtime::spawn(start()));
-        dispatch_on(repo_root, bundle, settings, (published, None), run, decided).await
+        dispatch_on(
+            cache,
+            repo_root,
+            bundle,
+            settings,
+            (published, None),
+            run,
+            decided,
+        )
+        .await
     })
 }
 
@@ -4287,6 +4349,7 @@ fn dispatch_decided(
 /// a wave's commands run at once as its futures, so a caller running several
 /// dispatches side by side (a step graph's rows) awaits each on one runtime.
 async fn dispatch_on(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     bundle: &[&[String]],
     settings: &ExecConfig,
@@ -4304,7 +4367,7 @@ async fn dispatch_on(
                 .enumerate()
                 .map(|(offset, command)| {
                     Box::pin(run_one(
-                        repo_root,
+                        (cache, repo_root),
                         run,
                         first + offset,
                         command,
@@ -4398,6 +4461,7 @@ fn launched<C: Launched>(
 }
 
 fn spawn_child(
+    cache: &crate::config::ParseCache,
     tools_root: &Path,
     program: &str,
     args: &[String],
@@ -4405,39 +4469,40 @@ fn spawn_child(
     lap_tree: Option<&crate::git::WorktreeRoot>,
     decision: GroupDecision,
 ) -> Result<compio::process::Child> {
-    let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
-        let mut builder = batten_ambient::process::compio_declared(OsString::from(program));
-        builder
-            .args(extra.iter().map(OsString::from))
-            .args(args.iter().map(OsString::from));
-        let _ = builder.stdout(Stdio::piped());
-        let _ = builder.stderr(Stdio::piped());
-        keep_only_declared(&mut builder, published);
-        // THE CALLER'S STATED HOST REACHES THE CHILD (CLOUD-2904): a scope
-        // answers only this process's reads, so a gate spawned under an
-        // in-process lap read the real host's state home and saw no reach.
-        // THROUGH THE SAME DECLARED FILTER (C6b): applied after it, a stated
-        // variable the row never declared reached the unit, which an inherited
-        // one never does, and the in-process lap recorded a blind receipt.
-        for (name, value) in batten_ambient::host::overrides() {
-            match value {
-                Some(_) if !declared_for(published, &name) => {}
-                Some(value) => {
-                    builder.env(name, value);
-                }
-                None => {
-                    builder.env_remove(name);
+    let spawned =
+        crate::rules::spawn_resolving(cache, Some(tools_root), program, |program, extra| {
+            let mut builder = batten_ambient::process::compio_declared(OsString::from(program));
+            builder
+                .args(extra.iter().map(OsString::from))
+                .args(args.iter().map(OsString::from));
+            let _ = builder.stdout(Stdio::piped());
+            let _ = builder.stderr(Stdio::piped());
+            keep_only_declared(&mut builder, published);
+            // THE CALLER'S STATED HOST REACHES THE CHILD (CLOUD-2904): a scope
+            // answers only this process's reads, so a gate spawned under an
+            // in-process lap read the real host's state home and saw no reach.
+            // THROUGH THE SAME DECLARED FILTER (C6b): applied after it, a stated
+            // variable the row never declared reached the unit, which an inherited
+            // one never does, and the in-process lap recorded a blind receipt.
+            for (name, value) in batten_ambient::host::overrides() {
+                match value {
+                    Some(_) if !declared_for(published, &name) => {}
+                    Some(value) => {
+                        builder.env(name, value);
+                    }
+                    None => {
+                        builder.env_remove(name);
+                    }
                 }
             }
-        }
-        builder.envs(published.iter().map(|(name, value)| (name, value)));
-        // Every other run inherits the caller's working directory.
-        if let Some(tree) = &lap_tree {
-            builder.current_dir(tree.path());
-        }
-        group_at_spawn(&mut builder, decision);
-        builder.spawn()
-    });
+            builder.envs(published.iter().map(|(name, value)| (name, value)));
+            // Every other run inherits the caller's working directory.
+            if let Some(tree) = &lap_tree {
+                builder.current_dir(tree.path());
+            }
+            group_at_spawn(&mut builder, decision);
+            builder.spawn()
+        });
 
     match spawned {
         Ok(child) => Ok(child),
@@ -4509,7 +4574,7 @@ fn stopped_at_k18(published: &[(String, String)]) {
 }
 
 async fn run_one(
-    repo_root: &Path,
+    (cache, repo_root): (&crate::config::ParseCache, &Path),
     run: u64,
     index: usize,
     command: &[String],
@@ -4560,6 +4625,7 @@ async fn run_one(
         decided.grace,
         || {
             spawn_child(
+                cache,
                 tools_root,
                 program,
                 args,
@@ -4990,14 +5056,18 @@ mod tests {
 
     #[test]
     fn an_empty_command_is_a_usage_error_never_a_verdict() {
-        let err = run(&[]).expect_err("an empty command cannot be run");
+        let err = run(&crate::config::ParseCache::off(), &[])
+            .expect_err("an empty command cannot be run");
         assert!(err.downcast_ref::<UsageError>().is_some());
     }
 
     #[test]
     fn an_absent_program_is_a_usage_error_never_a_verdict() {
-        let err = run(&["batten-no-such-program-exists".to_owned()])
-            .expect_err("an absent program cannot be run");
+        let err = run(
+            &crate::config::ParseCache::off(),
+            &["batten-no-such-program-exists".to_owned()],
+        )
+        .expect_err("an absent program cannot be run");
         assert!(
             err.downcast_ref::<UsageError>().is_some(),
             "a program that is not there is a statement about the invocation"
@@ -5007,7 +5077,10 @@ mod tests {
     /// The code `run` reports for a shell exiting `code`.
     #[cfg(unix)]
     fn exit_with(script: &str) -> Result<ExitCode> {
-        run(&["sh".to_owned(), "-c".to_owned(), script.to_owned()])
+        run(
+            &crate::config::ParseCache::off(),
+            &["sh".to_owned(), "-c".to_owned(), script.to_owned()],
+        )
     }
 
     #[cfg(unix)]
@@ -5801,7 +5874,14 @@ mod tests {
         diagnostics: Diagnostics,
     ) -> Option<(i32, String)> {
         let argv = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
-        piped_argv(root, &argv, stdin, diagnostics, &[])
+        piped_argv(
+            &crate::config::ParseCache::off(),
+            root,
+            &argv,
+            stdin,
+            diagnostics,
+            &[],
+        )
     }
 
     /// Fails by: a piped child's code, stdout or stdin going astray, or
@@ -5839,12 +5919,30 @@ mod tests {
                     },
                 )
             },
-            || run_in_with(&root, &scripted, &[], &ExecConfig::DEFAULT, &mut report),
+            || {
+                run_in_with(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    &scripted,
+                    &[],
+                    &ExecConfig::DEFAULT,
+                    &mut report,
+                )
+            },
         );
         assert_eq!(carried(ran), Some(7), "the scripted exit is the run's code");
         let unscripted = with_runner(
             |_: &[String]| None,
-            || run_in_with(&root, &scripted, &[], &ExecConfig::DEFAULT, &mut Vec::new()),
+            || {
+                run_in_with(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    &scripted,
+                    &[],
+                    &ExecConfig::DEFAULT,
+                    &mut Vec::new(),
+                )
+            },
         );
         assert_eq!(
             carried(unscripted),
@@ -5857,7 +5955,14 @@ mod tests {
     fn a_piped_child_answers_its_code_and_stdout_and_keeps_stderr_only_when_asked() {
         let root = crate::scratch::scratch("exec-piped-argv");
         assert_eq!(
-            piped_argv(&root, &[], "", Diagnostics::Drop, &[]),
+            piped_argv(
+                &crate::config::ParseCache::off(),
+                &root,
+                &[],
+                "",
+                Diagnostics::Drop,
+                &[]
+            ),
             None,
             "an empty argv names nothing to run"
         );
@@ -5915,11 +6020,26 @@ mod tests {
         crate::engine::make_executable(&root.join("prog")).expect("make the program executable");
         if cfg!(unix) {
             assert_eq!(
-                piped(&root, Path::new("prog"), &["arg-".to_owned()], "in"),
+                piped(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    Path::new("prog"),
+                    &["arg-".to_owned()],
+                    "in"
+                ),
                 Some((4, "arg-in".to_owned()))
             );
         }
-        assert_eq!(piped(&root, Path::new("absent"), &[], ""), None);
+        assert_eq!(
+            piped(
+                &crate::config::ParseCache::off(),
+                &root,
+                Path::new("absent"),
+                &[],
+                ""
+            ),
+            None
+        );
     }
 
     /// Fails by: a spawn failure being called "not found" when it was
@@ -5929,6 +6049,7 @@ mod tests {
         let root = crate::scratch::scratch("exec-spawn-failure");
         let message = |program: &str| {
             let err = run_in_with(
+                &crate::config::ParseCache::off(),
                 &root,
                 &[program.to_owned()],
                 &[],
@@ -6316,6 +6437,7 @@ mod tests {
         };
         let command = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
         dispatch_decided(
+            &crate::config::ParseCache::off(),
             root,
             &[&command[..]],
             &managed,
@@ -6419,6 +6541,7 @@ mod tests {
         assert!(!record.exists(), "the reap clears the record");
 
         let unmanaged = run_in_with_env(
+            &crate::config::ParseCache::off(),
             &root,
             &[
                 "sh".to_owned(),
@@ -6545,8 +6668,15 @@ mod tests {
             return;
         }
         let classify = |command: &[String], settings: &ExecConfig| {
-            let (code, hits, handles) =
-                classify_in_env(&root, command, &[], settings, &[]).expect("the bundle ran");
+            let (code, hits, handles) = classify_in_env(
+                &crate::config::ParseCache::off(),
+                &root,
+                command,
+                &[],
+                settings,
+                &[],
+            )
+            .expect("the bundle ran");
             assert!(hits.is_empty());
             (code, handles.len())
         };
@@ -6580,8 +6710,15 @@ mod tests {
         );
 
         let mut said = Vec::new();
-        run_in_with(&root, &bundle("exit 0", "exit 0"), &[], &wide, &mut said)
-            .expect("both commands pass");
+        run_in_with(
+            &crate::config::ParseCache::off(),
+            &root,
+            &bundle("exit 0", "exit 0"),
+            &[],
+            &wide,
+            &mut said,
+        )
+        .expect("both commands pass");
         let said = String::from_utf8(said).expect("the record is text");
         assert!(
             said.starts_with("exec: [0] exit 0\n") && said.contains("\nexec: [1] exit 0\n"),
@@ -6603,6 +6740,7 @@ mod tests {
         let said = |style: OutputStyle| {
             let mut said = Vec::new();
             run_in_with(
+                &crate::config::ParseCache::off(),
                 &root,
                 &command,
                 &[],

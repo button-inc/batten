@@ -1,0 +1,61 @@
+requires = "^1.18"
+summary = "The ninth ring of the toolchain pin's repair (AU30): the uniquely named callers in lib, lap_corpus and resume, and step's qualified call of resume's flaky suspects, take or hand on the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/lap_corpus.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "spawn_runner",
+    "follow_pin",
+    "after_the_sweep",
+    "install_source",
+    "unparsed",
+    "run_session_verify",
+    "flaky_suspects",
+    "crate::mutate::resume::flaky_suspects",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn follow_pin(root: &Path) -> Option<u8> {
+    let note = "follow_pin(root)"; // a decoy in a string
+    // follow_pin(root) in a comment
+    let _ = pins.follow_pin(root);
+    run_followed(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = follow_pin(root);
+    let _ = crate::mutate::resume::flaky_suspects(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::follow_pin(Path::new("."));
+    }
+}
+"""
+after = """
+fn follow_pin(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "follow_pin(root)"; // a decoy in a string
+    // follow_pin(root) in a comment
+    let _ = pins.follow_pin(root);
+    run_followed(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = follow_pin(cache, root);
+    let _ = crate::mutate::resume::flaky_suspects(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::follow_pin(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

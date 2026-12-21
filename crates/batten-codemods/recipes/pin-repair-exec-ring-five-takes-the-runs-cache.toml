@@ -1,0 +1,52 @@
+requires = "^1.18"
+summary = "The fifth ring of the toolchain pin's repair inside `exec.rs` (AU30): the bounded and owned runners and the batch dispatch take the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_in_within",
+    "run_owned_received",
+    "dispatch",
+    "classify_bounded",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn classify_bounded(root: &Path) -> Option<u8> {
+    let note = "classify_bounded(root)"; // a decoy in a string
+    // classify_bounded(root) in a comment
+    let _ = gate.classify_bounded(root);
+    piped_through(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = classify_bounded(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::classify_bounded(Path::new("."));
+    }
+}
+"""
+after = """
+fn classify_bounded(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "classify_bounded(root)"; // a decoy in a string
+    // classify_bounded(root) in a comment
+    let _ = gate.classify_bounded(root);
+    piped_through(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = classify_bounded(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::classify_bounded(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

@@ -67,7 +67,8 @@ fn the_engine_launcher_never_routes_through_the_runner_and_runs_bare_unpinned() 
         .join("../..")
         .canonicalize()
         .expect("the checkout");
-    let launcher = batten::rules::symbols_launcher(&checkout);
+    let launcher =
+        batten::rules::symbols_launcher(&batten::loader::config::ParseCache::off(), &checkout);
     let (runner, _) = batten::pinned::mediated("anything");
     assert_ne!(
         launcher.program, runner,
@@ -81,7 +82,8 @@ fn the_engine_launcher_never_routes_through_the_runner_and_runs_bare_unpinned() 
 
     let bare = toy("launcher-unpinned");
     assert_eq!(
-        batten::rules::symbols_launcher(&bare).argv(&["clippy"]),
+        batten::rules::symbols_launcher(&batten::loader::config::ParseCache::off(), &bare)
+            .argv(&["clippy"]),
         ["clippy"],
         "a tree with no pin reaches the analyser bare"
     );

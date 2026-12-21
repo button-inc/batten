@@ -13165,7 +13165,7 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
     // a fake is a value of the run that handed it, and no value crosses into a
     // child process.
     Some(std::process::ExitCode::from(swept_in(
-        &batten_facts::unit_store::OnDisk,
+        crate::config::ParseCache::process(),
         &RunSuite::default(),
         std::path::Path::new("."),
         (path, jobs, floor),
@@ -13177,7 +13177,7 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
 /// `dir` and said to `out`: its exit code. The process verb and an in-process
 /// case share it, so a stop point reaches the same sweep either way.
 pub fn swept_in(
-    stores: &dyn batten_facts::unit_store::Stores,
+    cache: &crate::config::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     dir: &std::path::Path,
     (path, jobs, floor): (&str, usize, usize),
@@ -13196,7 +13196,7 @@ pub fn swept_in(
         let listed_over = super::cover::source_digest(tree.path())?;
         let mutants = listing(&crate::fsio::stream::source_text(path)?)?;
         sweep(
-            (stores, run_suite, &tree),
+            (cache, run_suite, &tree),
             &mutants,
             &listed_over,
             (
@@ -14802,10 +14802,10 @@ fn cargo_dirs(target: &std::path::Path) -> Vec<String> {
     ]
 }
 
-/// What a [`sweep`] runs over: where the run keeps its unit stores, the suite
-/// it drives, and the worktree it builds.
+/// What a [`sweep`] runs over: the run's parse cache (its unit stores and its
+/// toolchain-pin memo), the suite it drives, and the worktree it builds.
 pub type SweepRun<'a> = (
-    &'a dyn batten_facts::unit_store::Stores,
+    &'a crate::config::ParseCache,
     &'a RunSuite,
     &'a crate::git::WorktreeRoot,
 );
@@ -14818,7 +14818,7 @@ pub type SweepRun<'a> = (
 /// The tree cannot be staged, the schema does not build, or the unmutated
 /// suite fails.
 pub fn sweep(
-    (stores, run_suite, tree): SweepRun<'_>,
+    (cache, run_suite, tree): SweepRun<'_>,
     mutants: &[Listed],
     listed_over: &str,
     (judges, scope): (super::Judges, Scope),
@@ -14826,6 +14826,7 @@ pub fn sweep(
     in_flight: Option<&InFlight<'_>>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Swept> {
+    let stores = cache.stores();
     let root = tree.path();
     // READ ONCE, HERE (CLOUD-2850): whether no stored verdict may answer.
     let ci = crate::step::under_ci();
@@ -14869,7 +14870,7 @@ pub fn sweep(
     // NOT UNDER CI (CLOUD-2850), for `step`'s "Local only" reason: CI's job is
     // to confirm independently, so a journal a runner came by answers nothing.
     // The sweep still appends what it decides; it reads none of it back.
-    let mut cache = cache_for(&journal_text(stores, &cache_path), ci);
+    let mut kept = cache_for(&journal_text(stores, &cache_path), ci);
     let site_keys: Vec<Option<String>> = mutants.iter().map(|m| site_key(root, m)).collect();
     let Built {
         unviable,
@@ -14881,7 +14882,7 @@ pub fn sweep(
         run_suite,
         (root, &work, &target),
         mutants,
-        (&site_keys, &mut cache, &cache_path),
+        (&site_keys, &mut kept, &cache_path),
         out,
     )?;
     let at = stage_took(out, "render and build", at)?;
@@ -14897,7 +14898,7 @@ pub fn sweep(
     let format = sweep_format(live, mutants, &schema, unprobed, &resource_ids);
     let skipped = unswitched(&classic, &unviable);
     let (reach, digests, seconds, red) = reached(
-        (stores, run_suite, root),
+        (cache, stores, run_suite, root),
         (work.as_path(), target.as_path(), state.as_path()),
         mutants,
         (&schema, &site_keys, &skipped, &format),
@@ -14934,7 +14935,7 @@ pub fn sweep(
         mutants,
         reach: &reach.sites,
         seconds: &seconds,
-        cache: &cache,
+        cache: &kept,
         digests: &digests,
         store: &cache_path,
         stores,
@@ -15514,11 +15515,12 @@ fn sweep_build(
 ///
 /// The compiler cannot be asked for its version.
 fn build_keys(
+    cache: &crate::config::ParseCache,
     root: &std::path::Path,
     resources: &std::collections::BTreeMap<String, String>,
     format: &Format,
 ) -> anyhow::Result<(String, std::collections::BTreeMap<String, String>)> {
-    let compiler = super::resume::compiler_version(root).ok_or_else(|| {
+    let compiler = super::resume::compiler_version(cache, root).ok_or_else(|| {
         anyhow::anyhow!("the compiler cannot be asked, so no case's build can be keyed")
     })?;
     Ok((
@@ -15531,13 +15533,14 @@ fn build_keys(
 /// (CLOUD-2959): two runs over one tree that key differently re-record every
 /// case, and this line says which input moved.
 fn build_line(
+    cache: &crate::config::ParseCache,
     root: &std::path::Path,
     resources: &std::collections::BTreeMap<String, String>,
     format: &Format,
     build: &str,
 ) -> String {
     let short = |text: &str| text.get(..12).unwrap_or(text).to_owned();
-    let compiler = super::resume::compiler_version(root).unwrap_or_default();
+    let compiler = super::resume::compiler_version(cache, root).unwrap_or_default();
     let manifests = super::resume::toolchain_digest(root, resources, b"");
     format!(
         "mutate schema: reach keyed under build {} (manifests {}, compiler {}, format {})",
@@ -15913,7 +15916,12 @@ fn case_own_text(
 }
 
 fn reached(
-    (stores, run_suite, root): (&dyn batten_facts::unit_store::Stores, &RunSuite, &Sources),
+    (cache, stores, run_suite, root): (
+        &crate::config::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+        &RunSuite,
+        &Sources,
+    ),
     (work, target, state): (&std::path::Path, &std::path::Path, &std::path::Path),
     mutants: &[Listed],
     (schema, site_keys, classic, format): (&Schema, &[Option<String>], &BTreeSet<u32>, &Format),
@@ -15934,8 +15942,8 @@ fn reached(
         classic,
     };
     let packages: BTreeSet<&str> = mutants.iter().map(|m| m.package.as_str()).collect();
-    let (build, unprobed) = build_keys(root, ids.0, format)?;
-    crate::mutate::progress!(out, "{}", build_line(root, ids.0, format, &build))?;
+    let (build, unprobed) = build_keys(cache, root, ids.0, format)?;
+    crate::mutate::progress!(out, "{}", build_line(cache, root, ids.0, format, &build))?;
     let derived = Derived::at(state, &build)
         .beside(shared_store())
         .with_twin(Derived::shared(&build));
@@ -20735,7 +20743,7 @@ mod tests {
         let mut out = Vec::new();
         let swept = sweep(
             (
-                &batten_facts::unit_store::OnDisk,
+                &crate::config::ParseCache::off(),
                 &RunSuite::default(),
                 &crate::git::WorktreeRoot::at(&root).expect("tree"),
             ),
@@ -20788,7 +20796,7 @@ mod tests {
         };
         let refused = sweep(
             (
-                &batten_facts::unit_store::OnDisk,
+                &crate::config::ParseCache::off(),
                 &RunSuite::default(),
                 &crate::git::WorktreeRoot::at(&root).expect("tree"),
             ),

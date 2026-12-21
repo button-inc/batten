@@ -237,7 +237,8 @@ fn the_eager_repair_declines_an_absent_record_so_a_fixture_pays_no_spawn() {
         "the fixture starts with no record, which is the case under test"
     );
     assert!(
-        pinned::repaired(&repo).could_not_look(),
+        pinned::repaired(batten::loader::config::ParseCache::off().pins_memo(), &repo)
+            .could_not_look(),
         "the eager door declines rather than asking the pin — the bound that \
          keeps this out of every spawn's path"
     );
@@ -425,7 +426,8 @@ fn a_fixture_root_asks_the_pin_nothing_through_the_eager_door() {
     }
 
     assert!(
-        pinned::repaired(&repo).could_not_look(),
+        pinned::repaired(batten::loader::config::ParseCache::off().pins_memo(), &repo)
+            .could_not_look(),
         "a fixture with no record declines rather than asking"
     );
     assert!(

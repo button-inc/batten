@@ -353,7 +353,10 @@ type Runner<'a> = &'a dyn Fn(&Path, &[String], Diagnostics) -> Option<(i32, Stri
 /// `Ok(true)` ran and exited 0; `Ok(false)` did not, and `err` says why.
 #[cfg(test)]
 fn ran(dir: &Path, argv: &[String], err: &mut dyn Write) -> Result<bool> {
-    ran_with(dir, argv, err, &piped)
+    let cache = crate::config::ParseCache::off();
+    ran_with(dir, argv, err, &|dir, argv, diagnostics| {
+        piped(&cache, dir, argv, diagnostics)
+    })
 }
 
 /// [`ran`] through `run`.
@@ -430,6 +433,7 @@ pub fn builder_for(
 /// that fails or writes no binary, an archiver that fails — is `Internal`
 /// (exit `3`) with its pointer on `err`, and never a partial answer on `out`.
 pub fn run(
+    cache: &crate::config::ParseCache,
     target: &str,
     stem: bool,
     build_tool: Option<&str>,
@@ -452,15 +456,26 @@ pub fn run(
             }
         }
     };
-    let Some(package) = read_package(err)? else {
+    let Some(package) = read_package(cache, err)? else {
         return Ok(ExitCode::Internal);
     };
-    build_and_stage(target, &package, (tool, by_dist), (out, err), &piped)
+    build_and_stage(
+        target,
+        &package,
+        (tool, by_dist),
+        (out, err),
+        &|dir, argv, diagnostics| piped(cache, dir, argv, diagnostics),
+    )
 }
 
 /// The [`Runner`] every real build goes through.
-fn piped(dir: &Path, argv: &[String], diagnostics: Diagnostics) -> Option<(i32, String)> {
-    exec::piped_argv(dir, argv, "", diagnostics, &[])
+fn piped(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    argv: &[String],
+    diagnostics: Diagnostics,
+) -> Option<(i32, String)> {
+    exec::piped_argv(cache, dir, argv, "", diagnostics, &[])
 }
 
 /// [`run`] past its reads: the stem, or the build `tool` (cargo-dist's when
@@ -494,13 +509,14 @@ fn build_and_stage(
 /// The one releasable package of the workspace this verb stands in.
 ///
 /// `Ok(None)` is could-not-look, its pointer already on `err`.
-fn read_package(err: &mut dyn Write) -> Result<Option<Package>> {
+fn read_package(cache: &crate::config::ParseCache, err: &mut dyn Write) -> Result<Option<Package>> {
     let here = std::env::current_dir()?;
     let metadata_argv: Vec<String> = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let Some((0, document)) = exec::piped_argv(&here, &metadata_argv, "", Diagnostics::Drop, &[])
+    let Some((0, document)) =
+        exec::piped_argv(cache, &here, &metadata_argv, "", Diagnostics::Drop, &[])
     else {
         writeln!(
             err,
@@ -647,7 +663,10 @@ fn archiver_argv(
 /// * the MSI template is written ([`CARGO_DIST_MSI_TEMPLATE`]).
 #[cfg(test)]
 fn dist_preflight(root: &Path, outputs: &[&Path], err: &mut dyn Write) -> Result<bool> {
-    preflight_with(root, outputs, err, &piped)
+    let cache = crate::config::ParseCache::off();
+    preflight_with(root, outputs, err, &|dir, argv, diagnostics| {
+        piped(&cache, dir, argv, diagnostics)
+    })
 }
 
 /// [`dist_preflight`] through `run`.
@@ -1027,7 +1046,15 @@ mod tests {
         // that would take the stem request off the stem path.
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(target, true, Some(CARGO_DIST), &mut out, &mut err).unwrap(),
+            run(
+                &crate::config::ParseCache::off(),
+                target,
+                true,
+                Some(CARGO_DIST),
+                &mut out,
+                &mut err
+            )
+            .unwrap(),
             ExitCode::Success
         );
         let said = String::from_utf8(out).unwrap();
@@ -1036,7 +1063,17 @@ mod tests {
             "{said}"
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(run(target, false, Some("no-such-builder"), &mut out, &mut err).is_err());
+        assert!(
+            run(
+                &crate::config::ParseCache::off(),
+                target,
+                false,
+                Some("no-such-builder"),
+                &mut out,
+                &mut err
+            )
+            .is_err()
+        );
     }
 
     fn metadata(packages: &Value) -> Value {

@@ -3694,6 +3694,10 @@ pub struct ParseCache {
     /// held on this value (AU30, AU31), so two runs in one process never answer
     /// from each other's store.
     findings: std::sync::Mutex<crate::findings::Memo>,
+    /// The toolchain pin's repaired answers, see [`crate::pinned::Memo`]: held
+    /// on this value (AU30), so two runs in one process never answer from each
+    /// other's repair.
+    pins: std::sync::Mutex<crate::pinned::Memo>,
 }
 
 /// The entry filed at `path` under exactly `key`, in the run's unit stores.
@@ -3730,6 +3734,7 @@ impl ParseCache {
             last_canonical: std::sync::Mutex::new(None),
             stores: None,
             findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            pins: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 
@@ -3789,6 +3794,12 @@ impl ParseCache {
     #[must_use]
     pub fn findings_memo(&self) -> &std::sync::Mutex<crate::findings::Memo> {
         &self.findings
+    }
+
+    /// The toolchain pin's answers as this run repaired them.
+    #[must_use]
+    pub fn pins_memo(&self) -> &std::sync::Mutex<crate::pinned::Memo> {
+        &self.pins
     }
 
     /// The binary's default: one per process, switched on by [`persist_parses`].

@@ -1,0 +1,88 @@
+requires = "^1.18"
+summary = "The seventh ring of the toolchain pin's repair (AU30): the uniquely named callers in exec, lib, resume, schema, recorder, sbom, step and doctor, and the qualified calls of the sixth ring's names from lib, githook, land and replay, take or hand on the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/githook.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/doctor.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_in_env",
+    "run_in_with",
+    "gate_engine",
+    "run_lease_hold",
+    "run_lease_release",
+    "engine_update",
+    "settle_repair",
+    "rearm_unlanded",
+    "held_census",
+    "build_keys",
+    "build_line",
+    "render_column",
+    "already_recorded",
+    "derive_tree",
+    "archive_timed",
+    "install_target",
+    "exec::run_in_env",
+    "crate::exec::run_in_env",
+    "exec::run_in_with_env",
+    "exec::classify_in_env",
+    "crate::exec::classify_bounded",
+    "mutate::resume::lap_ended",
+    "tokens::measure",
+    "crate::mutate::resume::build_digest",
+    "crate::mutate::resume::case_build_digest",
+    "super::built_engine",
+    "super::lap_engine",
+    "super::gate_engine",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn held_census(root: &Path) -> Option<u8> {
+    let note = "held_census(root)"; // a decoy in a string
+    // held_census(root) in a comment
+    let _ = gate.held_census(root);
+    case_build_digest(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = held_census(root);
+    let _ = tokens::measure(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::built_engine(Path::new("."));
+    }
+}
+"""
+after = """
+fn held_census(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "held_census(root)"; // a decoy in a string
+    // held_census(root) in a comment
+    let _ = gate.held_census(root);
+    case_build_digest(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = held_census(cache, root);
+    let _ = tokens::measure(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::built_engine(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

@@ -146,7 +146,13 @@ fn argv(resolved: &str) -> Vec<String> {
 ///   own budget on top; a row whose fix cannot finish inside the boundary's
 ///   budget is a row that should not declare one.
 #[must_use]
-pub fn run(root: &Path, fix: &str, key: Option<&str>, applicability: Applicability) -> Outcome {
+pub fn run(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    fix: &str,
+    key: Option<&str>,
+    applicability: Applicability,
+) -> Outcome {
     // ADVICE NEVER REACHES THE SPAWN. Asked here as well as at the call site,
     // because this is the function that runs a command and a caller that got the
     // guard wrong would otherwise execute one for a class that declared nothing.
@@ -163,7 +169,7 @@ pub fn run(root: &Path, fix: &str, key: Option<&str>, applicability: Applicabili
     // `Diagnostics::Drop`: the repair's own chatter is not a finding, and a
     // consumer's command could print anything at all.
     let Some((code, _output)) =
-        crate::exec::piped_argv(root, &words, "", crate::exec::Diagnostics::Drop, &[])
+        crate::exec::piped_argv(cache, root, &words, "", crate::exec::Diagnostics::Drop, &[])
     else {
         // The program would not resolve. A declared repair naming something this
         // host does not have is a config defect, and the ordinary refusal is the
@@ -277,6 +283,7 @@ mod tests {
         // `run` is what spawns, so `run` is what must refuse.
         assert_eq!(
             run(
+                &crate::config::ParseCache::off(),
                 &crate::fixture_root::fixture_root("an_advice_class_never_runs_a_repair"),
                 "definitely-not-a-program",
                 None,
@@ -292,6 +299,7 @@ mod tests {
         // caller falls back to.
         assert_eq!(
             run(
+                &crate::config::ParseCache::off(),
                 &crate::fixture_root::fixture_root(
                     "a_program_that_will_not_resolve_is_a_failed_repair"
                 ),
@@ -311,15 +319,33 @@ mod tests {
             "a_repair_that_exits_zero_reports_its_posture_and_one_that_fails_does_not",
         );
         assert_eq!(
-            run(root, "true", None, Applicability::Silent),
+            run(
+                &crate::config::ParseCache::off(),
+                root,
+                "true",
+                None,
+                Applicability::Silent
+            ),
             Outcome::Silent
         );
         assert_eq!(
-            run(root, "true", None, Applicability::Retry),
+            run(
+                &crate::config::ParseCache::off(),
+                root,
+                "true",
+                None,
+                Applicability::Retry
+            ),
             Outcome::Retry
         );
         assert_eq!(
-            run(root, "false", None, Applicability::Silent),
+            run(
+                &crate::config::ParseCache::off(),
+                root,
+                "false",
+                None,
+                Applicability::Silent
+            ),
             Outcome::Failed
         );
     }

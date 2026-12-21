@@ -111,7 +111,7 @@ pub const UNANSWERED_BEFORE_REFUSING: u64 = 30;
 
 /// What the poll needs that is not the roster.
 #[derive(Debug, Clone)]
-pub struct Config {
+pub struct Config<'run> {
     /// The commit whose checks are being read.
     pub sha: String,
     /// The repository, in whatever spelling the client resolves. Defaults to
@@ -121,10 +121,10 @@ pub struct Config {
     /// lower.
     pub interval: u64,
     /// Where to push the two progress signals, when the caller wants them.
-    pub progress: Option<Progress>,
+    pub progress: Option<Progress<'run>>,
 }
 
-impl Config {
+impl Config<'_> {
     /// Can a REQUEST be built from this config's repository?
     ///
     /// [`REPO_PLACEHOLDER`] is the forge CLI's own substitution and nothing in
@@ -148,8 +148,8 @@ impl Config {
 }
 
 /// The caller's progress recorder: a program and the identity it files under.
-#[derive(Debug, Clone)]
-pub struct Progress {
+#[derive(Clone)]
+pub struct Progress<'run> {
     /// The program to run. The caller's, never this crate's.
     pub program: String,
     /// The identity the recorder keys on.
@@ -157,11 +157,22 @@ pub struct Progress {
     /// How the recorder is run: the program, then its arguments (CLOUD-2789).
     /// The caller's, as the program is: resolving a program name is the
     /// engine's concern, which this module would otherwise reach up into
-    /// `rules` for.
-    pub spawn: fn(&std::path::Path, &str, &[String]),
+    /// `rules` for. Borrowed, so the caller binds its run's own values into it
+    /// (AU30).
+    pub spawn: &'run (dyn Fn(&std::path::Path, &str, &[String]) + Sync),
     /// The repository the recorder runs over, passed to `spawn` (#1276: a
     /// value, never the process working directory).
     pub root: std::path::PathBuf,
+}
+
+impl std::fmt::Debug for Progress<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Progress")
+            .field("program", &self.program)
+            .field("id", &self.id)
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Project a check-runs document into the rows the decision reads.
@@ -1019,7 +1030,7 @@ mod tests {
         assert_eq!(held() - before, 1, "a pause under one slice is one hold");
     }
 
-    fn config_for(repo: &str) -> Config {
+    fn config_for(repo: &str) -> Config<'static> {
         Config {
             sha: String::from("abc"),
             repo: repo.to_owned(),
@@ -1187,7 +1198,7 @@ mod tests {
         }
     }
 
-    fn config() -> Config {
+    fn config() -> Config<'static> {
         Config {
             sha: String::from("deadbeef"),
             repo: String::from(REPO_PLACEHOLDER),

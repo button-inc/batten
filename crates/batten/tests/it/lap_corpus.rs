@@ -589,7 +589,13 @@ fn the_runner_spawns_the_declared_command() {
         String::from("runner"),
     ];
     let ids = [String::from("A"), String::from("B")];
-    let said = corpus::spawn_runner(&root, &runner, &ids).expect("the runner ran");
+    let said = corpus::spawn_runner(
+        &batten::loader::config::ParseCache::off(),
+        &root,
+        &runner,
+        &ids,
+    )
+    .expect("the runner ran");
     assert_eq!(said, "case A steps=1\ncase B steps=1\n");
 }
 

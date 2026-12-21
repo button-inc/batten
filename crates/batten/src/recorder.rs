@@ -478,6 +478,7 @@ pub struct Context<'a> {
 /// a claim nothing here checked).
 #[must_use]
 pub fn evaluate(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     value: &Value,
     context: &Context<'_>,
@@ -499,7 +500,7 @@ pub fn evaluate(
         Value::Object(fields) => {
             let mut object = batten_facts::json::Map::new();
             for (key, expression) in fields {
-                if let Some(rendered) = evaluate(fixture, expression, context) {
+                if let Some(rendered) = evaluate(cache, fixture, expression, context) {
                     object.insert(key.clone(), rendered);
                 }
             }
@@ -520,7 +521,7 @@ pub fn evaluate(
             label,
             select,
         } => {
-            let text = as_text(&evaluate(fixture, from, context)?)?;
+            let text = as_text(&evaluate(cache, fixture, from, context)?)?;
             let label = context.patterns.get(label)?;
             let select = context.patterns.get(select)?;
             let span = section(&text, label, select);
@@ -531,12 +532,12 @@ pub fn evaluate(
         }
         Value::Program { run, stdin, read } => {
             let declared = context.programs.get(run)?;
-            let payload = as_text(&evaluate(fixture, stdin, context)?)?;
-            let (status, out) = run_program(context.root, declared, &payload)?;
+            let payload = as_text(&evaluate(cache, fixture, stdin, context)?)?;
+            let (status, out) = run_program(cache, context.root, declared, &payload)?;
             read_back(read, status, &out)
         }
         Value::Authority { ask, stdin, read } => {
-            let payload = evaluate(fixture, stdin, context)?;
+            let payload = evaluate(cache, fixture, stdin, context)?;
             let (status, out) = match ask {
                 Ask::Ready => crate::ready::adjudicate(
                     context.cache,
@@ -650,8 +651,19 @@ fn section(text: &str, label: &regex::Regex, select: &regex::Regex) -> String {
 /// module assembled — so almost every tool result reaches none of it. It stays a
 /// spawn rather than becoming a port because the censused program is the single
 /// authority on a grammar 19 other files share.
-fn run_program(root: &Path, program: &Program, payload: &str) -> Option<(i32, String)> {
-    crate::exec::piped(root, Path::new(&program.path), &program.args, payload)
+fn run_program(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    program: &Program,
+    payload: &str,
+) -> Option<(i32, String)> {
+    crate::exec::piped(
+        cache,
+        root,
+        Path::new(&program.path),
+        &program.args,
+        payload,
+    )
 }
 
 /// One column's rendered token.
@@ -661,11 +673,12 @@ fn run_program(root: &Path, program: &Program, payload: &str) -> Option<(i32, St
 /// record grow a column without the previous one swallowing it.
 #[must_use]
 pub fn render_column(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     column: &Column,
     context: &Context<'_>,
 ) -> String {
-    let Some(value) = evaluate(fixture, &column.value, context) else {
+    let Some(value) = evaluate(cache, fixture, &column.value, context) else {
         return String::from(ABSENT);
     };
     let Some(text) = as_text(&value) else {
@@ -673,7 +686,7 @@ pub fn render_column(
     };
     let mut tokens: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
     if let Some(minus) = &column.minus {
-        let removed: Vec<String> = evaluate(fixture, minus, context)
+        let removed: Vec<String> = evaluate(cache, fixture, minus, context)
             .as_ref()
             .and_then(as_text)
             .map_or_default(|text| text.split_whitespace().map(str::to_owned).collect());
@@ -682,7 +695,7 @@ pub fn render_column(
     if let Some(dropped) = column
         .without
         .as_ref()
-        .and_then(|without| evaluate(fixture, without, context))
+        .and_then(|without| evaluate(cache, fixture, without, context))
         .as_ref()
         .and_then(as_text)
     {
@@ -703,6 +716,7 @@ pub fn render_column(
 /// The whole record line this result earns, or `None` where it earns none.
 #[must_use]
 pub fn render(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     declared: &Declared,
     context: &Context<'_>,
@@ -714,7 +728,7 @@ pub fn render(
         declared
             .columns
             .iter()
-            .map(|column| render_column(fixture, column, context))
+            .map(|column| render_column(cache, fixture, column, context))
             .collect::<Vec<String>>()
             .join(" "),
     )
@@ -787,7 +801,8 @@ pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
 /// Every failure is silent per the module doc. The return value is for a caller
 /// that wants to count, never for a verdict — a recorder decides nothing.
 pub fn append_all(
-    (stores, files, git_dir): (
+    (cache, stores, files, git_dir): (
+        &crate::config::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
         &Path,
@@ -829,6 +844,7 @@ pub fn append_all(
         }
         if let Some(recorded) = &recorder.requires_recorded
             && !already_recorded(
+                cache,
                 fixture,
                 snapshots.get(&recorder.record).map_or("", String::as_str),
                 recorded,
@@ -849,7 +865,7 @@ pub fn append_all(
             );
             continue;
         }
-        let Some(line) = render(fixture, recorder, context) else {
+        let Some(line) = render(cache, fixture, recorder, context) else {
             continue;
         };
         if append(files, &path, &line).is_some() {
@@ -950,6 +966,7 @@ pub fn record_path(
 /// Every column must match, never any: the columns together are the anchor, and
 /// matching on one of them is what let a comment line stand in for a filing.
 fn already_recorded(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     snapshot: &str,
     recorded: &Recorded,
@@ -959,7 +976,7 @@ fn already_recorded(
         .matches
         .iter()
         .map(|(column, value)| {
-            evaluate(fixture, value, context)
+            evaluate(cache, fixture, value, context)
                 .as_ref()
                 .and_then(as_text)
                 .map(|text| (*column, text))
@@ -1392,6 +1409,7 @@ mod outcome_tests {
         let context = context_over(&cache, &input, &result, &programs, &patterns, root);
         assert_eq!(
             evaluate(
+                &crate::config::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &Value::Literal("k".to_owned()),
                 &context
@@ -1400,6 +1418,7 @@ mod outcome_tests {
         );
         assert_eq!(
             evaluate(
+                &crate::config::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &Value::Inputs(vec!["ids[]".to_owned()]),
                 &context
@@ -1439,7 +1458,7 @@ mod outcome_tests {
             args: Vec::new(),
         };
         assert_eq!(
-            run_program(&dir, &program, "payload"),
+            run_program(&crate::config::ParseCache::off(), &dir, &program, "payload"),
             Some((3, "payload".to_owned()))
         );
     }
@@ -1462,33 +1481,66 @@ mod outcome_tests {
         col.minus = Some(Value::Literal("b".to_owned()));
         col.without = Some(Value::Literal("c".to_owned()));
         assert_eq!(
-            render_column(&crate::rest::Fixture::live(), &col, &context),
+            render_column(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &col,
+                &context
+            ),
             "a,d"
         );
         col.counted_with = Some(":".to_owned());
         assert_eq!(
-            render_column(&crate::rest::Fixture::live(), &col, &context),
+            render_column(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &col,
+                &context
+            ),
             "2:a,d"
         );
         col.minus = Some(Value::Literal("a b d".to_owned()));
         assert_eq!(
-            render_column(&crate::rest::Fixture::live(), &col, &context),
+            render_column(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &col,
+                &context
+            ),
             ABSENT
         );
         col.zero_is_a_count = true;
         assert_eq!(
-            render_column(&crate::rest::Fixture::live(), &col, &context),
+            render_column(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &col,
+                &context
+            ),
             "0"
         );
 
         let mut row = literal_row("r", "rec", "Bash", "one");
         row.columns.push(column(Value::Literal("two".to_owned())));
         assert_eq!(
-            render(&crate::rest::Fixture::live(), &row, &context),
+            render(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &row,
+                &context
+            ),
             Some("one two".to_owned())
         );
         row.requires = vec!["absent".to_owned()];
-        assert_eq!(render(&crate::rest::Fixture::live(), &row, &context), None);
+        assert_eq!(
+            render(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &row,
+                &context
+            ),
+            None
+        );
     }
 
     /// Fails by: any load refusal admitting what it refuses, or refusing the
@@ -1601,18 +1653,21 @@ mod outcome_tests {
             .into(),
         };
         assert!(already_recorded(
+            &crate::config::ParseCache::off(),
             &crate::rest::Fixture::live(),
             "comment K-1\nissue K-1 x\n",
             &recorded,
             &context
         ));
         assert!(!already_recorded(
+            &crate::config::ParseCache::off(),
             &crate::rest::Fixture::live(),
             "comment K-1\nissue K-2\n",
             &recorded,
             &context
         ));
         assert!(!already_recorded(
+            &crate::config::ParseCache::off(),
             &crate::rest::Fixture::live(),
             "",
             &recorded,
@@ -1651,7 +1706,12 @@ mod outcome_tests {
         // `first` appended, so only `first` writes.
         assert_eq!(
             append_all(
-                (&batten_facts::unit_store::OnDisk, &files, &git_dir),
+                (
+                    &crate::config::ParseCache::off(),
+                    &batten_facts::unit_store::OnDisk,
+                    &files,
+                    &git_dir
+                ),
                 &crate::rest::Fixture::live(),
                 &rows,
                 "main",
@@ -1666,7 +1726,12 @@ mod outcome_tests {
         // Now the snapshot carries `one`, so both earn a line.
         assert_eq!(
             append_all(
-                (&batten_facts::unit_store::OnDisk, &files, &git_dir),
+                (
+                    &crate::config::ParseCache::off(),
+                    &batten_facts::unit_store::OnDisk,
+                    &files,
+                    &git_dir
+                ),
                 &crate::rest::Fixture::live(),
                 &rows,
                 "main",

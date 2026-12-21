@@ -1,0 +1,79 @@
+requires = "^1.18"
+summary = "The functions the run's parse cache put over clippy's limit of seven arguments (AU30, the toolchain pin's repair): the cache joins the tuple a function already takes next, or pairs with the parameter after it"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/mutate/schema.rs",
+]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "piped_through",
+    "piped_through_status",
+  ], pair = [
+    "cache",
+    "root",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_one",
+  ], pair = [
+    "cache",
+    "repo_root",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "derive_binary",
+  ], pair = [
+    "cache",
+    "stores",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_unwatched",
+  ], pair = [
+    "cache",
+    "run_suite",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_lease_release",
+  ], pair = [
+    "cache",
+    "files",
+  ] },
+  { primitive = "join-tuple-argument", functions = [
+    "append_all",
+    "lease_hold_bail",
+    "reached",
+  ], first = "cache" },
+]
+
+[[fixtures]]
+before = """
+fn derive_binary(cache: &ParseCache, stores: &dyn Stores, root: &Path) -> u8 {
+    let note = "derive_binary(cache, stores, root)"; // a decoy in a string
+    let _ = sbom.derive_binary(cache, stores);
+    0
+}
+fn caller(cache: &ParseCache, root: &Path) {
+    let _ = derive_binary(cache, cache.stores(), root);
+}
+fn lease_hold_bail(cache: &ParseCache, (files, fixture): (&dyn Files, &Fixture), root: &Path) {}
+fn holder(cache: &ParseCache, files: &dyn Files, fixture: &Fixture, root: &Path) {
+    lease_hold_bail(cache, (files, fixture), root);
+}
+"""
+after = """
+fn derive_binary((cache, stores): (&ParseCache, &dyn Stores), root: &Path) -> u8 {
+    let note = "derive_binary(cache, stores, root)"; // a decoy in a string
+    let _ = sbom.derive_binary(cache, stores);
+    0
+}
+fn caller(cache: &ParseCache, root: &Path) {
+    let _ = derive_binary((cache, cache.stores()), root);
+}
+fn lease_hold_bail((cache, files, fixture): (&ParseCache, &dyn Files, &Fixture), root: &Path) {}
+fn holder(cache: &ParseCache, files: &dyn Files, fixture: &Fixture, root: &Path) {
+    lease_hold_bail((cache, files, fixture), root);
+}
+"""

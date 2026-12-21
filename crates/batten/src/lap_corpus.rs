@@ -638,13 +638,13 @@ pub type Fixtures<'a> = &'a dyn Fn(&[String]) -> Option<String>;
 ///
 /// Output cannot be written.
 pub fn run(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     root: &Path,
     ask: &Ask<'_>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
     let lap = Lap::from_vars(root, &|name| batten_ambient::host::var(name));
-    run_from(files, root, ask, &lap, out)
+    run_from(cache, root, ask, &lap, out)
 }
 
 /// [`run`] over a handed-in lap: the loosening refusal against
@@ -655,12 +655,13 @@ pub fn run(
 ///
 /// Output cannot be written, or the reference cannot be read.
 pub fn run_from(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     root: &Path,
     ask: &Ask<'_>,
     lap: &Lap,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
+    let files = cache.files();
     if let Some(against) = ask.against {
         let changed = || {
             let head = crate::git::head_commit(root)?;
@@ -671,7 +672,7 @@ pub fn run_from(
             return Ok(code);
         }
     }
-    let spawned = |ids: &[String]| spawn_runner(root, ask.runner, ids);
+    let spawned = |ids: &[String]| spawn_runner(cache, root, ask.runner, ids);
     let fixtures: Option<Fixtures<'_>> = runs_fixtures(ask.runner).then_some(&spawned);
     run_lap(files, root, ask, lap, fixtures, out)
 }
@@ -748,11 +749,17 @@ pub fn run_lap(
 /// The consumer's runner started over `ids`, its `case …` lines read back
 /// from [`OUT_ENV`]'s file. `None` where it did not exit 0.
 #[must_use]
-pub fn spawn_runner(root: &Path, runner: &[String], ids: &[String]) -> Option<String> {
+pub fn spawn_runner(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    runner: &[String],
+    ids: &[String],
+) -> Option<String> {
     let file = crate::scratch::scratch("lap-corpus").join("cases");
     let mut command = runner.to_vec();
     command.extend(ids.iter().cloned());
     let ran = crate::exec::run_in_env(
+        cache,
         root,
         &command,
         &[

@@ -1,0 +1,51 @@
+requires = "^1.18"
+summary = "The sixth ring of the toolchain pin's repair inside `doctor.rs` (AU30): the target checks and the purge take the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/doctor.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "rustup_has",
+    "purge",
+    "run_target",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn purge(root: &Path) -> Option<u8> {
+    let note = "purge(root)"; // a decoy in a string
+    // purge(root) in a comment
+    let _ = gate.purge(root);
+    rustup(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = purge(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::purge(Path::new("."));
+    }
+}
+"""
+after = """
+fn purge(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "purge(root)"; // a decoy in a string
+    // purge(root) in a comment
+    let _ = gate.purge(root);
+    rustup(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = purge(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::purge(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

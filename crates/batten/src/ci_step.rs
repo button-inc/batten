@@ -221,6 +221,7 @@ fn append_to(named: Option<std::ffi::OsString>, var: &str, text: &str) -> Result
 /// non-zero code; an I/O error when an output, summary or save file will not
 /// take its write.
 pub fn run(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     request: &StepRequest,
     out: &mut dyn Write,
@@ -258,6 +259,7 @@ pub fn run(
     // as they arrive and never fold into a value a later step reads. The cost,
     // stated: stdout is echoed once the command finishes rather than line by line.
     let (code, stdout) = crate::exec::piped_argv(
+        cache,
         std::path::Path::new("."),
         &command,
         &stdin,
@@ -409,7 +411,14 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(&Memory::new(), &request, &mut out, &mut err).unwrap(),
+            run(
+                &crate::config::ParseCache::off(),
+                &Memory::new(),
+                &request,
+                &mut out,
+                &mut err
+            )
+            .unwrap(),
             ExitCode::Success
         );
         assert!(String::from_utf8(out).unwrap().starts_with("cargo "));
@@ -427,7 +436,14 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(&Memory::new(), &request, &mut out, &mut err).unwrap(),
+            run(
+                &crate::config::ParseCache::off(),
+                &Memory::new(),
+                &request,
+                &mut out,
+                &mut err
+            )
+            .unwrap(),
             ExitCode::Success
         );
         assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
@@ -441,7 +457,16 @@ mod tests {
             ..StepRequest::default()
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(run(&Memory::new(), &request, &mut out, &mut err).is_err());
+        assert!(
+            run(
+                &crate::config::ParseCache::off(),
+                &Memory::new(),
+                &request,
+                &mut out,
+                &mut err
+            )
+            .is_err()
+        );
         assert!(out.is_empty(), "nothing ran");
     }
 
@@ -459,11 +484,25 @@ mod tests {
             ..StepRequest::default()
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = run(&files, &cat("/ci/in.txt"), &mut out, &mut err).unwrap();
+        let code = run(
+            &crate::config::ParseCache::off(),
+            &files,
+            &cat("/ci/in.txt"),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
         assert_eq!(code, ExitCode::Success, "{}", String::from_utf8_lossy(&err));
         assert_eq!(String::from_utf8(out).unwrap(), "piped\n");
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let missing = run(&files, &cat("/ci/absent.txt"), &mut out, &mut err).unwrap_err();
+        let missing = run(
+            &crate::config::ParseCache::off(),
+            &files,
+            &cat("/ci/absent.txt"),
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err();
         assert!(missing.downcast_ref::<UsageError>().is_some());
         assert!(out.is_empty(), "nothing ran");
     }

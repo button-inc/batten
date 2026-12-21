@@ -1079,7 +1079,7 @@ struct Match {
 ///   found exit that produced none, and any other exit code or signal. Clean is
 ///   never inferred from a stream that failed to parse.
 pub fn scan(
-    files: &dyn crate::fsio::files::Files,
+    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
     rule: &Rule,
     provisions: &[Provision],
     root: &Path,
@@ -1099,7 +1099,7 @@ pub fn scan(
 
     let mut parsed: Vec<Match> = Vec::new();
     for batch in crate::rules::batches(matched) {
-        parsed.extend(run_once(rule, &binary, root, &batch)?);
+        parsed.extend(run_once(cache, rule, &binary, root, &batch)?);
     }
 
     for hit in parsed {
@@ -1216,7 +1216,13 @@ fn resolve_scanner(provisions: &[Provision], root: &Path) -> Result<PathBuf> {
 }
 
 /// One scanner invocation over one batch of paths.
-fn run_once(rule: &Rule, binary: &Path, root: &Path, batch: &[&str]) -> Result<Vec<Match>> {
+fn run_once(
+    cache: &crate::config::ParseCache,
+    rule: &Rule,
+    binary: &Path,
+    root: &Path,
+    batch: &[&str],
+) -> Result<Vec<Match>> {
     // Both streams are captured and NEITHER is forwarded. stdout carries the
     // matched bytes and is parsed here; stderr can carry a path the tool
     // failed to read, and echoing a child's stream would put output Batten
@@ -1247,7 +1253,7 @@ fn run_once(rule: &Rule, binary: &Path, root: &Path, batch: &[&str]) -> Result<V
     // there is no relative name to read against a directory, and the PATH rung
     // leaves a path-bearing program alone by construction.
     let result = match binary.to_str() {
-        Some(program) => crate::rules::spawn_resolving(None, program, spawn),
+        Some(program) => crate::rules::spawn_resolving(cache, None, program, spawn),
         // A non-UTF-8 install path is not a reason to skip the scan: spawn it as
         // the `OsStr` it is and forgo a resolution whose two rungs both need a
         // `str`. Unreachable in practice — `provision` builds this path from the
@@ -1766,7 +1772,10 @@ sha256 = "00"
         let mut findings = Vec::new();
         assert!(
             scan(
-                &crate::fsio::files::Memory::new(),
+                (
+                    &crate::config::ParseCache::off(),
+                    &crate::fsio::files::Memory::new()
+                ),
                 &rule(),
                 &[],
                 Path::new("/nowhere"),

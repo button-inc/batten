@@ -424,7 +424,7 @@ pub fn replay_onto(
         Rebase::Conflicted { commit, paths } => Replay::Conflicted { commit, paths },
         Rebase::Current => Replay::Current,
         Rebase::Replayed { head, commits } => Replay::Replayed {
-            head: regenerate(root, &reference, &generated)?.unwrap_or(head),
+            head: regenerate(cache, root, &reference, &generated)?.unwrap_or(head),
             commits,
             from,
         },
@@ -494,6 +494,7 @@ pub fn generated_commands(
 /// A command that will not spawn or exits non-zero, named by its path, or a
 /// commit that will not write.
 pub fn regenerate(
+    cache: &crate::config::ParseCache,
     root: &Path,
     reference: &str,
     generated: &[(String, Vec<String>)],
@@ -509,7 +510,7 @@ pub fn regenerate(
         root.display().to_string(),
     )];
     for (path, argv) in generated {
-        let code = crate::exec::run_in_env(root, argv, &tree)
+        let code = crate::exec::run_in_env(cache, root, argv, &tree)
             .with_context(|| format!("land: regenerate {path}"))?;
         if code != crate::exit::ExitCode::Success {
             return Err(crate::error::UsageError::raise(format!(
@@ -3062,6 +3063,7 @@ pub fn verify(
             )
         }
         None => crate::exec::classify_bounded(
+            cache,
             &started,
             command,
             environment,
@@ -5090,6 +5092,7 @@ pub enum Readied {
 /// clean is exactly how a retired or renamed gate goes silently dead.
 #[must_use]
 pub fn ready(
+    cache: &crate::config::ParseCache,
     root: &Path,
     gates: &[Vec<String>],
     body: &str,
@@ -5115,9 +5118,14 @@ pub fn ready(
         // stranded ones. CLOUD-748 fixed that for `claim-race-check` by
         // publishing the base into `verify`'s child; this is the same boundary
         // reaching the same reader through its other caller.
-        let Some((code, output)) =
-            crate::exec::piped_argv(root, argv, body, crate::exec::Diagnostics::Keep, published)
-        else {
+        let Some((code, output)) = crate::exec::piped_argv(
+            cache,
+            root,
+            argv,
+            body,
+            crate::exec::Diagnostics::Keep,
+            published,
+        ) else {
             return Readied::Unrunnable { gate };
         };
         if code != 0 {
@@ -5316,6 +5324,7 @@ pub enum Admitted {
 /// consumer's runner does not rebuild-check it.
 #[must_use]
 pub fn admits_the_landing(
+    cache: &crate::config::ParseCache,
     root: &Path,
     gates: &[Vec<String>],
     pr: &str,
@@ -5343,6 +5352,7 @@ pub fn admits_the_landing(
         let gate = with_pr.join(" ");
         with_pr.push(pr.to_owned());
         let Some((code, output)) = crate::exec::piped_argv(
+            cache,
             root,
             &with_pr,
             "",
@@ -7809,13 +7819,25 @@ mod tests {
         )]];
 
         assert_eq!(
-            super::ready(&root, &gate, "   \n ", &[]),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "   \n ",
+                &[]
+            ),
             super::Readied::Clear,
             "a body the fetch never produced says nothing, so there is nothing to judge"
         );
 
         assert_eq!(
-            super::ready(&root, &gate, "Closes CLOUD-1", &[]),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "Closes CLOUD-1",
+                &[]
+            ),
             super::Readied::Unrunnable {
                 gate: String::from("batten-no-such-program-for-the-ready-phase"),
             },
@@ -7845,7 +7867,13 @@ mod tests {
         ]];
 
         assert_eq!(
-            super::ready(&root, &gate, "Closes CLOUD-1", &[]),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "Closes CLOUD-1",
+                &[]
+            ),
             super::Readied::Unrunnable {
                 gate: String::from(
                     "batten-no-such-runner-for-the-ready-phase run closing-key-check"
@@ -7887,7 +7915,13 @@ mod tests {
         let unpublished = vec![(String::from(crate::speculation::PUBLISHED_AS), None)];
 
         assert_eq!(
-            super::ready(&root, &gate, "Closes CLOUD-1", &published),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "Closes CLOUD-1",
+                &published
+            ),
             super::Readied::Clear,
             "a speculative lap must tell its body gates which base it borrowed"
         );
@@ -7903,7 +7937,13 @@ mod tests {
         // mechanism now matches the claim: publication is a function of the bet.
         assert!(
             matches!(
-                super::ready(&root, &gate, "Closes CLOUD-1", &unpublished),
+                super::ready(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    &gate,
+                    "Closes CLOUD-1",
+                    &unpublished
+                ),
                 super::Readied::Refused { .. }
             ),
             "a lap carrying no bet must publish no base"
@@ -8544,15 +8584,33 @@ mod tests {
         let root = std::env::current_dir().unwrap();
         let gate = |word: &str| vec![vec![String::from(word)]];
         assert!(matches!(
-            super::admits_the_landing(&root, &gate("false"), "7", &[]),
+            super::admits_the_landing(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate("false"),
+                "7",
+                &[]
+            ),
             super::Admitted::Refused { .. }
         ));
         assert!(matches!(
-            super::admits_the_landing(&root, &gate(&format!("{}false", super::ADVISORY)), "7", &[]),
+            super::admits_the_landing(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate(&format!("{}false", super::ADVISORY)),
+                "7",
+                &[]
+            ),
             super::Admitted::Clear
         ));
         assert!(matches!(
-            super::admits_the_landing(&root, &gate("true"), "7", &[]),
+            super::admits_the_landing(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate("true"),
+                "7",
+                &[]
+            ),
             super::Admitted::Clear
         ));
     }
@@ -8579,12 +8637,18 @@ mod tests {
             Some(String::from("/lap/engine")),
         )];
         assert!(matches!(
-            super::admits_the_landing(&root, &gate, "7", &published),
+            super::admits_the_landing(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "7",
+                &published
+            ),
             super::Admitted::Clear
         ));
         let other = [(String::from("BATTEN_BIN"), Some(String::from("/elsewhere")))];
         assert!(matches!(
-            super::admits_the_landing(&root, &gate, "7", &other),
+            super::admits_the_landing(&crate::config::ParseCache::off(), &root, &gate, "7", &other),
             super::Admitted::Refused { .. }
         ));
     }
@@ -8711,7 +8775,13 @@ mod tests {
     #[test]
     fn a_consumer_declaring_no_body_gates_is_clear_rather_than_unrunnable() {
         assert_eq!(
-            super::ready(&std::env::temp_dir(), &[], "Closes CLOUD-1", &[]),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &std::env::temp_dir(),
+                &[],
+                "Closes CLOUD-1",
+                &[]
+            ),
             super::Readied::Clear
         );
     }

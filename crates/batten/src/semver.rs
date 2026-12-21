@@ -209,6 +209,7 @@ impl Compared {
 /// Run the comparison against a git rev — the tool's own path.
 #[must_use]
 pub fn against_rev(
+    cache: &crate::config::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -226,7 +227,7 @@ pub fn against_rev(
     // ordering rule below is about cargo's OWN argv; where rung 3 fires the
     // program becomes an interpreter and `extra` carries the script, so
     // `+{toolchain}` remains the first argument cargo itself sees.
-    let output = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
+    let output = crate::rules::spawn_resolving(cache, Some(root), ANALYSER, |program, extra| {
         batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
@@ -259,6 +260,7 @@ pub fn against_rev(
 /// Run the comparison against a rustdoc JSON built from the baseline's own lock.
 #[must_use]
 pub fn against_rustdoc(
+    cache: &crate::config::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -267,7 +269,7 @@ pub fn against_rustdoc(
     release_type: &str,
 ) -> Option<Compared> {
     // Through the ladder, for `against_rev`'s reason (CLOUD-1494).
-    let output = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
+    let output = crate::rules::spawn_resolving(cache, Some(root), ANALYSER, |program, extra| {
         let mut command = batten_ambient::process::declared(program);
         // `+toolchain` FIRST, always: cargo reads it as argv[1] and nowhere else, so
         // an option pushed ahead of it silently runs the default toolchain — the
@@ -323,7 +325,7 @@ pub fn against_rustdoc(
 /// belongs to the same delegated analyser as the two below, and `current_dir` is
 /// how the caller's root reaches it, exactly as it does for them.
 #[must_use]
-pub fn toolchain(root: &Path) -> Option<String> {
+pub fn toolchain(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
     if let Some(named) = named_toolchain(batten_ambient::host::var("SEMVER_TOOLCHAIN")) {
         return Some(named);
     }
@@ -332,7 +334,7 @@ pub fn toolchain(root: &Path) -> Option<String> {
     // restated, and reading it off a `rustc` resolved on bare `PATH` reads a
     // DIFFERENT compiler from the one the project pins — so the "authority" was
     // whichever toolchain the ambient environment happened to expose.
-    let output = crate::rules::spawn_resolving(Some(root), "rustc", |program, extra| {
+    let output = crate::rules::spawn_resolving(cache, Some(root), "rustc", |program, extra| {
         batten_ambient::process::declared(program)
             .args(extra)
             .arg("--version")
@@ -417,6 +419,7 @@ pub fn prepare_scratch(at: &Path, package: &str) -> std::io::Result<()> {
 /// read any of them as a clean comparison, and a gate that cannot say why it
 /// could not look is the shape this repository refuses to ship.
 pub fn baseline_rustdoc(
+    cache: &crate::config::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -453,7 +456,7 @@ pub fn baseline_rustdoc(
     // and a materialized baseline tree carries no toolchain configuration of its
     // own — asking it would resolve nothing and fall through to bare `PATH`,
     // which is the bypass this change closes.
-    let built = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
+    let built = crate::rules::spawn_resolving(cache, Some(root), ANALYSER, |program, extra| {
         batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
@@ -543,6 +546,7 @@ pub fn baseline_rustdoc(
 ///
 /// Could-not-look, one line saying which — never a clean comparison.
 pub fn current_rustdoc(
+    cache: &crate::config::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -556,7 +560,7 @@ pub fn current_rustdoc(
         .map_err(|err| format!("the current scratch directory could not be resolved: {err}"))?
         .join("target");
     // Through the ladder, for `against_rev`'s reason (CLOUD-1494).
-    let built = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
+    let built = crate::rules::spawn_resolving(cache, Some(root), ANALYSER, |program, extra| {
         batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
@@ -1094,8 +1098,11 @@ mod tests {
     /// placeholder.
     #[test]
     fn the_toolchain_is_the_active_compiler_s_version() {
-        let version = toolchain(Path::new(env!("CARGO_MANIFEST_DIR")))
-            .expect("the active compiler answers its version");
+        let version = toolchain(
+            &crate::config::ParseCache::off(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .expect("the active compiler answers its version");
         assert!(
             version.starts_with(|character: char| character.is_ascii_digit())
                 && version.contains('.'),
@@ -1120,8 +1127,15 @@ mod tests {
     #[test]
     fn a_comparison_that_ran_reports_its_code_on_the_rev_route() {
         let at = crate::scratch::scratch("semver-rev");
-        let compared = against_rev(&at, NO_TOOLCHAIN, "batten", "HEAD", "patch")
-            .expect("the analyser was spawned, so the run is reported");
+        let compared = against_rev(
+            &crate::config::ParseCache::off(),
+            &at,
+            NO_TOOLCHAIN,
+            "batten",
+            "HEAD",
+            "patch",
+        )
+        .expect("the analyser was spawned, so the run is reported");
         assert_ne!(compared.code, Some(0));
         assert_eq!(compared.route, Route::Rev);
         let _ = std::fs::remove_dir_all(&at);
@@ -1133,8 +1147,16 @@ mod tests {
     fn a_comparison_that_ran_reports_its_code_on_the_lock_route() {
         let at = crate::scratch::scratch("semver-lock");
         let doc = at.join("baseline.json");
-        let compared = against_rustdoc(&at, NO_TOOLCHAIN, "batten", &doc, Some(&doc), "patch")
-            .expect("the analyser was spawned, so the run is reported");
+        let compared = against_rustdoc(
+            &crate::config::ParseCache::off(),
+            &at,
+            NO_TOOLCHAIN,
+            "batten",
+            &doc,
+            Some(&doc),
+            "patch",
+        )
+        .expect("the analyser was spawned, so the run is reported");
         assert_ne!(compared.code, Some(0));
         assert_eq!(compared.route, Route::Lock);
         let _ = std::fs::remove_dir_all(&at);
@@ -1143,8 +1165,14 @@ mod tests {
     #[test]
     fn a_current_doc_build_that_fails_is_could_not_look() {
         let at = crate::scratch::scratch("semver-current");
-        let refused = current_rustdoc(&at, NO_TOOLCHAIN, "batten", &at)
-            .expect_err("no toolchain builds no document");
+        let refused = current_rustdoc(
+            &crate::config::ParseCache::off(),
+            &at,
+            NO_TOOLCHAIN,
+            "batten",
+            &at,
+        )
+        .expect_err("no toolchain builds no document");
         assert!(
             refused.starts_with("the current doc build failed"),
             "{refused}"
@@ -1162,8 +1190,15 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[String::from("Cargo.toml")], "baseline")
             .expect("a baseline commit");
         let at = crate::scratch::scratch("semver-baseline");
-        let refused = baseline_rustdoc(&root, NO_TOOLCHAIN, "batten", "HEAD", &at)
-            .expect_err("no toolchain builds no document");
+        let refused = baseline_rustdoc(
+            &crate::config::ParseCache::off(),
+            &root,
+            NO_TOOLCHAIN,
+            "batten",
+            "HEAD",
+            &at,
+        )
+        .expect_err("no toolchain builds no document");
         assert!(
             refused.starts_with("the baseline doc build failed"),
             "{refused}"

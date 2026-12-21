@@ -480,7 +480,16 @@ impl Entry {
     #[must_use = "a pending engine's code is this invocation's answer"]
     pub fn unparsed(self) -> Option<Result<ExitCode>> {
         let target = self.pinned?;
-        Some(run_followed(&target.root, &target.argv, &target.pinned))
+        let cache = self
+            .parse_cache
+            .as_deref()
+            .unwrap_or_else(|| config::ParseCache::process());
+        Some(run_followed(
+            cache,
+            &target.root,
+            &target.argv,
+            &target.pinned,
+        ))
     }
 }
 
@@ -626,7 +635,9 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // followed must not read like a pin that is current (CLOUD-43, loud and
     // never silent). A verb still reports the error.
     let followed = match words.as_deref().filter(|_| may_follow).map(|args| {
+        // BEFORE ANY ENTRY, THE BINARY'S OWN RUN: the cache `parse` defaults to.
         follow_pin(
+            config::ParseCache::process(),
             &crate::fetch::Answering::network(),
             Path::new("."),
             hook_path,
@@ -1346,8 +1357,7 @@ pub fn run(
                     verifier,
                 },
         }) => attestation::run(
-            cache.stores(),
-            cache.files(),
+            cache,
             fixture,
             tag.as_deref(),
             &binary,
@@ -1386,7 +1396,7 @@ pub fn run(
             ),
             other => release::run(cache, fixture, std::path::Path::new("."), other, out, err),
         },
-        Some(Command::Bench { command }) => run_bench(Path::new("."), command, out, err),
+        Some(Command::Bench { command }) => run_bench(cache, Path::new("."), command, out, err),
         // CLOUD-843's foundation surface: the arguments are final, and each body
         // lands with the package that retires the shell it replaces. Until then
         // the verb is could-not-look, never a pass.
@@ -1576,6 +1586,7 @@ pub fn run(
         // the §8 chain supplies nothing, because what a build is called is the
         // package's own declaration rather than a policy question.
         Some(Command::Dist(request)) => dist::run(
+            cache,
             &request.target,
             request.stem,
             request.build_tool.as_deref(),
@@ -1941,6 +1952,7 @@ fn forge_round(
         root,
         common_dir: Path::new(&common),
         files: cache.files(),
+        cache,
         mcp: config.mcp().as_ref(),
         slug: slug.as_ref(),
         answering: fixture.answering(),
@@ -2092,6 +2104,7 @@ fn follow_guard(engine: &str) -> (String, String) {
 /// FETCH is not best-effort — a pin that cannot be fetched is reported, since
 /// running anyway would decide under the very engine the pin refuses.
 fn follow_pin(
+    cache: &crate::config::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     hook_path: bool,
@@ -2207,12 +2220,17 @@ fn follow_pin(
             pinned: pin_name,
         }));
     }
-    run_followed(&root, &command, &pin_name).map(Followed::Answered)
+    run_followed(cache, &root, &command, &pin_name).map(Followed::Answered)
 }
 
 /// Run the pinned engine `argv` names as this invocation, teed, with stdin
 /// inherited, and take its code: every follow but the hook's payload hand-off.
-fn run_followed(root: &Path, argv: &[String], pin_name: &str) -> Result<ExitCode> {
+fn run_followed(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    argv: &[String],
+    pin_name: &str,
+) -> Result<ExitCode> {
     let published = [follow_guard(argv.first().map_or("", String::as_str))];
     // OFF THE HOOK PATH every run is its own session, so the follow says itself
     // on each (CLOUD-2595 §2e) — TO A PERSON ONLY. `exec --`, `statusline` and
@@ -2234,6 +2252,7 @@ fn run_followed(root: &Path, argv: &[String], pin_name: &str) -> Result<ExitCode
         ..crate::config_model::ExecConfig::DEFAULT
     };
     exec::run_in_with_env(
+        cache,
         root,
         argv,
         &[],
@@ -2359,6 +2378,7 @@ fn say_follow_once(
 /// install can fail after it has replaced a binary, and a restored pin would
 /// then disagree with the engine on disk.
 fn engine_update(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
@@ -2407,8 +2427,8 @@ fn engine_update(
     let moving = target != current;
     // ONE FETCH OF THE MANIFEST, AND ONLY WHEN A COPY NEEDS A DIGEST: the copy
     // cached beside the release, which `engine gate` judges by too.
-    let cache = state::repo_state_dir(&crate::git::state_checkout(&root))?;
-    let sums = || engine::pinned_sums(answering, &cache, &repository, &target);
+    let sums_dir = state::repo_state_dir(&crate::git::state_checkout(&root))?;
+    let sums = || engine::pinned_sums(answering, &sums_dir, &repository, &target);
     let synced = sync_declarations(&text, &target, &sums)?;
     let mut published = std::collections::BTreeSet::new();
     let mut stale = Vec::new();
@@ -2468,7 +2488,7 @@ fn engine_update(
             .filter_map(|row| row.get("record")?.as_str());
         cleared = record::clear_kind(stores, files, "engine update", "engine-fresh", families);
     }
-    let installed = install_wanted(answering, want, Some(root), &repository, out)?;
+    let installed = install_wanted(cache, answering, want, Some(root), &repository, out)?;
     cleared?;
     Ok(installed)
 }
@@ -3242,7 +3262,7 @@ fn engine_install(
     );
     let installs_itself = want == Want::Running && bootstraps;
     let adopt_at = root.clone();
-    let code = install_wanted(answering, want, root, &repository, out)?;
+    let code = install_wanted(cache, answering, want, root, &repository, out)?;
     // THE BOOTSTRAP'S LAST STEP PINS WHAT IT INSTALLED (CLOUD-2595 §2c). The
     // public `install.sh` ends in this verb; a checkout that pinned nothing gains
     // the pin for the engine now running, so the next engine to read the file is
@@ -3261,6 +3281,7 @@ fn engine_install(
 /// choice, which `engine update` calls with the release it just wrote so the
 /// environment can never pick a different one (CLOUD-2418).
 fn install_wanted(
+    cache: &crate::config::ParseCache,
     answering: &crate::fetch::Answering,
     want: Want,
     root: Option<std::path::PathBuf>,
@@ -3271,14 +3292,14 @@ fn install_wanted(
     let path = host::var("PATH").map(std::ffi::OsString::from);
     let installed = engine::is_installed(&exe, path.as_deref(), root.as_deref());
     if !installed {
-        return place_download(answering, &exe, want, repository, out);
+        return place_download(cache, answering, &exe, want, repository, out);
     }
     match want {
         // NOTHING PINS ANYTHING, SO THERE IS NOTHING TO FOLLOW: an installed
         // engine is left exactly as it is (CLOUD-2123).
         Want::Running => Ok(ExitCode::Success),
         Want::Source(digest) => match root {
-            Some(root) => install_source(&root, &digest, out),
+            Some(root) => install_source(cache, &root, &digest, out),
             None => Ok(ExitCode::Success),
         },
         Want::Release(tag) => {
@@ -3312,6 +3333,7 @@ fn install_wanted(
 /// toolchain (`install-does-one-thing`), so the download is placed as it is and
 /// the installed engine then follows the pin to the checkout's build.
 fn place_download(
+    cache: &crate::config::ParseCache,
     answering: &crate::fetch::Answering,
     exe: &Path,
     want: Want,
@@ -3356,7 +3378,7 @@ fn place_download(
         &engine::running_target(),
         bytes,
         |gnu| engine::fetch_release_for(answering, repository, &tag, gnu).ok(),
-        |candidate| runs_here(&dest, candidate),
+        |candidate| runs_here(cache, &dest, candidate),
     );
     let binary = dest.join(dist::binary_file(env!("CARGO_PKG_NAME"), &target));
     durable::replace(&binary, &bytes)?;
@@ -3380,7 +3402,8 @@ fn place_download(
     if let Some(verb) = var("BATTEN_REQUIRE") {
         let mut args: Vec<String> = verb.split_whitespace().map(ToOwned::to_owned).collect();
         args.push(String::from("--help"));
-        let carries = exec::piped(&dest, &binary, &args, "").is_some_and(|(code, _)| code == 0);
+        let carries =
+            exec::piped(cache, &dest, &binary, &args, "").is_some_and(|(code, _)| code == 0);
         if !carries {
             return Err(UsageError::raise(format!(
                 "engine install: installed {tag}, which does not carry `batten {verb}`"
@@ -3392,11 +3415,11 @@ fn place_download(
 
 /// Whether `binary`'s bytes answer `--version` with exit 0 on this host: written
 /// beside where they would be installed, run with no shell, then removed.
-fn runs_here(dir: &Path, binary: &[u8]) -> bool {
+fn runs_here(cache: &crate::config::ParseCache, dir: &Path, binary: &[u8]) -> bool {
     let probe = dir.join(format!(".batten-probe-{}", std::process::id()));
     let ran = durable::replace(&probe, binary).is_ok()
         && engine::make_executable(&probe).is_ok()
-        && exec::piped(dir, &probe, &[String::from("--version")], "")
+        && exec::piped(cache, dir, &probe, &[String::from("--version")], "")
             .is_some_and(|(code, _)| code == 0);
     let _ = std::fs::remove_file(&probe);
     ran
@@ -3406,7 +3429,12 @@ fn runs_here(dir: &Path, binary: &[u8]) -> bool {
 /// CLOUD-2226): built from the checkout, or copied from the running binary when
 /// it already carries that stamp, then swapped in by rename and stamped, so a
 /// crash leaves the old binary.
-fn install_source(root: &Path, want: &str, out: &mut dyn Write) -> Result<ExitCode> {
+fn install_source(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    want: &str,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let binary = std::env::current_exe()?;
     // EVERY TARGET IS JUDGED BY ITS OWN STAMP, NEVER BY THE RUNNING BINARY'S
     // (CLOUD-2226). Since CLOUD-2232 the installed engine hands this verb to the
@@ -3436,7 +3464,7 @@ fn install_source(root: &Path, want: &str, out: &mut dyn Write) -> Result<ExitCo
         // A FAILED BUILD NAMES ITSELF (CLOUD-2172): the child's output is
         // captured, so a bare `?` surfaced only its exit status, and a build
         // the ambient toolchain could not compile read as a silent 101.
-        exec::run_in(root, &build).map_err(|why| {
+        exec::run_in(cache, root, &build).map_err(|why| {
             UsageError::raise(format!(
                 "engine install: `{}` failed ({why}); it builds on the ambient \
                  toolchain, so run `{}` to build on the project's",
@@ -3540,7 +3568,7 @@ fn run_engine(
             );
         }
         cli::EngineCommand::Update => {
-            return engine_update(cache.stores(), cache.files(), answering, root, out);
+            return engine_update(cache, cache.stores(), cache.files(), answering, root, out);
         }
         cli::EngineCommand::Outdated {
             notice,
@@ -3559,7 +3587,7 @@ fn run_engine(
             );
         }
         cli::EngineCommand::ToolsOutdated { held } => {
-            return engine_tools_outdated(root, &held, out);
+            return engine_tools_outdated(cache, root, &held, out);
         }
         _ => {}
     }
@@ -3582,6 +3610,7 @@ fn run_engine(
         }
         cli::EngineCommand::Update => {
             return engine_update(
+                cache,
                 cache.stores(),
                 cache.files(),
                 answering,
@@ -3595,10 +3624,10 @@ fn run_engine(
             ..
         } => return engine_pin_source_only(&root, out),
         cli::EngineCommand::Pin { value, check, .. } => {
-            return engine_pin(cache.files(), &root, value.as_deref(), check, out);
+            return engine_pin(cache, &root, value.as_deref(), check, out);
         }
         cli::EngineCommand::Gate { lanes, landing } => {
-            return engine_gate(cache.files(), answering, &root, &lanes, landing, out);
+            return engine_gate(cache, cache.files(), answering, &root, &lanes, landing, out);
         }
         cli::EngineCommand::Install => {
             return engine_install(
@@ -3626,7 +3655,7 @@ fn run_engine(
             );
         }
         cli::EngineCommand::ToolsOutdated { held } => {
-            return engine_tools_outdated(Path::new("."), &held, out);
+            return engine_tools_outdated(cache, Path::new("."), &held, out);
         }
     }
     Ok(ExitCode::Success)
@@ -3637,12 +3666,17 @@ fn run_engine(
 ///
 /// Exit 3 when mise will not spawn, exits non-zero, or prints stdout that is not
 /// a JSON object — each a could-not-look, never a pass.
-fn engine_tools_outdated(root: &Path, held: &str, out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_tools_outdated(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    held: &str,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let argv: Vec<String> = ["mise", "outdated", "--bump", "--local", "--json"]
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let answered = exec::piped_argv(root, &argv, "", exec::Diagnostics::Keep, &[]);
+    let answered = exec::piped_argv(cache, root, &argv, "", exec::Diagnostics::Keep, &[]);
     let Some(reading) = answered
         .filter(|(code, _)| *code == 0)
         .and_then(|(_, output)| engine::tools_reading(&output, held))
@@ -3716,12 +3750,13 @@ fn run_outdated(
 /// engine's own release, which is how the release pull request moves the pin
 /// with the version it bumps.
 fn engine_pin(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     root: &Path,
     value: Option<&str>,
     check: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let files = cache.files();
     let path = root.join(crate::config_model::CONFIG_FILE);
     let text = files.source_text_at(&path)?;
     let source = || -> Result<crate::config_model::Pin> {
@@ -3805,7 +3840,7 @@ fn engine_pin(
     files.replace_at(&path, rewritten)?;
     writeln!(out, "{}", path.display())?;
     if let Some(digest) = source {
-        return install_source(root, &digest, out);
+        return install_source(cache, root, &digest, out);
     }
     Ok(ExitCode::Success)
 }
@@ -3854,6 +3889,7 @@ fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> 
 ///
 /// Every finding is a pointer: the file, the token, the pin.
 fn engine_gate(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     root: &Path,
@@ -3907,7 +3943,7 @@ fn engine_gate(
     // built, so this gate waited out the build. The release path closes that
     // window: `land` moves `main` only after it published and verified vX, so a
     // pin naming a draft is a defect the fetch below reports, never a wait.
-    let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let sums_dir = state::repo_state_dir(&crate::git::state_checkout(root))?;
     let repository = releases_repository();
     // EVERY ARTIFACT IS THE PINNED RELEASE'S OWN (CLOUD-2418): a batten
     // provision row can name the pin and still fetch another release's url or
@@ -3915,7 +3951,7 @@ fn engine_gate(
     // release, so a warm gate reads it without the network, and it is judged
     // before the binary is fetched, so a refused config never pays for one.
     let foreign = engine::stale_artifacts(&text, tag, &|| {
-        engine::pinned_sums(answering, &cache, &repository, tag)
+        engine::pinned_sums(answering, &sums_dir, &repository, tag)
     })?;
     for (line, what) in &foreign {
         writeln!(
@@ -3927,7 +3963,7 @@ fn engine_gate(
     if !foreign.is_empty() {
         return Ok(ExitCode::Violation);
     }
-    let binary = engine::pinned_release(answering, &cache, &repository, tag)?;
+    let binary = engine::pinned_release(answering, &sums_dir, &repository, tag)?;
     // The pinned engine must decide as itself: never update itself mid-gate.
     let published = [follow_guard(&binary.to_string_lossy())];
     // A non-zero child arrives as a `Passthrough` ERROR, which is the right shape
@@ -3936,7 +3972,7 @@ fn engine_gate(
     let runs = |args: &[&str]| -> Result<bool> {
         let mut argv = vec![binary.to_string_lossy().into_owned()];
         argv.extend(args.iter().map(|arg| (*arg).to_owned()));
-        match exec::run_in_env(root, &argv, &published) {
+        match exec::run_in_env(cache, root, &argv, &published) {
             Ok(code) => Ok(code == ExitCode::Success),
             Err(why) if why.downcast_ref::<Passthrough>().is_some() => Ok(false),
             Err(why) => Err(why),
@@ -4256,6 +4292,7 @@ fn bench_drift(
 ///
 /// A missing input, a fixture that will not stage, or a step that will not run.
 fn run_bench(
+    cache: &crate::config::ParseCache,
     root: &Path,
     command: cli::BenchCommand,
     out: &mut dyn Write,
@@ -4308,7 +4345,7 @@ fn run_bench(
     // a directory per run under `target/`.
     let _sweep = Scratch(scratch.clone());
 
-    let measured = tokens::measure(root, &binary, &scratch)?;
+    let measured = tokens::measure(cache, root, &binary, &scratch)?;
     let rendered = tokens::render(root, &measured)?;
     let committed = root.join(tokens::RESULTS);
 
@@ -4741,6 +4778,7 @@ fn run_session_setup(
     // The session-start actions, fired for the session the task runs for.
     let mut fire_actions = |session: &str| {
         action::fire(
+            cache,
             &actions,
             crate::config_model::Event::SessionStart,
             action::Facts {
@@ -6489,7 +6527,7 @@ fn run_mcp(
 
     let params = mcp_call_params(params.as_deref())?;
 
-    let wiring = match mcp::wiring(cache.files(), &config, &repo, server) {
+    let wiring = match mcp::wiring(cache, cache.files(), &config, &repo, server) {
         Ok(wiring) => wiring,
         // POINTER-ONLY, and loudly. The three answers stay apart in the message
         // because a repository that declared no source, a root this host does not
@@ -6552,6 +6590,7 @@ fn run_mcp(
 /// it failed (its receipt is recorded) or the checkout is not at the tip; 3 no
 /// goal or branch was recorded for the session, or no tip resolves.
 fn run_session_verify(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     session: &str,
@@ -6579,7 +6618,7 @@ fn run_session_verify(
         return Ok(ExitCode::Violation);
     }
     let command = vec!["bash".to_owned(), check.display().to_string()];
-    let exit = match exec::run_in(&repo, &command) {
+    let exit = match exec::run_in(cache, &repo, &command) {
         Ok(ExitCode::Success) => 0,
         Ok(code) => code as i32,
         Err(error) => match error.downcast_ref::<crate::error::Passthrough>() {
@@ -6612,7 +6651,7 @@ fn run_session(
     let (server, sessions) = match command {
         cli::SessionCommand::Watch { server, sessions } => (server, sessions),
         cli::SessionCommand::Verify { session } => {
-            return run_session_verify(parse_cache.files(), root, session, out);
+            return run_session_verify(parse_cache, parse_cache.files(), root, session, out);
         }
     };
     let repo = git::repo_root(root)?;
@@ -6621,7 +6660,7 @@ fn run_session(
     // The same two exit classes `mcp call` keeps apart: a repository declaring
     // nowhere to dispatch is a statement about the invocation (1); a root this
     // host does not set or a wiring file that will not parse is could-not-look (3).
-    let wiring = match mcp::wiring(parse_cache.files(), &config, &repo, server) {
+    let wiring = match mcp::wiring(parse_cache, parse_cache.files(), &config, &repo, server) {
         Ok(wiring) => wiring,
         Err(mcp::Unresolved::Undeclared) => {
             return Err(UsageError::raise(format!(
@@ -9233,13 +9272,18 @@ fn plan_next_step(text: &str) -> Option<String> {
 /// never the caller's words, so a turn that moved nothing cannot pass by
 /// rephrasing (operator, 8 Dec: "so you don't run the exact same shit twice in
 /// a row"; 60 reworded wakes passed the description check).
-fn wake_state(files: &dyn crate::fsio::files::Files, root: &Path, plan: Option<&str>) -> String {
+fn wake_state(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    plan: Option<&str>,
+) -> String {
     let git = |args: &[&str]| {
         let argv: Vec<String> = std::iter::once("git")
             .chain(args.iter().copied())
             .map(str::to_owned)
             .collect();
-        exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &[])
+        exec::piped_argv(cache, root, &argv, "", exec::Diagnostics::Drop, &[])
             .map_or_default(|(_, out)| out)
     };
     let step = wake_step(files, plan).unwrap_or_default();
@@ -9658,11 +9702,14 @@ fn run_pr(
     // BOTH HALVES OR NEITHER. A recorder with nothing to key on would file every
     // landing's signals under one entry, and an identity with no recorder is a
     // caller that thinks it is being observed and is not.
+    let record = |root: &Path, program: &str, args: &[String]| {
+        rules::record_progress(cache, root, program, args);
+    };
     let progress = match (progress, progress_id) {
         (Some(program), Some(id)) => Some(pr_watch::Progress {
             program,
             id,
-            spawn: rules::record_progress,
+            spawn: &record,
             root: root.to_path_buf(),
         }),
         (None, None) => None,
@@ -11425,7 +11472,7 @@ fn run_board_sweep(
     };
     let (payload, count) =
         sweep::prepare(&text).map_err(|why| UsageError::raise(format!("board sweep: {why}")))?;
-    sweep::run(&root, gates, &payload, count, out, err)
+    sweep::run(cache, &root, gates, &payload, count, out, err)
 }
 
 /// Each key's newest stored READ, as one stream of payloads.
@@ -14798,7 +14845,16 @@ fn run_perf_latency(
     let mut samples = Vec::new();
     for _ in 0..latency.runs {
         let started = std::time::Instant::now();
-        if exec::piped_argv(root, &latency.command, "", exec::Diagnostics::Drop, &[]).is_none() {
+        if exec::piped_argv(
+            cache,
+            root,
+            &latency.command,
+            "",
+            exec::Diagnostics::Drop,
+            &[],
+        )
+        .is_none()
+        {
             writeln!(
                 err,
                 "::error:: perf latency: `{}` could not be started, so there is no timing to \
@@ -14996,9 +15052,11 @@ fn run_lease(
             err,
         ),
         cli::LeaseCommand::Renew => run_lease_renew(cache.files(), fixture, root, &terms, now, err),
-        cli::LeaseCommand::Hold => run_lease_hold(cache.files(), fixture, root, &terms, out, err),
+        cli::LeaseCommand::Hold => {
+            run_lease_hold(cache, cache.files(), fixture, root, &terms, out, err)
+        }
         cli::LeaseCommand::Release => {
-            run_lease_release(cache.files(), fixture, root, &terms, now, out, err)
+            run_lease_release((cache, cache.files()), fixture, root, &terms, now, out, err)
         }
         cli::LeaseCommand::Reserve { branch } => {
             run_lease_reserve(fixture, &terms, &branch, now, out, err)
@@ -15218,7 +15276,7 @@ fn run_land(
             against: against.as_deref(),
             runner,
         };
-        return lap_corpus::run(cache.files(), root, &ask, out);
+        return lap_corpus::run(cache, root, &ask, out);
     }
     let Some(branch) = land_branch(root, err) else {
         writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
@@ -15790,12 +15848,13 @@ fn lease_wait_pause(root: &Path) -> u32 {
 /// lock on disk with no process behind it, and that state must resolve itself
 /// without a human. Crash-only means the recovery path is the only path, so this
 /// guard is an optimisation of tidiness, never the mechanism.
-struct LandSingleton {
+struct LandSingleton<'run> {
+    cache: &'run crate::config::ParseCache,
     git_dir: PathBuf,
     pid: String,
 }
 
-impl LandSingleton {
+impl LandSingleton<'_> {
     /// Push what this lap is doing now, and that it went round.
     ///
     /// **A REGISTRATION THAT NEVER MOVES IS WORSE THAN NONE, because something
@@ -15829,14 +15888,14 @@ impl LandSingleton {
     }
 }
 
-impl Drop for LandSingleton {
+impl Drop for LandSingleton<'_> {
     fn drop(&mut self) {
         task::unregister(&self.git_dir, &self.pid);
         task::singleton_release(&self.git_dir, LAND_TASK);
         // A REACH SEED OWED DURING THE LAP STARTS NOW (CLOUD-2842), once no
         // lap holds the lock it waited on.
         if let Ok(root) = git::repo_root(Path::new(".")) {
-            let _ = mutate::resume::lap_ended(&root);
+            let _ = mutate::resume::lap_ended(self.cache, &root);
         }
     }
 }
@@ -15932,12 +15991,12 @@ fn reap_abandoned(git_dir: &Path) -> Reaped {
 /// # Errors
 ///
 /// Only for a stream that will not accept output.
-fn run_land_singleton(
-    cache: &crate::config::ParseCache,
+fn run_land_singleton<'run>(
+    cache: &'run crate::config::ParseCache,
     root: &Path,
     out: &mut dyn Write,
     err: &mut dyn Write,
-) -> Result<Option<LandSingleton>> {
+) -> Result<Option<LandSingleton<'run>>> {
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         writeln!(
             err,
@@ -16008,7 +16067,11 @@ fn run_land_singleton(
     // a registration by a process that then loses the race is an entry naming a
     // lap that never ran.
     task::register(&git_dir, LAND_TASK, &pid, "lap", boundary_epoch());
-    Ok(Some(LandSingleton { git_dir, pid }))
+    Ok(Some(LandSingleton {
+        cache,
+        git_dir,
+        pid,
+    }))
 }
 
 /// The pause between the two sightings a singleton reclaim requires.
@@ -16118,7 +16181,7 @@ fn engine_target(root: &Path) -> [(String, Option<String>); 1] {
 
 /// The `batten` executable `cargo build` makes from `root`, as cargo names it
 /// (`executable` in its JSON messages), or `None` when the build fails.
-fn built_engine(root: &Path) -> Option<PathBuf> {
+fn built_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
     let argv: Vec<String> = [
         "cargo",
         "build",
@@ -16138,7 +16201,8 @@ fn built_engine(root: &Path) -> Option<PathBuf> {
     // dependency rlibs (04:46-04:51) that lap 1 had already built. The stages
     // build into `lap_tree::lap_target`; the engine now shares it.
     let published = engine_target(root);
-    let (0, stdout) = exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &published)?
+    let (0, stdout) =
+        exec::piped_argv(cache, root, &argv, "", exec::Diagnostics::Drop, &published)?
     else {
         return None;
     };
@@ -16158,7 +16222,10 @@ fn engine_executable(stdout: &str) -> Option<PathBuf> {
 /// The gate's `BATTEN_BIN`, and how it was had. A lap nothing seeded builds
 /// its tree's engine once ([`built_engine`]); `None` only when that fails, and
 /// the gate keeps whatever `BATTEN_BIN` it inherits.
-fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
+fn lap_engine(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> Option<(Option<String>, EngineUse)> {
     let mut cell = LAP_ENGINE.lock().ok()?;
     let now = engine::digest(root).ok()?;
     // A LAP NOTHING SEEDED RUNS THE PIN, NEVER A BUILD (8 Dec, owner: "the
@@ -16168,7 +16235,7 @@ fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
     // source pin (`ec6c877`) answers that, and the build only re-made what the
     // pin had installed (the `99595949e` lap waited on it before any stage).
     let (exe, built_from) = cell.as_ref()?.clone();
-    let built = (built_from != now).then(|| built_engine(root).is_some());
+    let built = (built_from != now).then(|| built_engine(cache, root).is_some());
     let used = engine_use(&built_from, &now, built);
     if let Some(now) = rebuilt_at(used, &now) {
         *cell = Some((exe.clone(), now.to_owned()));
@@ -16190,8 +16257,8 @@ fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
     // older tree as this one, and every later lap reused it by that label.
     let engine = (used != EngineUse::Fallback)
         .then(|| {
-            gate_copy(root, &exe, &now).or_else(|| {
-                attests(root, &exe, &now).then(|| {
+            gate_copy(cache, root, &exe, &now).or_else(|| {
+                attests(cache, root, &exe, &now).then(|| {
                     let _ = engine::stamp(&exe, &now);
                     exe.clone()
                 })
@@ -16206,8 +16273,15 @@ fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
 /// and stamped there, or `None` where that cannot be done. One per digest: an
 /// existing copy whose stamp names `digest` is reused, and every other copy in
 /// the directory is removed, so the store holds one engine.
-fn gate_copy(root: &Path, exe: &Path, digest: &str) -> Option<PathBuf> {
-    gate_copy_attested(root, exe, digest, &|binary| attests(root, binary, digest))
+fn gate_copy(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    exe: &Path,
+    digest: &str,
+) -> Option<PathBuf> {
+    gate_copy_attested(root, exe, digest, &|binary| {
+        attests(cache, root, binary, digest)
+    })
 }
 
 /// [`gate_copy`] with the attestation `attested` handed in, so a case can
@@ -16253,7 +16327,7 @@ static ATTESTED_FOR_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 /// `digest` (CLOUD-2971): its `--version` identity carries a build digest that
 /// prefixes `digest`, as [`engine::stamp_refusal`] asks before any stamp. A
 /// binary that will not answer attests nothing.
-fn attests(root: &Path, binary: &Path, digest: &str) -> bool {
+fn attests(cache: &crate::config::ParseCache, root: &Path, binary: &Path, digest: &str) -> bool {
     #[cfg(test)]
     if ATTESTED_FOR_TEST.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
@@ -16270,7 +16344,7 @@ fn attests(root: &Path, binary: &Path, digest: &str) -> bool {
         String::from(ENGINE_UPDATED),
         Some(binary.to_string_lossy().into_owned()),
     )];
-    exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &followed)
+    exec::piped_argv(cache, root, &argv, "", exec::Diagnostics::Drop, &followed)
         .filter(|(code, _)| *code == 0)
         .is_some_and(|(_, out)| version_attests(&out, digest))
 }
@@ -16288,7 +16362,7 @@ fn version_attests(out: &str, digest: &str) -> bool {
 /// `{{vars.batten}}` too, and without it each paid a `cargo run` build walk.
 /// Empty where the lap has no engine of its own to hand over, so the gate keeps
 /// whatever `BATTEN_BIN` it inherits, as verify's does.
-fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
+fn gate_engine(cache: &crate::config::ParseCache, root: &Path) -> Vec<(String, Option<String>)> {
     // A RELEASE PIN RUNS THAT BINARY, NEVER A LOCAL BUILD (8 Dec, owner), as
     // the step graph's own seed already holds.
     // Unguarded, every entry and ready gate built the engine from the owner
@@ -16301,7 +16375,7 @@ fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
     ) {
         return Vec::new();
     }
-    lap_engine(root)
+    lap_engine(cache, root)
         .and_then(|(engine, _)| engine)
         .map_or_default(|engine| vec![("BATTEN_BIN".to_owned(), Some(engine))])
 }
@@ -16470,7 +16544,7 @@ fn run_land_lap(
     let prune_rules = resolve::resolve(cache, root, &Overrides::default())
         .ok()
         .and_then(|resolved| resolved.prune);
-    land_census_window(root, &beat_note, &stop_note, || {
+    land_census_window(cache, root, &beat_note, &stop_note, || {
         // WHAT A LAP THAT NEVER RETURNED LEFT SPENDING, reconciled once after the
         // lock and inside the window, so its forge writes read as in flight
         // (CLOUD-2371): `unwind_lap` is the fast path on a normal return.
@@ -16549,14 +16623,15 @@ fn run_land_lap(
 ///
 /// Whatever `laps` returned; the notes are best-effort and never an error.
 fn land_census_window(
+    cache: &crate::config::ParseCache,
     root: &Path,
     begin_note: &str,
     stop_note: &str,
     laps: impl FnOnce() -> Result<ExitCode>,
 ) -> Result<ExitCode> {
-    note_declared(root, begin_note);
+    note_declared(cache, root, begin_note);
     let ended = laps();
-    note_declared(root, stop_note);
+    note_declared(cache, root, stop_note);
     ended
 }
 
@@ -16570,7 +16645,7 @@ struct Laps<'run> {
     branch: &'run str,
     pipeline: pipeline::Pipeline,
     /// Held by the caller for the whole landing; each step publishes its phase.
-    guard: &'run LandSingleton,
+    guard: &'run LandSingleton<'run>,
     /// `land lap --hold` and the held lap's clock (CLOUD-2783).
     hold: land::Hold,
     /// What holds this lap, armed once in `run_land_lap` (CLOUD-2991).
@@ -20034,7 +20109,7 @@ fn run_land_verify_gate(
     // ONLY A LAP `cargo run` SEEDED HANDS ITS ENGINE ON (CLOUD-2783); under any
     // pin the cell is empty and the gate inherits the pinned binary (8 Dec,
     // owner: a pin is frozen, nothing auto-builds).
-    if let Some((engine, used)) = lap_engine(root) {
+    if let Some((engine, used)) = lap_engine(cache, root) {
         let digest = engine::digest(root).unwrap_or_else(|_| String::from("-"));
         land::record_line(
             (cache.stores(), cache.files()),
@@ -20825,7 +20900,7 @@ fn run_land_ready(
             // pull request's BODY; the bet is a fact about the commit RANGE, and
             // handing it to a client that does not read one would be a variable
             // in an environment for no reader.
-            .and_then(|argv| exec::piped_argv(root, argv, "", exec::Diagnostics::Drop, &[]))
+            .and_then(|argv| exec::piped_argv(cache, root, argv, "", exec::Diagnostics::Drop, &[]))
             .filter(|(code, _)| *code == 0)
             .map_or_default(|(_, body)| body);
 
@@ -20843,8 +20918,8 @@ fn run_land_ready(
             speculation::PUBLISHED_AS.to_owned(),
             bet.published().map(str::to_owned),
         )];
-        published.extend(gate_engine(root));
-        match land::ready(root, &gates, &body, &published) {
+        published.extend(gate_engine(cache, root));
+        match land::ready(cache, root, &gates, &body, &published) {
             land::Readied::Clear => {
                 writeln!(out, "land: {} body gate(s) clear", gates.len())?;
             }
@@ -21164,7 +21239,7 @@ fn run_land_entry_gates(
             return Ok(Some(ExitCode::Internal));
         }
     };
-    match land::admits_the_landing(root, &gates, &pr, &gate_engine(root)) {
+    match land::admits_the_landing(cache, root, &gates, &pr, &gate_engine(cache, root)) {
         land::Admitted::Clear => {
             writeln!(out, "land: {} entry gate(s) clear", gates.len())?;
             Ok(None)
@@ -22716,7 +22791,38 @@ fn run_lease_renew(
 /// exactly that. So two consecutive failures are tolerated and a third is not,
 /// because past that the remaining TTL is about to run out anyway and continuing
 /// to believe we hold it is the one thing this must never do.
+/// What a lease heartbeat reads from its environment, once, before its first beat.
+struct LeaseHoldEnv {
+    /// The land this heartbeat serves, when the caller named one. Unset is "no
+    /// holder declared", which keeps the behaviour of every caller that is not a
+    /// landing loop.
+    served: Option<u32>,
+    marker: String,
+    /// The consumer's reclaim-census beat and stop: see `lease_renewed` and
+    /// `lease_hold_bail`.
+    beat_note: String,
+    stop_note: String,
+    /// The stall and hang bounds `lease::bail` judges a beat's progress by.
+    stall_beats: i64,
+    hang_beats: i64,
+}
+
+impl LeaseHoldEnv {
+    fn read() -> Self {
+        Self {
+            stall_beats: lease_stall_beats(),
+            hang_beats: lease::env_secs("LAND_LOCK_HANG_BEATS").unwrap_or(3),
+            served: host::var("LAND_LOCK_HOLDER_PID").and_then(|pid| pid.parse::<u32>().ok()),
+            marker: host::var("LAND_LOCK_HOLDER_MARKER")
+                .unwrap_or_else(|| String::from("batten land")),
+            beat_note: host::var("LEASE_BEAT_NOTE").unwrap_or_default(),
+            stop_note: host::var("LEASE_STOP_NOTE").unwrap_or_default(),
+        }
+    }
+}
+
 fn run_lease_hold(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -22732,18 +22838,18 @@ fn run_lease_hold(
         }
     };
     let git_dir = crate::git::store_git_dir(root).unwrap_or_else(|_| root.join(".git"));
-    // The land this heartbeat serves, when the caller named one. Unset is "no
-    // holder declared", which keeps the behaviour of every caller that is not a
-    // landing loop.
-    let served = host::var("LAND_LOCK_HOLDER_PID").and_then(|pid| pid.parse::<u32>().ok());
-    let marker =
-        host::var("LAND_LOCK_HOLDER_MARKER").unwrap_or_else(|| String::from("batten land"));
-    // The consumer's reclaim-census beat and stop, read once: see
-    // `lease_renewed` and `lease_hold_bail`.
-    let beat_note = host::var("LEASE_BEAT_NOTE").unwrap_or_default();
-    let stop_note = host::var("LEASE_STOP_NOTE").unwrap_or_default();
-    let bail =
-        |now, end| lease_hold_bail((files, fixture), root, terms, &holder, now, end, &stop_note);
+    let env = LeaseHoldEnv::read();
+    let bail = |now, end| {
+        lease_hold_bail(
+            (cache, files, fixture),
+            root,
+            terms,
+            &holder,
+            now,
+            end,
+            &env.stop_note,
+        );
+    };
     let mut misses = 0_u32;
     loop {
         // The interval is the lease's own `beat`, and the loop's exit condition is
@@ -22760,8 +22866,8 @@ fn run_lease_hold(
         // skip the land's own trap, and an orphan that keeps renewing blocks every
         // rival while the lease reads as a healthy hold. Release FIRST, then exit,
         // so the lease frees now rather than after a TTL nobody is refreshing.
-        if let Some(pid) = served
-            && !lease::holder_alive(pid, &marker)
+        if let Some(pid) = env.served
+            && !lease::holder_alive(pid, &env.marker)
         {
             writeln!(
                 out,
@@ -22775,14 +22881,10 @@ fn run_lease_hold(
         // alive, its trap would fire perfectly well, and it has stopped landing.
         // Read the stamps and PUBLISH them, so this beat's mint carries what a
         // rival needs to reach the same conclusion independently.
-        let progress = served.and_then(|pid| lease::progress_of(&git_dir, pid));
-        if let lease::Bail::Stop(why) = lease::bail(
-            progress,
-            terms,
-            lease_stall_beats(),
-            lease::env_secs("LAND_LOCK_HANG_BEATS").unwrap_or(3),
-            now,
-        ) {
+        let progress = env.served.and_then(|pid| lease::progress_of(&git_dir, pid));
+        if let lease::Bail::Stop(why) =
+            lease::bail(progress, terms, env.stall_beats, env.hang_beats, now)
+        {
             // RELEASE FIRST, SIGNAL SECOND. The release is the half that frees the
             // fleet and it always lands; the signal's promptness depends on what
             // the land is blocked in. Ordering them the other way would make a
@@ -22797,8 +22899,8 @@ fn run_lease_hold(
             // Re-corroborated immediately before the signal, never inferred from
             // the probe at the top of this beat: pids recycle inside twenty
             // minutes on this container, and the stall bound is longer than that.
-            if let Some(pid) = served
-                && lease::holder_alive(pid, &marker)
+            if let Some(pid) = env.served
+                && lease::holder_alive(pid, &env.marker)
             {
                 lease::stop(pid);
             }
@@ -22834,7 +22936,14 @@ fn run_lease_hold(
         let token = progress.map(lease::Progress::token);
         let renewed = lease::renewal(terms, body, token.as_deref(), now);
         if let Ok(lease::Outcome::Applied) = lease::cas(fixture, terms, &observed, &renewed, now) {
-            lease_renewed(files, root, &body.branch, now + terms.ttl, &beat_note);
+            lease_renewed(
+                cache,
+                files,
+                root,
+                &body.branch,
+                now + terms.ttl,
+                &env.beat_note,
+            );
             misses = 0;
         } else {
             // A REJECTED SWAP AND A FAILED PUSH ARE ONE ARM HERE, deliberately.
@@ -22910,7 +23019,11 @@ enum HoldEnd {
 /// way, and gating the note on the swap would leave that landing's last beat
 /// reading as a container death.
 fn lease_hold_bail(
-    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
+    (cache, files, fixture): (
+        &crate::config::ParseCache,
+        &dyn crate::fsio::files::Files,
+        &crate::rest::Fixture,
+    ),
     root: &Path,
     terms: &lease::Terms,
     holder: &str,
@@ -22920,7 +23033,7 @@ fn lease_hold_bail(
 ) {
     lease_hand_back(files, fixture, root, terms, holder, now);
     if end == HoldEnd::Stalled {
-        note_declared(root, stop_note);
+        note_declared(cache, root, stop_note);
     }
 }
 
@@ -22969,16 +23082,20 @@ fn lease_bail_reason(files: &dyn crate::fsio::files::Files, git_dir: &Path, why:
 ///
 /// Silent and best-effort in every direction. A census note that could not be
 /// written is not a reason to fail a release that already succeeded.
-fn note_release(root: &Path) {
-    note_declared(root, &host::var("LEASE_STOP_NOTE").unwrap_or_default());
+fn note_release(cache: &crate::config::ParseCache, root: &Path) {
+    note_declared(
+        cache,
+        root,
+        &host::var("LEASE_STOP_NOTE").unwrap_or_default(),
+    );
 }
 
 /// Spawn the first argv `declared` names, silently and best-effort.
-fn note_declared(root: &Path, declared: &str) {
+fn note_declared(cache: &crate::config::ParseCache, root: &Path, declared: &str) {
     let Some(argv) = land::body_gates(declared).into_iter().next() else {
         return;
     };
-    let _ = exec::piped_argv(root, &argv, "", exec::Diagnostics::Keep, &[]);
+    let _ = exec::piped_argv(cache, root, &argv, "", exec::Diagnostics::Keep, &[]);
 }
 
 /// `lease hold`'s renewal that applied: its receipt, then the consumer's
@@ -22997,6 +23114,7 @@ fn note_declared(root: &Path, declared: &str) {
 /// is [`lease_hold_bail`]'s, and only on the bail it chose — never on an exit
 /// path (CLOUD-491).
 fn lease_renewed(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     branch: &str,
@@ -23004,7 +23122,7 @@ fn lease_renewed(
     beat_note: &str,
 ) {
     lease_receipt(files, root, branch, expires);
-    note_declared(root, beat_note);
+    note_declared(cache, root, beat_note);
 }
 
 /// `lease release`: a tombstone, never a delete.
@@ -23013,7 +23131,7 @@ fn lease_renewed(
 /// this fires on every exit path, including ones that never acquired, and exiting
 /// non-zero there would turn an orderly cleanup into a reported failure.
 fn run_lease_release(
-    files: &dyn crate::fsio::files::Files,
+    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -23058,7 +23176,7 @@ fn run_lease_release(
             // that this clone no longer holds it, and leaving one would let the
             // offline reader honour a lease its holder had already handed on.
             lease_receipt_clear(files, root, &body.branch);
-            note_release(root);
+            note_release(cache, root);
             writeln!(out, "lease: released")?;
             Ok(ExitCode::Success)
         }
@@ -23521,7 +23639,6 @@ fn run_reach_seed(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let stores = cache.stores();
     let git_dir = crate::git::store_git_dir(root)?;
     let pid = std::process::id().to_string();
     match task::singleton_acquire(&git_dir, mutate::resume::SEED_TASK, &pid, SINGLETON_RECHECK) {
@@ -23567,7 +23684,7 @@ fn run_reach_seed(
         threads: None,
     };
     let swept = mutate::schema::sweep(
-        (stores, run_suite, &git::WorktreeRoot::at(root)?),
+        (cache, run_suite, &git::WorktreeRoot::at(root)?),
         &listed,
         &listed_over,
         (one, scope),
@@ -23581,7 +23698,7 @@ fn run_reach_seed(
             // seed never prints its stage-end lines. An economy: a key not
             // written here is keyed at the end or rerun.
             let keyed = git::WorktreeRoot::at(root)
-                .and_then(|tree| mutate::resume::seed_passes(cache.stores(), &tree));
+                .and_then(|tree| mutate::resume::seed_passes(cache, cache.stores(), &tree));
             let _ = match keyed {
                 Ok(keyed) => writeln!(
                     crate::exec::stderr(),
@@ -23597,7 +23714,8 @@ fn run_reach_seed(
         out,
     )?;
     if swept.code == 0 {
-        let keyed = mutate::resume::seed_passes(cache.stores(), &git::WorktreeRoot::at(root)?)?;
+        let keyed =
+            mutate::resume::seed_passes(cache, cache.stores(), &git::WorktreeRoot::at(root)?)?;
         writeln!(
             out,
             "mutate cargo: reach seed keyed {keyed} journaled pass(es) for the next head"
@@ -23862,7 +23980,7 @@ fn run_mutate_cargo(
         disk: Some((mutate::JobCost::declared_disk_mb()?, floor)),
     };
     let swept = mutate::schema::sweep(
-        (stores, run_suite, &git::WorktreeRoot::at(root)?),
+        (cache, run_suite, &git::WorktreeRoot::at(root)?),
         &listed,
         &listed_over,
         (judges, scope),
@@ -23872,7 +23990,7 @@ fn run_mutate_cargo(
         })),
         out,
     )?;
-    after_the_sweep(cache.stores(), root, out)?;
+    after_the_sweep(cache, cache.stores(), root, out)?;
     let code = recorded(stores, pass.as_ref(), mutate::schema::exit_of(swept.code));
     if whole_range && base.is_some() && matches!(code, ExitCode::Success) {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
@@ -24092,12 +24210,13 @@ fn mutate_store(root: &Path) -> Result<PathBuf> {
 ///
 /// `out` cannot be written.
 pub fn after_the_sweep(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     out: &mut dyn Write,
 ) -> Result<usize> {
-    let Ok(keyed) =
-        git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(stores, &tree))
+    let Ok(keyed) = git::WorktreeRoot::at(root)
+        .and_then(|tree| mutate::resume::seed_passes(cache, stores, &tree))
     else {
         return Ok(0);
     };
@@ -24590,7 +24709,7 @@ fn run_semver_check(
     let baseline = trunk.as_str();
     let release_type = release_type.unwrap_or("patch");
     let package = package.unwrap_or("batten");
-    let Some(toolchain) = semver::toolchain(root) else {
+    let Some(toolchain) = semver::toolchain(cache, root) else {
         output::message(
             mode,
             Verbosity::Normal,
@@ -24601,6 +24720,7 @@ fn run_semver_check(
     };
     let mut reason = None;
     let Some(compared) = semver_compare(
+        cache,
         root,
         &toolchain,
         package,
@@ -24660,6 +24780,7 @@ fn run_semver_check(
 /// Run the comparison, taking the lock route only when the rev route could not
 /// RESOLVE — never when it merely refused.
 fn semver_compare(
+    cache: &crate::config::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -24667,7 +24788,7 @@ fn semver_compare(
     release_type: &str,
     reason: &mut Option<String>,
 ) -> Option<semver::Compared> {
-    let first = semver::against_rev(root, toolchain, package, baseline, release_type)?;
+    let first = semver::against_rev(cache, root, toolchain, package, baseline, release_type)?;
     if !first.unresolvable() {
         return Some(first);
     }
@@ -24701,9 +24822,12 @@ fn semver_compare(
     let head_scratch = root.join("target").join("semver-current");
     let current = semver::prepare_scratch(&head_scratch, package)
         .ok()
-        .and_then(|()| semver::current_rustdoc(root, toolchain, package, &head_scratch).ok());
-    match semver::baseline_rustdoc(root, toolchain, package, baseline, &scratch) {
+        .and_then(|()| {
+            semver::current_rustdoc(cache, root, toolchain, package, &head_scratch).ok()
+        });
+    match semver::baseline_rustdoc(cache, root, toolchain, package, baseline, &scratch) {
         Ok(rustdoc) => semver::against_rustdoc(
+            cache,
             root,
             toolchain,
             package,
@@ -26978,7 +27102,7 @@ fn boundary_prologue(
         output::message(mode, Verbosity::Verbose, err, &note)?;
         return Ok(Some(HookDispatch::undenied(ExitCode::Success)));
     }
-    rearm_unlanded(cache.files(), Path::new("."), envelope);
+    rearm_unlanded(cache, cache.files(), Path::new("."), envelope);
     record_directive(
         cache.files(),
         Path::new("."),
@@ -27458,7 +27582,7 @@ fn dispatch_envelope(
     // a `retry` becomes a different refusal and a `silent` becomes an allow, and
     // advice about the original call would then be advice about a call that no
     // longer happened.
-    let decision = settle_repair(policy, &envelope, decision)
+    let decision = settle_repair(cache, policy, &envelope, decision)
         .map_refusal(|refusal| refusal.read_through(&policy.redirects));
     // THE NONBLOCKING FINDINGS ARE RECORDED ONLY FOR A CALL THAT RUNS (CLOUD-2707):
     // a refused or escalated call happens to nothing, so a finding about it would
@@ -28320,7 +28444,7 @@ fn hook_config_or_floor(
         // is registered to enforce did not load, so nothing judged the call;
         // the floor below still passes a read and the repair write.
         Err(unreadable) => {
-            if let Some(code) = hand_to_checkout_build(handoff, out)? {
+            if let Some(code) = hand_to_checkout_build(cache, handoff, out)? {
                 return Ok(Err(code));
             }
             if recoverable_without_rules(envelope) {
@@ -28545,7 +28669,7 @@ fn follow_to_pinned<'a>(
     let Ok(raw) = payload.streamed.raw.text(&*payload.spool.files) else {
         return Ok(Follow::NOTHING);
     };
-    let followed = hand_off(&target.root, &target.argv, &raw, out)?;
+    let followed = hand_off(cache, &target.root, &target.argv, &raw, out)?;
     if followed.ran.is_some() {
         say_follow_once(cache, target, &payload.streamed.value, err)?;
     }
@@ -28602,6 +28726,7 @@ impl Follow<'_> {
 ///
 /// Only a write of the child's accepted answer to `out`.
 fn hand_off<'a>(
+    cache: &crate::config::ParseCache,
     root: &Path,
     argv: &'a [String],
     raw: &str,
@@ -28610,7 +28735,7 @@ fn hand_off<'a>(
     let (guard, engine) = follow_guard(argv.first().map_or("", String::as_str));
     let published = [(guard, Some(engine))];
     let Some((code, stdout)) =
-        exec::piped_argv(root, argv, raw, exec::Diagnostics::Pass, &published)
+        exec::piped_argv(cache, root, argv, raw, exec::Diagnostics::Pass, &published)
     else {
         return Ok(Follow::NOTHING);
     };
@@ -28664,7 +28789,11 @@ fn hand_off<'a>(
 /// read and the config repair.
 ///
 /// [`ExitCode::decided`]: exit::ExitCode::decided
-fn hand_to_checkout_build(handoff: Handoff<'_>, out: &mut dyn Write) -> Result<Option<ExitCode>> {
+fn hand_to_checkout_build(
+    cache: &crate::config::ParseCache,
+    handoff: Handoff<'_>,
+    out: &mut dyn Write,
+) -> Result<Option<ExitCode>> {
     if followed_here() {
         return Ok(None);
     }
@@ -28710,7 +28839,7 @@ fn hand_to_checkout_build(handoff: Handoff<'_>, out: &mut dyn Write) -> Result<O
     argv.extend(std::env::args().skip(1));
     // Only the answer: this is the last hand-off, so nothing downstream asks
     // what it ran.
-    Ok(hand_off(root, &argv, handoff.raw, out)?.answer)
+    Ok(hand_off(cache, root, &argv, handoff.raw, out)?.answer)
 }
 
 /// Whether this call has already run `build` — as this process, or as an
@@ -28902,6 +29031,7 @@ fn deny_unadjudicable(
 /// [`crate::hook::Decision::Waived`]'s own argument for not suppressing an
 /// `Ask` either.
 fn settle_repair(
+    cache: &crate::config::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     decision: hook::Decision,
@@ -28917,7 +29047,13 @@ fn settle_repair(
     let Some((fix, applicability, key)) = policy.repair_for(refusal.rule(), token, envelope) else {
         return decision;
     };
-    match crate::repair::run(hook_authority_root(), &fix, key.as_deref(), applicability) {
+    match crate::repair::run(
+        cache,
+        hook_authority_root(),
+        &fix,
+        key.as_deref(),
+        applicability,
+    ) {
         // The repair did not happen. The refusal the caller already composed is
         // the honest answer, and it is returned untouched.
         crate::repair::Outcome::Failed => decision,
@@ -30824,7 +30960,7 @@ impl session_setup::Steps for SessionSteps<'_> {
         // `tests/it/mcp_dispatch.rs` states for every dispatch (CLOUD-2888).
         let config = self.mcp?;
         let server = config.session_server.as_deref()?;
-        let wiring = mcp::wiring(self.cache.files(), config, self.root, server).ok()?;
+        let wiring = mcp::wiring(self.cache, self.cache.files(), config, self.root, server).ok()?;
         let params = batten_facts::json::json!({ "name": "get_session", "arguments": {} });
         let result = mcp::dispatch(self.answering, &wiring, "tools/call", &params).ok()?;
         Some(mcp::payload(&result).value)
@@ -30840,6 +30976,7 @@ impl session_setup::Steps for SessionSteps<'_> {
     fn handlers(&mut self, payload: &Path) -> (Vec<session_setup::Finding>, bool) {
         let payload = handler::Payload::Spooled(payload.to_path_buf());
         let dispatched = handler::dispatch(
+            self.cache,
             self.root,
             self.handlers,
             crate::config_model::Event::SessionStart,
@@ -30994,6 +31131,7 @@ fn dispatch_handlers(
         });
     }
     let dispatched = handler::dispatch_writing(
+        cache,
         hook_authority_root(),
         &hook_config.handlers,
         envelope.event,
@@ -31257,6 +31395,7 @@ fn fire_actions(
         return;
     };
     action::fire(
+        cache,
         &hook_config.actions,
         envelope.event,
         action::Facts {
@@ -33644,10 +33783,15 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
 /// re-arming on one is the loop this exists to end. Fail-silent like every
 /// Stop-path write: a marker that will not clear costs one pointer, never the
 /// prompt.
-fn rearm_unlanded(files: &dyn crate::fsio::files::Files, root: &Path, envelope: &hook::Envelope) {
+fn rearm_unlanded(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    envelope: &hook::Envelope,
+) {
     if envelope.event == crate::config_model::Event::PostTool {
         note_land_dispatch(files, root, envelope);
-        note_turn_wake(files, root, envelope);
+        note_turn_wake(cache, files, root, envelope);
         return;
     }
     if envelope.event != crate::config_model::Event::UserPromptSubmit {
@@ -34393,7 +34537,12 @@ const WAKE_REFUSED: &str = "wake-refused";
 
 /// Record a backgrounded `batten task wake` and its description, after the
 /// call (operator ruling, 8 Dec).
-fn note_turn_wake(files: &dyn crate::fsio::files::Files, root: &Path, envelope: &hook::Envelope) {
+fn note_turn_wake(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    envelope: &hook::Envelope,
+) {
     let backgrounded = crate::config_model::Field::RunInBackground
         .read(envelope)
         .as_deref()
@@ -34428,7 +34577,7 @@ fn note_turn_wake(files: &dyn crate::fsio::files::Files, root: &Path, envelope: 
         .split_whitespace()
         .find_map(|word| word.strip_prefix(&format!("{WAKE_PLAN}=")))
         .map(|plan| plan.trim_matches(['\'', '"']).to_owned());
-    let state = wake_state(files, root, plan.as_deref());
+    let state = wake_state(cache, files, root, plan.as_deref());
     if let Some(parent) = path.parent() {
         let _ = files.create_dir_all(parent);
     }
@@ -35762,6 +35911,7 @@ fn stop_handler_advice(
         return Vec::new();
     };
     let dispatched = handler::dispatch(
+        cache,
         hook_session_home(),
         &table.handlers,
         crate::config_model::Event::Stop,
@@ -36068,7 +36218,7 @@ fn write_records_for(
                 now,
             };
             crate::recorder::append_all(
-                (cache.stores(), cache.files(), &git_dir),
+                (cache, cache.stores(), cache.files(), &git_dir),
                 fixture,
                 recorders,
                 &branch,
@@ -37828,7 +37978,7 @@ fn run_exec(
     // The report goes to the ERROR channel, never `out`: stdout belongs to the
     // wrapped command (CLOUD-285), so a pointer line there would corrupt a
     // document the caller may be parsing.
-    exec::run_with(&command, &patterns, &settings, err)
+    exec::run_with(cache, &command, &patterns, &settings, err)
 }
 
 /// The child's argv with `--tracked`'s paths appended, or `None` when the
@@ -38455,6 +38605,7 @@ enum Surface {
 /// [`UsageError`] (→ exit `1`) for a judge row with no resolvable command, a
 /// program absent from `PATH`, or a payload the boundary refuses.
 fn run_judges(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     err: &mut dyn Write,
     mode: Mode,
@@ -38513,7 +38664,7 @@ fn run_judges(
         };
         let assembled = judge::assemble(&rule_text, &spans, &protected, config.judge.as_ref(), cap)
             .map_err(|refusal| UsageError::raise(refusal.line()))?;
-        let verdict = judge::invoke(&rule.id, &argv, &assembled.serialized)?;
+        let verdict = judge::invoke(cache, &rule.id, &argv, &assembled.serialized)?;
         // The pointer-only invocation record, on the error channel and
         // ladder-gated: it is a statement about Batten's own egress, which a
         // default run should see and a quiet one need not.
@@ -41226,7 +41377,7 @@ fn run_rules(
     // orphan (CLOUD-311).
     let mut custody_orphaned = false;
     if live && surface == Surface::Spawning {
-        let raised = run_judges(cache.files(), err, mode, &config, &root)?;
+        let raised = run_judges(cache, cache.files(), err, mode, &config, &root)?;
         register_advisories(cache, Path::new("."), &raised, err)?;
         // The enforce surface's own findings, journalled from where they already
         // run (CLOUD-529). Gated on the surface and not on the kind: `check` must
@@ -42336,7 +42487,7 @@ fn run_doctor(
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
             run_doctor_toolchain(cache.files(), input, manifest, json, out)
         }
-        cli::DoctorCommand::Target { ref target } => doctor::run_target(target, out, err),
+        cli::DoctorCommand::Target { ref target } => doctor::run_target(cache, target, out, err),
         cli::DoctorCommand::Config { json } => run_doctor_config(cache, json, out),
     }
 }
@@ -42445,7 +42596,7 @@ fn run_ci(
         }
         // The runner's file glue a step used a shell for (CLOUD-843, Phase 4).
         // It reads no policy, so the §8 chain supplies nothing.
-        cli::CiCommand::Step(ref request) => ci_step::run(cache.files(), request, out, err),
+        cli::CiCommand::Step(ref request) => ci_step::run(cache, cache.files(), request, out, err),
     }
 }
 
@@ -44142,7 +44293,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            super::built_engine(&root).is_none(),
+            super::built_engine(&crate::config::ParseCache::off(), &root).is_none(),
             "no package `batten` here"
         );
         std::fs::write(
@@ -44153,7 +44304,7 @@ mod tests {
         // `built_engine` builds `--bin batten` (`7ceef41b1`), so the package
         // carries one.
         std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
-        assert!(super::built_engine(&root).is_some());
+        assert!(super::built_engine(&crate::config::ParseCache::off(), &root).is_some());
     }
 
     /// THE OWNER ASK STATES WHAT COUNTS (8 Dec): rule, verdict, path, and the
@@ -44668,7 +44819,9 @@ mod tests {
             ),
             batten_base::task::Claim::Taken
         );
+        let cache = crate::config::ParseCache::off();
         let guard = super::LandSingleton {
+            cache: &cache,
             git_dir: git_dir.clone(),
             pid: pid.clone(),
         };
@@ -44786,7 +44939,8 @@ mod tests {
         let now = crate::engine::digest(&repo).expect("the manifest is an engine input");
         let exe = repo.join("engine");
         *super::LAP_ENGINE.lock().unwrap() = Some((exe.clone(), String::from("moved-from")));
-        let (engine, used) = super::lap_engine(&repo).expect("a lap engine is set");
+        let (engine, used) = super::lap_engine(&crate::config::ParseCache::off(), &repo)
+            .expect("a lap engine is set");
         assert_eq!(used, super::EngineUse::Built, "moved sources are built");
         // NO BINARY ATTESTS THIS TREE (CLOUD-2971): the fixture builds a
         // library and `engine` is never written, so none is handed to a gate.
@@ -44800,7 +44954,8 @@ mod tests {
             Some(now),
             "the lap's engine now stands at the built digest"
         );
-        let (engine, used) = super::lap_engine(&repo).expect("a lap engine is set");
+        let (engine, used) = super::lap_engine(&crate::config::ParseCache::off(), &repo)
+            .expect("a lap engine is set");
         assert_eq!(used, super::EngineUse::Reused, "unmoved sources are reused");
         // NO BINARY ATTESTS THIS TREE (CLOUD-2971): the fixture builds a
         // library and `engine` is never written, so none is handed to a gate.
@@ -44987,7 +45142,7 @@ mod tests {
     #[test]
     fn a_build_with_no_workspace_is_no_engine() {
         let root = crate::scratch::scratch("lap-engine-no-workspace");
-        assert!(super::built_engine(&root).is_none());
+        assert!(super::built_engine(&crate::config::ParseCache::off(), &root).is_none());
     }
 
     /// Fails by: the comparison inverted, so the head no gate passed is readied
@@ -45110,19 +45265,19 @@ mod tests {
         }
         super::ATTESTED_FOR_TEST.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
-            super::lap_engine(root),
+            super::lap_engine(&crate::config::ParseCache::off(), root),
             Some((handed.clone(), super::EngineUse::Reused))
         );
         // AND THE BODY AND ENTRY GATES GET THE SAME ENGINE (CLOUD-2253 A5).
         assert_eq!(
-            super::gate_engine(root),
+            super::gate_engine(&crate::config::ParseCache::off(), root),
             vec![(String::from("BATTEN_BIN"), handed)]
         );
         if let Ok(mut cell) = super::LAP_ENGINE.lock() {
             *cell = None;
         }
         assert!(
-            super::gate_engine(root).is_empty(),
+            super::gate_engine(&crate::config::ParseCache::off(), root).is_empty(),
             "no lap engine publishes nothing, so the inherited pin stands"
         );
         super::ATTESTED_FOR_TEST.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -45619,10 +45774,16 @@ mod tests {
         };
         let answers = program("true").expect("every unix host carries `true`");
         let refuses = program("false").expect("every unix host carries `false`");
-        assert!(runs_here(&dir, &answers), "a build that exits 0 is kept");
-        assert!(!runs_here(&dir, &refuses), "a build that exits 1 is not");
         assert!(
-            !runs_here(&dir, b"not a program"),
+            runs_here(&crate::config::ParseCache::off(), &dir, &answers),
+            "a build that exits 0 is kept"
+        );
+        assert!(
+            !runs_here(&crate::config::ParseCache::off(), &dir, &refuses),
+            "a build that exits 1 is not"
+        );
+        assert!(
+            !runs_here(&crate::config::ParseCache::off(), &dir, b"not a program"),
             "bytes that cannot run are not"
         );
         let left = std::fs::read_dir(&dir).unwrap().count();
@@ -46084,6 +46245,7 @@ mod tests {
         // child's, which writes the disk.
         let files = crate::fsio::files::Memory::new();
         lease_renewed(
+            &crate::config::ParseCache::off(),
             &files,
             &root,
             "claude/x",
@@ -46099,7 +46261,14 @@ mod tests {
         assert!(!receipt.exists(), "the receipt never reached the disk");
         // And a consumer that declares no beat gets nothing spawned.
         let _ = std::fs::remove_file(&beat);
-        lease_renewed(&files, &root, "claude/x", 43, "");
+        lease_renewed(
+            &crate::config::ParseCache::off(),
+            &files,
+            &root,
+            "claude/x",
+            43,
+            "",
+        );
         assert!(!beat.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -46137,14 +46306,20 @@ mod tests {
         let stopped = root.join("stopped");
         let begin = format!("touch {}", started.display());
         let stop = format!("touch {}", stopped.display());
-        let ended = land_census_window(&root, &begin, &stop, || {
-            assert!(
-                started.exists(),
-                "the beat opens the window, before any lap"
-            );
-            assert!(!stopped.exists(), "no stop while the laps still run");
-            Ok(ExitCode::Violation)
-        });
+        let ended = land_census_window(
+            &crate::config::ParseCache::off(),
+            &root,
+            &begin,
+            &stop,
+            || {
+                assert!(
+                    started.exists(),
+                    "the beat opens the window, before any lap"
+                );
+                assert!(!stopped.exists(), "no stop while the laps still run");
+                Ok(ExitCode::Violation)
+            },
+        );
         assert_eq!(
             ended.unwrap(),
             ExitCode::Violation,
@@ -46153,7 +46328,13 @@ mod tests {
         assert!(stopped.exists(), "the landing's return is its chosen stop");
         std::fs::remove_file(&started).unwrap();
         std::fs::remove_file(&stopped).unwrap();
-        let failed = land_census_window(&root, &begin, &stop, || Err(anyhow::anyhow!("stdout")));
+        let failed = land_census_window(
+            &crate::config::ParseCache::off(),
+            &root,
+            &begin,
+            &stop,
+            || Err(anyhow::anyhow!("stdout")),
+        );
         assert!(failed.is_err(), "the laps' error, unchanged");
         assert!(
             stopped.exists(),
@@ -46162,7 +46343,9 @@ mod tests {
         // And a consumer that declares neither gets nothing spawned.
         std::fs::remove_file(&started).unwrap();
         std::fs::remove_file(&stopped).unwrap();
-        let _ = land_census_window(&root, "", "", || Ok(ExitCode::Success));
+        let _ = land_census_window(&crate::config::ParseCache::off(), &root, "", "", || {
+            Ok(ExitCode::Success)
+        });
         assert!(!started.exists() && !stopped.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -46187,7 +46370,11 @@ mod tests {
         };
         let note = format!("touch {}", marker.display());
         lease_hold_bail(
-            (&crate::fsio::files::Disk, &crate::rest::Fixture::live()),
+            (
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &crate::rest::Fixture::live(),
+            ),
             &root,
             &terms,
             "someone",
@@ -46197,7 +46384,11 @@ mod tests {
         );
         assert!(!marker.exists(), "a dead lander is not a chosen stop");
         lease_hold_bail(
-            (&crate::fsio::files::Disk, &crate::rest::Fixture::live()),
+            (
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &crate::rest::Fixture::live(),
+            ),
             &root,
             &terms,
             "someone",
@@ -46719,7 +46910,7 @@ mod tests {
             "the premise: no manifest above {}",
             dir.display()
         );
-        assert!(super::built_engine(&dir).is_none());
+        assert!(super::built_engine(&crate::config::ParseCache::off(), &dir).is_none());
     }
 
     /// Fails by: the process directory answered as an empty path.
@@ -47067,7 +47258,12 @@ mod stale_lap_tests {
                 .replace(std::path::Path::new("/plan.md"), b"### 1. reuse [open]\n")
                 .is_ok()
         );
-        let state = super::wake_state(&files, std::path::Path::new("/absent"), Some("/plan.md"));
+        let state = super::wake_state(
+            &crate::config::ParseCache::off(),
+            &files,
+            std::path::Path::new("/absent"),
+            Some("/plan.md"),
+        );
         assert!(state.starts_with("1. reuse [open]\t"), "{state}");
     }
 
@@ -47101,10 +47297,17 @@ mod stale_lap_tests {
             .chain(args.iter().copied())
             .map(str::to_owned)
             .collect();
-            crate::exec::piped_argv(&repo, &argv, "", crate::exec::Diagnostics::Drop, &[])
-                .map_or_default(|(_, out)| out)
-                .trim()
-                .to_owned()
+            crate::exec::piped_argv(
+                &crate::config::ParseCache::off(),
+                &repo,
+                &argv,
+                "",
+                crate::exec::Diagnostics::Drop,
+                &[],
+            )
+            .map_or_default(|(_, out)| out)
+            .trim()
+            .to_owned()
         };
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);

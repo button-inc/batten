@@ -139,7 +139,13 @@ impl Facts<'_> {
 /// The child's streams are discarded (rule 4, and so `hook`'s own stdout stays
 /// the decision document a host parses); its stdin is closed, so an action that
 /// waits on input fails immediately instead of hanging the mediated call.
-pub fn fire(actions: &[Action], event: Event, facts: Facts<'_>, err: &mut dyn Write) {
+pub fn fire(
+    cache: &crate::config::ParseCache,
+    actions: &[Action],
+    event: Event,
+    facts: Facts<'_>,
+    err: &mut dyn Write,
+) {
     for action in actions {
         if action.event() != Some(event) {
             continue;
@@ -154,8 +160,11 @@ pub fn fire(actions: &[Action], event: Event, facts: Facts<'_>, err: &mut dyn Wr
         // only trace, on a path that by construction cannot fail the call, so an
         // unresolved action would be the quietest of the lot. `.` is where this
         // spawn resolves a relative name, no `current_dir` being set.
-        let status =
-            crate::rules::spawn_resolving(Some(Path::new(".")), program, |program, extra| {
+        let status = crate::rules::spawn_resolving(
+            cache,
+            Some(Path::new(".")),
+            program,
+            |program, extra| {
                 batten_ambient::process::declared(program)
                     .args(extra)
                     .args(args)
@@ -163,7 +172,8 @@ pub fn fire(actions: &[Action], event: Event, facts: Facts<'_>, err: &mut dyn Wr
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
-            });
+            },
+        );
         // Pointer-only, and each outcome distinguishable: a command that could
         // not be spawned at all is a different thing to fix than one that ran
         // and failed, and reporting both as "failed" sends the reader to the
@@ -295,7 +305,13 @@ mod tests {
             action("other-event", "session-start", &["false"]),
         ];
         let mut err = Vec::new();
-        fire(&actions, Event::Stop, facts(), &mut err);
+        fire(
+            &crate::config::ParseCache::off(),
+            &actions,
+            Event::Stop,
+            facts(),
+            &mut err,
+        );
         let text = String::from_utf8(err).unwrap();
         assert!(
             text.contains("hook.action matching: exit 1"),
@@ -311,6 +327,7 @@ mod tests {
     fn a_clean_action_says_nothing_and_an_unspawnable_one_is_distinguishable() {
         let mut quiet = Vec::new();
         fire(
+            &crate::config::ParseCache::off(),
             &[action("ok", "stop", &["true"])],
             Event::Stop,
             facts(),
@@ -320,6 +337,7 @@ mod tests {
 
         let mut missing = Vec::new();
         fire(
+            &crate::config::ParseCache::off(),
             &[action(
                 "gone",
                 "stop",
@@ -348,6 +366,7 @@ mod tests {
 
         let mut err = Vec::new();
         fire(
+            &crate::config::ParseCache::off(),
             &[action(
                 "touch",
                 "stop",

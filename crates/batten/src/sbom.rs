@@ -418,6 +418,7 @@ fn answer(
         Mode::Tree => {
             let (spdx, cdx) = tree_names(tree_out, &declared.subject);
             derive_tree(
+                cache,
                 cache.files(),
                 declared,
                 root,
@@ -430,7 +431,7 @@ fn answer(
             let version = manifest_version_for_binary(cache.files(), root, binary)?;
             let asset = binary_asset(binary_out, &declared.subject, &version, target);
             let count = derive_binary(
-                cache.stores(),
+                (cache, cache.stores()),
                 cache.files(),
                 declared,
                 root,
@@ -445,7 +446,7 @@ fn answer(
             Ok(Vec::new())
         }
         Mode::Conformance => {
-            record_conformance(cache.stores(), cache.files(), declared, root)?;
+            record_conformance(cache, cache.stores(), cache.files(), declared, root)?;
             Ok(Vec::new())
         }
     }
@@ -1080,13 +1081,25 @@ pub fn actions_cdx(document: &mut Value, actions: &BTreeMap<String, Action>) {
 /// this module adds no spawn of its own (`spawn add other`, CLOUD-1338): the
 /// inventory tools are the consumer's declared programs, which is that entry
 /// point's class. Diagnostics are dropped because stdout is PARSED as JSON.
-fn spawn(program: &str, args: &[&str], root: &Path, capture: bool) -> Option<(bool, Vec<u8>)> {
+fn spawn(
+    cache: &crate::config::ParseCache,
+    program: &str,
+    args: &[&str],
+    root: &Path,
+    capture: bool,
+) -> Option<(bool, Vec<u8>)> {
     let command: Vec<String> = std::iter::once(program)
         .chain(args.iter().copied())
         .map(str::to_owned)
         .collect();
-    let (code, out) =
-        crate::exec::piped_argv(root, &command, "", crate::exec::Diagnostics::Drop, &[])?;
+    let (code, out) = crate::exec::piped_argv(
+        cache,
+        root,
+        &command,
+        "",
+        crate::exec::Diagnostics::Drop,
+        &[],
+    )?;
     Some((
         code == 0,
         if capture {
@@ -1114,12 +1127,13 @@ fn write_json(path: &Path, document: &Value) -> Result<()> {
 /// The cargo pass: fetch the pinned sources, read the metadata, and read each
 /// sourced package's holder line out of the registry cache.
 fn cargo_entities(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     own_supplier: &str,
     own_copyright: &str,
 ) -> Result<(Value, BTreeMap<String, Entity>)> {
-    match spawn("cargo", &["fetch", "--locked"], root, false) {
+    match spawn(cache, "cargo", &["fetch", "--locked"], root, false) {
         Some((true, _)) => {}
         _ => {
             return unseen(
@@ -1128,6 +1142,7 @@ fn cargo_entities(
         }
     }
     let metadata = match spawn(
+        cache,
         "cargo",
         &["metadata", "--format-version", "1", "--locked", "--offline"],
         root,
@@ -1192,13 +1207,14 @@ fn cargo_entities(
 /// Derive the tree's two documents at `spdx` and `cdx`, returning the cargo
 /// metadata the enrichment read.
 fn derive_tree(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
     root: &Path,
     spdx: &Path,
     cdx: &Path,
 ) -> Result<Value> {
-    let derived = derive_tree_inner(files, declared, root, spdx, cdx);
+    let derived = derive_tree_inner(cache, files, declared, root, spdx, cdx);
     if derived.is_err() {
         // Nothing written behind a refusal: a document the passes never finished
         // would be published as though they had.
@@ -1210,6 +1226,7 @@ fn derive_tree(
 
 /// [`derive_tree`]'s work, with the cleanup left to the caller.
 fn derive_tree_inner(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
     root: &Path,
@@ -1256,7 +1273,7 @@ fn derive_tree_inner(
         &cdx_out,
         "--quiet",
     ]);
-    if !matches!(spawn("syft", &args, root, false), Some((true, _))) {
+    if !matches!(spawn(cache, "syft", &args, root, false), Some((true, _))) {
         return unseen("syft could not scan the tree, so no inventory was produced");
     }
     let (Some(spdx_doc), Some(cdx_doc)) = (
@@ -1267,7 +1284,7 @@ fn derive_tree_inner(
     };
     let mut spdx_doc = normalise_spdx(spdx_doc);
     let mut cdx_doc = normalise_cdx(cdx_doc);
-    let (metadata, entities) = cargo_entities(files, root, &own_supplier, &own_copyright)?;
+    let (metadata, entities) = cargo_entities(cache, files, root, &own_supplier, &own_copyright)?;
     enrich_spdx(&mut spdx_doc, &entities);
     enrich_cdx(&mut cdx_doc, &entities);
     if let Some(actions) = &actions {
@@ -1305,7 +1322,10 @@ impl Drop for Scratch {
 /// Scan a built binary: write its asset, and record the asset's name and one
 /// `crate\t<name> <version>` line per recovered `rust-crate` artifact.
 fn derive_binary(
-    stores: &dyn batten_facts::unit_store::Stores,
+    (cache, stores): (
+        &crate::config::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+    ),
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
     root: &Path,
@@ -1333,7 +1353,7 @@ fn derive_binary(
         "--quiet".to_owned(),
     ];
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if !matches!(spawn("syft", &args, root, false), Some((true, _))) {
+    if !matches!(spawn(cache, "syft", &args, root, false), Some((true, _))) {
         let _ = std::fs::remove_file(asset);
         return unseen(format!(
             "syft could not scan {binary}, so its contents are unverified"
@@ -1605,7 +1625,7 @@ fn record_inventory(
             &declared.subject,
         );
         let (spdx, cdx) = (PathBuf::from(spdx), PathBuf::from(cdx));
-        let metadata = derive_tree(cache.files(), declared, root, &spdx, &cdx)?;
+        let metadata = derive_tree(cache, cache.files(), declared, root, &spdx, &cdx)?;
         if run == "one" {
             keep_for_conformance(&crate::fsio::files::Disk, root, &spdx);
         }
@@ -1652,6 +1672,7 @@ fn report_counts(report: &Value) -> String {
 /// Derive the SPDX document into scratch and record the declared checker's exit
 /// code per standard (retiring `[tasks.ntia-record]`).
 fn record_conformance(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
@@ -1663,7 +1684,7 @@ fn record_conformance(
         )));
     };
     let checker = conformance.checker.as_str();
-    match spawn(checker, &["--version"], root, true) {
+    match spawn(cache, checker, &["--version"], root, true) {
         Some((true, _)) => {}
         Some((false, _)) => {
             return unseen(format!(
@@ -1687,7 +1708,7 @@ fn record_conformance(
     let spdx = match kept_document(root, &derived) {
         Some(kept) if kept.is_file() => kept,
         _ => {
-            derive_tree(files, declared, root, &derived, Path::new(&cdx))?;
+            derive_tree(cache, files, declared, root, &derived, Path::new(&cdx))?;
             derived
         }
     };
@@ -1717,7 +1738,7 @@ fn record_conformance(
             "--output-file",
             output.as_str(),
         ];
-        let code = spawn_code(checker, &args, root);
+        let code = spawn_code(cache, checker, &args, root);
         let counts = if code == 0 {
             "-".to_owned()
         } else {
@@ -1734,13 +1755,20 @@ fn record_conformance(
 ///
 /// Through [`crate::exec::piped_argv`] for [`spawn`]'s reason; its report goes
 /// to a file and never to a stream (rule 4), so the captured output is dropped.
-fn spawn_code(program: &str, args: &[&str], root: &Path) -> i32 {
+fn spawn_code(cache: &crate::config::ParseCache, program: &str, args: &[&str], root: &Path) -> i32 {
     let command: Vec<String> = std::iter::once(program)
         .chain(args.iter().copied())
         .map(str::to_owned)
         .collect();
-    crate::exec::piped_argv(root, &command, "", crate::exec::Diagnostics::Drop, &[])
-        .map_or(1, |(code, _)| code)
+    crate::exec::piped_argv(
+        cache,
+        root,
+        &command,
+        "",
+        crate::exec::Diagnostics::Drop,
+        &[],
+    )
+    .map_or(1, |(code, _)| code)
 }
 
 #[cfg(test)]

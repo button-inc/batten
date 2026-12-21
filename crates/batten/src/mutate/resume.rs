@@ -490,7 +490,7 @@ fn archived_inputs(
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
     let non_rust = schema::resource_digest(root)?;
-    let build = build_digest(root, resources).context("the compiler cannot be asked")?;
+    let build = build_digest(cache, root, resources).context("the compiler cannot be asked")?;
     Ok(run_key(
         &non_rust,
         &rustless(resources),
@@ -726,6 +726,7 @@ fn counts(state: &Path) -> (usize, usize) {
 /// `err`, and answer a violation where the run's key moved under it
 /// ([`key_moved`]). `None` leaves the step's exit to its cases.
 pub fn settle(
+    cache: &crate::config::ParseCache,
     step: &str,
     tree: &crate::git::WorktreeRoot,
     err: &mut dyn std::io::Write,
@@ -745,7 +746,7 @@ pub fn settle(
     if let Ok(state) = step_state(root, step) {
         restore_times(root, &state);
     }
-    let _ = seed(root);
+    let _ = seed(cache, root);
     let (held, ran) = closing(root, step);
     let _ = std::io::Write::write_fmt(err, format_args!("{}\n", closing_line(step, held, ran)));
     // THE CASES THIS RUN RAN, to a supervising lap (CLOUD-2982).
@@ -1049,7 +1050,7 @@ pub fn build_inputs(
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
     let non_rust = schema::resource_digest(root)?;
-    let build = build_digest(root, resources).context("the compiler cannot be asked")?;
+    let build = build_digest(cache, root, resources).context("the compiler cannot be asked")?;
     Ok(run_key(
         &non_rust,
         resources,
@@ -1141,7 +1142,7 @@ fn select(
     // THE RUN'S ENVIRONMENT, for a seed that runs under its own to key the
     // passes this run leaves on ([`seed_passes`]).
     crate::durable::replace(state.join(RUN_ENV), &env)?;
-    let (held, mut census) = held_census(stores, root, resources, &env)?;
+    let (held, mut census) = held_census(cache, stores, root, resources, &env)?;
     let expected = expectations(&held, whole_tree);
     census.held -= held.len() - expected.len();
     for ((name, binary), key) in &expected {
@@ -1310,12 +1311,13 @@ impl Census {
 ///
 /// The store's tree cannot be indexed, or the compiler cannot be asked.
 pub fn held_cases(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
 ) -> Result<std::collections::BTreeMap<(String, String), String>> {
-    held_census(stores, root, resources, env).map(|(held, _)| held)
+    held_census(cache, stores, root, resources, env).map(|(held, _)| held)
 }
 
 /// The cases a journaled run holds, keyed by binary and case, each with its
@@ -1328,6 +1330,7 @@ pub type HeldCases = std::collections::BTreeMap<(String, String), String>;
 ///
 /// As [`held_cases`].
 pub fn held_census(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1337,7 +1340,7 @@ pub fn held_census(
     // THE COMPILER IS ASKED ONLY WHERE A RECORD IS SEALED: an empty store
     // decides nothing a build could key.
     let judged = held_census_with(stores, root, resources, env, || {
-        case_build_digest(root, resources).context("the compiler cannot be asked")
+        case_build_digest(cache, root, resources).context("the compiler cannot be asked")
     })?;
     if let Some(dump) = dump {
         append_dump(std::path::Path::new(&dump), &judged.lines);
@@ -1829,10 +1832,15 @@ pub fn expected(name: &str, binary: &str, tested: &str, build: &str, env: &str) 
 /// the compiler cannot be asked.
 #[must_use]
 pub fn build_digest(
+    cache: &crate::config::ParseCache,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
-    Some(build_digest_with(root, resources, &compiler_version(root)?))
+    Some(build_digest_with(
+        root,
+        resources,
+        &compiler_version(cache, root)?,
+    ))
 }
 
 /// The build inputs every case of the workspace shares: the root manifest, the
@@ -1842,10 +1850,14 @@ pub fn build_digest(
 /// compiler cannot be asked.
 #[must_use]
 pub fn case_build_digest(
+    cache: &crate::config::ParseCache,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
-    Some(case_build_digest_with(resources, &compiler_version(root)?))
+    Some(case_build_digest_with(
+        resources,
+        &compiler_version(cache, root)?,
+    ))
 }
 
 /// [`case_build_digest`] with the compiler's `-vV` already in hand.
@@ -2151,10 +2163,10 @@ impl Lock {
 /// `rustc -vV` as the toolchain ladder resolves the compiler, through the
 /// placed adapter.
 #[must_use]
-pub fn compiler_version(root: &Path) -> Option<Vec<u8>> {
+pub fn compiler_version(cache: &crate::config::ParseCache, root: &Path) -> Option<Vec<u8>> {
     let argv = ["rustc", "-vV"].map(str::to_owned);
     let (code, said) =
-        crate::exec::piped_argv(root, &argv, "", crate::exec::Diagnostics::Drop, &[])?;
+        crate::exec::piped_argv(cache, root, &argv, "", crate::exec::Diagnostics::Drop, &[])?;
     // A SUCCESSFUL `-vV` ALWAYS PRINTS its release line; the exit is the test.
     (code == 0).then(|| said.into_bytes())
 }
@@ -2773,15 +2785,19 @@ fn seeds_inline(lap: Option<&str>, holder: Option<&str>) -> bool {
 /// AN ECONOMY, NEVER A VERDICT: whatever it decides, the step's exit stands,
 /// and a seed that fails leaves the selection as it was, which re-runs.
 #[must_use]
-pub fn seed(root: &Path) -> Seeded {
-    seed_with(root, |name| {
+pub fn seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
+    seed_with(cache, root, |name| {
         batten_ambient::host::var(name).map(std::ffi::OsString::from)
     })
 }
 
 /// [`seed`], its environment read through `var`: what a case passes as data
 /// where the process's own cannot be set ([`nested`]).
-fn seed_with(root: &Path, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Seeded {
+fn seed_with(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Seeded {
     if ci_named(var("CI").as_deref()) {
         return Seeded::NotOnCi;
     }
@@ -2791,7 +2807,7 @@ fn seed_with(root: &Path, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> S
     if step_states(root).iter().all(|state| owed(state).is_empty()) {
         return Seeded::Covered;
     }
-    request_seed(root)
+    request_seed(cache, root)
 }
 
 /// The cases a seed owes the run state `state`: each the run passed (a [`RAN`]
@@ -2843,7 +2859,7 @@ fn nested(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
 }
 
 /// Spawn the seed, or leave it owed while a lap holds the land singleton.
-fn request_seed(root: &Path) -> Seeded {
+fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Seeded::Covered;
     };
@@ -2869,8 +2885,14 @@ fn request_seed(root: &Path) -> Seeded {
         // closed with the store still at 4 Dec could not say whether the seed
         // ran, failed or sealed nothing. Its stderr passes to the stage's own,
         // and its exit and last lines follow it.
-        let ran =
-            crate::exec::piped_argv(root, &argv, "", crate::exec::Diagnostics::Pass, &published);
+        let ran = crate::exec::piped_argv(
+            cache,
+            root,
+            &argv,
+            "",
+            crate::exec::Diagnostics::Pass,
+            &published,
+        );
         let said = ran.as_ref().map_or_else(
             || String::from("reach seed: inline, could not start"),
             |(code, out)| {
@@ -2921,7 +2943,7 @@ pub fn lap_live(root: &Path) -> bool {
 /// A landing lap in the checkout at `root` released the land singleton: spawn
 /// the seed a run during it left owed. `None` when none was owed.
 #[must_use]
-pub fn lap_ended(root: &Path) -> Option<Seeded> {
+pub fn lap_ended(cache: &crate::config::ParseCache, root: &Path) -> Option<Seeded> {
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))
         .ok()?
         .join("test-run");
@@ -2933,7 +2955,7 @@ pub fn lap_ended(root: &Path) -> Option<Seeded> {
     ) {
         return Some(Seeded::NotOnCi);
     }
-    Some(request_seed(root))
+    Some(request_seed(cache, root))
 }
 
 /// A landing lap in the checkout at `root` took the land singleton: end a
@@ -3413,6 +3435,7 @@ fn pending_from_xml(state: &Path, xml: &str) -> usize {
 /// every failing case is a suspect does, any other is red until its inputs move.
 #[must_use]
 pub fn flaky_suspects(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     tree: &crate::git::WorktreeRoot,
 ) -> Option<(Vec<(String, String)>, usize)> {
@@ -3420,7 +3443,7 @@ pub fn flaky_suspects(
     let report = crate::fsio::stream::source_text(report_path(root)?).ok()?;
     let held = schema::resource_ids(tree)
         .ok()
-        .and_then(|resources| held_cases(stores, root, &resources, "").ok())
+        .and_then(|resources| held_cases(cache, stores, root, &resources, "").ok())
         .unwrap_or_default();
     flaky_suspects_in(&report, &held)
 }
@@ -4068,6 +4091,7 @@ fn note_ran(package_dir: &Path, state: &Path, program: &str, test: &[String], to
 ///
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     tree: &crate::git::WorktreeRoot,
 ) -> Result<usize> {
@@ -4078,7 +4102,7 @@ pub fn seed_passes(
         stores,
         &step_states(root),
         &resources,
-        &|env: &str| held_census(stores, root, &resources, env),
+        &|env: &str| held_census(cache, stores, root, &resources, env),
         &mut crate::exec::stderr(),
     )
 }
@@ -5519,7 +5543,8 @@ mod tests {
             build_digest_with(&root, &ids("1", "1", "1", "1"), b"rustc 2.0.0"),
             "another compiler release moves the key"
         );
-        let release = compiler_version(&root).expect("rustc answers");
+        let release =
+            compiler_version(&crate::config::ParseCache::off(), &root).expect("rustc answers");
         assert!(
             String::from_utf8_lossy(&release).starts_with("rustc "),
             "the key reads the compiler's own release"
@@ -6073,7 +6098,11 @@ mod tests {
         crate::gitwrite::init_on_main(&root).unwrap();
         let git_dir = crate::git::git_dir(&root).unwrap();
         assert!(!lap_live(&root), "anti-vacuity: no lap holds the singleton");
-        assert_eq!(lap_ended(&root), None, "nothing was owed");
+        assert_eq!(
+            lap_ended(&crate::config::ParseCache::off(), &root),
+            None,
+            "nothing was owed"
+        );
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
@@ -6090,7 +6119,7 @@ mod tests {
             .join("test-run")
             .join(SEED_PENDING);
         assert!(owed.is_file(), "a live lap leaves the seed owed");
-        let ended = lap_ended(&root);
+        let ended = lap_ended(&crate::config::ParseCache::off(), &root);
         assert!(
             matches!(ended, Some(Seeded::NotOnCi | Seeded::Deferred)),
             "{ended:?}"
@@ -6133,7 +6162,9 @@ mod tests {
             .join(SEED_PENDING);
         let none = |_: &str| None;
         assert_eq!(
-            seed_with(&root, |name: &str| (name == "CI").then(|| "1".into())),
+            seed_with(&crate::config::ParseCache::off(), &root, |name: &str| (name
+                == "CI")
+                .then(|| "1".into())),
             Seeded::NotOnCi
         );
         assert!(!owed.exists(), "no seed is owed on CI");
@@ -6147,7 +6178,10 @@ mod tests {
             ),
             batten_base::task::Claim::Taken
         );
-        assert_eq!(seed_with(&root, none), Seeded::Deferred);
+        assert_eq!(
+            seed_with(&crate::config::ParseCache::off(), &root, none),
+            Seeded::Deferred
+        );
         assert!(owed.is_file(), "the seed is owed to the lap's end");
         assert!(
             batten_base::task::singleton_holder(&git_dir, SEED_TASK).is_none(),

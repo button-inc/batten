@@ -2610,6 +2610,7 @@ fn run(
         files: &files,
         fs: cache.files(),
         stores: cache.stores(),
+        cache,
         scoped: &scoped,
         derived: &derived,
         documents: &documents,
@@ -3070,6 +3071,9 @@ struct RunInputs<'a> {
     /// Where the run keeps its unit stores (AU31), which a rule's facts cache
     /// and its compiled bundles are opened through.
     stores: &'a dyn batten_facts::unit_store::Stores,
+    /// The run's parse cache, whose pin memo a command or scanner spawn
+    /// repairs through (AU30).
+    cache: &'a crate::config::ParseCache,
     /// The file set a rule is SELECTED against, which is `files` narrowed by the
     /// caller's declared change-set (CLOUD-519), and `files` itself when no flag
     /// narrowed it.
@@ -3331,7 +3335,7 @@ fn run_rule_counted(
         RuleKind::Forbid => {
             forbid_in_files_counted(inputs.fs, rule, root, &matched, (findings, reads))?;
         }
-        RuleKind::Command => command_rule(rule, root, &matched, findings)?,
+        RuleKind::Command => command_rule(inputs.cache, rule, root, &matched, findings)?,
         RuleKind::Document => {
             for path in matched {
                 document_in_file_counted(
@@ -3346,7 +3350,14 @@ fn run_rule_counted(
             }
         }
         RuleKind::Secrets => {
-            crate::secrets::scan(inputs.fs, rule, inputs.provisions, root, &matched, findings)?;
+            crate::secrets::scan(
+                (inputs.cache, inputs.fs),
+                rule,
+                inputs.provisions,
+                root,
+                &matched,
+                findings,
+            )?;
         }
         // Unreachable: the shape, receipt, pipeline and policy kinds are
         // `mediated_call`-scoped and a ratchet
@@ -5453,7 +5464,7 @@ fn effect_facts(
 ) {
     let admitted = |class: crate::facts::Class| class.resolvable_on(surface);
     let symbols = if admitted(crate::facts::Fact::Symbols.class()) {
-        symbols_fact(rules, root)
+        symbols_fact(cache, rules, root)
     } else {
         crate::facts::Look::CouldNotLook
     };
@@ -5465,14 +5476,18 @@ fn effect_facts(
     (symbols, review)
 }
 
-fn symbols_fact(rules: &[Rule], root: &Path) -> crate::facts::Look<crate::symbols::Resolved> {
+fn symbols_fact(
+    cache: &crate::config::ParseCache,
+    rules: &[Rule],
+    root: &Path,
+) -> crate::facts::Look<crate::symbols::Resolved> {
     if !rules.iter().any(|rule| rule.symbols) {
         // Nothing asked, so nothing is spent — and the projection below emits
         // `null` rather than an empty census, which a module would read as
         // "resolved, found nothing".
         return crate::facts::Look::IsNot;
     }
-    crate::symbols::resolve(root, &symbols_launcher(root))
+    crate::symbols::resolve(root, &symbols_launcher(cache, root))
 }
 
 /// How to reach the analyser [`crate::symbols`] spawns, resolved through the
@@ -5505,7 +5520,10 @@ fn symbols_fact(rules: &[Rule], root: &Path) -> crate::facts::Look<crate::symbol
 /// So a READABLE pin is the condition, not membership in it. Could-not-look falls
 /// through to the bare program, which is what a project with no pin has anyway.
 #[must_use]
-pub fn symbols_launcher(root: &Path) -> crate::symbols::Launcher {
+pub fn symbols_launcher(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> crate::symbols::Launcher {
     // THE EAGER DOOR, AND THE LAZY ONE IS REFUSED HERE — measured, having tried
     // it (CLOUD-1371).
     //
@@ -5530,7 +5548,7 @@ pub fn symbols_launcher(root: &Path) -> crate::symbols::Launcher {
     // cheap; making every fixture pay two runner spawns is not.
     let read = crate::pinned::cached(root);
     let pinned = match read {
-        crate::facts::Look::CouldNotLook => crate::pinned::repaired(root),
+        crate::facts::Look::CouldNotLook => crate::pinned::repaired(cache.pins_memo(), root),
         other => other,
     };
     let installed = matches!(pinned, crate::facts::Look::Is(_))
@@ -8638,6 +8656,7 @@ pub const MAX_FILES_BYTES: usize = 16_384;
 /// that position, batched under [`MAX_FILES_BYTES`]; otherwise the command runs
 /// once and self-discovers its own inputs (the glob still gated it).
 fn command_rule(
+    cache: &crate::config::ParseCache,
     rule: &Rule,
     root: &Path,
     matched: &[&String],
@@ -8659,12 +8678,12 @@ fn command_rule(
 
     if !args.contains(&FILES_PLACEHOLDER) {
         // Self-discovering form: one invocation, no paths passed.
-        run_once(rule, root, program, args, &[], findings)?;
+        run_once(cache, rule, root, program, args, &[], findings)?;
         return Ok(());
     }
 
     for batch in batches(matched) {
-        run_once(rule, root, program, args, &batch, findings)?;
+        run_once(cache, rule, root, program, args, &batch, findings)?;
     }
     Ok(())
 }
@@ -8857,8 +8876,13 @@ pub(crate) fn is_not_an_executable_image(err: &std::io::Error) -> bool {
 /// find a program, and handed to `pr_watch` as its `spawn`, so that module names
 /// nothing above it. Every failure is ignored: progress is a signal, never a
 /// verdict.
-pub fn record_progress(root: &Path, program: &str, args: &[String]) {
-    let _ = spawn_resolving(Some(root), program, |program, extra| {
+pub fn record_progress(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    program: &str,
+    args: &[String],
+) {
+    let _ = spawn_resolving(cache, Some(root), program, |program, extra| {
         quiet_status(root, program, extra, args)
     });
 }
@@ -8940,11 +8964,20 @@ fn quiet_status(
 /// "not an executable image" is a truer account of that path than "not found on
 /// PATH", which is now false.
 pub(crate) fn spawn_resolving<T>(
+    cache: &crate::config::ParseCache,
     root: Option<&Path>,
     program: &str,
     spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    spawn_resolving_pinned(&TOOLCHAIN, root, program, spawn)
+    let memo = cache.pins_memo();
+    let toolchain = Toolchain {
+        cached: crate::pinned::cached,
+        repaired: &|root| crate::pinned::repaired(memo, root),
+        re_resolved: &|root| crate::pinned::re_resolved(memo, root),
+        outside: crate::pinned::outside,
+        routed: crate::pinned::routed,
+    };
+    spawn_resolving_pinned(&toolchain, root, program, spawn)
 }
 
 /// Where [`spawn_resolving`] asks the toolchain pin: the cheap reading, the
@@ -8954,10 +8987,13 @@ pub(crate) fn spawn_resolving<T>(
 /// that answers each rung as it needs, which a real pin cannot be made to do on
 /// demand: a record that stops answering mid-session is the case both repairs
 /// exist for.
-struct Toolchain {
+///
+/// The two repairs are borrowed closures, so the real ones bind the run's pin
+/// memo ([`crate::config::ParseCache::pins_memo`], AU30).
+struct Toolchain<'memo> {
     cached: fn(&Path) -> crate::pinned::PinnedFacts,
-    repaired: fn(&Path) -> crate::pinned::PinnedFacts,
-    re_resolved: fn(&Path) -> crate::pinned::PinnedFacts,
+    repaired: &'memo dyn Fn(&Path) -> crate::pinned::PinnedFacts,
+    re_resolved: &'memo dyn Fn(&Path) -> crate::pinned::PinnedFacts,
     /// Whether this process stands outside the pinned toolchain
     /// ([`crate::pinned::outside`]).
     outside: fn(&Path) -> bool,
@@ -8965,15 +9001,6 @@ struct Toolchain {
     /// it ([`crate::pinned::routed`]).
     routed: fn(&Path, &str) -> Option<crate::pinned::Route>,
 }
-
-/// The pin [`spawn_resolving`] asks outside a case.
-const TOOLCHAIN: Toolchain = Toolchain {
-    cached: crate::pinned::cached,
-    repaired: crate::pinned::repaired,
-    re_resolved: crate::pinned::re_resolved,
-    outside: crate::pinned::outside,
-    routed: crate::pinned::routed,
-};
 
 /// The refusal of a pinned `program` no `PATH` entry holds (CLOUD-2904): a
 /// pointer naming the program and where the pin installs it, never a spawn
@@ -8991,7 +9018,7 @@ fn pinned_off_path(program: &str) -> std::io::Error {
 
 /// [`spawn_resolving`] over the pin `toolchain` answers.
 fn spawn_resolving_pinned<T>(
-    toolchain: &Toolchain,
+    toolchain: &Toolchain<'_>,
     root: Option<&Path>,
     program: &str,
     spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
@@ -9394,6 +9421,7 @@ fn spawn_resolving_on_image<T>(
 /// *config* error (exit `1`), never a silent pass — the failure mode that would
 /// turn a broken gate into a false green.
 fn run_once(
+    cache: &crate::config::ParseCache,
     rule: &Rule,
     root: &Path,
     program: &str,
@@ -9419,7 +9447,7 @@ fn run_once(
     // CLOUD-617's whole resolution, shared with `secrets` and `judge` rather
     // than restated here — the two Windows refusals and the order they compose
     // in are one decision, and this kind is not the one that gets to own it.
-    let status = spawn_resolving(Some(root), program, |program, extra| {
+    let status = spawn_resolving(cache, Some(root), program, |program, extra| {
         spawn(program, &expanded, extra)
     });
 
@@ -12087,6 +12115,8 @@ mod tests {
         /// No registry at all, not even the shipped one: the harness builds no
         /// bundle, so nothing resolves a class.
         registry: Registry<'static>,
+        /// The case's own parse cache, fresh per harness.
+        cache: crate::config::ParseCache,
     }
 
     impl BareFacts {
@@ -12101,6 +12131,7 @@ mod tests {
                 git: crate::git::GitFacts::default(),
                 symbols: crate::facts::Look::IsNot,
                 registry: Registry::fixed(&[]),
+                cache: crate::config::ParseCache::off(),
             }
         }
 
@@ -12111,6 +12142,7 @@ mod tests {
                 files,
                 fs: &crate::fsio::files::Disk,
                 stores: &batten_facts::unit_store::OnDisk,
+                cache: &self.cache,
                 scoped: files,
                 // The TREE surface, which is what these unit cases exercise: the
                 // mediated arm is driven through the compiled binary in
@@ -15409,8 +15441,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn a_pinned_program_found_bare_runs_through_the_pin_only_from_outside_it() {
         let outside_pin = Toolchain {
             cached: pins_sh,
-            repaired: pins_sh,
-            re_resolved: pins_sh,
+            repaired: &pins_sh,
+            re_resolved: &pins_sh,
             outside,
             routed: routes_by_rustup,
         };
@@ -15442,8 +15474,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         }
         let no_pin = Toolchain {
             cached: refuses,
-            repaired: refuses,
-            re_resolved: refuses,
+            repaired: &refuses,
+            re_resolved: &refuses,
             outside,
             routed: routes_none,
         };
@@ -15493,8 +15525,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn an_unread_pin_is_repaired_and_its_off_path_program_refused() {
         let (refused, attempts) = attempts_under(&Toolchain {
             cached: unread,
-            repaired: pins_it,
-            re_resolved: unread,
+            repaired: &pins_it,
+            re_resolved: &unread,
             outside: inside,
             routed: routes_none,
         });
@@ -15516,8 +15548,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn a_pin_only_the_re_ask_finds_refuses_once_the_ladder_fails() {
         let (refused, attempts) = attempts_under(&Toolchain {
             cached: unread,
-            repaired: unread,
-            re_resolved: pins_it,
+            repaired: &unread,
+            re_resolved: &pins_it,
             outside: inside,
             routed: routes_none,
         });
@@ -15558,8 +15590,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn a_pin_nothing_finds_leaves_not_found_standing() {
         let (refused, attempts) = attempts_under(&Toolchain {
             cached: unread,
-            repaired: unread,
-            re_resolved: unread,
+            repaired: &unread,
+            re_resolved: &unread,
             outside: inside,
             routed: routes_none,
         });
@@ -17630,7 +17662,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn an_undeclared_symbol_census_is_not_taken() {
         let dir = temp_dir("rules-symbols-undeclared");
         assert!(matches!(
-            symbols_fact(&[blank("p", RuleKind::Policy)], &dir),
+            symbols_fact(
+                &crate::config::ParseCache::off(),
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
             crate::facts::Look::IsNot
         ));
     }
@@ -18684,7 +18720,14 @@ violation contains {
     fn a_self_discovering_check_runs_once() {
         let dir = temp_dir("rules-command-once");
         let mut findings = Vec::new();
-        command_rule(&command("c", "*.none", "false"), &dir, &[], &mut findings).expect("runs");
+        command_rule(
+            &crate::config::ParseCache::off(),
+            &command("c", "*.none", "false"),
+            &dir,
+            &[],
+            &mut findings,
+        )
+        .expect("runs");
         assert_eq!(findings.len(), 1);
     }
 
@@ -18741,9 +18784,17 @@ violation contains {
         let dir = temp_dir("rules-run-once");
         let rule = command("c", "*", "x");
         let refused = |program: &str| {
-            run_once(&rule, &dir, program, &[], &[], &mut Vec::new())
-                .expect_err("refused")
-                .to_string()
+            run_once(
+                &crate::config::ParseCache::off(),
+                &rule,
+                &dir,
+                program,
+                &[],
+                &[],
+                &mut Vec::new(),
+            )
+            .expect_err("refused")
+            .to_string()
         };
         assert!(refused("batten-rules-no-such-program").contains("not found on PATH"));
         // An interior NUL is refused by the standard library before any OS

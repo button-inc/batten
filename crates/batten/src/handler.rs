@@ -526,6 +526,7 @@ fn impersonates_host(stdout: &str) -> bool {
 /// For a call that writes no path; [`dispatch_writing`] takes one.
 #[must_use]
 pub fn dispatch(
+    cache: &crate::config::ParseCache,
     root: &Path,
     handlers: &[Handler],
     event: Event,
@@ -538,7 +539,7 @@ pub fn dispatch(
         command,
         payload,
     }];
-    dispatch_writing(root, handlers, event, &routed, None)
+    dispatch_writing(cache, root, handlers, event, &routed, None)
 }
 
 /// One name a call answers to, and what a handler that name selects is
@@ -563,6 +564,7 @@ pub struct Routed<'a> {
 /// shell's bytes and a row only the mediated call selects sees that call.
 #[must_use]
 pub fn dispatch_writing(
+    cache: &crate::config::ParseCache,
     root: &Path,
     handlers: &[Handler],
     event: Event,
@@ -594,7 +596,7 @@ pub fn dispatch_writing(
             continue;
         }
         let started = Instant::now();
-        let outcome = run_one(root, handler, payload);
+        let outcome = run_one(cache, root, handler, payload);
         // THE ROW'S DECLARATION APPLIED EXACTLY ONCE, here, where the row and the
         // outcome are both in hand. Reading `preapproves` anywhere downstream
         // would mean carrying the handler table alongside the results and joining
@@ -640,7 +642,12 @@ impl From<&str> for Payload {
 /// says "exceeded …ms and was killed" — so the cases that prove it read that
 /// record rather than a wall clock (CLOUD-2059). Each row below takes the bound
 /// away in one way, and its case reads `Pass` where the record should have been.
-fn run_one(root: &Path, handler: &Handler, payload: &Payload) -> Outcome {
+fn run_one(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    handler: &Handler,
+    payload: &Payload,
+) -> Outcome {
     let Some((program, args)) = handler.run.split_first() else {
         return Outcome::Broke(Violation::NotSpawnable);
     };
@@ -654,7 +661,7 @@ fn run_one(root: &Path, handler: &Handler, payload: &Payload) -> Outcome {
     // program a config names, so it meets Windows' two refusals as a `command`
     // row does.
     let spawned = crate::capture::spawned(|| {
-        crate::rules::spawn_resolving(Some(root), program, |program, extra| {
+        crate::rules::spawn_resolving(cache, Some(root), program, |program, extra| {
             let mut builder = batten_ambient::process::compio_declared(program);
             builder.args(extra).args(args).current_dir(root);
             let _ = builder.stdin(Stdio::piped());
@@ -1044,6 +1051,7 @@ mod tests {
         let mut deaf = handler("deaf", "stop", &["sh", "-c", &spin]);
         deaf.timeout_ms = Some(300);
         let outcome = run_one(
+            &crate::config::ParseCache::off(),
             &crate::fixture_root::fixture_root(
                 "a_handler_that_never_reads_stdin_cannot_wedge_the_parent",
             ),
@@ -1073,6 +1081,7 @@ mod tests {
         let big = 200 * 1024;
         let script = format!("head -c {big} /dev/zero | tr '\\0' a");
         let outcome = run_one(
+            &crate::config::ParseCache::off(),
             &crate::fixture_root::fixture_root(
                 "a_handler_that_floods_stdout_still_returns_its_verdict",
             ),
@@ -1260,6 +1269,7 @@ mod tests {
         let mut row = handler("g", Event::PreTool.as_str(), &["sh", "-c", "echo granted"]);
 
         let dispatched = dispatch(
+            &crate::config::ParseCache::off(),
             &crate::fixture_root::fixture_root(
                 "an_advisory_becomes_a_grant_only_where_the_row_declares_it",
             ),
@@ -1282,6 +1292,7 @@ mod tests {
 
         row.preapproves = true;
         let dispatched = dispatch(
+            &crate::config::ParseCache::off(),
             &crate::fixture_root::fixture_root(
                 "an_advisory_becomes_a_grant_only_where_the_row_declares_it",
             ),
@@ -1316,6 +1327,7 @@ mod tests {
         );
         row.preapproves = true;
         let dispatched = dispatch(
+            &crate::config::ParseCache::off(),
             &crate::fixture_root::fixture_root("a_declaring_row_may_still_report_and_refuse"),
             std::slice::from_ref(&row),
             Event::PreTool,
@@ -1392,6 +1404,7 @@ mod tests {
         second.preapproves = true;
         let rows = vec![first, second.clone()];
         let dispatched = dispatch(
+            &crate::config::ParseCache::off(),
             &crate::fixture_root::fixture_root(
                 "the_first_grant_wins_and_a_refusal_outranks_every_grant",
             ),
@@ -1410,6 +1423,7 @@ mod tests {
         );
         let rows = vec![second, denier];
         let dispatched = dispatch(
+            &crate::config::ParseCache::off(),
             &crate::fixture_root::fixture_root(
                 "the_first_grant_wins_and_a_refusal_outranks_every_grant",
             ),
@@ -1445,6 +1459,7 @@ mod tests {
         );
         row.preapproves = true;
         let dispatched = dispatch(
+            &crate::config::ParseCache::off(),
             &crate::fixture_root::fixture_root(
                 "a_declaring_row_that_writes_a_host_document_is_still_a_violation",
             ),
@@ -1493,6 +1508,7 @@ mod tests {
         let run: &[&str] = &["sh", "scripts/where.sh"];
         let row = handler("w", Event::PreTool.as_str(), run);
         let dispatched = dispatch(
+            &crate::config::ParseCache::off(),
             &root,
             std::slice::from_ref(&row),
             Event::PreTool,
@@ -1693,6 +1709,7 @@ mod tests {
     fn catted(root: &Path, payload: &Payload) -> Option<Outcome> {
         let row = handler("c", Event::PreTool.as_str(), &["cat"]);
         dispatch(
+            &crate::config::ParseCache::off(),
             root,
             std::slice::from_ref(&row),
             Event::PreTool,

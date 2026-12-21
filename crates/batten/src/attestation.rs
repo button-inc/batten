@@ -101,8 +101,7 @@ fn could(why: &str) -> Produced {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run(
-    stores: &dyn batten_facts::unit_store::Stores,
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     tag: Option<&str>,
     binary: &str,
@@ -112,13 +111,13 @@ pub fn run(
     let binary = crate::config_check::record::safe_component("binary", binary)?;
     let verifier = verifier_of(verifier);
     let root = Path::new(".");
-    match produce(fixture, root, tag, &binary, verifier) {
+    match produce(cache, fixture, root, tag, &binary, verifier) {
         Produced::Recorded(body) => {
-            crate::record::store_named(stores, files, VERB, FAMILY, &body)?;
+            crate::record::store_named(cache.stores(), cache.files(), VERB, FAMILY, &body)?;
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(stores, files, VERB, FAMILY)?;
+            crate::record::clear_named(cache.stores(), cache.files(), VERB, FAMILY)?;
             writeln!(err, "batten: {VERB}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }
@@ -136,6 +135,7 @@ fn verifier_of(verifier: Option<&str>) -> &str {
 
 /// The reading, from the probe to the last archive's verdict.
 fn produce(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: Option<&str>,
@@ -180,7 +180,7 @@ fn produce(
     if std::fs::create_dir_all(&scratch).is_err() {
         return could("no scratch directory could be made to download into");
     }
-    let verdicts = archive_verdicts(root, &scratch, &slug, &tag, binary, verifier);
+    let verdicts = archive_verdicts(cache, root, &scratch, &slug, &tag, binary, verifier);
     let _ = std::fs::remove_dir_all(&scratch);
     match verdicts {
         Ok(lines) => Produced::Recorded(format!("posture\t200\n{lines}")),
@@ -214,6 +214,7 @@ fn word(path: &Path) -> String {
 /// one line: a posture line plus a short archive list is a window the module
 /// reads as complete.
 fn archive_verdicts(
+    cache: &crate::config::ParseCache,
     root: &Path,
     scratch: &Path,
     slug: &str,
@@ -236,7 +237,7 @@ fn archive_verdicts(
         "--pattern".to_owned(),
         format!("*{}", ARCHIVES[1]),
     ];
-    match crate::exec::piped_argv(root, &argv, "", Diagnostics::Drop, &[]) {
+    match crate::exec::piped_argv(cache, root, &argv, "", Diagnostics::Drop, &[]) {
         Some((0, _)) => {}
         _ => {
             return Err(format!(
@@ -268,7 +269,7 @@ fn archive_verdicts(
         std::fs::create_dir_all(&into)
             .map_err(|_| format!("could not make a directory to extract {name} into"))?;
         let found = if name.ends_with(ARCHIVES[1]) {
-            unzip(root, &archive, &into, binary)
+            unzip(cache, root, &archive, &into, binary)
         } else {
             untar(&archive, &into, binary)
         }
@@ -284,7 +285,7 @@ fn archive_verdicts(
                     "--repo".to_owned(),
                     slug.to_owned(),
                 ];
-                match crate::exec::piped_argv(root, &verify, "", Diagnostics::Drop, &[]) {
+                match crate::exec::piped_argv(cache, root, &verify, "", Diagnostics::Drop, &[]) {
                     Some((0, _)) => "verified",
                     Some(_) => "unverified",
                     None => {
@@ -335,6 +336,7 @@ fn untar(archive: &Path, into: &Path, binary: &str) -> std::result::Result<Optio
 
 /// Unpack a `.zip` with the system's `unzip`, then find the binary in it.
 fn unzip(
+    cache: &crate::config::ParseCache,
     root: &Path,
     archive: &Path,
     into: &Path,
@@ -348,7 +350,7 @@ fn unzip(
         "-d".to_owned(),
         word(into),
     ];
-    match crate::exec::piped_argv(root, &argv, "", Diagnostics::Drop, &[]) {
+    match crate::exec::piped_argv(cache, root, &argv, "", Diagnostics::Drop, &[]) {
         Some((0, _)) => Ok(find(into, binary)),
         _ => Err(()),
     }
@@ -459,7 +461,16 @@ mod tests {
         std::fs::write(&corrupt, b"not a zip archive").unwrap();
         let into = dir.join("x");
         std::fs::create_dir_all(&into).unwrap();
-        assert_eq!(unzip(&dir, &corrupt, &into, "tool"), Err(()));
+        assert_eq!(
+            unzip(
+                &crate::config::ParseCache::off(),
+                &dir,
+                &corrupt,
+                &into,
+                "tool"
+            ),
+            Err(())
+        );
     }
 
     #[test]

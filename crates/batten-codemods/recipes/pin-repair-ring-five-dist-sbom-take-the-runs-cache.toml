@@ -1,0 +1,51 @@
+requires = "^1.18"
+summary = "The fifth ring of the toolchain pin's repair (AU30): dist's `piped` and sbom's `spawn` take the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/dist.rs",
+  "crates/batten/src/sbom.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "piped",
+    "spawn",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn spawn(root: &Path) -> Option<u8> {
+    let note = "spawn(root)"; // a decoy in a string
+    // spawn(root) in a comment
+    let _ = gate.spawn(root);
+    crate::exec::piped_argv(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = spawn(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::spawn(Path::new("."));
+    }
+}
+"""
+after = """
+fn spawn(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "spawn(root)"; // a decoy in a string
+    // spawn(root) in a comment
+    let _ = gate.spawn(root);
+    crate::exec::piped_argv(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = spawn(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::spawn(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

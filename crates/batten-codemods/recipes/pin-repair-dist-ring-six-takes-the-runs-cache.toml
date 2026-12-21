@@ -1,0 +1,49 @@
+requires = "^1.18"
+summary = "The sixth ring of the toolchain pin's repair inside `dist.rs` (AU30): the dist entry takes the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/dist.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn run(root: &Path) -> Option<u8> {
+    let note = "run(root)"; // a decoy in a string
+    // run(root) in a comment
+    let _ = gate.run(root);
+    read_package(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = run(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::run(Path::new("."));
+    }
+}
+"""
+after = """
+fn run(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "run(root)"; // a decoy in a string
+    // run(root) in a comment
+    let _ = gate.run(root);
+    read_package(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = run(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::run(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

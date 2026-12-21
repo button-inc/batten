@@ -342,6 +342,7 @@ fn a_held_pipe_never_reaches_the_pointer() {
     let _ = common::scratch_state_root();
     let mut report = Vec::new();
     let code = batten::exec::run_in_within(
+        &batten::loader::config::ParseCache::off(),
         &graph.dir,
         &[graph.dir.join("bin/held").display().to_string()],
         &batten::config_model::ExecConfig::DEFAULT,

@@ -1,0 +1,37 @@
+requires = "^1.18"
+summary = "The eighth ring of the toolchain pin's repair (AU30) for exec's run_with, which spawns through the pinned toolchain: it takes the run's parse cache and lib hands on its own (replay's namesake is left alone)"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_with",
+    "exec::run_with",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub fn run_with(command: &str, err: &mut dyn Write) -> Result<u8> {
+    let note = "run_with(command, err)"; // a decoy in a string
+    // run_with(command, err) in a comment
+    let _ = runner.run_with(command);
+    run_in_with(cache, command, err)
+}
+fn caller(cache: &crate::config::ParseCache, err: &mut dyn Write) {
+    let _ = exec::run_with("ls", err);
+}
+"""
+after = """
+pub fn run_with(cache: &crate::config::ParseCache, command: &str, err: &mut dyn Write) -> Result<u8> {
+    let note = "run_with(command, err)"; // a decoy in a string
+    // run_with(command, err) in a comment
+    let _ = runner.run_with(command);
+    run_in_with(cache, command, err)
+}
+fn caller(cache: &crate::config::ParseCache, err: &mut dyn Write) {
+    let _ = exec::run_with(cache, "ls", err);
+}
+"""

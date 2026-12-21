@@ -1,0 +1,91 @@
+requires = "^1.18"
+summary = "The sixth ring of the toolchain pin's repair (AU30): the uniquely named callers in attestation, lib, mcp, resume, record, recorder, sbom, step, tokens, schema and land, and the qualified calls of the fifth ring's namesakes, take or hand on the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/attestation.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mcp.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/tokens.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/land.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "produce",
+    "lap_engine",
+    "gate_copy",
+    "land_census_window",
+    "lease_hold_bail",
+    "note_release",
+    "lease_renewed",
+    "hand_to_checkout_build",
+    "install_wanted",
+    "note_turn_wake",
+    "credential",
+    "build_digest",
+    "case_build_digest",
+    "seed_with",
+    "lap_ended",
+    "crate_reach_reading",
+    "evaluate",
+    "cargo_entities",
+    "derive_tree_inner",
+    "derive_binary",
+    "record_conformance",
+    "archive_suite",
+    "measure",
+    "sweep::run",
+    "land::ready",
+    "land::admits_the_landing",
+    "repair::run",
+    "ci_step::run",
+    "probe::run",
+    "resume::compiler_version",
+    "dist::run",
+    "super::ready",
+    "super::admits_the_landing",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn lap_engine(root: &Path) -> Option<u8> {
+    let note = "lap_engine(root)"; // a decoy in a string
+    // lap_engine(root) in a comment
+    let _ = gate.lap_engine(root);
+    crate::exec::piped_argv(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = lap_engine(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::lap_engine(Path::new("."));
+    }
+}
+"""
+after = """
+fn lap_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "lap_engine(root)"; // a decoy in a string
+    // lap_engine(root) in a comment
+    let _ = gate.lap_engine(root);
+    crate::exec::piped_argv(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = lap_engine(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::lap_engine(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

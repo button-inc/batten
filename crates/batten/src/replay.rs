@@ -1130,6 +1130,7 @@ fn replay(
     match runners.map_or_else(
         || {
             crate::exec::piped_argv(
+                cache,
                 &tree,
                 &probe,
                 "",
@@ -1189,7 +1190,7 @@ fn replay(
         &|still| {
             let outcome = match runners {
                 Some((union, _)) => union(still),
-                None => run_union(&tree, still, &published, wrapped.as_ref()),
+                None => run_union(cache, &tree, still, &published, wrapped.as_ref()),
             };
             if let Some((code, output)) = outcome.as_ref() {
                 if *code == BUILD_FAILED {
@@ -1205,7 +1206,7 @@ fn replay(
             // SPLICED bodies, and a HEAD body's pass is not one of them.
             match runners {
                 Some((_, control)) => control(failed),
-                None => run_union(&tree, failed, &published, None),
+                None => run_union(cache, &tree, failed, &published, None),
             }
         },
     )
@@ -1407,10 +1408,10 @@ impl<'a> Journal<'a> {
         let resources = crate::mutate::schema::resource_ids(worktree).ok();
         let build = resources
             .as_ref()
-            .and_then(|ids| crate::mutate::resume::build_digest(root, ids));
+            .and_then(|ids| crate::mutate::resume::build_digest(cache, root, ids));
         let case_build = resources
             .as_ref()
-            .and_then(|ids| crate::mutate::resume::case_build_digest(root, ids));
+            .and_then(|ids| crate::mutate::resume::case_build_digest(cache, root, ids));
         let deps = resources.map_or_default(|ids| dependency_keys(cache, root, &ids, splices));
         Self {
             dir: state.join("journal"),
@@ -1587,7 +1588,7 @@ fn dependency_keys(
         batten_ambient::host::vars_os(),
         &crate::mutate::resume::journal_env(cache, root),
     );
-    let Ok(held) = crate::mutate::resume::held_cases(stores, root, resources, &env) else {
+    let Ok(held) = crate::mutate::resume::held_cases(cache, stores, root, resources, &env) else {
         return deps;
     };
     for (path, (head_text, modified)) in splices {
@@ -1921,6 +1922,7 @@ fn controlled(
 /// key reports its pass without running; a wrapper that cannot be set up runs
 /// the union as before, since the journal is an economy.
 fn run_union(
+    cache: &crate::config::ParseCache,
     tree: &Path,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
     published: &[(String, Option<String>)],
@@ -1934,6 +1936,7 @@ fn run_union(
     // `--keep-going` check reports every one of them in one pass, and the
     // charge drops them all before `nextest` builds at all.
     if let Some((code, output)) = crate::exec::piped_argv(
+        cache,
         tree,
         &check_argv(),
         "",
@@ -1994,9 +1997,15 @@ fn run_union(
     // a union run with SIGKILL after 562 cases, and the replay said "it could
     // not be spawned". A run a signal ended is answered with `128 + signal` and
     // a line naming it, so `said` reports what happened.
-    let ran =
-        crate::exec::piped_argv_status(tree, &argv, "", crate::exec::Diagnostics::Keep, published)
-            .map(|(status, output)| outcome_of(status.code(), signal_of(status), output));
+    let ran = crate::exec::piped_argv_status(
+        cache,
+        tree,
+        &argv,
+        "",
+        crate::exec::Diagnostics::Keep,
+        published,
+    )
+    .map(|(status, output)| outcome_of(status.code(), signal_of(status), output));
     // ITS ONE LINE OF UNITS HELD AND RUN (CLOUD-2784 §5), as `test:cargo`'s.
     if let Some((state, _)) = wrapped {
         let (held, spawned) = crate::mutate::resume::tallies(state);
