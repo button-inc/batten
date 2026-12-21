@@ -3849,6 +3849,25 @@ impl ParseCache {
         }
     }
 
+    /// A cache for one run: filing where this one files and switched as this
+    /// one is, reading through the same filesystem and stores, holding none of
+    /// its memos, counters or census (CLOUD-2904 AU30). What a run takes where
+    /// none was handed, so two runs in one process never read each other's
+    /// counts; the binary is one run, so it reads the same.
+    #[must_use]
+    pub fn for_one_run(&self) -> Self {
+        Self {
+            on: std::sync::atomic::AtomicBool::new(
+                self.on.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            dir: self.dir.clone(),
+            shares: self.shares,
+            files: self.files.clone(),
+            stores: self.stores.clone(),
+            ..Self::off()
+        }
+    }
+
     /// Answer from, and write to, the on-disk parse cache from now on.
     pub fn switch_on(&self) {
         self.on.store(true, std::sync::atomic::Ordering::Relaxed);

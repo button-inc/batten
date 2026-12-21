@@ -894,16 +894,19 @@ pub fn run(
     // re-run of the recipe that threaded them reads this call as threaded.
     // A run handed a filesystem and no cache reads its authority through that
     // filesystem (AU31): a fresh cache of its own over it, never the binary's
-    // process-wide one, which reads the disk.
-    let over_files = match (&parse_cache, &files) {
+    // process-wide one, which reads the disk. A run handed neither takes one
+    // of its own filing where the binary's does (AU30): its census and memos
+    // are this run's, never a previous in-process run's.
+    let own = match (&parse_cache, &files) {
         (None, Some(files)) => {
             Some(config::ParseCache::off().with_files(std::sync::Arc::clone(files)))
         }
-        _ => None,
+        (None, None) => Some(config::ParseCache::process().for_one_run()),
+        (Some(_), _) => None,
     };
     let cache: &config::ParseCache = parse_cache
         .as_deref()
-        .or(over_files.as_ref())
+        .or(own.as_ref())
         .unwrap_or_else(|| config::ParseCache::process());
     let mut input = input::Input::new(stdin, boot_time, disk);
     // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED
