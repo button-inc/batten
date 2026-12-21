@@ -13,7 +13,7 @@ crates/batten/src/exec.rs 5
 crates/batten/src/hook.rs 1
 crates/batten/src/land.rs 1
 crates/batten/src/land/receipts.rs 2
-crates/batten/src/lib.rs 7
+crates/batten/src/lib.rs 6
 crates/batten/src/mutate.rs 5
 crates/batten/src/mutate/resume.rs 2
 crates/batten/src/mutate/schema.rs 7

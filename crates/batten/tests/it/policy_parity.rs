@@ -167,6 +167,34 @@ fn a_module_outside_the_batten_namespace_is_refused_where_it_is_tested() {
     assert!(said.contains("outside `data.batten`"), "{said}");
 }
 
+/// `--show-input` is the asking call's own (AU30): in one process, a call that
+/// asks reads its pointer on its own error stream, and the next call that does
+/// not ask is shown nothing. Fails by: the flag held process-wide, or the
+/// pointer written past the call's stream.
+#[test]
+fn only_the_call_that_asks_is_shown_its_input() {
+    let (dir, _home) = fixture("policy-parity-asked");
+    let envelope = batten_facts::json::json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": common::session_id("parity-asked"),
+        "tool_name": "Bash",
+        "tool_input": { "command": "git commit -m \"fix: x\"" },
+    })
+    .to_string();
+    let pointed = |args: &[&str]| {
+        let outcome = common::run_with_stdin(&dir, args, &envelope);
+        String::from_utf8_lossy(&outcome.stderr).contains("/call/programs")
+    };
+    assert!(
+        pointed(&["adjudicate", "--harness", "claude-code", "--show-input"]),
+        "the asking call reads its pointer"
+    );
+    assert!(
+        !pointed(&["adjudicate", "--harness", "claude-code"]),
+        "a call that does not ask is shown nothing"
+    );
+}
+
 /// `--show-input` STORES THE INPUT THE MODULE WAS HANDED (CLOUD-2696), and the
 /// stored view carries the fields the module reads. Fails by: no pointer, or a
 /// view whose `programs` is not the call's.

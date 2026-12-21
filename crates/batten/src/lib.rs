@@ -1036,18 +1036,15 @@ pub fn run(
             instant,
             show_input,
             event,
-        }) => {
-            SHOW_INPUT.store(show_input, std::sync::atomic::Ordering::Relaxed);
-            run_hook(
-                (cache, fixture),
-                (&mut input, harness, event.as_deref()),
-                supplied_instant(instant.as_deref())?,
-                mode,
-                &overrides,
-                pinned.as_ref(),
-                (out, err),
-            )
-        }
+        }) => run_hook(
+            (cache, fixture),
+            (&mut input, harness, event.as_deref(), show_input),
+            supplied_instant(instant.as_deref())?,
+            mode,
+            &overrides,
+            pinned.as_ref(),
+            (out, err),
+        ),
         // CLOUD-479. Touches NO config — this is the per-turn hot path, and the
         // whole point is that it costs less than the `jq` process it replaces.
         // `run_hook` loads policy only past its cheap refusals for the same
@@ -1840,6 +1837,7 @@ fn intake_one(
         envelope,
         spilled: &[],
         ran: None,
+        show_input: false,
     };
     let harness = crate::config_model::Harness::ExitCode;
     let dispatched = dispatch_envelope(
@@ -6757,6 +6755,7 @@ fn dispatch_session_endings(
             envelope,
             spilled: &[],
             ran: None,
+            show_input: false,
         };
         // The handler's channel is its own: what it prints is not this verb's
         // pointer output, so stdout here is discarded.
@@ -26889,12 +26888,14 @@ fn hook_call_memos(harness: crate::config_model::Harness) -> (HookLoads, git::Op
 
 fn run_hook(
     (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
-    // What the call is read from: the entry's stdin, in the host's dialect, and
-    // the event its registration named on argv (`--event`, CLOUD-2700), if any.
-    (input, harness, named): (
+    // What the call is read from: the entry's stdin, in the host's dialect; the
+    // event its registration named on argv (`--event`, CLOUD-2700), if any; and
+    // whether it asked to see its policy input (`--show-input`, CLOUD-2696).
+    (input, harness, named, show_input): (
         &mut input::Input,
         crate::config_model::Harness,
         Option<&str>,
+        bool,
     ),
     // Resolved by the dispatch (CLOUD-1170) — see `Recency::now`.
     instant: std::time::SystemTime,
@@ -26942,6 +26943,7 @@ fn run_hook(
             envelope,
             spilled: &spilled,
             ran: followed.ran,
+            show_input,
         },
         (out, err),
     )?
@@ -27034,6 +27036,7 @@ pub fn adjudicate_payload_promoted(
             envelope,
             spilled: &spilled,
             ran: None,
+            show_input: false,
         },
         (out, err),
     )?
@@ -27048,6 +27051,9 @@ struct HookInput<'a> {
     envelope: hook::Envelope,
     spilled: &'a [stream_input::Spilled],
     ran: Option<&'a Path>,
+    /// `adjudicate --show-input` (CLOUD-2696): this call's own flag, never a
+    /// process slot a second in-process call would read (AU30).
+    show_input: bool,
 }
 
 /// What a dispatched envelope answered: the rendering's result, exactly as
@@ -27229,6 +27235,7 @@ fn dispatch_envelope(
         mut envelope,
         spilled,
         ran,
+        show_input,
     } = input;
     settle_envelope(cache, loads, fixture, overrides, &mut envelope);
     // The capability table, consulted before anything keys on the event
@@ -27545,6 +27552,9 @@ fn dispatch_envelope(
     // in that same commit: before it, `encode_advice` answered `None` here and
     // the advice went to the operator's stream. The other three delivering
     // events carry no verdict, so none of them can collide.
+    if show_input {
+        show_policy_input(facts.files, &envelope, &facts, err);
+    }
     let decision = admitted(cache, handled, policy, &envelope, &facts, out, err)?;
     // A REFUSAL OUTRANKS ADVICE ABOUT THE SAME CALL, which is this function's own
     // rule rather than a new one: the nudge block above keeps a module's line out
@@ -29949,7 +29959,6 @@ fn compose(
     envelope: &hook::Envelope,
     facts: &hook::Facts<'_>,
 ) -> hook::Decision {
-    show_policy_input(facts.files, envelope, facts);
     match handled {
         Some(hook::Decision::Preapproved(reason)) => {
             match hook::adjudicate(policy, envelope, facts) {
@@ -29973,12 +29982,8 @@ fn compose(
     }
 }
 
-/// `adjudicate --show-input`, stored at every dispatch (CLOUD-2696). Never
-/// set-once (#1276): a second in-process call asking for the input was
-/// answered by the first call's flag.
-static SHOW_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Store the policy input this call produced and print its pointer, when asked.
+/// Store the policy input this call produced and print its pointer: a call
+/// that asked (`adjudicate --show-input`, CLOUD-2696) reaches this.
 ///
 /// STORED AND POINTED AT, NEVER PRINTED (rule 4): the input carries the call's
 /// whole argv and every projected fact, so it goes where every other stored
@@ -29988,10 +29993,9 @@ fn show_policy_input(
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
     facts: &hook::Facts<'_>,
+    // The call's own error stream, so an in-process call reads its pointer.
+    err: &mut dyn Write,
 ) {
-    if !SHOW_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
     let Some(input) = hook::policy_input(envelope, facts) else {
         return;
     };
@@ -30007,11 +30011,7 @@ fn show_policy_input(
     let Ok((path, index)) = capture::result_view(files, &root, &stored, &input) else {
         return;
     };
-    let _ = writeln!(
-        crate::exec::stderr(),
-        "{}",
-        capture::pointer_line(&path, &index, &[&stored])
-    );
+    let _ = writeln!(err, "{}", capture::pointer_line(&path, &index, &[&stored]));
 }
 
 /// Fill the advisory buffer from the two producers that ride a batch boundary.
