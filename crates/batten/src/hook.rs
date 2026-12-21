@@ -4520,8 +4520,7 @@ impl Policy {
     /// a layer `hook` may not reach (`module-layering.rego`); the caller above
     /// both passes `mcp::answers` over its own resolved config.
     pub fn from_resolved(
-        stores: &dyn batten_facts::unit_store::Stores,
-        files: &dyn crate::fsio::files::Files,
+        cache: &crate::config::ParseCache,
         resolved: &Resolved,
         harness: Harness,
         root: &std::path::Path,
@@ -4655,7 +4654,7 @@ impl Policy {
             // reported.
             // A census of its own: a mediated call reports no evaluator census.
             bundles: crate::policy::load(
-                (&std::sync::Arc::default(), stores, files),
+                (&std::sync::Arc::default(), cache.stores(), cache.files()),
                 root,
                 &resolved
                     .rules
@@ -4668,7 +4667,7 @@ impl Policy {
                         crate::preset_catalog::in_force(
                             rule.preset.as_deref(),
                             Some(harness),
-                            &|key| batten_ambient::host::var(key),
+                            &|key| cache.env().var(key),
                         )
                     })
                     .cloned()
@@ -4695,7 +4694,7 @@ impl Policy {
                     .iter()
                     .filter_map(|rule| rule.preset.as_deref()),
                 Some(harness),
-                &|key| batten_ambient::host::var(key),
+                &|key| cache.env().var(key),
             ),
             verdicts: crate::policy::registry_shared(&resolved.verdicts)?,
             // The root the caller already resolved to find this config, kept
@@ -19596,8 +19595,7 @@ deny contains "refused by themodule" if {
                 crate::resolve::resolve(&cache_off(), &dir, &crate::resolve::Overrides::default())
                     .expect("the authority resolves");
             let policy = Policy::from_resolved(
-                &batten_facts::unit_store::OnDisk,
-                &files,
+                &cache_off(),
                 &resolved,
                 Harness::ExitCode,
                 &dir,
@@ -24657,8 +24655,7 @@ deny contains "refused by themodule" if {
             crate::resolve::resolve(&cache_off(), &dir, &crate::resolve::Overrides::default())
                 .expect("the authority resolves");
         let policy = Policy::from_resolved(
-            &batten_facts::unit_store::OnDisk,
-            &files,
+            &cache_off(),
             &resolved,
             Harness::ExitCode,
             &dir,
@@ -24669,6 +24666,44 @@ deny contains "refused by themodule" if {
         let ids: Vec<&str> = policy.shapes.iter().map(|rule| rule.id.as_str()).collect();
         assert_eq!(ids, ["mediated-gate"]);
         assert_eq!(policy.bundles.len(), 1);
+    }
+
+    /// The host a detected preset forces is read from the run's environment.
+    ///
+    /// Fails by: `from_resolved` reading the process slot, so both runs see
+    /// the host's own `CLAUDE_CODE_REMOTE` and force the same host.
+    #[test]
+    fn a_forced_host_is_detected_in_the_runs_environment() {
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("forced-host");
+        files
+            .replace_at(
+                dir.join("batten.toml"),
+                "version = 1\n\n[[rule]]\nid = \"plan write refused\"\n\
+                 kind = \"policy\"\nscope = \"mediated_call\"\n\
+                 preset = \"claude-code-cloud\"\nseverity = \"deny\"\n",
+            )
+            .expect("write authority");
+        let host = |env: batten_ambient::host::HostEnv| {
+            let cache = <crate::config::ParseCache>::off()
+                .with_files(std::sync::Arc::new(files.clone()))
+                .with_host_env(env);
+            let resolved =
+                crate::resolve::resolve(&cache, &dir, &crate::resolve::Overrides::default())
+                    .expect("the authority resolves");
+            Policy::from_resolved(&cache, &resolved, Harness::ClaudeCode, &dir, None, &|_| {
+                false
+            })
+            .expect("loads")
+            .forced_host()
+        };
+        let cloud =
+            host(batten_ambient::host::HostEnv::default().set("CLAUDE_CODE_REMOTE", "true"));
+        let elsewhere = host(batten_ambient::host::HostEnv::default().unset("CLAUDE_CODE_REMOTE"));
+        assert_eq!(
+            (cloud, elsewhere),
+            (Some(crate::environment::Host::Disposable), None)
+        );
     }
 
     /// A read route whose server no declared source resolves is not offered.
@@ -24705,8 +24740,7 @@ deny contains "refused by themodule" if {
         });
         resolved.mcp = Some(mcp);
         let policy = Policy::from_resolved(
-            &batten_facts::unit_store::OnDisk,
-            &files,
+            &cache_off(),
             &resolved,
             Harness::ExitCode,
             &dir,

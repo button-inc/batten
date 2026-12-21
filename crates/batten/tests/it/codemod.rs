@@ -1075,6 +1075,46 @@ fn a_leading_argument_is_respelled_by_its_binding() {
     );
 }
 
+/// A run of leading arguments one value now carries is respelled as that
+/// value: a `from` text naming two arguments matches a call whose first two
+/// arguments are those texts, and both become `to`; a call whose first two
+/// differ, a call passing only one of them, a qualified call of another path
+/// and a tuple of the same texts are left, and a second run rewrites nothing.
+///
+/// Fails by: only the first of the two respelled (the call keeps the second
+/// and passes one argument too many), a call with fewer arguments cut, or
+/// the tuple taken for the pair.
+#[test]
+fn a_run_of_leading_arguments_is_respelled_as_one() {
+    const FROM: &[&str] = &["cache.stores(), cache.files()"];
+    const SOURCE: &str = "fn a() { Policy::from_resolved(cache.stores(), cache.files(), &r);\n    \
+                          Policy::from_resolved(cache.stores() , cache.files(), &q);\n    \
+                          Policy::from_resolved(cache.stores(), other, &r);\n    \
+                          Policy::from_resolved(cache.stores());\n    \
+                          Policy::from_resolved((cache.stores(), cache.files()), &r);\n    \
+                          Other::from_resolved(cache.stores(), cache.files(), &r); }\n";
+    let respelled = |text: &str| {
+        codemod::respell_leading_argument(
+            text,
+            Edition::E2024,
+            "Policy::from_resolved",
+            (FROM, "cache", &[]),
+        )
+        .expect("parses")
+    };
+    let once = respelled(SOURCE);
+    assert_eq!(
+        once,
+        "fn a() { Policy::from_resolved(cache, &r);\n    \
+         Policy::from_resolved(cache, &q);\n    \
+         Policy::from_resolved(cache.stores(), other, &r);\n    \
+         Policy::from_resolved(cache.stores());\n    \
+         Policy::from_resolved((cache.stores(), cache.files()), &r);\n    \
+         Other::from_resolved(cache.stores(), cache.files(), &r); }\n"
+    );
+    assert_eq!(respelled(&once), once);
+}
+
 /// A call made for its effect hands back a value the case now holds: each
 /// statement `stand_up(..);`, and each discarded `let _ = stand_up(..);`,
 /// becomes `let forge = stand_up(..);`. A call

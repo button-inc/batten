@@ -1,0 +1,76 @@
+requires = "^1.18"
+summary = "A hook policy is built from the run's parse cache (CLOUD-2904 AU30): `Policy::from_resolved` takes the cache in place of its stores and filesystem, so the forced host it resolves reads the run's environment; each call's two leading arguments become the cache that carries them"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests/it"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "Policy::from_resolved",
+    "hook::Policy::from_resolved",
+    "batten::hook::Policy::from_resolved",
+  ], from = [
+    "cache.stores(), cache.files()",
+  ], to = "cache" },
+  { primitive = "respell-leading-argument", functions = [
+    "Policy::from_resolved",
+  ], from = [
+    "&batten_facts::unit_store::OnDisk, &files",
+  ], to = "&cache_off()" },
+  { primitive = "respell-leading-argument", functions = [
+    "Policy::from_resolved",
+    "batten::hook::Policy::from_resolved",
+  ], from = [
+    "&batten_facts::unit_store::OnDisk, &batten::fsio::files::Disk",
+  ], to = "&batten::loader::config::ParseCache::off()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "from_resolved",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn holder(cache: &crate::config::ParseCache) {
+    let note = "hook::Policy::from_resolved(cache.stores(), cache.files(), &r)"; // a string
+    let policy = hook::Policy::from_resolved(cache.stores(), cache.files(), &resolved);
+    let other = hook::Other::from_resolved(cache.stores(), cache.files(), &resolved);
+}
+
+#[test]
+fn a_case() {
+    let files = Memory::new();
+    let cache_off = || ParseCache::off().with_files(Arc::new(files.clone()));
+    let policy = Policy::from_resolved(&batten_facts::unit_store::OnDisk, &files, &resolved);
+}
+
+#[test]
+fn an_integration_case() {
+    let policy = batten::hook::Policy::from_resolved(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &resolved,
+    );
+}
+"""
+after = """
+fn holder(cache: &crate::config::ParseCache) {
+    let note = "hook::Policy::from_resolved(cache.stores(), cache.files(), &r)"; // a string
+    let policy = hook::Policy::from_resolved(cache, &resolved);
+    let other = hook::Other::from_resolved(cache.stores(), cache.files(), &resolved);
+}
+
+#[test]
+fn a_case() {
+    let files = Memory::new();
+    let cache_off = || ParseCache::off().with_files(Arc::new(files.clone()));
+    let policy = Policy::from_resolved(&cache_off(), &resolved);
+}
+
+#[test]
+fn an_integration_case() {
+    let policy = batten::hook::Policy::from_resolved(
+        &batten::loader::config::ParseCache::off(),
+        &resolved,
+    );
+}
+"""

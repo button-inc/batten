@@ -28557,15 +28557,9 @@ fn config_write_breaks(
             let mut moved = overrides.clone();
             moved.config_in = Some(scratch.to_string_lossy().into_owned());
             resolve::resolve(cache, root, &moved).and_then(|resolved| {
-                hook::Policy::from_resolved(
-                    cache.stores(),
-                    cache.files(),
-                    &resolved,
-                    harness,
-                    root,
-                    None,
-                    &|server| mcp_answers(cache.files(), &resolved, root, server),
-                )
+                hook::Policy::from_resolved(cache, &resolved, harness, root, None, &|server| {
+                    mcp_answers(cache.files(), &resolved, root, server)
+                })
             })
         });
     let _removed = std::fs::remove_dir_all(&scratch);
@@ -37696,8 +37690,7 @@ fn load_hook_config(
     }
     let resolved = HookLoads::resolve(loads, cache, here, overrides)?;
     let policy = hook::Policy::from_resolved(
-        cache.stores(),
-        cache.files(),
+        cache,
         &resolved,
         harness,
         here,
@@ -43676,15 +43669,9 @@ pub fn land_ready_owes(
         }
     }
     resolved.rules = kept.into();
-    let built = hook::Policy::from_resolved(
-        cache.stores(),
-        cache.files(),
-        &resolved,
-        harness,
-        root,
-        None,
-        &|server| mcp_answers(cache.files(), &resolved, root, server),
-    )?;
+    let built = hook::Policy::from_resolved(cache, &resolved, harness, root, None, &|server| {
+        mcp_answers(cache.files(), &resolved, root, server)
+    })?;
     let policy = &built;
     // BARE, so no branch name is ever spliced into a command line to be parsed.
     let raw = batten_facts::json::json!({

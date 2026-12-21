@@ -74,8 +74,7 @@ fn module_policy(dir: &Path) -> Policy {
     )
     .expect("the config resolves");
     Policy::from_resolved(
-        &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::loader::config::ParseCache::off(),
         &resolved,
         Harness::ExitCode,
         dir,

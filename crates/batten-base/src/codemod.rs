@@ -1532,7 +1532,10 @@ pub fn drop_leading_argument(
 /// other (18 Dec). `to` outside `from` makes
 /// a re-run rewrite nothing. A non-empty `within` respells only the calls
 /// inside a function of one of those names (schema 1.13): the binding `to`
-/// names exists where it was bound, not across the file.
+/// names exists where it was bound, not across the file. A `from` text with
+/// top-level commas (`a, b`) names that many leading arguments of a parsed
+/// call, matched and replaced by `to` together; inside a macro's tokens only a
+/// single first argument is matched.
 ///
 /// # Errors
 ///
@@ -1580,13 +1583,26 @@ pub fn respell_leading_argument(
         if !within.is_empty() && !inside {
             continue;
         }
-        let Some(first) = call.arg_list().and_then(|list| list.args().next()) else {
+        let Some(list) = call.arg_list() else {
             continue;
         };
-        let written = squeezed(&first.syntax().text().to_string());
-        if from.iter().any(|named| squeezed(named) == written) {
-            let range = first.syntax().text_range();
-            spans.push(usize::from(range.start())..usize::from(range.end()));
+        let args: Vec<ast::Expr> = list.args().collect();
+        // A RUN OF LEADING ARGUMENTS (21 Dec): a `from` text with top-level
+        // commas names that many arguments, matched and respelled together,
+        // so two values one value now carries (`cache.stores(),
+        // cache.files()`) become that one value.
+        for named in from {
+            let count = top_level_arguments(named);
+            let (Some(opening), Some(closing)) = (args.first(), args.get(count.saturating_sub(1)))
+            else {
+                continue;
+            };
+            let span = usize::from(opening.syntax().text_range().start())
+                ..usize::from(closing.syntax().text_range().end());
+            if squeezed(source.get(span.clone()).unwrap_or_default()) == squeezed(named) {
+                spans.push(span);
+                break;
+            }
         }
     }
     // INSIDE A MACRO'S TOKENS TOO (18 Dec, AU27): the lease cases call
@@ -1613,6 +1629,31 @@ pub fn respell_leading_argument(
         out.replace_range(span, to);
     }
     Ok(out)
+}
+
+/// How many arguments `text` spells: one more than its commas outside any
+/// bracket or string. `(a, b)` is one argument; `a, b` is two.
+fn top_level_arguments(text: &str) -> usize {
+    let (mut depth, mut quoted, mut escaped, mut count) = (0_usize, false, false, 1);
+    for c in text.chars() {
+        if quoted {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => count += 1,
+            _ => {}
+        }
+    }
+    count
 }
 
 /// The first argument of each bare call of `function` inside a macro's token
