@@ -86,7 +86,7 @@ fn sealed_under(
             .join("mutate")
             .join("schema")
             .join("reach");
-        let sealed = batten::mutate::schema::sealed_cases(&base);
+        let sealed = batten::mutate::schema::sealed_cases(&batten_facts::unit_store::OnDisk, &base);
         let probed = sealed
             .iter()
             .filter_map(|record| batten::mutate::schema::Format::load(&base, &record.format))
@@ -437,6 +437,7 @@ impl batten::mutate::schema::Suite for PromiseSuite {
         for n in 0..self.units {
             let case = (format!("u{n}"), String::from("units::u"));
             batten::mutate::schema::write_case_record(
+                &batten_facts::unit_store::OnDisk,
                 base,
                 (&case.0, &case.1),
                 &[format!("units/u/{n}.txt")],

@@ -285,6 +285,7 @@ fn seed_selected_reading(
     }
     assert_eq!(
         schema::seal_tested_with(
+            &batten_facts::unit_store::OnDisk,
             base,
             &schema::Sources::new(repo),
             &resources,
@@ -478,9 +479,14 @@ fn judged(repo: &std::path::Path, env: &str) -> batten::mutate::resume::Judged {
     use batten::mutate::resume;
     batten::durable::unsynced_in_this_process();
     let resources = tree_ids(repo);
-    resume::held_census_in(repo, &reach_beside(repo), &resources, env, || {
-        Ok(resume::case_build_digest_with(&resources, COMPILER))
-    })
+    resume::held_census_in(
+        &batten_facts::unit_store::OnDisk,
+        repo,
+        &reach_beside(repo),
+        &resources,
+        env,
+        || Ok(resume::case_build_digest_with(&resources, COMPILER)),
+    )
     .expect("judge the reach store")
 }
 
@@ -745,7 +751,14 @@ fn reseal_tree(root: &std::path::Path) {
         digest: schema::DIGEST_VERSION.to_owned(),
         ..schema::Format::default()
     };
-    schema::seal_tested(&reach_beside(root), root, &tree_ids(root), &format).expect("reseal");
+    schema::seal_tested(
+        &batten_facts::unit_store::OnDisk,
+        &reach_beside(root),
+        root,
+        &tree_ids(root),
+        &format,
+    )
+    .expect("reseal");
 }
 
 /// KEY MODEL 2f (#1276, 10 Dec): a file a ran item holds by an include moves
@@ -948,7 +961,7 @@ fn a_sealed_selection_digest_is_the_recorded_one() {
         .join("schema")
         .join("reach");
     let sealed: std::collections::BTreeMap<String, String> =
-        batten::mutate::schema::sealed_cases(&base)
+        batten::mutate::schema::sealed_cases(&batten_facts::unit_store::OnDisk, &base)
             .into_iter()
             .map(|record| (record.case.0, record.tested))
             .collect();
@@ -997,7 +1010,7 @@ fn a_selection_digest_over_uses_and_files_is_the_recorded_one() {
         .join("schema")
         .join("reach");
     let sealed: std::collections::BTreeMap<String, String> =
-        batten::mutate::schema::sealed_cases(&base)
+        batten::mutate::schema::sealed_cases(&batten_facts::unit_store::OnDisk, &base)
             .into_iter()
             .map(|record| (record.case.0, record.tested))
             .collect();
@@ -1030,9 +1043,13 @@ fn the_census_reaches_the_lap_record() {
     let resources =
         schema::resource_ids(&batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree"))
             .expect("the fixture's content ids");
-    let judged = resume::held_census_with(&repo, &resources, "", || {
-        Ok(resume::case_build_digest_with(&resources, COMPILER))
-    })
+    let judged = resume::held_census_with(
+        &batten_facts::unit_store::OnDisk,
+        &repo,
+        &resources,
+        "",
+        || Ok(resume::case_build_digest_with(&resources, COMPILER)),
+    )
     .expect("judge the reach store");
     let err = resume::census_said(Ok(&judged.census));
     resume::record_census(

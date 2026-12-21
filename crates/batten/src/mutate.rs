@@ -5057,8 +5057,11 @@ fn case_names(text: &str, extension: &str) -> Vec<String> {
 /// The keys recorded caught; an unreadable record is an empty one. A line is a
 /// bare key (a change's pass, or a row recorded before #1276) or a row's
 /// `key<TAB>verdict` ([`record_row`]); only `caught` answers here.
-fn recorded_caught(record: &Path) -> std::collections::HashSet<String> {
-    recorded_rows(record)
+fn recorded_caught(
+    stores: &dyn batten_facts::unit_store::Stores,
+    record: &Path,
+) -> std::collections::HashSet<String> {
+    recorded_rows(stores, record)
         .into_iter()
         .filter(|(_, verdict)| *verdict == Verdict::Caught)
         .map(|(key, _)| key)
@@ -5067,8 +5070,11 @@ fn recorded_caught(record: &Path) -> std::collections::HashSet<String> {
 
 /// Every row verdict recorded, the latest per key: `caught`, or `survived`
 /// with the case it wanted. A bare key is a caught one.
-fn recorded_rows(record: &Path) -> std::collections::HashMap<String, Verdict> {
-    let text: String = row_store(record, false)
+fn recorded_rows(
+    stores: &dyn batten_facts::unit_store::Stores,
+    record: &Path,
+) -> std::collections::HashMap<String, Verdict> {
+    let text: String = row_store(stores, record, false)
         .and_then(|units| units.scan(batten_facts::unit_store::MUTATE_ROW).ok())
         .unwrap_or_default()
         .into_iter()
@@ -5082,14 +5088,15 @@ fn recorded_rows(record: &Path) -> std::collections::HashMap<String, Verdict> {
 /// a later verdict for a key replaces the earlier as its later line did. A
 /// read never makes one.
 fn row_store(
+    stores: &dyn batten_facts::unit_store::Stores,
     record: &Path,
     create: bool,
 ) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
     let store = record.parent()?.join(batten_facts::unit_store::REACH_FILE);
-    if !create && !store.is_file() {
+    if !create && !stores.is_file(&store) {
         return None;
     }
-    batten_facts::unit_store::open_shared(&store).ok()
+    stores.open(&store).ok()
 }
 
 /// The row verdicts a record's text holds, one `<key>\t<verdict>` line each.
@@ -5114,11 +5121,15 @@ fn parsed_rows(text: &str) -> std::collections::HashMap<String, Verdict> {
 /// sweep wrote into `work` before #1276 moved it, so a record left there is
 /// read once more rather than judged again. A key in both answers as the state
 /// directory has it.
-fn rows_recorded_for(record: &Path, work: &Path) -> std::collections::HashMap<String, Verdict> {
+fn rows_recorded_for(
+    stores: &dyn batten_facts::unit_store::Stores,
+    record: &Path,
+    work: &Path,
+) -> std::collections::HashMap<String, Verdict> {
     let mut rows = parsed_rows(
         &crate::fsio::stream::source_text(work.join(CAUGHT_RECORD)).unwrap_or_default(),
     );
-    rows.extend(recorded_rows(record));
+    rows.extend(recorded_rows(stores, record));
     rows
 }
 
@@ -5134,14 +5145,19 @@ fn recorded_finding(name: &str, gate: &Gate, row: &Row, verdict: &Verdict) -> Op
 
 /// Append one caught key, whole-line so a torn tail never fuses two keys. Best
 /// effort: a key not recorded is a row run again.
-fn record_caught(record: &Path, key: &str) {
-    record_row(record, key, &Verdict::Caught);
+fn record_caught(stores: &dyn batten_facts::unit_store::Stores, record: &Path, key: &str) {
+    record_row(stores, record, key, &Verdict::Caught);
 }
 
 /// Append a row's verdict under its key, when it is one the key decides:
 /// `caught` or `survived`. A could-not-look verdict (a timeout, a suite that
 /// did not run) says nothing about the row and is judged again.
-fn record_row(record: &Path, key: &str, verdict: &Verdict) {
+fn record_row(
+    stores: &dyn batten_facts::unit_store::Stores,
+    record: &Path,
+    key: &str,
+    verdict: &Verdict,
+) {
     let line = match verdict {
         Verdict::Caught => format!("{key}\tcaught\n"),
         Verdict::Survived { want } if !want.contains(['\t', '\n']) => {
@@ -5149,7 +5165,7 @@ fn record_row(record: &Path, key: &str, verdict: &Verdict) {
         }
         _ => return,
     };
-    if let Some(units) = row_store(record, true) {
+    if let Some(units) = row_store(stores, record, true) {
         let _ = units.put(
             batten_facts::unit_store::MUTATE_ROW,
             key.as_bytes(),
@@ -5253,8 +5269,8 @@ impl ChangePass {
 
     /// Whether this change already passed whole under the same key.
     #[must_use]
-    pub fn passed(&self) -> bool {
-        recorded_caught(&self.inputs.record_path()).contains(&self.key)
+    pub fn passed(&self, stores: &dyn batten_facts::unit_store::Stores) -> bool {
+        recorded_caught(stores, &self.inputs.record_path()).contains(&self.key)
     }
 
     /// Record this change as passing whole, ONLY WHERE THE TREE STILL KEYS AS
@@ -5265,7 +5281,7 @@ impl ChangePass {
         if self.inputs.key(cache).as_deref() != Some(self.key.as_str()) {
             return;
         }
-        record_caught(&self.inputs.record_path(), &self.key);
+        record_caught(cache.stores(), &self.inputs.record_path(), &self.key);
     }
 }
 
@@ -5402,13 +5418,14 @@ impl CargoPass {
 
     /// Whether a run under the same key already passed whole.
     #[must_use]
-    pub fn passed(&self) -> bool {
-        recorded_caught(&record_dir(&self.root).join(CARGO_PASSED_RECORD)).contains(&self.key)
+    pub fn passed(&self, stores: &dyn batten_facts::unit_store::Stores) -> bool {
+        recorded_caught(stores, &record_dir(&self.root).join(CARGO_PASSED_RECORD))
+            .contains(&self.key)
     }
 
     /// Record this run as passing whole, ONLY WHERE THE TREE STILL KEYS AS IT
     /// DID WHEN THE RUN BEGAN: an edit made while it ran was never judged.
-    pub fn record(&self) {
+    pub fn record(&self, stores: &dyn batten_facts::unit_store::Stores) {
         let now = cargo_pass_key(
             &self.root,
             self.diff.as_deref(),
@@ -5416,7 +5433,11 @@ impl CargoPass {
             &|name| batten_ambient::host::var(name),
         );
         if now.as_deref() == Some(self.key.as_str()) {
-            record_caught(&record_dir(&self.root).join(CARGO_PASSED_RECORD), &self.key);
+            record_caught(
+                stores,
+                &record_dir(&self.root).join(CARGO_PASSED_RECORD),
+                &self.key,
+            );
         }
     }
 }
@@ -5998,6 +6019,7 @@ fn absent_runner_findings<'a>(
 /// Every row verdict recorded for `work` and in `record`, none when
 /// `bypassed`, and the keys of those recorded caught.
 fn recorded_and_caught(
+    stores: &dyn batten_facts::unit_store::Stores,
     record: &Path,
     work: &Path,
     bypassed: bool,
@@ -6008,7 +6030,7 @@ fn recorded_and_caught(
     let recorded = if bypassed {
         std::collections::HashMap::new()
     } else {
-        rows_recorded_for(record, work)
+        rows_recorded_for(stores, record, work)
     };
     let caught = recorded
         .iter()
@@ -6071,6 +6093,7 @@ pub fn sweep_shard(
     shard: Option<(usize, usize)>,
     progress: &mut dyn std::io::Write,
 ) -> Result<Sweep> {
+    let stores = cache.stores();
     let (mut findings, runnable) = gates_of_shard(root, names, shard);
     // THE SHARD'S ROWS, numbered across the runnable gates in sorted order, so
     // one numbering partitions the rows between the shards.
@@ -6113,7 +6136,7 @@ pub fn sweep_shard(
     // is replayed and nothing is recorded, so the run judges every row itself.
     let bypassed = crate::step::bypassed();
     let record = record_dir(root).join(CAUGHT_RECORD);
-    let (recorded, caught) = recorded_and_caught(&record, &work, bypassed);
+    let (recorded, caught) = recorded_and_caught(stores, &record, &work, bypassed);
     let mut staged = Staged::new(root, work)?;
     let prebuilt = build_if_owed(cache, root, &holding, registry, &caught, &staged, progress);
     let mut declared = 0;
@@ -6134,7 +6157,7 @@ pub fn sweep_shard(
         let started = std::time::Instant::now();
         let verdict = judge_row(cache, root, &mut staged, gate, row, prebuilt.as_ref())?;
         if !bypassed {
-            record_row(&record, &key, &verdict);
+            record_row(stores, &record, &key, &verdict);
         }
         let _ = crate::mutate::progress!(
             progress,
@@ -9668,16 +9691,27 @@ mod tests {
             dir.display()
         );
         let record = fixture("row-record-file").join(CAUGHT_RECORD);
-        record_row(&record, "k-caught", &Verdict::Caught);
         record_row(
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            "k-caught",
+            &Verdict::Caught,
+        );
+        record_row(
+            &batten_facts::unit_store::OnDisk,
             &record,
             "k-survived",
             &Verdict::Survived {
                 want: String::from("case_a"),
             },
         );
-        record_row(&record, "k-timeout", &Verdict::SuiteTimedOut { seconds: 9 });
-        let rows = recorded_rows(&record);
+        record_row(
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            "k-timeout",
+            &Verdict::SuiteTimedOut { seconds: 9 },
+        );
+        let rows = recorded_rows(&batten_facts::unit_store::OnDisk, &record);
         assert!(!record.exists(), "a row per key, no record file");
         assert_eq!(rows.get("k-caught"), Some(&Verdict::Caught));
         assert_eq!(
@@ -9688,7 +9722,7 @@ mod tests {
         );
         assert!(!rows.contains_key("k-timeout"), "a timeout is judged again");
         assert_eq!(
-            recorded_caught(&record),
+            recorded_caught(&batten_facts::unit_store::OnDisk, &record),
             ["k-caught"].map(String::from).into_iter().collect()
         );
     }
@@ -11052,15 +11086,35 @@ mod record_row_tests {
         let survived = |want: &str| Verdict::Survived {
             want: want.to_owned(),
         };
-        record_row(&record, "k1", &survived("a\tb"));
-        record_row(&record, "k2", &survived("a\nb"));
+        record_row(
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            "k1",
+            &survived("a\tb"),
+        );
+        record_row(
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            "k2",
+            &survived("a\nb"),
+        );
         assert!(
-            super::recorded_rows(&record).is_empty(),
+            super::recorded_rows(&batten_facts::unit_store::OnDisk, &record).is_empty(),
             "nothing torn is written"
         );
-        record_row(&record, "k3", &survived("ok"));
-        record_row(&record, "k4", &Verdict::Caught);
-        let rows = super::recorded_rows(&record);
+        record_row(
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            "k3",
+            &survived("ok"),
+        );
+        record_row(
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            "k4",
+            &Verdict::Caught,
+        );
+        let rows = super::recorded_rows(&batten_facts::unit_store::OnDisk, &record);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows.get("k3"), Some(&survived("ok")));
         assert_eq!(rows.get("k4"), Some(&Verdict::Caught));
@@ -11073,18 +11127,26 @@ mod record_row_tests {
     fn only_a_caught_row_is_read_back_as_caught() {
         let dir = crate::scratch::scratch("mutate-recorded-and-caught");
         let record = dir.join("record");
-        record_row(&record, "k1", &Verdict::Caught);
         record_row(
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            "k1",
+            &Verdict::Caught,
+        );
+        record_row(
+            &batten_facts::unit_store::OnDisk,
             &record,
             "k2",
             &Verdict::Survived {
                 want: "ok".to_owned(),
             },
         );
-        let (recorded, caught) = super::recorded_and_caught(&record, &dir, false);
+        let (recorded, caught) =
+            super::recorded_and_caught(&batten_facts::unit_store::OnDisk, &record, &dir, false);
         assert_eq!(recorded.len(), 2);
         assert_eq!(caught, std::collections::HashSet::from(["k1".to_owned()]));
-        let (recorded, caught) = super::recorded_and_caught(&record, &dir, true);
+        let (recorded, caught) =
+            super::recorded_and_caught(&batten_facts::unit_store::OnDisk, &record, &dir, true);
         assert!(recorded.is_empty() && caught.is_empty());
     }
 }

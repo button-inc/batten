@@ -1,0 +1,84 @@
+requires = "^1.18"
+summary = "The third ring of the mutation sweep's unit-store callers takes where the run keeps its unit stores (AU31): a case record is built over the run's stores, and the sweep's record, journal, seal and carry readers take them; the shard runner binds them from the run's parse cache; cases hand the disk set until they own an in-memory one"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/stable.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/unit_store.rs",
+  "crates/batten/tests/it/step_journal.rs",
+  "crates/batten/tests/it/mutate_schema.rs",
+  "crates/batten/tests/it/receipt_conformance_traced.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "CaseRecord::at",
+    "recorded_caught",
+    "record_caught",
+    "rows_recorded_for",
+    "journal_or_say",
+    "build_journaled",
+    "prune_unreadable",
+    "schema::prune_unreadable",
+    "sealed_cases",
+    "schema::sealed_cases",
+    "batten::mutate::schema::sealed_cases",
+    "seal_tested_with",
+    "schema::seal_tested_with",
+    "failed_records",
+    "finished_cases",
+    "carried_unless_ci",
+    "drop_cases",
+    "passed_count",
+    "schema::passed_count",
+    "batten::mutate::schema::passed_count",
+    "done_count",
+    "in_flight_records",
+    "mutate::schema::in_flight_records",
+    "red_records",
+    "store_failures",
+    "carry_indexed",
+    "collect_reach",
+    "seal_reach",
+    "seal_leftovers",
+    "record_reach",
+    "records_held",
+    "pack_record",
+    "schema::pack_record",
+    "super::stable::judge",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "bind-at-entry", within = [
+    "sweep_shard",
+  ], statement = "let stores = cache.stores();" },
+]
+
+[[fixtures]]
+before = """
+fn records_held(base: &std::path::Path) -> usize {
+    case_dirs(stores, base).len()
+}
+pub fn sweep_shard(cache: &crate::config::ParseCache, root: &Path) -> usize {
+    let note = "records_held(root)"; // a decoy in a string
+    records_held(root) + CaseRecord::at(root).files().len()
+}
+fn other(root: &Path) -> usize {
+    // records_held(root) in a comment
+    x::records_held(root) + CaseRecord::of(root).len()
+}
+"""
+after = """
+fn records_held(stores: &dyn batten_facts::unit_store::Stores, base: &std::path::Path) -> usize {
+    case_dirs(stores, base).len()
+}
+pub fn sweep_shard(cache: &crate::config::ParseCache, root: &Path) -> usize {
+    let stores = cache.stores();
+    let note = "records_held(root)"; // a decoy in a string
+    records_held(stores, root) + CaseRecord::at(stores, root).files().len()
+}
+fn other(root: &Path) -> usize {
+    // records_held(root) in a comment
+    x::records_held(root) + CaseRecord::of(root).len()
+}
+"""

@@ -59,8 +59,13 @@ fn asks_twice(value: Option<&str>) -> bool {
 /// # Errors
 ///
 /// The witness cannot be written.
-pub fn keep(base: &Path, case: &Case, functions: &BTreeSet<String>) -> anyhow::Result<()> {
-    let units = super::schema::units_for(base, true)
+pub fn keep(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &Path,
+    case: &Case,
+    functions: &BTreeSet<String>,
+) -> anyhow::Result<()> {
+    let units = super::schema::units_for(stores, base, true)
         .ok_or_else(|| anyhow::anyhow!("witness: the unit store will not open"))?;
     let mut body = format!("{}\t{}\n", case.0, case.1);
     for function in functions {
@@ -85,9 +90,9 @@ fn witness_key(case: &Case) -> String {
 /// Every witness kept under the reach directory `base`; a file that does not
 /// parse is no witness.
 #[must_use]
-pub fn witnesses(base: &Path) -> Witness {
+pub fn witnesses(stores: &dyn batten_facts::unit_store::Stores, base: &Path) -> Witness {
     let mut held = Witness::new();
-    let rows = super::schema::units_for(base, false)
+    let rows = super::schema::units_for(stores, base, false)
         .and_then(|units| units.scan(WITNESSES).ok())
         .unwrap_or_default();
     for row in rows {
@@ -111,11 +116,11 @@ pub fn witnesses(base: &Path) -> Witness {
 /// # Errors
 ///
 /// The witnesses cannot be removed.
-pub fn clear(base: &Path) -> anyhow::Result<()> {
+pub fn clear(stores: &dyn batten_facts::unit_store::Stores, base: &Path) -> anyhow::Result<()> {
     if !base.join(batten_facts::unit_store::REACH_FILE).exists() {
         return Ok(());
     }
-    let units = super::schema::units_for(base, false)
+    let units = super::schema::units_for(stores, base, false)
         .ok_or_else(|| anyhow::anyhow!("witness: the unit store will not open"))?;
     units
         .retain(WITNESSES, &|_| false)
@@ -218,14 +223,18 @@ pub fn refuse(moved: &[Moved], compared: usize) -> anyhow::Result<()> {
 /// # Errors
 ///
 /// A case moved, or the witnesses cannot be removed.
-pub fn judge(base: &Path, after: &Witness) -> anyhow::Result<usize> {
-    let before = witnesses(base);
+pub fn judge(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &Path,
+    after: &Witness,
+) -> anyhow::Result<usize> {
+    let before = witnesses(stores, base);
     let compared = before
         .keys()
         .filter(|case| after.contains_key(*case))
         .count();
     let moved = moved(&before, after);
-    clear(base)?;
+    clear(stores, base)?;
     refuse(&moved, compared)?;
     Ok(compared)
 }
@@ -249,13 +258,31 @@ mod tests {
     #[test]
     fn a_witness_reads_back_as_kept_and_is_cleared_once_judged() {
         let base = crate::scratch::scratch("stable-witness-roundtrip");
-        keep(&base, &case("a"), &set(&["f1", "f2"])).unwrap();
-        keep(&base, &case("b"), &set(&[])).unwrap();
-        let held = witnesses(&base);
+        keep(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &case("a"),
+            &set(&["f1", "f2"]),
+        )
+        .unwrap();
+        keep(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &case("b"),
+            &set(&[]),
+        )
+        .unwrap();
+        let held = witnesses(&batten_facts::unit_store::OnDisk, &base);
         assert_eq!(held.get(&case("a")), Some(&set(&["f1", "f2"])));
         assert_eq!(held.get(&case("b")), Some(&set(&[])));
-        assert_eq!(judge(&base, &held).unwrap(), 2);
-        assert!(witnesses(&base).is_empty(), "cleared once judged");
+        assert_eq!(
+            judge(&batten_facts::unit_store::OnDisk, &base, &held).unwrap(),
+            2
+        );
+        assert!(
+            witnesses(&batten_facts::unit_store::OnDisk, &base).is_empty(),
+            "cleared once judged"
+        );
     }
 
     /// THE GATE FAILS ON A NONDETERMINISTIC CASE. `flaky` ran `timer` on one
@@ -266,13 +293,26 @@ mod tests {
     #[test]
     fn a_case_running_different_functions_over_the_same_inputs_is_refused() {
         let base = crate::scratch::scratch("stable-witness-flaky");
-        keep(&base, &case("flaky"), &set(&["f", "timer"])).unwrap();
-        keep(&base, &case("steady"), &set(&["g"])).unwrap();
+        keep(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &case("flaky"),
+            &set(&["f", "timer"]),
+        )
+        .unwrap();
+        keep(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &case("steady"),
+            &set(&["g"]),
+        )
+        .unwrap();
         let after = Witness::from([
             (case("flaky"), set(&["f", "exit"])),
             (case("steady"), set(&["g"])),
         ]);
-        let refused = judge(&base, &after).expect_err("a flaky case is refused");
+        let refused = judge(&batten_facts::unit_store::OnDisk, &base, &after)
+            .expect_err("a flaky case is refused");
         let said = format!("{refused:#}");
         assert!(said.starts_with(UNSTABLE), "{said}");
         assert!(said.contains("1 of 2 case(s)"), "{said}");
@@ -380,14 +420,17 @@ mod tests {
     #[test]
     fn a_witness_store_that_cannot_be_cleared_is_an_error() {
         let base = crate::scratch::scratch("stable-witness-unremovable");
-        assert!(clear(&base).is_ok(), "nothing to clear is cleared");
+        assert!(
+            clear(&batten_facts::unit_store::OnDisk, &base).is_ok(),
+            "nothing to clear is cleared"
+        );
         std::fs::write(
             base.join(batten_facts::unit_store::REACH_FILE),
             "not a database",
         )
         .unwrap();
         assert!(
-            clear(&base).is_err(),
+            clear(&batten_facts::unit_store::OnDisk, &base).is_err(),
             "a store that cannot be cleared is refused"
         );
     }
@@ -397,13 +440,19 @@ mod tests {
     #[test]
     fn a_witness_is_kept_as_a_row_and_cleared_with_its_table() {
         let base = crate::scratch::scratch("stable-witness-row");
-        keep(&base, &case("green"), &set(&["d0", "d1"])).unwrap();
+        keep(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &case("green"),
+            &set(&["d0", "d1"]),
+        )
+        .unwrap();
         assert!(!base.join("witness").exists(), "no file per case");
         assert_eq!(
-            witnesses(&base),
+            witnesses(&batten_facts::unit_store::OnDisk, &base),
             Witness::from([(case("green"), set(&["d0", "d1"]))])
         );
-        clear(&base).unwrap();
-        assert!(witnesses(&base).is_empty());
+        clear(&batten_facts::unit_store::OnDisk, &base).unwrap();
+        assert!(witnesses(&batten_facts::unit_store::OnDisk, &base).is_empty());
     }
 }

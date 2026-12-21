@@ -1307,7 +1307,12 @@ fn a_second_container_hits_the_step_the_first_ran() {
 fn mutate_state(case: &str, journal: &str, sealed: Option<&str>) -> PathBuf {
     let dir = scratch(&format!("{case}-mutate")).join("schema");
     std::fs::create_dir_all(&dir).unwrap();
-    batten::mutate::schema::journal(&dir.join("verdicts"), journal).unwrap();
+    batten::mutate::schema::journal(
+        &batten_facts::unit_store::OnDisk,
+        &dir.join("verdicts"),
+        journal,
+    )
+    .unwrap();
     if let Some(sealed) = sealed {
         let reach = dir.join("reach");
         std::fs::create_dir_all(reach.join("one")).unwrap();
@@ -1388,7 +1393,10 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         "one line appended, one proven record merged: {pulled:?}"
     );
     assert_eq!(
-        batten::mutate::schema::journal_text(&b.join("verdicts")),
+        batten::mutate::schema::journal_text(
+            &batten_facts::unit_store::OnDisk,
+            &b.join("verdicts")
+        ),
         "k1\tcaught\tm1\nk2\tmissed\tm2\nk3\tcaught\tm3\n",
         "every line held, B's own kept"
     );
@@ -1483,7 +1491,10 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
         &fresh,
     )
     .expect("pull");
-    let journal = batten::mutate::schema::journal_text(&fresh.join("verdicts"));
+    let journal = batten::mutate::schema::journal_text(
+        &batten_facts::unit_store::OnDisk,
+        &fresh.join("verdicts"),
+    );
     assert!(
         journal.contains("ka\tcaught\tma\n"),
         "A's verdict: {journal}"
@@ -1526,7 +1537,12 @@ fn no_publish_of_any_ref_reaches_origin() {
         .join("mutate")
         .join("schema");
     std::fs::create_dir_all(schema.join("reach")).unwrap();
-    batten::mutate::schema::journal(&schema.join("verdicts"), "k\tcaught\tm\n").unwrap();
+    batten::mutate::schema::journal(
+        &batten_facts::unit_store::OnDisk,
+        &schema.join("verdicts"),
+        "k\tcaught\tm\n",
+    )
+    .unwrap();
     std::fs::write(schema.join("reach/sealed"), "a".repeat(64)).unwrap();
     let port_host = host.base.trim_start_matches("https://").to_owned();
     let bare_host = port_host.split(':').next().unwrap().to_owned();

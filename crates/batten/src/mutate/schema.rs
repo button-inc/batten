@@ -4643,15 +4643,18 @@ fn baseline_red(passed: bool, junit: Option<&str>, recorded: Red) -> anyhow::Res
 
 /// Every case under the reach directory `base` whose record finished with a
 /// non-zero exit.
-fn failed_records(base: &std::path::Path) -> BTreeSet<Case> {
-    case_dirs(base)
+fn failed_records(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) -> BTreeSet<Case> {
+    case_dirs(stores, base)
         .into_iter()
         .filter(|dir| {
-            CaseRecord::at(dir)
+            CaseRecord::at(stores, dir)
                 .read(DONE)
                 .is_some_and(|code| code.trim() != "0")
         })
-        .filter_map(|dir| kept_case(&dir))
+        .filter_map(|dir| kept_case(stores, &dir))
         .collect()
 }
 
@@ -5057,21 +5060,26 @@ fn pack(
 /// What the packed build under `state` recorded its build scripts wrote
 /// ([`PACKED_BUILT`]), when it was packed over the rendering `tree`.
 fn packed_built(
+    stores: &dyn batten_facts::unit_store::Stores,
     state: &std::path::Path,
     tree: &str,
 ) -> Option<std::collections::BTreeMap<String, String>> {
     let dir = state.join("reuse");
-    (CaseRecord::at(&dir).read(PACKED_TREE)? == tree).then_some(())?;
-    batten_facts::json::from_str(&CaseRecord::at(&dir).read(PACKED_BUILT)?).ok()
+    (CaseRecord::at(stores, &dir).read(PACKED_TREE)? == tree).then_some(())?;
+    batten_facts::json::from_str(&CaseRecord::at(stores, &dir).read(PACKED_BUILT)?).ok()
 }
 
 /// The reuse record under `state`, its packed binaries put back where they
 /// were built, when it was packed over the rendering `tree`. `None` over any
 /// other rendering, or when anything packed cannot be put back, which leaves
 /// the run to record afresh.
-fn restore(state: &std::path::Path, tree: &str) -> Option<Reuse> {
+fn restore(
+    stores: &dyn batten_facts::unit_store::Stores,
+    state: &std::path::Path,
+    tree: &str,
+) -> Option<Reuse> {
     let dir = state.join("reuse");
-    if CaseRecord::at(&dir).read(PACKED_TREE)? != tree {
+    if CaseRecord::at(stores, &dir).read(PACKED_TREE)? != tree {
         return None;
     }
     let binaries = dir.join("binaries.json");
@@ -5111,6 +5119,7 @@ fn restore(state: &std::path::Path, tree: &str) -> Option<Reuse> {
 ///
 /// The schema cannot be rendered, or the rendered tree cannot be read.
 fn prebuilt(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Sources,
     work: &std::path::Path,
     state: &std::path::Path,
@@ -5121,7 +5130,7 @@ fn prebuilt(
     let Ok(packed) = crate::fsio::stream::whole_text(dir.join(PACKED_TREE)) else {
         return Ok(None);
     };
-    let recorded: Option<Known> = CaseRecord::at(&dir)
+    let recorded: Option<Known> = CaseRecord::at(stores, &dir)
         .read(PACKED_KNOWN)
         .and_then(|text| batten_facts::json::from_str(&text).ok());
     for sets in std::iter::once(known).chain(recorded.as_ref()) {
@@ -5129,7 +5138,7 @@ fn prebuilt(
         let schema = write_schema(root, work, mutants, &skip, &sets.unprobed)?;
         // NOT WITHOUT WHAT ITS BUILD SCRIPTS WROTE: a pack that recorded none
         // leaves this run to build, which writes it.
-        if tree_digest(work)? == packed && packed_built(state, &packed).is_some() {
+        if tree_digest(work)? == packed && packed_built(stores, state, &packed).is_some() {
             return Ok(Some(Built {
                 unviable: sets.unviable.difference(&sets.handed).copied().collect(),
                 handed: sets.handed.clone(),
@@ -5253,11 +5262,14 @@ fn listed_cases(
 
 /// Every case a record under `base` holds finished, red or green
 /// ([`finished`]): what the recorder would skip.
-fn finished_cases(base: &std::path::Path) -> BTreeSet<Case> {
-    case_dirs(base)
+fn finished_cases(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) -> BTreeSet<Case> {
+    case_dirs(stores, base)
         .into_iter()
-        .filter(|dir| finished(dir))
-        .filter_map(|dir| kept_case(&dir))
+        .filter(|dir| finished(stores, dir))
+        .filter_map(|dir| kept_case(stores, &dir))
         .collect()
 }
 
@@ -5709,6 +5721,7 @@ fn judge_files(temp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBu
 ///
 /// A control run could not start, or failed and named no failed case.
 fn control_red(
+    stores: &dyn batten_facts::unit_store::Stores,
     judging: &Judging<'_>,
     scope: &BTreeSet<Case>,
     out: &mut dyn std::io::Write,
@@ -5738,7 +5751,7 @@ fn control_red(
     let (found, times) = control_batches(
         control_runs(&cases),
         &mut |open, fail_fast| judge_run(judging, NULL_MUTANT, mutant, open, fail_fast),
-        &mut |times| journal_or_say(judging.store, &control_lines(judging, times), out),
+        &mut |times| journal_or_say((stores, judging.store), &control_lines(judging, times), out),
     )?;
     red.extend(found);
     control.extend(times);
@@ -6413,7 +6426,11 @@ fn judge_with(
     }
     let record = |case: &Case, verdict: &str| {
         if let Some(key) = pairs.get(case) {
-            append(journal, &journal_line(Some(key), verdict, &mutant.name));
+            append(
+                judging.stores,
+                journal,
+                &journal_line(Some(key), verdict, &mutant.name),
+            );
         }
     };
     let hinted = sibling
@@ -6604,6 +6621,7 @@ fn sealed_over(base: &std::path::Path, inputs: &str) -> bool {
 ///
 /// As [`carry_forward`], or the records cannot be cleared.
 fn carried_unless_ci(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     (inputs, ci): (&str, bool),
     identity: &Identity<'_>,
@@ -6611,18 +6629,18 @@ fn carried_unless_ci(
     index: Option<&Index<'_>>,
 ) -> anyhow::Result<(usize, usize, Reasons)> {
     if !ci {
-        return carry_indexed(base, inputs, identity, carry, (true, index));
+        return carry_indexed(stores, base, inputs, identity, carry, (true, index));
     }
     // EVERY RECORD CI WOULD HAVE TRUSTED IS A WITNESS (CLOUD-2904): it is about
     // to be recorded again over the same inputs anyway, so the second recording
     // is free and [`super::stable::judge`] compares the two.
-    let (_, _, reasons) = carry_counted(base, inputs, identity, carry, false)?;
-    let witnesses = super::stable::witnesses(base);
-    drop_cases(base);
+    let (_, _, reasons) = carry_counted(stores, base, inputs, identity, carry, false)?;
+    let witnesses = super::stable::witnesses(stores, base);
+    drop_cases(stores, base);
     cleared(std::fs::remove_dir_all(base))?;
     std::fs::create_dir_all(base)?;
     for (case, functions) in &witnesses {
-        super::stable::keep(base, case, functions)?;
+        super::stable::keep(stores, base, case, functions)?;
     }
     crate::durable::replace(base.join(TREE), inputs)?;
     Ok((0, 0, reasons))
@@ -6786,7 +6804,10 @@ fn record(test: &[String]) -> anyhow::Result<u8> {
     let tree = batten_ambient::host::var(TREE_ENV)
         .map(std::ffi::OsString::from)
         .map(std::path::PathBuf::from);
-    record_into(&base, test, tree)
+    // THE RECORDER IS ITS OWN PROCESS, THE CASE'S WRAPPER: no run's value
+    // crosses into it, so it files into the disk's stores, which the sweep that
+    // spawned it reads back.
+    record_into(&batten_facts::unit_store::OnDisk, &base, test, tree)
 }
 
 /// Leave `case`'s finished record under `base` as the recorder leaves one
@@ -6799,6 +6820,7 @@ fn record(test: &[String]) -> anyhow::Result<u8> {
 ///
 /// A record file cannot be written.
 pub fn write_case_record(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     (name, binary): (&str, &str),
     read: &[String],
@@ -6806,8 +6828,8 @@ pub fn write_case_record(
 ) -> anyhow::Result<()> {
     let key = blake3::hash(format!("{name}\u{1f}{binary}").as_bytes()).to_hex()[..16].to_owned();
     let dir = base.join(key);
-    if finished(&dir) {
-        return CaseRecord::at(&dir).write(SKIPPED, "");
+    if finished(stores, &dir) {
+        return CaseRecord::at(stores, &dir).write(SKIPPED, "");
     }
     std::fs::create_dir_all(&dir)?;
     crate::durable::replace(dir.join("case"), format!("{name}\t{binary}"))?;
@@ -6833,6 +6855,7 @@ pub fn write_case_record(
 /// caller so a case under test chooses it rather than inheriting the
 /// recorder's own.
 fn record_into(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     test: &[String],
     tree: Option<std::path::PathBuf>,
@@ -6847,13 +6870,13 @@ fn record_into(
     // A RED RECORD IS SKIPPED LIKE A PASS (CLOUD-2959): one left standing was
     // carried by its unchanged dependency digest, and its verdict is the
     // record's ([`red_records`]), never a second run of the same red case.
-    if finished(&dir) {
+    if finished(stores, &dir) {
         // MARKED, so the near-zero this skip reports is never sealed as the
         // case's time ([`measured_seconds`]).
-        CaseRecord::at(&dir).write(SKIPPED, "")?;
+        CaseRecord::at(stores, &dir).write(SKIPPED, "")?;
         return Ok(0);
     }
-    CaseRecord::at(&dir).drop_all();
+    CaseRecord::at(stores, &dir).drop_all();
     std::fs::create_dir_all(&dir)?;
     crate::durable::replace(dir.join("case"), format!("{name}\t{binary}"))?;
     if let Ok(over) = crate::fsio::stream::whole_text(base.join(TREE)) {
@@ -6929,7 +6952,7 @@ fn record_into(
     crate::durable::replace(dir.join(DONE), code.to_string())?;
     // ONE ROW PER FINISHED CASE (CLOUD-2979): the directory the case spooled
     // into goes into the unit store whole, and no file per case is left.
-    pack_record(&dir)?;
+    pack_record(stores, &dir)?;
     Ok(code)
 }
 
@@ -6977,8 +7000,8 @@ const SKIPPED: &str = "skipped";
 
 /// Whether the case recorded at `dir` finished and passed: the one record a
 /// resumed run keeps.
-fn finished_passing(dir: &std::path::Path) -> bool {
-    CaseRecord::at(dir)
+fn finished_passing(stores: &dyn batten_facts::unit_store::Stores, dir: &std::path::Path) -> bool {
+    CaseRecord::at(stores, dir)
         .read(DONE)
         .is_some_and(|code| code == "0")
 }
@@ -6990,13 +7013,19 @@ fn finished_passing(dir: &std::path::Path) -> bool {
 /// live directory where there is one, else the row.
 #[derive(Debug, Clone, Copy)]
 struct CaseRecord<'a> {
+    /// Where the run keeps its unit stores: a packed record's row lives there.
+    stores: &'a dyn batten_facts::unit_store::Stores,
     dir: &'a std::path::Path,
 }
 
 impl<'a> CaseRecord<'a> {
-    /// The record of the case whose directory is, or was, `dir`.
-    const fn at(dir: &'a std::path::Path) -> Self {
-        Self { dir }
+    /// The record of the case whose directory is, or was, `dir`, its row in
+    /// `stores`.
+    const fn at(
+        stores: &'a dyn batten_facts::unit_store::Stores,
+        dir: &'a std::path::Path,
+    ) -> Self {
+        Self { stores, dir }
     }
 
     /// Whether the record holds `name`.
@@ -7004,7 +7033,7 @@ impl<'a> CaseRecord<'a> {
         if self.dir.is_dir() {
             return self.dir.join(name).is_file();
         }
-        row_of(self.dir).is_some_and(|files| files.contains_key(name))
+        row_of(self.stores, self.dir).is_some_and(|files| files.contains_key(name))
     }
 
     /// What the record holds under `name`, or `None` when it holds nothing
@@ -7013,7 +7042,7 @@ impl<'a> CaseRecord<'a> {
         if self.dir.is_dir() {
             return crate::fsio::stream::whole_text(self.dir.join(name)).ok();
         }
-        String::from_utf8(row_of(self.dir)?.remove(name)?).ok()
+        String::from_utf8(row_of(self.stores, self.dir)?.remove(name)?).ok()
     }
 
     /// Every (name, text) the record holds.
@@ -7030,7 +7059,7 @@ impl<'a> CaseRecord<'a> {
                 })
                 .collect();
         }
-        row_of(self.dir)
+        row_of(self.stores, self.dir)
             .unwrap_or_default()
             .into_iter()
             .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap_or_default()))
@@ -7048,9 +7077,9 @@ impl<'a> CaseRecord<'a> {
             crate::durable::replace(self.dir.join(name), text.as_ref())?;
             return Ok(());
         }
-        let mut files = row_of(self.dir).unwrap_or_default();
+        let mut files = row_of(self.stores, self.dir).unwrap_or_default();
         files.insert(name.to_owned(), text.as_ref().to_vec());
-        put_row(self.dir, &files)
+        put_row(self.stores, self.dir, &files)
     }
 
     /// Keep only the names `keep` accepts.
@@ -7067,18 +7096,20 @@ impl<'a> CaseRecord<'a> {
             }
             return Ok(());
         }
-        let Some(mut files) = row_of(self.dir) else {
+        let Some(mut files) = row_of(self.stores, self.dir) else {
             return Ok(());
         };
         files.retain(|name, _| keep(name));
-        put_row(self.dir, &files)
+        put_row(self.stores, self.dir, &files)
     }
 
     /// Remove the record, directory and row alike. Best-effort: a record that
     /// stays is one the next carry drops again.
     fn drop_all(self) {
         let _ = std::fs::remove_dir_all(self.dir);
-        if let (Some(units), Some(key)) = (units_of(self.dir, false), row_key(self.dir)) {
+        if let (Some(units), Some(key)) =
+            (units_of(self.stores, self.dir, false), row_key(self.dir))
+        {
             let _ = units.delete(batten_facts::unit_store::REACH, &key);
         }
     }
@@ -7091,22 +7122,24 @@ impl<'a> CaseRecord<'a> {
 /// A READ NEVER MAKES ONE: `create` is set only by a write, so asking after a
 /// record under a directory that holds none leaves it as it was.
 pub(super) fn units_for(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     create: bool,
 ) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
     let path = base.join(batten_facts::unit_store::REACH_FILE);
-    if !create && !path.is_file() {
+    if !create && !stores.is_file(&path) {
         return None;
     }
-    batten_facts::unit_store::open_shared(&path).ok()
+    stores.open(&path).ok()
 }
 
 /// The unit store the record whose directory is `dir` lives in.
 fn units_of(
+    stores: &dyn batten_facts::unit_store::Stores,
     dir: &std::path::Path,
     create: bool,
 ) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
-    units_for(dir.parent()?, create)
+    units_for(stores, dir.parent()?, create)
 }
 
 /// A record's row key: its directory's name under the reach directory.
@@ -7118,8 +7151,11 @@ fn row_key(dir: &std::path::Path) -> Option<Vec<u8>> {
 
 /// The files the row of the record at `dir` holds, or `None` where it has
 /// none.
-fn row_of(dir: &std::path::Path) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
-    let bytes = units_of(dir, false)?
+fn row_of(
+    stores: &dyn batten_facts::unit_store::Stores,
+    dir: &std::path::Path,
+) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
+    let bytes = units_of(stores, dir, false)?
         .get(batten_facts::unit_store::REACH, &row_key(dir)?)
         .ok()??;
     batten_facts::unit_store::unpack_files(&bytes)
@@ -7131,10 +7167,11 @@ fn row_of(dir: &std::path::Path) -> Option<std::collections::BTreeMap<String, Ve
 ///
 /// The store will not open or take the row.
 fn put_row(
+    stores: &dyn batten_facts::unit_store::Stores,
     dir: &std::path::Path,
     files: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> anyhow::Result<()> {
-    let units = units_of(dir, true)
+    let units = units_of(stores, dir, true)
         .ok_or_else(|| anyhow::anyhow!("reach: the unit store will not open"))?;
     let key = row_key(dir).ok_or_else(|| anyhow::anyhow!("reach: a record name is not UTF-8"))?;
     let value = batten_facts::unit_store::pack_files(files);
@@ -7149,20 +7186,26 @@ fn put_row(
 /// # Errors
 ///
 /// The row cannot be written; the directory is then left as it is.
-pub fn pack_record(dir: &std::path::Path) -> anyhow::Result<()> {
-    let files = CaseRecord::at(dir)
+pub fn pack_record(
+    stores: &dyn batten_facts::unit_store::Stores,
+    dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    let files = CaseRecord::at(stores, dir)
         .files()
         .into_iter()
         .map(|(name, text)| (name, text.into_bytes()))
         .collect();
-    put_row(dir, &files)?;
+    put_row(stores, dir, &files)?;
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
 
 /// Every case record under the reach directory `base`, by its directory's
 /// path: the live directories of cases still running, and every row under it.
-fn case_dirs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
+fn case_dirs(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) -> Vec<std::path::PathBuf> {
     let mut dirs: BTreeSet<std::path::PathBuf> = std::fs::read_dir(base)
         .into_iter()
         .flatten()
@@ -7171,7 +7214,7 @@ fn case_dirs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
         .filter(|path| path.is_dir())
         .collect();
     if base.join(batten_facts::unit_store::REACH_FILE).is_file()
-        && let Some(units) = units_for(base, false)
+        && let Some(units) = units_for(stores, base, false)
     {
         for row in units
             .scan(batten_facts::unit_store::REACH)
@@ -7187,10 +7230,10 @@ fn case_dirs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 /// Remove every case record under `base`, rows included, and the store
 /// itself, so a reach directory cleared holds nothing a reader could find.
-fn drop_cases(base: &std::path::Path) {
+fn drop_cases(stores: &dyn batten_facts::unit_store::Stores, base: &std::path::Path) {
     let path = base.join(batten_facts::unit_store::REACH_FILE);
     batten_facts::unit_store::forget_shared(&path);
-    for dir in case_dirs(base) {
+    for dir in case_dirs(stores, base) {
         let _ = std::fs::remove_dir_all(dir);
     }
     let _ = std::fs::remove_file(path);
@@ -7198,13 +7241,13 @@ fn drop_cases(base: &std::path::Path) {
 
 /// Whether the case recorded at `dir` finished, passing or not: a red record
 /// is a record like any other (CLOUD-2959), carried by the same rule.
-fn finished(dir: &std::path::Path) -> bool {
+fn finished(stores: &dyn batten_facts::unit_store::Stores, dir: &std::path::Path) -> bool {
     // A RED CASE IS FINISHED ONLY WITH ITS FAILURE LINE (CLOUD-2904): that is
     // stored once the suite's own report names it ([`store_failures`]), so a
     // case a killed run cut short, its exit non-zero and no report read, runs
     // again rather than standing as a baseline-red case nothing ever saw fail.
-    let record = CaseRecord::at(dir);
-    finished_passing(dir) || (record.has(DONE) && record.has(FAILURE))
+    let record = CaseRecord::at(stores, dir);
+    finished_passing(stores, dir) || (record.has(DONE) && record.has(FAILURE))
 }
 
 /// The file a red record holds its failure line in, from the run that
@@ -7274,18 +7317,21 @@ const WATCH_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 /// How many case records under the reach directory `base` finished passing,
 /// rows and live directories alike (CLOUD-2979).
 #[must_use]
-pub fn passed_count(base: &std::path::Path) -> usize {
-    case_dirs(base)
+pub fn passed_count(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) -> usize {
+    case_dirs(stores, base)
         .iter()
-        .filter(|dir| finished_passing(dir))
+        .filter(|dir| finished_passing(stores, dir))
         .count()
 }
 
 /// How many records under the reach directory `base` hold their [`DONE`] file.
-fn done_count(base: &std::path::Path) -> usize {
-    case_dirs(base)
+fn done_count(stores: &dyn batten_facts::unit_store::Stores, base: &std::path::Path) -> usize {
+    case_dirs(stores, base)
         .iter()
-        .filter(|dir| CaseRecord::at(dir).has(DONE))
+        .filter(|dir| CaseRecord::at(stores, dir).has(DONE))
         .count()
 }
 
@@ -7294,15 +7340,18 @@ fn done_count(base: &std::path::Path) -> usize {
 /// [`TREE`] names — the ones [`seal_leftovers`] takes. A red record, an
 /// unfinished one and one over another tree are left out.
 #[must_use]
-pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub fn in_flight_records(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) -> Vec<std::path::PathBuf> {
     let tree = crate::fsio::stream::whole_text(base.join(TREE)).ok();
-    let mut records: Vec<std::path::PathBuf> = case_dirs(base)
+    let mut records: Vec<std::path::PathBuf> = case_dirs(stores, base)
         .into_iter()
         .filter(|dir| {
-            finished_passing(dir)
-                && CaseRecord::at(dir).has(DEPENDS)
+            finished_passing(stores, dir)
+                && CaseRecord::at(stores, dir).has(DEPENDS)
                 && tree.is_some()
-                && CaseRecord::at(dir).read(OVER) == tree
+                && CaseRecord::at(stores, dir).read(OVER) == tree
         })
         .collect();
     records.sort();
@@ -7311,15 +7360,15 @@ pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 /// Every red record under `base` ([`failed_records`]) with its stored failure
 /// line ([`FAILURE`]), or a line saying none was stored.
-fn red_records(base: &std::path::Path) -> Red {
-    case_dirs(base)
+fn red_records(stores: &dyn batten_facts::unit_store::Stores, base: &std::path::Path) -> Red {
+    case_dirs(stores, base)
         .into_iter()
-        .filter(|dir| finished(dir) && !finished_passing(dir))
+        .filter(|dir| finished(stores, dir) && !finished_passing(stores, dir))
         .filter_map(|dir| {
-            let line = CaseRecord::at(&dir)
+            let line = CaseRecord::at(stores, &dir)
                 .read(FAILURE)
                 .unwrap_or_else(|| String::from("red as recorded; no failure line stored"));
-            kept_case(&dir).map(|case| (case, line))
+            kept_case(stores, &dir).map(|case| (case, line))
         })
         .collect()
 }
@@ -7330,16 +7379,20 @@ fn red_records(base: &std::path::Path) -> Red {
 /// # Errors
 ///
 /// A line cannot be written.
-fn store_failures(base: &std::path::Path, red: &Red) -> anyhow::Result<()> {
+fn store_failures(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+    red: &Red,
+) -> anyhow::Result<()> {
     if red.is_empty() {
         return Ok(());
     }
-    for dir in case_dirs(base) {
-        let Some(line) = kept_case(&dir).and_then(|case| red.get(&case).cloned()) else {
+    for dir in case_dirs(stores, base) {
+        let Some(line) = kept_case(stores, &dir).and_then(|case| red.get(&case).cloned()) else {
             continue;
         };
-        if CaseRecord::at(&dir).has(DONE) && !finished_passing(&dir) {
-            CaseRecord::at(&dir).write(FAILURE, line)?;
+        if CaseRecord::at(stores, &dir).has(DONE) && !finished_passing(stores, &dir) {
+            CaseRecord::at(stores, &dir).write(FAILURE, line)?;
         }
     }
     Ok(())
@@ -7523,7 +7576,14 @@ fn carry_forward(
     carry_with: (&Recompute<'_>, Option<Over<'_>>),
     carry: bool,
 ) -> anyhow::Result<(usize, usize)> {
-    let (carried, resumed, _) = carry_counted(base, inputs, identity, carry_with, carry)?;
+    let (carried, resumed, _) = carry_counted(
+        &batten_facts::unit_store::OnDisk,
+        base,
+        inputs,
+        identity,
+        carry_with,
+        carry,
+    )?;
     Ok((carried, resumed))
 }
 
@@ -7535,10 +7595,11 @@ pub type Reasons = std::collections::BTreeMap<&'static str, usize>;
 /// the first that applies. `passing` is [`finished_passing`]; `held` is
 /// whether a [`DEPENDS`] file exists, the record it parsed to and its case.
 fn dropped_because(
+    stores: &dyn batten_facts::unit_store::Stores,
     dir: &std::path::Path,
     held: (bool, Option<Carried>, Option<Case>),
 ) -> &'static str {
-    let exit = CaseRecord::at(dir).read(DONE);
+    let exit = CaseRecord::at(stores, dir).read(DONE);
     match (exit, held) {
         (None, _) | (_, (_, _, None)) | (Some(_), (false, None, Some(_))) => "unsealed",
         (Some(_), (_, Some(_), Some(_))) => "function-gone",
@@ -7597,13 +7658,14 @@ fn fresh_sites<'a>(
 ///
 /// As [`carry_forward`].
 fn carry_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     inputs: &str,
     identity: &Identity<'_>,
     with: (&Recompute<'_>, Option<Over<'_>>),
     carry: bool,
 ) -> anyhow::Result<(usize, usize, Reasons)> {
-    carry_indexed(base, inputs, identity, with, (carry, None))
+    carry_indexed(stores, base, inputs, identity, with, (carry, None))
 }
 
 /// The file naming, for each record the last carry kept, every input its
@@ -7756,6 +7818,7 @@ fn write_index(
 /// a change opened, and the sealed digest kept for the ones it skipped. Also
 /// returns each candidate's read listing, which the carry decision reads.
 fn digests_now(
+    stores: &dyn batten_facts::unit_store::Stores,
     candidates: &[(std::path::PathBuf, Case, Carried, bool)],
     skip: &BTreeSet<Case>,
     functions: &std::collections::BTreeMap<String, Vec<usize>>,
@@ -7767,7 +7830,7 @@ fn digests_now(
     let mut executed = std::collections::BTreeMap::new();
     let mut read = std::collections::BTreeMap::new();
     for (dir, case, record, _) in candidates {
-        if let Some(listing) = CaseRecord::at(dir).read(READ) {
+        if let Some(listing) = CaseRecord::at(stores, dir).read(READ) {
             read.insert(case.clone(), listing.lines().map(str::to_owned).collect());
         }
         if skip.contains(case) {
@@ -7796,6 +7859,7 @@ fn digests_now(
 ///
 /// As [`carry_forward`].
 fn carry_indexed(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     inputs: &str,
     identity: &Identity<'_>,
@@ -7816,18 +7880,18 @@ fn carry_indexed(
     let functions = ids_by_value(identity.probes.iter().enumerate());
     let mut candidates: Vec<(std::path::PathBuf, Case, Carried, bool)> = Vec::new();
     let mut resumed = 0;
-    super::stable::clear(base)?;
-    for dir in case_dirs(base) {
-        let depends = CaseRecord::at(&dir).read(DEPENDS);
+    super::stable::clear(stores, base)?;
+    for dir in case_dirs(stores, base) {
+        let depends = CaseRecord::at(stores, &dir).read(DEPENDS);
         let record = depends.as_deref().and_then(carried);
-        let case = CaseRecord::at(&dir).read("case").map(|head| {
+        let case = CaseRecord::at(stores, &dir).read("case").map(|head| {
             let (name, binary) = head.split_once('\t').unwrap_or((head.as_str(), ""));
             (name.to_owned(), binary.to_owned())
         });
         // A RED RECORD IS A CANDIDATE LIKE A PASS (CLOUD-2959): carried while
         // its dependency digest holds, so the same red verdict is not paid for
         // again on every lap. Deleted here, it was always due.
-        match (finished(&dir), record, case) {
+        match (finished(stores, &dir), record, case) {
             // A RECORD TRUSTED BUT NOT CARRIED IS A WITNESS (CLOUD-2904): every
             // function it ran is here by digest, so if its dependency digest
             // holds too its case is recorded again over identical inputs.
@@ -7839,16 +7903,16 @@ fn carry_indexed(
             }
             (true, None, Some(_)) if same_tree => resumed += 1,
             (_, record, case) => {
-                let reason = dropped_because(&dir, (depends.is_some(), record, case));
+                let reason = dropped_because(stores, &dir, (depends.is_some(), record, case));
                 *reasons.entry(reason).or_default() += 1;
-                CaseRecord::at(&dir).drop_all();
+                CaseRecord::at(stores, &dir).drop_all();
             }
         }
     }
     // ONLY WHAT A CHANGE NAMES IS OPENED (CLOUD-2959 part 6): a record whose
     // every input holds the value it was sealed over keeps its digest unasked.
     let skip = index.map_or_else(BTreeSet::new, |index| unopened(base, index, &candidates));
-    let (read, now) = digests_now(&candidates, &skip, &functions, recompute);
+    let (read, now) = digests_now(stores, &candidates, &skip, &functions, recompute);
     let mut kept: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();
     for (dir, case, record, carried) in candidates {
         // NO LISTING, NO PROOF IT NEVER READ THE FILE: an untraced record
@@ -7862,7 +7926,7 @@ fn carry_indexed(
         let carried = carried && !reads_fresh;
         if now.get(&case) != Some(&record.digest) {
             *reasons.entry("dependency-changed").or_default() += 1;
-            CaseRecord::at(&dir).drop_all();
+            CaseRecord::at(stores, &dir).drop_all();
         } else if carried {
             let touched = read.get(&case).cloned();
             kept.push((dir, case, (record.functions, touched)));
@@ -7875,8 +7939,8 @@ fn carry_indexed(
                 "witness"
             };
             *reasons.entry(reason).or_default() += 1;
-            super::stable::keep(base, &case, &record.functions)?;
-            CaseRecord::at(&dir).drop_all();
+            super::stable::keep(stores, base, &case, &record.functions)?;
+            CaseRecord::at(stores, &dir).drop_all();
         }
     }
     // THE SELECTION DIGEST IS AN ECONOMY: one that cannot be taken leaves the
@@ -7886,10 +7950,10 @@ fn carry_indexed(
     if let Some(over) = over {
         let green: Vec<_> = kept
             .iter()
-            .filter(|(dir, _, _)| finished_passing(dir))
+            .filter(|(dir, _, _)| finished_passing(stores, dir))
             .cloned()
             .collect();
-        let _ = retest_carried(base, &green, over);
+        let _ = retest_carried(stores, base, &green, over);
     }
     if let Some(index) = index {
         write_index(base, index, &kept, &now)?;
@@ -7914,6 +7978,7 @@ fn carry_indexed(
 ///
 /// The tree cannot be indexed, or a digest cannot be written.
 fn retest_carried(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     carried: &[(std::path::PathBuf, Case, Ran)],
     (root, resources, format, store): Over<'_>,
@@ -7922,7 +7987,7 @@ fn retest_carried(
     let due: Vec<&(std::path::PathBuf, Case, Ran)> = carried
         .iter()
         .filter(|(dir, _, _)| {
-            CaseRecord::at(dir).read(TESTED).is_none_or(|held| {
+            CaseRecord::at(stores, dir).read(TESTED).is_none_or(|held| {
                 held.trim_end()
                     .split_once('\t')
                     .is_none_or(|(read_in, _)| read_in == key)
@@ -7950,14 +8015,14 @@ fn retest_carried(
         };
         // THE WRITER THAT ESTABLISHED A DIGEST KEEPS ITS NAME: a line already
         // holding this key and digest, with provenance, is left as it stands.
-        let held = CaseRecord::at(dir).read(TESTED);
+        let held = CaseRecord::at(stores, dir).read(TESTED);
         let standing = held.as_deref().and_then(read_tested).is_some_and(
             |(read_in, held_digest, provenance)| {
                 read_in == key && held_digest == digest && provenance.is_some()
             },
         );
         if !standing {
-            CaseRecord::at(dir).write(TESTED, tested_line(&key, digest, &from))?;
+            CaseRecord::at(stores, dir).write(TESTED, tested_line(&key, digest, &from))?;
         }
     }
     Ok(())
@@ -7965,8 +8030,8 @@ fn retest_carried(
 
 /// Whether a case recorded at `dir` finished and passed: the one record a
 /// resumed or carried run keeps.
-fn kept_case(dir: &std::path::Path) -> Option<Case> {
-    let head = CaseRecord::at(dir).read("case")?;
+fn kept_case(stores: &dyn batten_facts::unit_store::Stores, dir: &std::path::Path) -> Option<Case> {
+    let head = CaseRecord::at(stores, dir).read("case")?;
     let (name, binary) = head.split_once('\t').unwrap_or((head.as_str(), ""));
     Some((name.to_owned(), binary.to_owned()))
 }
@@ -8018,13 +8083,18 @@ fn measured_seconds(
 /// # Errors
 ///
 /// The reach directory cannot be read.
-pub fn collect_reach(base: &std::path::Path, identity: &Identity<'_>) -> anyhow::Result<Reach> {
-    collect_dirs(case_dirs(base), identity)
+pub fn collect_reach(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+    identity: &Identity<'_>,
+) -> anyhow::Result<Reach> {
+    collect_dirs(stores, case_dirs(stores, base), identity)
 }
 
 /// [`collect_reach`] over the case directories `dirs` alone, so a sweep can
 /// read back only the records a stopped run left ([`seal_leftovers`]).
 fn collect_dirs(
+    stores: &dyn batten_facts::unit_store::Stores,
     dirs: impl IntoIterator<Item = std::path::PathBuf>,
     identity: &Identity<'_>,
 ) -> anyhow::Result<Reach> {
@@ -8038,24 +8108,24 @@ fn collect_dirs(
     );
     let mut reach = Reach::default();
     for dir in dirs {
-        let Some(case) = kept_case(&dir) else {
+        let Some(case) = kept_case(stores, &dir) else {
             continue;
         };
-        if CaseRecord::at(&dir).has(SKIPPED) {
+        if CaseRecord::at(stores, &dir).has(SKIPPED) {
             reach.skipped.insert(case.clone());
         }
-        if let Some(reason) = CaseRecord::at(&dir)
+        if let Some(reason) = CaseRecord::at(stores, &dir)
             .read(UNTRACED)
             .and_then(|text| Untraced::parsed(&text))
         {
             *reach.untraced.entry(reason).or_default() += 1;
         }
-        if let Some(listing) = CaseRecord::at(&dir).read(READ) {
+        if let Some(listing) = CaseRecord::at(stores, &dir).read(READ) {
             reach
                 .read
                 .insert(case.clone(), listing.lines().map(str::to_owned).collect());
         }
-        if let Some(record) = CaseRecord::at(&dir)
+        if let Some(record) = CaseRecord::at(stores, &dir)
             .read(DEPENDS)
             .and_then(|text| carried(&text))
         {
@@ -8077,7 +8147,7 @@ fn collect_dirs(
             }
             continue;
         }
-        for (name, text) in CaseRecord::at(&dir).files() {
+        for (name, text) in CaseRecord::at(stores, &dir).files() {
             if [
                 "case", DONE, TRACE, READ, UNTRACED, OVER, SKIPPED, FAILURE, TESTED, DEPENDS,
             ]
@@ -8112,6 +8182,7 @@ fn collect_dirs(
 ///
 /// A record cannot be read or written.
 pub fn seal_reach(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     reach: &Reach,
     digests: &std::collections::BTreeMap<Case, String>,
@@ -8126,14 +8197,15 @@ pub fn seal_reach(
             reached.entry(case).or_default().insert(*site);
         }
     }
-    for dir in case_dirs(base) {
-        let Some(case) = kept_case(&dir) else {
+    for dir in case_dirs(stores, base) {
+        let Some(case) = kept_case(stores, &dir) else {
             continue;
         };
         let Some(digest) = digests.get(&case) else {
             continue;
         };
         seal_dir(
+            stores,
             &dir,
             digest,
             reach.executed.get(&case),
@@ -8200,6 +8272,7 @@ fn write_listed(base: &std::path::Path, identity: &Identity<'_>) -> anyhow::Resu
 ///
 /// The record cannot be written or the directory read.
 fn seal_dir(
+    stores: &dyn batten_facts::unit_store::Stores,
     dir: &std::path::Path,
     digest: &str,
     executed: Option<&BTreeSet<usize>>,
@@ -8232,14 +8305,14 @@ fn seal_dir(
     let from = Provenance {
         writer: String::from("seal_dir"),
         engine: engine_id().to_owned(),
-        tree: CaseRecord::at(dir)
+        tree: CaseRecord::at(stores, dir)
             .read(OVER)
             .filter(|over| !over.is_empty() && !over.contains(char::is_whitespace))
             .unwrap_or_else(|| String::from("-")),
         run: run_id().to_owned(),
     };
     let _ = writeln!(record, "P{}", from.field());
-    let record_at = CaseRecord::at(dir);
+    let record_at = CaseRecord::at(stores, dir);
     record_at.write(DEPENDS, record)?;
     record_at.retain(|name| ["case", DONE, READ, DEPENDS, OVER, TESTED, FAILURE].contains(&name))
 }
@@ -8346,8 +8419,12 @@ impl SealContext {
 /// # Errors
 ///
 /// As [`seal_leftovers`], or the line cannot be written.
-fn keep_leftovers(state: &std::path::Path, out: &mut dyn std::io::Write) -> anyhow::Result<()> {
-    let (leftovers, derived) = seal_leftovers(&state.join("reach"))?;
+fn keep_leftovers(
+    stores: &dyn batten_facts::unit_store::Stores,
+    state: &std::path::Path,
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<()> {
+    let (leftovers, derived) = seal_leftovers(stores, &state.join("reach"))?;
     // WHAT IT DERIVED, SAID WHERE IT DERIVED ANY (CLOUD-2904): a null
     // relaunch derives none and says nothing, and this count, never the
     // stage's seconds, is how a gate sees one that did.
@@ -8373,7 +8450,10 @@ fn keep_leftovers(state: &std::path::Path, out: &mut dyn std::io::Write) -> anyh
 /// # Errors
 ///
 /// The context does not parse, or a record cannot be read or written.
-fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
+fn seal_leftovers(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) -> anyhow::Result<(usize, usize)> {
     // PARSED AS IT ARRIVES (CLOUD-3134), never read whole first.
     let Ok(stream) = crate::fsio::stream::open(base.join(CONTEXT)) else {
         return Ok((0, 0));
@@ -8391,10 +8471,10 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     // context it would key a run it never made.
     let tree = crate::fsio::stream::whole_text(base.join(TREE)).ok();
     let mut dirs = Vec::new();
-    for dir in case_dirs(base) {
-        if finished_passing(&dir)
-            && !CaseRecord::at(&dir).has(DEPENDS)
-            && CaseRecord::at(&dir).read(OVER) == tree
+    for dir in case_dirs(stores, base) {
+        if finished_passing(stores, &dir)
+            && !CaseRecord::at(stores, &dir).has(DEPENDS)
+            && CaseRecord::at(stores, &dir).read(OVER) == tree
         {
             dirs.push(dir);
         }
@@ -8402,10 +8482,10 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     if dirs.is_empty() {
         return Ok((0, 0));
     }
-    let reach = collect_dirs(dirs.clone(), &identity)?;
+    let reach = collect_dirs(stores, dirs.clone(), &identity)?;
     let mut executed = reach.executed.clone();
     for dir in &dirs {
-        if let Some(case) = kept_case(dir) {
+        if let Some(case) = kept_case(stores, dir) {
             executed.entry(case).or_default();
         }
     }
@@ -8438,13 +8518,14 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     }
     let mut sealed = 0;
     for dir in &dirs {
-        let Some(case) = kept_case(dir) else {
+        let Some(case) = kept_case(stores, dir) else {
             continue;
         };
         let Some(digest) = digests.get(&case) else {
             continue;
         };
         seal_dir(
+            stores,
             dir,
             digest,
             reach.executed.get(&case),
@@ -8452,12 +8533,12 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
             None,
             &identity,
         )?;
-        if CaseRecord::at(dir).has(DEPENDS) {
+        if CaseRecord::at(stores, dir).has(DEPENDS) {
             sealed += 1;
         }
     }
     if let Some(format) = &context.format {
-        seal_tested_with(base, &sources, &context.resources, format, None)?;
+        seal_tested_with(stores, base, &sources, &context.resources, format, None)?;
     }
     Ok((sealed, dirs.len()))
 }
@@ -8484,6 +8565,7 @@ fn empty_scratch_parent(target: &std::path::Path) -> std::io::Result<()> {
 ///
 /// When `out` cannot be written.
 fn filtered_config(
+    stores: &dyn batten_facts::unit_store::Stores,
     run_suite: &RunSuite,
     mut text: String,
     (work, state, base): (&std::path::Path, &std::path::Path, &std::path::Path),
@@ -8491,13 +8573,21 @@ fn filtered_config(
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<String> {
     let listed = run_suite.reach().cases(work, state, (binaries, metadata));
-    let filter = listed
-        .as_ref()
-        .and_then(|listed| run_filter(listed, &finished_cases(base), super::stable::twice()));
+    let filter = listed.as_ref().and_then(|listed| {
+        run_filter(
+            listed,
+            &finished_cases(stores, base),
+            super::stable::twice(),
+        )
+    });
     crate::mutate::progress!(
         out,
         "{}",
-        reach_starts_line(listed.as_ref(), filter.as_deref(), &finished_cases(base))
+        reach_starts_line(
+            listed.as_ref(),
+            filter.as_deref(),
+            &finished_cases(stores, base)
+        )
     )?;
     if let Some(filter) = filter {
         text = text.replacen(
@@ -8513,8 +8603,8 @@ fn filtered_config(
 }
 
 /// How many case records the reach store holds.
-fn records_held(base: &std::path::Path) -> usize {
-    case_dirs(base).len()
+fn records_held(stores: &dyn batten_facts::unit_store::Stores, base: &std::path::Path) -> usize {
+    case_dirs(stores, base).len()
 }
 
 /// The in-flight watcher [`suite_watched`] runs beside its suite: every
@@ -8522,6 +8612,7 @@ fn records_held(base: &std::path::Path) -> usize {
 /// [`sealing_at`] admits, recording each seal in `sealed_at`. It never ends of
 /// itself; the suite's drive drops it.
 async fn seal_while_running(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     in_flight: &InFlight<'_>,
     sealed_at: &std::sync::Mutex<Vec<usize>>,
@@ -8529,13 +8620,13 @@ async fn seal_while_running(
     let mut last_seal = 0;
     loop {
         batten_ambient::clock::pause_for(WATCH_PAUSE).await;
-        let finished = done_count(base);
+        let finished = done_count(stores, base);
         if !sealing_at(finished, &mut last_seal, in_flight.floor) {
             continue;
         }
         // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the stage-end seal
         // takes every record regardless.
-        if seal_leftovers(base).is_ok() {
+        if seal_leftovers(stores, base).is_ok() {
             (in_flight.handed)(base, finished);
             if let Ok(mut sealed) = sealed_at.lock() {
                 sealed.push(finished);
@@ -8547,6 +8638,7 @@ async fn seal_while_running(
 /// One suite run, with the in-flight watcher beside it when one is asked for:
 /// the run's answer, and the finished-record counts the watcher sealed at.
 fn suite_watched(
+    stores: &dyn batten_facts::unit_store::Stores,
     run_suite: &RunSuite,
     work: &std::path::Path,
     base: &std::path::Path,
@@ -8559,7 +8651,8 @@ fn suite_watched(
     // when the suite's drive ends: every `WATCH_PAUSE` it recounts the finished
     // records and seals from `floor` on, never a thread parked beside the run.
     let watching = in_flight.map(|in_flight| {
-        Box::pin(seal_while_running(base, in_flight, &sealed_at)) as crate::capture::Watching<'_>
+        Box::pin(seal_while_running(stores, base, in_flight, &sealed_at))
+            as crate::capture::Watching<'_>
     });
     let ran = run_suite.reach().run((work, base), args, env, watching);
     let mut sealed = sealed_at.into_inner().unwrap_or_default();
@@ -8568,8 +8661,8 @@ fn suite_watched(
     // reach at all, and no other container could hold its cases. What is
     // sealed now and was not handed is handed once, whatever the count.
     if let Some(in_flight) = in_flight {
-        let held = records_held(base);
-        if held > sealed.last().copied().unwrap_or(0) && seal_leftovers(base).is_ok() {
+        let held = records_held(stores, base);
+        if held > sealed.last().copied().unwrap_or(0) && seal_leftovers(stores, base).is_ok() {
             (in_flight.handed)(base, held);
             sealed.push(held);
         }
@@ -8867,7 +8960,11 @@ fn compile(
 ///
 /// A case failed unmutated, or the run could not be made.
 pub fn record_reach(
-    (run_suite, work): (&RunSuite, &std::path::Path),
+    (stores, run_suite, work): (
+        &dyn batten_facts::unit_store::Stores,
+        &RunSuite,
+        &std::path::Path,
+    ),
     target: &std::path::Path,
     state: &std::path::Path,
     packages: &BTreeSet<&str>,
@@ -8888,16 +8985,16 @@ pub fn record_reach(
     // never assumed.
     let inputs = tree_digest(work)?;
     if sealed_over(&base, &inputs) {
-        let mut reach = collect_reach(&base, identity)?;
+        let mut reach = collect_reach(stores, &base, identity)?;
         reach.tree = inputs;
         reach.resumed = true;
-        let passed = failed_records(&base).is_empty();
+        let passed = failed_records(stores, &base).is_empty();
         return Ok((reach, passed, true));
     }
     // HOW MANY RECORDS THE CARRY OPENED (CLOUD-2959 part 6): the cases handed
     // to `recompute`, of the records the store held, so a skip that opens fewer
     // is a count a lap shows and not a claim.
-    let held = records_held(&base);
+    let held = records_held(stores, &base);
     let opened = std::cell::Cell::new(0);
     let counting = |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
                     read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
@@ -8905,6 +9002,7 @@ pub fn record_reach(
         recompute(executed, read)
     };
     let (carried, resumed, reasons) = carried_unless_ci(
+        stores,
         &base,
         (&inputs, crate::step::under_ci()),
         identity,
@@ -8933,7 +9031,7 @@ pub fn record_reach(
         .binaries((work, target, state), packages)?;
     let text = super::cover::wrapped_config(work, &recorder, RECORD_ARG, &state.join("nextest"))?;
     let dirs = (work, state, base.as_path());
-    let text = filtered_config(run_suite, text, dirs, (&binaries, &metadata), out)?;
+    let text = filtered_config(stores, run_suite, text, dirs, (&binaries, &metadata), out)?;
     let at = stage_took(out, "reach listing", at)?;
     crate::durable::replace(&config, text)?;
     let args = reach_args(&config, (&binaries, &metadata));
@@ -8958,7 +9056,8 @@ pub fn record_reach(
     let mut suite = || -> anyhow::Result<bool> {
         empty_scratch_parent(target)?;
         let shown = Shown::originals(root, work, rendered)?;
-        let (ran, sealed_at) = suite_watched(run_suite, work, &base, &args, &env, in_flight);
+        let (ran, sealed_at) =
+            suite_watched(stores, run_suite, work, &base, &args, &env, in_flight);
         drop(shown);
         for k in sealed_at {
             crate::mutate::progress!(
@@ -8977,14 +9076,14 @@ pub fn record_reach(
     // is its own witness, its record cleared, and the suite recorded again over
     // the same inputs.
     if passed && super::stable::twice() {
-        let first = collect_reach(&base, identity)?;
-        let red = failed_records(&base);
+        let first = collect_reach(stores, &base, identity)?;
+        let red = failed_records(stores, &base);
         for (case, functions) in super::stable::passing(&first.executed, identity.probes, &red) {
-            super::stable::keep(&base, &case, &functions)?;
+            super::stable::keep(stores, &base, &case, &functions)?;
         }
-        for dir in case_dirs(&base) {
-            if kept_case(&dir).is_some() {
-                CaseRecord::at(&dir).drop_all();
+        for dir in case_dirs(stores, &base) {
+            if kept_case(stores, &dir).is_some() {
+                CaseRecord::at(stores, &dir).drop_all();
             }
         }
         passed = suite()?;
@@ -9004,14 +9103,14 @@ pub fn record_reach(
     .ok()
     .and_then(|xml| junit_failures(&xml))
     .unwrap_or_default();
-    store_failures(&base, &reported)?;
-    let mut reach = collect_reach(&base, identity)?;
-    let red = failed_records(&base);
+    store_failures(stores, &base, &reported)?;
+    let mut reach = collect_reach(stores, &base, identity)?;
+    let red = failed_records(stores, &base);
     let at = stage_took(out, "reach collect", at)?;
     // EVERY CASE RECORDED TWICE OVER IDENTICAL INPUTS RAN THE SAME FUNCTIONS,
     // or the sweep refuses ([`super::stable`]). A red case has its own verdict.
     let after = super::stable::passing(&reach.executed, identity.probes, &red);
-    if let Some(line) = stable_line(super::stable::judge(&base, &after)?) {
+    if let Some(line) = stable_line(super::stable::judge(stores, &base, &after)?) {
         crate::mutate::progress!(out, "{line}")?;
     }
     stage_took(out, "reach compare", at)?;
@@ -9367,14 +9466,18 @@ struct Journal {
 /// sweep, but the next one would judge it again believing it journaled, so the
 /// failure reaches the sweep's output ([`judge_all`]). Kept rather than
 /// returned because the caller is a worker thread with nowhere to return it.
-fn append(journal: &std::sync::Mutex<Journal>, line: &str) {
+fn append(
+    stores: &dyn batten_facts::unit_store::Stores,
+    journal: &std::sync::Mutex<Journal>,
+    line: &str,
+) {
     let mut held = journal
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(path) = held.path.clone() else {
         return;
     };
-    if let Err(why) = self::journal(&path, line) {
+    if let Err(why) = self::journal(stores, &path, line) {
         held.failed += 1;
         held.first.get_or_insert_with(|| format!("{why:#}"));
     }
@@ -12967,9 +13070,11 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
         .get(3)
         .and_then(|f| f.parse().ok())
         .unwrap_or(REACH_PUBLISH_FLOOR);
-    // A SPAWNED SWEEP DRIVES THE REAL SUITE (AU15): a fake is a value of the
-    // run that handed it, and no value crosses into a child process.
+    // A SPAWNED SWEEP DRIVES THE REAL SUITE AND THE DISK'S STORES (AU15, AU31):
+    // a fake is a value of the run that handed it, and no value crosses into a
+    // child process.
     Some(std::process::ExitCode::from(swept_in(
+        &batten_facts::unit_store::OnDisk,
         &RunSuite::default(),
         std::path::Path::new("."),
         (path, jobs, floor),
@@ -12981,6 +13086,7 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
 /// `dir` and said to `out`: its exit code. The process verb and an in-process
 /// case share it, so a stop point reaches the same sweep either way.
 pub fn swept_in(
+    stores: &dyn batten_facts::unit_store::Stores,
     run_suite: &crate::mutate::schema::RunSuite,
     dir: &std::path::Path,
     (path, jobs, floor): (&str, usize, usize),
@@ -12999,7 +13105,7 @@ pub fn swept_in(
         let listed_over = super::cover::source_digest(tree.path())?;
         let mutants = listing(&crate::fsio::stream::source_text(path)?)?;
         sweep(
-            (run_suite, &tree),
+            (stores, run_suite, &tree),
             &mutants,
             &listed_over,
             (
@@ -13049,6 +13155,9 @@ struct Judging<'a> {
     /// (Candea & Fox 2003), so a killed sweep keeps every kill it finished and
     /// a restart resumes from them (a restart lost a whole judging pass).
     store: &'a std::path::Path,
+    /// Where the run keeps its unit stores: the reach records and the verdict
+    /// journal live there.
+    stores: &'a dyn batten_facts::unit_store::Stores,
     /// Every case that failed the unmutated baseline ([`baseline_red`]): never
     /// run against a mutant, never a kill.
     red: &'a Red,
@@ -13156,6 +13265,7 @@ fn judge_all(
         // again.
         if reused.is_none() {
             append(
+                judging.stores,
                 &journal,
                 &journal_line(key.as_deref(), verdict.name(), &mutant.name),
             );
@@ -13321,13 +13431,17 @@ fn reused_line(reused: usize, held: usize, todo: usize, skipped: usize) -> Strin
 /// # Errors
 ///
 /// The unit store will not open or take a row.
-pub fn journal(path: &std::path::Path, lines: &str) -> anyhow::Result<()> {
+pub fn journal(
+    stores: &dyn batten_facts::unit_store::Stores,
+    path: &std::path::Path,
+    lines: &str,
+) -> anyhow::Result<()> {
     if lines.is_empty() {
         return Ok(());
     }
     let units = path
         .parent()
-        .and_then(|state| units_for(state, true))
+        .and_then(|state| units_for(stores, state, true))
         .ok_or_else(|| anyhow::anyhow!("journal: the unit store will not open"))?;
     for line in lines.split_inclusive('\n') {
         let key = batten_facts::unit_store::verdict_key(line);
@@ -13346,9 +13460,12 @@ pub fn journal(path: &std::path::Path, lines: &str) -> anyhow::Result<()> {
 /// The verdict journal at `path`, as the text its lines make: every row of
 /// the `verdict` table, one line each. Empty where there is none.
 #[must_use]
-pub fn journal_text(path: &std::path::Path) -> String {
+pub fn journal_text(
+    stores: &dyn batten_facts::unit_store::Stores,
+    path: &std::path::Path,
+) -> String {
     path.parent()
-        .and_then(|state| units_for(state, false))
+        .and_then(|state| units_for(stores, state, false))
         .and_then(|units| units.scan(batten_facts::unit_store::VERDICT).ok())
         .unwrap_or_default()
         .into_iter()
@@ -14366,7 +14483,7 @@ fn judge_handbacks(
             });
             if poisoner.is_some() && (green.is_empty() || filter.is_none()) {
                 journal_or_say(
-                    judging.store,
+                    (judging.stores, judging.store),
                     &journal_line(key.as_deref(), Verdict::Unjudged.name(), &mutant.name),
                     out,
                 )?;
@@ -14415,7 +14532,7 @@ fn judge_handbacks(
             let mut lines = journal_line(key.as_deref(), name, &mutant.name);
             let run_over = green_observing.as_ref().unwrap_or(ran);
             lines.push_str(&pair_lines(&pairs, run_over, (name, &mutant.name), output));
-            journal_or_say(judging.store, &lines, out)?;
+            journal_or_say((judging.stores, judging.store), &lines, out)?;
             name.to_owned()
         };
         match handback_tally(&verdict) {
@@ -14496,11 +14613,11 @@ fn handback_tally(name: &str) -> Option<Verdict> {
 ///
 /// `out` cannot be written.
 fn journal_or_say(
-    store: &std::path::Path,
+    (stores, store): (&dyn batten_facts::unit_store::Stores, &std::path::Path),
     line: &str,
     out: &mut dyn std::io::Write,
 ) -> std::io::Result<()> {
-    match journal(store, line) {
+    match journal(stores, store, line) {
         Ok(()) => Ok(()),
         Err(why) => crate::mutate::progress!(
             out,
@@ -14594,6 +14711,14 @@ fn cargo_dirs(target: &std::path::Path) -> Vec<String> {
     ]
 }
 
+/// What a [`sweep`] runs over: where the run keeps its unit stores, the suite
+/// it drives, and the worktree it builds.
+pub type SweepRun<'a> = (
+    &'a dyn batten_facts::unit_store::Stores,
+    &'a RunSuite,
+    &'a crate::git::WorktreeRoot,
+);
+
 /// Every one of `mutants` built and reached in one schema build of the
 /// checkout at `root`, and `scope`'s share of them judged on `jobs` workers.
 ///
@@ -14602,7 +14727,7 @@ fn cargo_dirs(target: &std::path::Path) -> Vec<String> {
 /// The tree cannot be staged, the schema does not build, or the unmutated
 /// suite fails.
 pub fn sweep(
-    (run_suite, tree): (&RunSuite, &crate::git::WorktreeRoot),
+    (stores, run_suite, tree): SweepRun<'_>,
     mutants: &[Listed],
     listed_over: &str,
     (judges, scope): (super::Judges, Scope),
@@ -14636,7 +14761,7 @@ pub fn sweep(
     // WHAT A STOPPED RUN FINISHED IS KEPT, BEFORE ANYTHING MOVES IT: its
     // records are sealed against the snapshot it ran over, which the copy
     // below replaces.
-    keep_leftovers(&state, out)?;
+    keep_leftovers(stores, &state, out)?;
     let at = stage_took(out, "leftovers", started)?;
     // THE CONTENT IDS ARE OF THE TREE THE SYNC COPIED (CLOUD-2927 item 3):
     // taken before it and checked after, so a non-Rust edit landing between
@@ -14653,7 +14778,7 @@ pub fn sweep(
     // NOT UNDER CI (CLOUD-2850), for `step`'s "Local only" reason: CI's job is
     // to confirm independently, so a journal a runner came by answers nothing.
     // The sweep still appends what it decides; it reads none of it back.
-    let mut cache = cache_for(&journal_text(&cache_path), ci);
+    let mut cache = cache_for(&journal_text(stores, &cache_path), ci);
     let site_keys: Vec<Option<String>> = mutants.iter().map(|m| site_key(root, m)).collect();
     let Built {
         unviable,
@@ -14661,6 +14786,7 @@ pub fn sweep(
         schema,
         unprobed,
     } = build_journaled(
+        stores,
         run_suite,
         (root, &work, &target),
         mutants,
@@ -14669,7 +14795,8 @@ pub fn sweep(
     )?;
     let at = stage_took(out, "render and build", at)?;
     // WHAT EACH BUILD SCRIPT PRODUCED, BY CONTENT (CLOUD-2927 item 5).
-    resource_ids.extend(build_outputs((&work, &target, &state), mutants, &schema)?);
+    let outputs = build_outputs((stores, &work, &target, &state), mutants, &schema)?;
+    resource_ids.extend(outputs);
     stage_took(out, "build outputs", at)?;
     // PACKED FOR A SHARD THAT READS NO JOURNAL (CLOUD-2882).
     let rendered_with = Known::of(&unviable, &handed, &unprobed);
@@ -14679,7 +14806,7 @@ pub fn sweep(
     let format = sweep_format(live, mutants, &schema, unprobed, &resource_ids);
     let skipped = unswitched(&classic, &unviable);
     let (reach, digests, seconds, red) = reached(
-        (run_suite, root),
+        (stores, run_suite, root),
         (work.as_path(), target.as_path(), state.as_path()),
         mutants,
         (&schema, &site_keys, &skipped, &format),
@@ -14691,7 +14818,14 @@ pub fn sweep(
     // after this point changes a source the binaries were built from, so every
     // judging run reuses them rather than asking cargo again. Before the reach
     // phase returns, so its pack is what the shards restore.
-    let reuse = announce_reuse(&work, &target, (mutants, &rendered_with), &state, out)?;
+    let reuse = announce_reuse(
+        stores,
+        &work,
+        &target,
+        (mutants, &rendered_with),
+        &state,
+        out,
+    )?;
     if scope.phase == Phase::Reach {
         return reach_sealed(out, &reach);
     }
@@ -14712,6 +14846,7 @@ pub fn sweep(
         cache: &cache,
         digests: &digests,
         store: &cache_path,
+        stores,
         red: &red,
         control: &Control::new(),
         reuse: reuse.as_ref(),
@@ -14746,7 +14881,12 @@ fn judge_todo(
     let shown = shown_over(&judging, todo, schema)?;
     let at = stage_took(out, "originals shown", at)?;
     let handed = (handback.is_some(), classic, schema, reach);
-    let (red, control) = control_red(&judging, &control_scope(&judging, todo, handed), out)?;
+    let (red, control) = control_red(
+        judging.stores,
+        &judging,
+        &control_scope(&judging, todo, handed),
+        out,
+    )?;
     let at = stage_took(out, "control", at)?;
     let judging = judging.with_red(&red).with_control(&control);
     let mut verdicts = judge_all(&judging, todo, workers, out);
@@ -14973,12 +15113,17 @@ fn stable_resources<T>(
 /// The rendered tree cannot be read, or an output the schema includes is
 /// neither on disk nor packed.
 fn build_outputs(
-    (work, target, state): (&std::path::Path, &std::path::Path, &std::path::Path),
+    (stores, work, target, state): (
+        &dyn batten_facts::unit_store::Stores,
+        &std::path::Path,
+        &std::path::Path,
+        &std::path::Path,
+    ),
     mutants: &[Listed],
     schema: &Schema,
 ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
     let mut produced = built_outputs(target, &package_dirs(mutants));
-    if let Some(packed) = packed_built(state, &tree_digest(work)?) {
+    if let Some(packed) = packed_built(stores, state, &tree_digest(work)?) {
         for (target, content) in packed {
             produced.entry(target).or_insert(content);
         }
@@ -15111,6 +15256,7 @@ fn snapshot_as_listed(
 ///
 /// `out` cannot be written.
 fn announce_reuse(
+    stores: &dyn batten_facts::unit_store::Stores,
     work: &std::path::Path,
     target: &std::path::Path,
     (mutants, known): (&[Listed], &Known),
@@ -15121,7 +15267,7 @@ fn announce_reuse(
     // restored it from the reach job, and recording asks cargo to list a build
     // whose fingerprints the shard never had, which rebuilds it all.
     let tree = tree_digest(work)?;
-    let (reuse, how) = match restore(state, &tree) {
+    let (reuse, how) = match restore(stores, state, &tree) {
         Some(reuse) => (Some(reuse), "reuse the packed build's binaries"),
         None => match record_reuse((work, target, state), mutants, (&tree, known)) {
             Some(reuse) => (Some(reuse), "reuse the clean build's binaries"),
@@ -15140,6 +15286,7 @@ fn announce_reuse(
 ///
 /// The build fails as [`build`] does, or the journal cannot be written.
 fn build_journaled(
+    stores: &dyn batten_facts::unit_store::Stores,
     run_suite: &RunSuite,
     (root, work, target): (&Sources, &std::path::Path, &std::path::Path),
     mutants: &[Listed],
@@ -15170,7 +15317,7 @@ fn build_journaled(
     // as built, with no cargo run, which would rebuild it all for want of the
     // fingerprints a shard never restores (CLOUD-2789).
     if let Some(state) = cache_path.parent()
-        && let Some(built) = prebuilt(root, work, state, mutants, &known)?
+        && let Some(built) = prebuilt(stores, root, work, state, mutants, &known)?
     {
         crate::mutate::progress!(
             out,
@@ -15194,7 +15341,7 @@ fn build_journaled(
                 lines.push_str(&journal_line(Some(&key), UNPROBED, file));
             }
         }
-        journal(cache_path, &lines)
+        journal(stores, cache_path, &lines)
     };
     build(
         (run_suite, root),
@@ -15633,11 +15780,12 @@ fn seal_context(
 ///
 /// When `out` cannot be written.
 fn take_selection_digest(
+    stores: &dyn batten_facts::unit_store::Stores,
     (base, root): (&std::path::Path, &std::path::Path),
     (resources, format): (&std::collections::BTreeMap<String, String>, &Format),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
-    match seal_tested(base, root, resources, format) {
+    match seal_tested(stores, base, root, resources, format) {
         Ok((taken, tried)) => crate::mutate::progress!(
             out,
             "mutate schema: selection digest taken for {taken} case(s), {tried} tried"
@@ -15674,7 +15822,7 @@ fn case_own_text(
 }
 
 fn reached(
-    (run_suite, root): (&RunSuite, &Sources),
+    (stores, run_suite, root): (&dyn batten_facts::unit_store::Stores, &RunSuite, &Sources),
     (work, target, state): (&std::path::Path, &std::path::Path, &std::path::Path),
     mutants: &[Listed],
     (schema, site_keys, classic, format): (&Schema, &[Option<String>], &BTreeSet<u32>, &Format),
@@ -15732,7 +15880,7 @@ fn reached(
     stage_took(out, "reach context", started)?;
     let before = (case_derivations(), case_unheld());
     let (reach, passed, whole) = record_reach(
-        (run_suite, work),
+        (stores, run_suite, work),
         target,
         state,
         &packages,
@@ -15763,6 +15911,7 @@ fn reached(
     let at = stage_took(out, "reach digests", at)?;
     let seconds = sweep_seconds(state, &reach)?;
     seal_reach(
+        stores,
         &state.join("reach"),
         &reach,
         &digests,
@@ -15771,7 +15920,7 @@ fn reached(
         whole,
     )?;
     let at = stage_took(out, "reach seal", at)?;
-    take_selection_digest((&base, root), (ids.0, format), out)?;
+    take_selection_digest(stores, (&base, root), (ids.0, format), out)?;
     stage_took(out, "selection digest", at)?;
     // ONE RED CASE NO LONGER REFUSES THE SWEEP (#1276: four of ~10,500 left
     // 12,452 mutants with no verdict). Each is a finding, and poisons only the
@@ -15790,7 +15939,7 @@ fn reached(
         )
         .ok()
     };
-    let red = baseline_red(passed, junit.as_deref(), red_records(&base))?;
+    let red = baseline_red(passed, junit.as_deref(), red_records(stores, &base))?;
     let bounded = (!memo.recalled.get()).then_some(&derived);
     reached_said(&reach, (schema.probes.len(), started), bounded, out)?;
     Ok((reach, digests, seconds, red))
@@ -17231,11 +17380,14 @@ pub struct Sealed {
 /// # Errors
 ///
 /// A record that cannot be removed.
-pub fn prune_unreadable(base: &std::path::Path) -> anyhow::Result<usize> {
+pub fn prune_unreadable(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) -> anyhow::Result<usize> {
     let over = crate::fsio::stream::whole_text(base.join(TREE)).ok();
     let mut pruned = 0;
-    for dir in case_dirs(base) {
-        let record = CaseRecord::at(&dir);
+    for dir in case_dirs(stores, base) {
+        let record = CaseRecord::at(stores, &dir);
         let Some(format) = record
             .read(TESTED)
             .as_deref()
@@ -17260,10 +17412,13 @@ pub fn prune_unreadable(base: &std::path::Path) -> anyhow::Result<usize> {
 /// reads short anywhere (a sweep clearing it mid-read) is left out, which
 /// reruns it.
 #[must_use]
-pub fn sealed_cases(base: &std::path::Path) -> Vec<Sealed> {
+pub fn sealed_cases(
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) -> Vec<Sealed> {
     let mut out = Vec::new();
-    for dir in case_dirs(base) {
-        let read = |name: &str| CaseRecord::at(&dir).read(name);
+    for dir in case_dirs(stores, base) {
+        let read = |name: &str| CaseRecord::at(stores, &dir).read(name);
         let Some(line) = read(TESTED) else {
             continue;
         };
@@ -17277,8 +17432,8 @@ pub fn sealed_cases(base: &std::path::Path) -> Vec<Sealed> {
         }
         let (Some(record), Some(case), true) = (
             read(DEPENDS).and_then(|text| carried(&text)),
-            kept_case(&dir),
-            finished_passing(&dir),
+            kept_case(stores, &dir),
+            finished_passing(stores, &dir),
         ) else {
             continue;
         };
@@ -17311,12 +17466,13 @@ pub fn sealed_cases(base: &std::path::Path) -> Vec<Sealed> {
 ///
 /// The tree cannot be indexed or a digest cannot be written.
 pub fn seal_tested(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     root: &std::path::Path,
     resources: &std::collections::BTreeMap<String, String>,
     format: &Format,
 ) -> anyhow::Result<(usize, usize)> {
-    seal_tested_with(base, &Sources::new(root), resources, format, None)
+    seal_tested_with(stores, base, &Sources::new(root), resources, format, None)
 }
 
 /// [`seal_tested`] over `index`, the tree's [`dependency_index`] under
@@ -17327,6 +17483,7 @@ pub fn seal_tested(
 ///
 /// As [`seal_tested`].
 pub fn seal_tested_with(
+    stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     root: &Sources,
     resources: &std::collections::BTreeMap<String, String>,
@@ -17337,8 +17494,8 @@ pub fn seal_tested_with(
         return Ok((0, 0));
     };
     let mut todo: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();
-    for dir in case_dirs(base) {
-        let record_at = CaseRecord::at(&dir);
+    for dir in case_dirs(stores, base) {
+        let record_at = CaseRecord::at(stores, &dir);
         // A DIGEST NAMING A FORMAT NO STORE HOLDS IS NO DIGEST (CLOUD-2784):
         // its reader drops it as unreadable, so keeping it as sealed left
         // 16,762 pulled records unreadable forever (lap 22: `held 0 of 19704
@@ -17349,14 +17506,14 @@ pub fn seal_tested_with(
             .and_then(read_tested)
             .is_some_and(|(read_in, _, _)| Format::load(base, read_in).is_some());
         if readable
-            || !finished_passing(&dir)
+            || !finished_passing(stores, &dir)
             || record_at.read(OVER).as_deref() != Some(over.as_str())
         {
             continue;
         }
         let (Some(record), Some(case)) = (
             record_at.read(DEPENDS).and_then(|text| carried(&text)),
-            kept_case(&dir),
+            kept_case(stores, &dir),
         ) else {
             continue;
         };
@@ -17385,9 +17542,9 @@ pub fn seal_tested_with(
         let digest = digests.get(case).cloned().flatten();
         // THE PARTS FIRST, SO A TESTED LINE NEVER STANDS WITHOUT THEM.
         if let Some(parts) = parts.get(case) {
-            CaseRecord::at(dir).write(PARTS, parts_text(parts))?;
+            CaseRecord::at(stores, dir).write(PARTS, parts_text(parts))?;
         }
-        CaseRecord::at(dir).write(
+        CaseRecord::at(stores, dir).write(
             TESTED,
             tested_line(&key, digest.as_deref().unwrap_or(UNTAKEN), &from),
         )?;
@@ -17403,6 +17560,7 @@ pub fn seal_tested_with(
 mod tests {
     use super::*;
     use crate::fsio::files::FilesAt as _;
+    use batten_facts::unit_store::OnDisk;
 
     /// A FINISHED CASE IS ONE ROW, NO DIRECTORY (CLOUD-2979): packed, the
     /// record reads back the same through the seam, is still listed, takes a
@@ -17417,21 +17575,29 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("case"), "name\tbin").unwrap();
         std::fs::write(dir.join(DONE), "0").unwrap();
-        pack_record(&dir).unwrap();
+        pack_record(&batten_facts::unit_store::OnDisk, &dir).unwrap();
         assert!(!dir.exists(), "no file per case");
-        let record = CaseRecord::at(&dir);
+        let record = CaseRecord::at(&batten_facts::unit_store::OnDisk, &dir);
         assert_eq!(record.read("case").as_deref(), Some("name\tbin"));
-        assert!(finished_passing(&dir));
-        assert_eq!(case_dirs(&base), vec![dir.clone()]);
+        assert!(finished_passing(&batten_facts::unit_store::OnDisk, &dir));
+        assert_eq!(
+            case_dirs(&batten_facts::unit_store::OnDisk, &base),
+            vec![dir.clone()]
+        );
         record.write(SKIPPED, "").unwrap();
         assert!(record.has(SKIPPED) && !dir.exists());
         record.drop_all();
-        assert!(row_of(&dir).is_none() && case_dirs(&base).is_empty());
         assert!(
-            CaseRecord::at(&base.join("absent")).read(DONE).is_none(),
+            row_of(&batten_facts::unit_store::OnDisk, &dir).is_none()
+                && case_dirs(&batten_facts::unit_store::OnDisk, &base).is_empty()
+        );
+        assert!(
+            CaseRecord::at(&batten_facts::unit_store::OnDisk, &base.join("absent"))
+                .read(DONE)
+                .is_none(),
             "a read of no record finds none"
         );
-        drop_cases(&base);
+        drop_cases(&batten_facts::unit_store::OnDisk, &base);
         assert!(!base.join(batten_facts::unit_store::REACH_FILE).exists());
     }
 
@@ -18229,16 +18395,41 @@ mod tests {
         std::fs::write(dir.join(READ), "").unwrap();
         std::fs::write(dir.join(DEPENDS), format!("{functions}{FIXTURE_FROM}")).unwrap();
         let none = std::collections::BTreeMap::new();
-        assert_eq!(seal_tested(&base, &root, &none, &format).unwrap().0, 0);
+        assert_eq!(
+            seal_tested(
+                &batten_facts::unit_store::OnDisk,
+                &base,
+                &root,
+                &none,
+                &format
+            )
+            .unwrap()
+            .0,
+            0
+        );
         let line = crate::fsio::stream::source_text(dir.join(TESTED)).unwrap();
         assert!(
             read_tested(&line).is_some_and(|(_, digest, from)| digest == UNTAKEN
                 && from.is_some_and(|from| from.writer == "seal_tested")),
             "tried, with nothing to take: {line}"
         );
-        assert!(sealed_cases(&base).is_empty(), "no selection stands on it");
+        assert!(
+            sealed_cases(&batten_facts::unit_store::OnDisk, &base).is_empty(),
+            "no selection stands on it"
+        );
         let before = INDEXED.load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(seal_tested(&base, &root, &none, &format).unwrap().0, 0);
+        assert_eq!(
+            seal_tested(
+                &batten_facts::unit_store::OnDisk,
+                &base,
+                &root,
+                &none,
+                &format
+            )
+            .unwrap()
+            .0,
+            0
+        );
         assert_eq!(
             INDEXED.load(std::sync::atomic::Ordering::Relaxed) - before,
             0,
@@ -18279,7 +18470,12 @@ mod tests {
             }
         }
         let none = std::collections::BTreeMap::new();
-        assert_eq!(seal_tested(&base, &root, &none, &format).unwrap().0, 1);
+        assert_eq!(
+            seal_tested(&OnDisk, &base, &root, &none, &format)
+                .unwrap()
+                .0,
+            1
+        );
         for (dir, tested) in [
             ("made", true),
             ("carried", false),
@@ -18288,7 +18484,7 @@ mod tests {
         ] {
             assert_eq!(base.join(dir).join(TESTED).is_file(), tested, "{dir}");
         }
-        let sealed = sealed_cases(&base);
+        let sealed = sealed_cases(&OnDisk, &base);
         assert_eq!(sealed.len(), 1);
         assert_eq!(Format::load(&base, &sealed[0].format), Some(format.clone()));
         assert_eq!(
@@ -18304,7 +18500,9 @@ mod tests {
             "the digest a seal took is the one the same tree gives"
         );
         assert_eq!(
-            seal_tested(&base, &root, &none, &format).unwrap().0,
+            seal_tested(&OnDisk, &base, &root, &none, &format)
+                .unwrap()
+                .0,
             0,
             "taken once"
         );
@@ -18312,29 +18510,39 @@ mod tests {
         // unreadable, so it is taken again, not kept as sealed.
         std::fs::remove_file(base.join(format!("format-{}.json", sealed[0].format))).unwrap();
         assert_eq!(
-            seal_tested(&base, &root, &none, &format).unwrap().0,
+            seal_tested(&OnDisk, &base, &root, &none, &format)
+                .unwrap()
+                .0,
             1,
             "a digest naming a missing format is taken again"
         );
         assert_eq!(
-            Format::load(&base, &sealed_cases(&base)[0].format),
+            Format::load(&base, &sealed_cases(&OnDisk, &base)[0].format),
             Some(format.clone())
         );
         // A RECORD THE SEAL CAN STILL TAKE IS KEPT, ONE IT NEVER CAN IS PRUNED
         // (8 Dec): format missing over this tree, the seal retakes it; format
         // missing over another tree, nothing ever reads it again.
-        let key = sealed_cases(&base)[0].format.clone();
+        let key = sealed_cases(&OnDisk, &base)[0].format.clone();
         std::fs::remove_file(base.join(format!("format-{key}.json"))).unwrap();
-        assert_eq!(prune_unreadable(&base).unwrap(), 0, "over this tree");
+        assert_eq!(
+            prune_unreadable(&OnDisk, &base).unwrap(),
+            0,
+            "over this tree"
+        );
         assert!(base.join("made").is_dir());
         std::fs::write(base.join("made").join(OVER), "another tree").unwrap();
-        assert_eq!(prune_unreadable(&base).unwrap(), 1, "over another tree");
+        assert_eq!(
+            prune_unreadable(&OnDisk, &base).unwrap(),
+            1,
+            "over another tree"
+        );
         assert!(!base.join("made").exists());
         assert!(
             base.join("carried").is_dir(),
             "a record with no digest stays"
         );
-        assert_eq!(prune_unreadable(&base).unwrap(), 0, "converges");
+        assert_eq!(prune_unreadable(&OnDisk, &base).unwrap(), 0, "converges");
     }
 
     /// EVERY STORED KEY CARRIES ITS PROVENANCE (CLOUD-2904, owner ruling
@@ -18367,7 +18575,18 @@ mod tests {
         std::fs::write(dir.join(DEPENDS), format!("{functions}{FIXTURE_FROM}")).unwrap();
         let ids: std::collections::BTreeMap<String, String> =
             [(String::from("src/lib.rs"), String::from("id-1"))].into();
-        assert_eq!(seal_tested(&base, &root, &ids, &format).unwrap().0, 1);
+        assert_eq!(
+            seal_tested(
+                &batten_facts::unit_store::OnDisk,
+                &base,
+                &root,
+                &ids,
+                &format
+            )
+            .unwrap()
+            .0,
+            1
+        );
         let line = crate::fsio::stream::source_text(dir.join(TESTED)).unwrap();
         let fields: Vec<&str> = line.trim_end().split('\t').collect();
         assert_eq!(fields.len(), 3, "key, digest and provenance: {line}");
@@ -18385,13 +18604,13 @@ mod tests {
             "the run: {line}"
         );
         assert_eq!(
-            sealed_cases(&base).len(),
+            sealed_cases(&batten_facts::unit_store::OnDisk, &base).len(),
             1,
             "a digest that says who took it"
         );
         std::fs::write(dir.join(TESTED), format!("{}\t{}", fields[0], fields[1])).unwrap();
         assert!(
-            sealed_cases(&base).is_empty(),
+            sealed_cases(&batten_facts::unit_store::OnDisk, &base).is_empty(),
             "a digest naming no provenance is never stood on"
         );
     }
@@ -18493,7 +18712,7 @@ mod tests {
         );
         assert_eq!(Format::load(&base, &format.key()), Some(format.clone()));
         assert_eq!(
-            sealed_cases(&base).len(),
+            sealed_cases(&batten_facts::unit_store::OnDisk, &base).len(),
             2,
             "every record the carry took a digest for is sealed; the foreign line \
              names no provenance and is never stood on"
@@ -18557,14 +18776,28 @@ mod tests {
     fn both_journal_writers_land_whole_rows_the_read_sees() {
         let base = crate::scratch::scratch("schema-journal-rows");
         let path = base.join("verdicts");
-        journal(&path, &journal_line(Some("j"), "missed", "m2")).unwrap();
-        journal(&path, &journal_line(Some("j"), "caught", "m2")).unwrap();
+        journal(
+            &batten_facts::unit_store::OnDisk,
+            &path,
+            &journal_line(Some("j"), "missed", "m2"),
+        )
+        .unwrap();
+        journal(
+            &batten_facts::unit_store::OnDisk,
+            &path,
+            &journal_line(Some("j"), "caught", "m2"),
+        )
+        .unwrap();
         let shared = std::sync::Mutex::new(Journal {
             path: Some(path.clone()),
             ..Journal::default()
         });
-        append(&shared, &journal_line(Some("w"), "missed", "m3"));
-        let loaded = load_verdicts(&journal_text(&path));
+        append(
+            &batten_facts::unit_store::OnDisk,
+            &shared,
+            &journal_line(Some("w"), "missed", "m3"),
+        );
+        let loaded = load_verdicts(&journal_text(&batten_facts::unit_store::OnDisk, &path));
         assert_eq!(loaded.get("j").map(String::as_str), Some("caught"), "batch");
         assert_eq!(
             loaded.get("w").map(String::as_str),
@@ -18589,7 +18822,16 @@ mod tests {
         std::fs::write(dir.join("case"), "tests::checks\tfix").unwrap();
         std::fs::write(dir.join(OVER), "t7").unwrap();
         std::fs::write(dir.join(DONE), "0").unwrap();
-        seal_dir(&dir, "d1", None, None, None, &no_identity()).unwrap();
+        seal_dir(
+            &batten_facts::unit_store::OnDisk,
+            &dir,
+            "d1",
+            None,
+            None,
+            None,
+            &no_identity(),
+        )
+        .unwrap();
         let record = crate::fsio::stream::source_text(dir.join(DEPENDS)).unwrap();
         let from = record
             .lines()
@@ -18740,9 +18982,15 @@ mod tests {
                         .map(|case| (case.clone(), String::from("same")))
                         .collect()
                 };
-            let (carried, resumed, _) =
-                carried_unless_ci(&base, ("tree-2", ci), &identity, (&recompute, None), None)
-                    .unwrap();
+            let (carried, resumed, _) = carried_unless_ci(
+                &batten_facts::unit_store::OnDisk,
+                &base,
+                ("tree-2", ci),
+                &identity,
+                (&recompute, None),
+                None,
+            )
+            .unwrap();
             ((carried, resumed), base.join("kept").exists())
         };
         assert_eq!(
@@ -18869,8 +19117,15 @@ mod tests {
                 .map(|case| (case.clone(), String::from("same")))
                 .collect()
         };
-        let (carried, resumed, reasons) =
-            carry_counted(&base, "tree-2", &identity, (&same, None), true).unwrap();
+        let (carried, resumed, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            "tree-2",
+            &identity,
+            (&same, None),
+            true,
+        )
+        .unwrap();
         assert_eq!(
             (carried, resumed),
             (2, 0),
@@ -18931,8 +19186,15 @@ mod tests {
                 .map(|case| (case.clone(), String::from("same")))
                 .collect()
         };
-        let (carried, _, reasons) =
-            carry_counted(&base, "tree-2", &identity, (&same, None), true).unwrap();
+        let (carried, _, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            "tree-2",
+            &identity,
+            (&same, None),
+            true,
+        )
+        .unwrap();
         assert_eq!(carried, 1, "only the record reading src/b.rs is carried");
         assert!(
             base.join("reads-b").exists(),
@@ -19003,6 +19265,7 @@ mod tests {
             names: &names,
         };
         let (carried, _, _) = carry_indexed(
+            &batten_facts::unit_store::OnDisk,
             base,
             "tree-1",
             &no_identity_over(probes),
@@ -19152,6 +19415,7 @@ mod tests {
         );
         let probes = [String::from("fa"), String::from("fb")];
         let (carried, _, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
             &base,
             "tree-1",
             &no_identity_over(&probes),
@@ -19247,6 +19511,7 @@ mod tests {
         let listed = red_store(&base);
         let probes = [String::from("fa")];
         let (carried, _, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
             &base,
             "tree-1",
             &no_identity_over(&probes),
@@ -19257,16 +19522,26 @@ mod tests {
         assert_eq!((carried, reasons), (2, Reasons::new()));
         let red = (String::from("red"), String::from("bin"));
         assert!(
-            finished_cases(&base).contains(&red),
+            finished_cases(&batten_facts::unit_store::OnDisk, &base).contains(&red),
             "the red case is not due"
         );
         assert_eq!(
-            run_filter(&listed, &finished_cases(&base), false).as_deref(),
+            run_filter(
+                &listed,
+                &finished_cases(&batten_facts::unit_store::OnDisk, &base),
+                false
+            )
+            .as_deref(),
             Some("(binary_id(=bin) & test(=new))"),
             "only the case no record holds runs"
         );
         assert_eq!(
-            baseline_red(false, None, red_records(&base)).unwrap(),
+            baseline_red(
+                false,
+                None,
+                red_records(&batten_facts::unit_store::OnDisk, &base)
+            )
+            .unwrap(),
             [(red, String::from("stored line"))].into()
         );
     }
@@ -19289,6 +19564,7 @@ mod tests {
                 .collect()
         };
         let (carried, _, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
             &base,
             "tree-2",
             &no_identity_over(&probes),
@@ -19298,10 +19574,17 @@ mod tests {
         .unwrap();
         assert_eq!((carried, reasons), (1, [("dependency-changed", 1)].into()));
         let red = (String::from("red"), String::from("bin"));
-        assert!(!finished_cases(&base).contains(&red), "the red case is due");
         assert!(
-            run_filter(&listed, &finished_cases(&base), false)
-                .is_none_or(|filter| filter.contains("test(=red)")),
+            !finished_cases(&batten_facts::unit_store::OnDisk, &base).contains(&red),
+            "the red case is due"
+        );
+        assert!(
+            run_filter(
+                &listed,
+                &finished_cases(&batten_facts::unit_store::OnDisk, &base),
+                false
+            )
+            .is_none_or(|filter| filter.contains("test(=red)")),
             "it runs again"
         );
     }
@@ -19320,7 +19603,7 @@ mod tests {
         red_store(&base);
         let red = (String::from("red"), String::from("bin"));
         let reported: Red = [(red.clone(), String::from("panicked"))].into();
-        let records = failed_records(&base);
+        let records = failed_records(&batten_facts::unit_store::OnDisk, &base);
         assert!(
             ran_whole(false, &reported, &records),
             "every failure is a record"
@@ -19336,7 +19619,7 @@ mod tests {
         );
         let probes = [String::from("fa")];
         let identity = no_identity_over(&probes);
-        let mut reach = collect_reach(&base, &identity).unwrap();
+        let mut reach = collect_reach(&batten_facts::unit_store::OnDisk, &base, &identity).unwrap();
         reach.tree = tree_digest(&work).unwrap();
         let digests = [("green", "same"), ("red", "same")]
             .map(|(name, digest)| {
@@ -19347,6 +19630,7 @@ mod tests {
             })
             .into();
         seal_reach(
+            &batten_facts::unit_store::OnDisk,
             &base,
             &reach,
             &digests,
@@ -19358,7 +19642,11 @@ mod tests {
         assert!(base.join(SEALED).is_file(), "a red run is sealed");
         let mut said = Vec::new();
         let (resumed, passed, whole) = record_reach(
-            (&RunSuite::default(), &work),
+            (
+                &batten_facts::unit_store::OnDisk,
+                &RunSuite::default(),
+                &work,
+            ),
             &state.join("target"),
             &state,
             &BTreeSet::new(),
@@ -19410,6 +19698,7 @@ mod tests {
         // `fa`'s body changed, so its digest is now `fa2`; `fb` is untouched.
         let probes = [String::from("fa2"), String::from("fb")];
         let (carried, _, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
             &base,
             "tree-2",
             &no_identity_over(&probes),
@@ -19436,6 +19725,7 @@ mod tests {
             "Pfrom seal_dir another-engine tree 4242@99\n",
         );
         let (carried, _, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
             &elsewhere,
             "tree-1",
             &no_identity_over(&probes),
@@ -19447,6 +19737,7 @@ mod tests {
         let anonymous = crate::scratch::scratch("schema-carry-anonymous");
         sealed_store(&anonymous, &[("a", "fa"), ("b", "fa")], "");
         let (carried, _, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
             &anonymous,
             "tree-1",
             &no_identity_over(&probes),
@@ -19480,6 +19771,7 @@ mod tests {
             &[(DEPENDS, &proven("same", "fa"))],
         );
         let (carried, _, reasons) = carry_counted(
+            &batten_facts::unit_store::OnDisk,
             &ci,
             "tree-2",
             &no_identity_over(&probes),
@@ -19578,7 +19870,7 @@ mod tests {
         );
         // Cleared over identical inputs, it is recorded again regardless, so
         // what it ran is kept to compare (CLOUD-2936); the others moved.
-        let witnessed = super::super::stable::witnesses(&base);
+        let witnessed = super::super::stable::witnesses(&batten_facts::unit_store::OnDisk, &base);
         assert_eq!(
             witnessed,
             [(
@@ -19587,7 +19879,7 @@ mod tests {
             )]
             .into()
         );
-        let reach = collect_reach(&base, &identity).unwrap();
+        let reach = collect_reach(&batten_facts::unit_store::OnDisk, &base, &identity).unwrap();
         let kept = (String::from("kept"), String::from("bin"));
         assert_eq!(reach.executed.get(&kept), Some(&BTreeSet::from([1])));
         assert_eq!(reach.sites.get(&0), Some(&BTreeSet::from([kept.clone()])));
@@ -19614,8 +19906,9 @@ mod tests {
             unplaced: &std::collections::BTreeMap::new(),
             classic: &BTreeSet::new(),
         };
-        let reach = collect_reach(&base, &identity).unwrap();
+        let reach = collect_reach(&batten_facts::unit_store::OnDisk, &base, &identity).unwrap();
         seal_reach(
+            &batten_facts::unit_store::OnDisk,
             &base,
             &reach,
             &std::collections::BTreeMap::new(),
@@ -19625,7 +19918,13 @@ mod tests {
         )
         .unwrap();
         assert!(!base.join(CONTEXT).exists(), "the seal retired its context");
-        assert_eq!(seal_leftovers(&base).unwrap().0, 0, "no leftovers");
+        assert_eq!(
+            seal_leftovers(&batten_facts::unit_store::OnDisk, &base)
+                .unwrap()
+                .0,
+            0,
+            "no leftovers"
+        );
     }
 
     /// A mutant the recording rendering did not switch (handed back, or
@@ -19664,11 +19963,13 @@ mod tests {
                 unplaced: &std::collections::BTreeMap::new(),
                 classic: then,
             };
-            let mut reach = collect_reach(&base, &recorded).unwrap();
+            let mut reach =
+                collect_reach(&batten_facts::unit_store::OnDisk, &base, &recorded).unwrap();
             reach.tree = String::from("tree-1");
             let ran = (String::from("ran"), String::from("bin"));
             let digests = [(ran, String::from("same"))].into();
             seal_reach(
+                &batten_facts::unit_store::OnDisk,
                 &base,
                 &reach,
                 &digests,
@@ -19793,7 +20094,7 @@ mod tests {
             unplaced: &std::collections::BTreeMap::new(),
             classic: &classic,
         };
-        let mut reach = collect_reach(&base, &identity).unwrap();
+        let mut reach = collect_reach(&batten_facts::unit_store::OnDisk, &base, &identity).unwrap();
         reach.tree = String::from("tree-1");
         let (one, two) = (
             (String::from("one"), String::from("bin")),
@@ -19808,10 +20109,28 @@ mod tests {
         // A FAILED BASELINE SEALS EACH CASE AND NOT THE TREE: the passing
         // case's `depends` carries to the next run, and no seal over this tree
         // lets a restart skip the suite and so the refusal.
-        seal_reach(&base, &reach, &digests, &identity, &seconds, false).unwrap();
+        seal_reach(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &reach,
+            &digests,
+            &identity,
+            &seconds,
+            false,
+        )
+        .unwrap();
         assert!(base.join("one").join(DEPENDS).is_file(), "the case carries");
         assert!(!base.join(SEALED).exists(), "the tree is not sealed");
-        seal_reach(&base, &reach, &digests, &identity, &seconds, true).unwrap();
+        seal_reach(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &reach,
+            &digests,
+            &identity,
+            &seconds,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             unproven(&crate::fsio::stream::source_text(base.join("one").join(DEPENDS)).unwrap()),
             "Dd1\nFfb\nSkey-0\nT1.5\n"
@@ -19900,7 +20219,7 @@ mod tests {
         }
         let bare = crate::scratch::scratch("schema-seal-case-bare");
         record(&bare, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
-        assert_eq!(seal_leftovers(&bare).unwrap().0, 0);
+        assert_eq!(seal_leftovers(&OnDisk, &bare).unwrap().0, 0);
         assert!(
             !bare.join("one").join(DEPENDS).exists(),
             "no context, no seal"
@@ -19925,7 +20244,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(&by_recorder).unwrap().0,
+            seal_leftovers(&OnDisk, &by_recorder).unwrap().0,
             1,
             "only the leftover"
         );
@@ -19945,7 +20264,7 @@ mod tests {
             "process files go once sealed"
         );
         let identity = context.identity();
-        let mut reach = collect_reach(&by_sweep, &identity).unwrap();
+        let mut reach = collect_reach(&OnDisk, &by_sweep, &identity).unwrap();
         reach.tree = String::from("tree-1");
         let digests = case_digests(
             &Sources::new(&context.root),
@@ -19955,6 +20274,7 @@ mod tests {
             &context.depends(&reach.read, None),
         );
         seal_reach(
+            &OnDisk,
             &by_sweep,
             &reach,
             &digests,
@@ -20008,7 +20328,11 @@ mod tests {
         let key = blake3::hash(test.join("\u{1f}").as_bytes()).to_hex()[..16].to_owned();
         std::fs::create_dir_all(base.join(&key)).unwrap();
         std::fs::write(base.join(&key).join(DONE), "0").unwrap();
-        assert_eq!(record_into(&base, &test, None).unwrap(), 0, "skipped");
+        assert_eq!(
+            record_into(&batten_facts::unit_store::OnDisk, &base, &test, None).unwrap(),
+            0,
+            "skipped"
+        );
         assert!(
             base.join(&key).join(SKIPPED).is_file(),
             "a skip is marked, so its run's time is never sealed"
@@ -20018,19 +20342,29 @@ mod tests {
         // off a report, so it runs again (CLOUD-2904).
         std::fs::write(base.join(&key).join(DONE), "101").unwrap();
         assert!(
-            !matches!(record_into(&base, &test, None), Ok(0)),
+            !matches!(
+                record_into(&batten_facts::unit_store::OnDisk, &base, &test, None),
+                Ok(0)
+            ),
             "a red record with no failure line runs again"
         );
         std::fs::write(base.join(&key).join(DONE), "101").unwrap();
         std::fs::write(base.join(&key).join(FAILURE), "the line").unwrap();
-        assert_eq!(record_into(&base, &test, None).unwrap(), 0, "red, skipped");
+        assert_eq!(
+            record_into(&batten_facts::unit_store::OnDisk, &base, &test, None).unwrap(),
+            0,
+            "red, skipped"
+        );
         std::fs::remove_file(base.join(&key).join(SKIPPED)).unwrap();
         std::fs::remove_file(base.join(&key).join(DONE)).unwrap();
         // Run again either way the host runs it: untraced, the missing
         // program is a spawn error; under a tracer, the tracer's own failing
         // exit. Only the skip answers a clean 0.
         assert!(
-            !matches!(record_into(&base, &test, None), Ok(0)),
+            !matches!(
+                record_into(&batten_facts::unit_store::OnDisk, &base, &test, None),
+                Ok(0)
+            ),
             "run again"
         );
         assert!(
@@ -20061,7 +20395,8 @@ mod tests {
         );
         record(&base, "resumed", "resumed", Some("0"), &[(SKIPPED, "")]);
         record(&base, "ran", "ran", Some("0"), &[]);
-        let reach = collect_reach(&base, &no_identity()).unwrap();
+        let reach =
+            collect_reach(&batten_facts::unit_store::OnDisk, &base, &no_identity()).unwrap();
         let case = |name: &str| (String::from(name), String::from("bin"));
         assert_eq!(
             reach.skipped,
@@ -20085,7 +20420,16 @@ mod tests {
             (case("ran"), String::from("d3")),
         ]
         .into();
-        seal_reach(&base, &reach, &digests, &no_identity(), &seconds, false).unwrap();
+        seal_reach(
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &reach,
+            &digests,
+            &no_identity(),
+            &seconds,
+            false,
+        )
+        .unwrap();
         let sealed = |dir: &str| {
             unproven(&crate::fsio::stream::source_text(base.join(dir).join(DEPENDS)).unwrap())
         };
@@ -20173,7 +20517,8 @@ mod tests {
         std::fs::write(case.join("case"), "name\tbinary").unwrap();
         std::fs::write(case.join(DONE), "0").unwrap();
         std::fs::write(case.join("1234"), "7\nf3\n").unwrap();
-        let reach = collect_reach(&base, &no_identity()).unwrap();
+        let reach =
+            collect_reach(&batten_facts::unit_store::OnDisk, &base, &no_identity()).unwrap();
         assert_eq!(reach.sites.keys().copied().collect::<Vec<_>>(), [7]);
     }
 
@@ -20298,6 +20643,7 @@ mod tests {
         let mut out = Vec::new();
         let swept = sweep(
             (
+                &batten_facts::unit_store::OnDisk,
                 &RunSuite::default(),
                 &crate::git::WorktreeRoot::at(&root).expect("tree"),
             ),
@@ -20350,6 +20696,7 @@ mod tests {
         };
         let refused = sweep(
             (
+                &batten_facts::unit_store::OnDisk,
                 &RunSuite::default(),
                 &crate::git::WorktreeRoot::at(&root).expect("tree"),
             ),
@@ -20404,6 +20751,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: base,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &none,
             control: &Control::new(),
             reuse: None,
@@ -20469,6 +20817,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: &base,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &control,
             reuse: None,
@@ -20530,6 +20879,7 @@ mod tests {
             cache: &cache,
             digests,
             store: base,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &control,
             reuse: None,
@@ -20577,6 +20927,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -20639,6 +20990,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -20934,6 +21286,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -20996,6 +21349,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -21066,6 +21420,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -21135,6 +21490,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -21343,7 +21699,10 @@ mod tests {
             trace::REFUSED
         );
         let test = [String::from("sh"), String::from("-c"), script];
-        assert_eq!(record_into(&base, &test, None).unwrap(), 0);
+        assert_eq!(
+            record_into(&batten_facts::unit_store::OnDisk, &base, &test, None).unwrap(),
+            0
+        );
         assert_eq!(
             crate::fsio::stream::source_text(&counter)
                 .unwrap()
@@ -21481,7 +21840,8 @@ mod tests {
         std::fs::write(two.join("case"), "m::tests::second\tbatten").unwrap();
         std::fs::write(two.join("200"), "9\n").unwrap();
         std::fs::write(one.join("102"), "f4\nf2\n").unwrap();
-        let recorded = collect_reach(&base, &no_identity()).unwrap();
+        let recorded =
+            collect_reach(&batten_facts::unit_store::OnDisk, &base, &no_identity()).unwrap();
         assert_eq!(
             recorded
                 .executed
@@ -22385,7 +22745,7 @@ mod tests {
             }
         }
         assert_eq!(
-            failed_records(&base),
+            failed_records(&batten_facts::unit_store::OnDisk, &base),
             BTreeSet::from([(String::from("m::red"), String::from("batten::it"))])
         );
     }
@@ -22681,9 +23041,12 @@ mod tests {
         write_if_changed(&file, "a").unwrap();
         write_if_changed(&file, "b").unwrap();
         assert_eq!(crate::fsio::stream::source_text(&file).unwrap(), "b");
-        journal(&base.join("j"), "x\n").unwrap();
-        journal(&base.join("j"), "y\n").unwrap();
-        assert_eq!(journal_text(&base.join("j")), "x\ny\n");
+        journal(&batten_facts::unit_store::OnDisk, &base.join("j"), "x\n").unwrap();
+        journal(&batten_facts::unit_store::OnDisk, &base.join("j"), "y\n").unwrap();
+        assert_eq!(
+            journal_text(&batten_facts::unit_store::OnDisk, &base.join("j")),
+            "x\ny\n"
+        );
         std::fs::create_dir_all(work.join("target")).unwrap();
         std::fs::write(work.join("target/z"), "built").unwrap();
         std::fs::create_dir_all(work.join("target/tmp/case")).unwrap();
@@ -22775,7 +23138,12 @@ mod tests {
         std::fs::create_dir_all(base.join(batten_facts::unit_store::REACH_FILE)).unwrap();
         let store = base.join("verdicts");
         let mut out = Vec::new();
-        journal_or_say(&store, "k\tcaught\tm\n", &mut out).unwrap();
+        journal_or_say(
+            (&batten_facts::unit_store::OnDisk, &store),
+            "k\tcaught\tm\n",
+            &mut out,
+        )
+        .unwrap();
         let said = String::from_utf8(out).unwrap();
         assert!(said.contains("could not be journaled"), "{said}");
         assert!(said.contains("k\tcaught\tm"), "{said}");
@@ -24970,7 +25338,7 @@ mod tests {
             unplaced: &std::collections::BTreeMap::new(),
             classic: &BTreeSet::new(),
         };
-        let reach = collect_dirs([dir], &identity).unwrap();
+        let reach = collect_dirs(&batten_facts::unit_store::OnDisk, [dir], &identity).unwrap();
         assert_eq!(reach.sites.keys().copied().collect::<Vec<_>>(), [3]);
     }
 
@@ -24998,7 +25366,7 @@ mod tests {
             unplaced: &std::collections::BTreeMap::new(),
             classic: &BTreeSet::new(),
         };
-        let reach = collect_dirs([dir], &identity).unwrap();
+        let reach = collect_dirs(&batten_facts::unit_store::OnDisk, [dir], &identity).unwrap();
         assert_eq!(reach.sites.keys().copied().collect::<Vec<_>>(), [3]);
         assert!(
             reach.executed.is_empty(),
@@ -25048,7 +25416,7 @@ mod tests {
             unplaced: &std::collections::BTreeMap::new(),
             classic: &BTreeSet::new(),
         };
-        let reach = collect_dirs([dir], &identity).unwrap();
+        let reach = collect_dirs(&batten_facts::unit_store::OnDisk, [dir], &identity).unwrap();
         assert_eq!(reach.sites.keys().copied().collect::<Vec<_>>(), [3]);
         assert!(reach.executed.is_empty());
     }
@@ -26451,7 +26819,7 @@ mod tests {
         record("4", None, Some("0"));
         record("5", Some("a::killed\tfix::it"), Some("101"));
         assert_eq!(
-            finished_cases(&base),
+            finished_cases(&batten_facts::unit_store::OnDisk, &base),
             BTreeSet::from([
                 (String::from("a::failed"), String::from("fix::it")),
                 (String::from("a::passed"), String::from("fix::it")),
@@ -29387,7 +29755,7 @@ mod tests {
             unplaced: &std::collections::BTreeMap::new(),
             classic: &BTreeSet::new(),
         };
-        let reach = collect_dirs(dirs, &identity).unwrap();
+        let reach = collect_dirs(&batten_facts::unit_store::OnDisk, dirs, &identity).unwrap();
         assert_eq!(
             untraced_line(&reach.untraced),
             "mutate schema: untraced 6 case(s): git-read 1, nested 1, no-tree 1, \
@@ -29487,6 +29855,7 @@ mod tests {
             cache: &cache,
             digests: &digests,
             store: base,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &Red::new(),
             control: &Control::new(),
             reuse: None,
@@ -29872,6 +30241,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache: &cache,
             digests: &digests,
             store: &base,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &control,
             reuse,
@@ -30286,9 +30656,13 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         std::fs::remove_dir_all(&target).unwrap();
-        assert!(restore(&state, "tree-2").is_none(), "another rendering");
+        assert!(
+            restore(&batten_facts::unit_store::OnDisk, &state, "tree-2").is_none(),
+            "another rendering"
+        );
         assert!(!target.join("debug/batten").exists(), "nothing put back");
-        let reuse = restore(&state, "tree-1").expect("its own rendering");
+        let reuse = restore(&batten_facts::unit_store::OnDisk, &state, "tree-1")
+            .expect("its own rendering");
         assert_eq!(reuse.ids, BTreeSet::from([String::from("batten")]));
         assert_eq!(
             crate::fsio::stream::source_text(target.join("debug/deps/batten-1")).unwrap(),
@@ -30313,9 +30687,16 @@ pub fn repo() -> u8 {{ scratch() }}
         let state = crate::scratch::scratch("schema-prebuilt-state");
         let known = Known::default();
         assert!(
-            prebuilt(&Sources::new(&root), &work, &state, &[], &known)
-                .unwrap()
-                .is_none(),
+            prebuilt(
+                &batten_facts::unit_store::OnDisk,
+                &Sources::new(&root),
+                &work,
+                &state,
+                &[],
+                &known
+            )
+            .unwrap()
+            .is_none(),
             "no record"
         );
         write_schema(
@@ -30330,22 +30711,43 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::create_dir_all(state.join("reuse")).unwrap();
         std::fs::write(state.join("reuse").join(PACKED_TREE), "another").unwrap();
         assert!(
-            prebuilt(&Sources::new(&root), &work, &state, &[], &known)
-                .unwrap()
-                .is_none(),
+            prebuilt(
+                &batten_facts::unit_store::OnDisk,
+                &Sources::new(&root),
+                &work,
+                &state,
+                &[],
+                &known
+            )
+            .unwrap()
+            .is_none(),
             "another rendering"
         );
         std::fs::write(state.join("reuse").join(PACKED_TREE), &rendered).unwrap();
         assert!(
-            prebuilt(&Sources::new(&root), &work, &state, &[], &known)
-                .unwrap()
-                .is_none(),
+            prebuilt(
+                &batten_facts::unit_store::OnDisk,
+                &Sources::new(&root),
+                &work,
+                &state,
+                &[],
+                &known
+            )
+            .unwrap()
+            .is_none(),
             "no record of what its build scripts wrote"
         );
         std::fs::write(state.join("reuse").join(PACKED_BUILT), "{}").unwrap();
-        let built = prebuilt(&Sources::new(&root), &work, &state, &[], &known)
-            .unwrap()
-            .expect("its own rendering");
+        let built = prebuilt(
+            &batten_facts::unit_store::OnDisk,
+            &Sources::new(&root),
+            &work,
+            &state,
+            &[],
+            &known,
+        )
+        .unwrap()
+        .expect("its own rendering");
         assert!(built.unviable.is_empty() && built.handed.is_empty());
     }
 
@@ -30415,9 +30817,16 @@ pub fn repo() -> u8 {{ scratch() }}
         assert!(!state.join("verdicts").exists(), "no journal");
         // WHAT A CI SHARD KNOWS: nothing, since it reads no journal.
         let known = Known::default();
-        let built = prebuilt(&Sources::new(&root), &work, &state, &mutants, &known)
-            .unwrap()
-            .expect("the pack's own rendering");
+        let built = prebuilt(
+            &batten_facts::unit_store::OnDisk,
+            &Sources::new(&root),
+            &work,
+            &state,
+            &mutants,
+            &known,
+        )
+        .unwrap()
+        .expect("the pack's own rendering");
         assert_eq!(built.unviable, rendered_with.unviable);
         assert_eq!(built.handed, rendered_with.handed);
         assert_eq!(tree_digest(&work).unwrap(), rendered);
@@ -30455,10 +30864,20 @@ pub fn repo() -> u8 {{ scratch() }}
             .unwrap(),
         )
         .unwrap();
-        let outputs = build_outputs((&work, &target, &state), &[], &schema).unwrap();
+        let outputs = build_outputs(
+            (&batten_facts::unit_store::OnDisk, &work, &target, &state),
+            &[],
+            &schema,
+        )
+        .unwrap();
         assert_eq!(outputs.get(&built).map(String::as_str), Some("out-1"));
         std::fs::remove_file(dir.join(PACKED_BUILT)).unwrap();
-        let refused = build_outputs((&work, &target, &state), &[], &schema).unwrap_err();
+        let refused = build_outputs(
+            (&batten_facts::unit_store::OnDisk, &work, &target, &state),
+            &[],
+            &schema,
+        )
+        .unwrap_err();
         assert!(
             refused.to_string().contains("no build output for crates/x"),
             "{refused:#}"
@@ -30506,7 +30925,8 @@ pub fn repo() -> u8 {{ scratch() }}
             "the clean build",
             "the pack keeps what was packed"
         );
-        restore(&state, &tree).expect("the pack over this rendering");
+        restore(&batten_facts::unit_store::OnDisk, &state, &tree)
+            .expect("the pack over this rendering");
         assert_eq!(
             crate::fsio::stream::source_text(&binary).unwrap(),
             "the clean build",
@@ -30545,9 +30965,16 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         let mut out = Vec::new();
-        let reuse = announce_reuse(&work, &target, (&[], &Known::default()), &state, &mut out)
-            .unwrap()
-            .expect("the packed build's binaries");
+        let reuse = announce_reuse(
+            &batten_facts::unit_store::OnDisk,
+            &work,
+            &target,
+            (&[], &Known::default()),
+            &state,
+            &mut out,
+        )
+        .unwrap()
+        .expect("the packed build's binaries");
         assert_eq!(reuse.ids, BTreeSet::from([String::from("x")]));
         assert_eq!(
             String::from_utf8(out).unwrap(),
@@ -30785,6 +31212,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -30837,6 +31265,7 @@ pub fn repo() -> u8 {{ scratch() }}
                     cache: $cache,
                     digests: $digests,
                     store: &base,
+                    stores: &OnDisk,
                     red: &red,
                     control: &control,
                     reuse: None,
@@ -30890,6 +31319,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache: &cache,
             digests: &digests,
             store: &base,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &control,
             reuse: None,
@@ -31116,6 +31546,7 @@ pub fn repo() -> u8 {{ scratch() }}
                 cache: &cache,
                 digests: &digests,
                 store: &store,
+                stores: &batten_facts::unit_store::OnDisk,
                 red: &Red::new(),
                 control: &Control::new(),
                 reuse: None,
@@ -31520,6 +31951,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache: &cache,
             digests: &digests,
             store: &work,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -32047,6 +32479,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &Red::new(),
             control: &Control::new(),
             reuse: None,
@@ -32087,7 +32520,7 @@ pub fn repo() -> u8 {{ scratch() }}
                 "mutate schema: judged 105/105"
             ]
         );
-        let journaled = journal_text(&store);
+        let journaled = journal_text(&batten_facts::unit_store::OnDisk, &store);
         let mut lines: Vec<&str> = journaled.lines().collect();
         lines.sort_unstable();
         let mut expected = [
@@ -32154,6 +32587,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -32169,7 +32603,7 @@ pub fn repo() -> u8 {{ scratch() }}
             "a journal that took every line reports no failed write"
         );
         assert_eq!(
-            journal_text(&store),
+            journal_text(&batten_facts::unit_store::OnDisk, &store),
             journal_line(Some(&over_green), "unjudged", "poisoned")
         );
     }
@@ -32502,7 +32936,13 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         std::fs::write(context.root.join("lib.rs"), "fn replaced() {}").unwrap();
-        assert_eq!(seal_leftovers(&moved).unwrap().0, 0, "the snapshot moved");
+        assert_eq!(
+            seal_leftovers(&batten_facts::unit_store::OnDisk, &moved)
+                .unwrap()
+                .0,
+            0,
+            "the snapshot moved"
+        );
         assert!(!moved.join("one").join(DEPENDS).exists());
         context.snapshot = None;
         let unnamed = crate::scratch::scratch("schema-seal-snapshot-unnamed");
@@ -32512,7 +32952,13 @@ pub fn repo() -> u8 {{ scratch() }}
             batten_facts::json::to_string(&context).unwrap(),
         )
         .unwrap();
-        assert_eq!(seal_leftovers(&unnamed).unwrap().0, 0, "no snapshot named");
+        assert_eq!(
+            seal_leftovers(&batten_facts::unit_store::OnDisk, &unnamed)
+                .unwrap()
+                .0,
+            0,
+            "no snapshot named"
+        );
         let held = crate::scratch::scratch("schema-seal-snapshot-held");
         context.snapshot = Some(tree_digest(&context.root).unwrap());
         record(&held, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
@@ -32521,7 +32967,13 @@ pub fn repo() -> u8 {{ scratch() }}
             batten_facts::json::to_string(&context).unwrap(),
         )
         .unwrap();
-        assert_eq!(seal_leftovers(&held).unwrap().0, 1, "the snapshot held");
+        assert_eq!(
+            seal_leftovers(&batten_facts::unit_store::OnDisk, &held)
+                .unwrap()
+                .0,
+            1,
+            "the snapshot held"
+        );
         let stale = crate::scratch::scratch("schema-seal-snapshot-stale");
         record(
             &stale,
@@ -32537,13 +32989,17 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(&stale).unwrap().0,
+            seal_leftovers(&batten_facts::unit_store::OnDisk, &stale)
+                .unwrap()
+                .0,
             0,
             "a record made over another tree than the context's"
         );
         std::fs::write(stale.join(TREE), "t-old").unwrap();
         assert_eq!(
-            seal_leftovers(&stale).unwrap().0,
+            seal_leftovers(&batten_facts::unit_store::OnDisk, &stale)
+                .unwrap()
+                .0,
             1,
             "over the context's tree"
         );
@@ -32909,7 +33365,7 @@ pub fn repo() -> u8 {{ scratch() }}
     fn a_run_that_left_nothing_says_nothing() {
         let state = crate::scratch::scratch("schema-leftovers-none");
         let mut out = Vec::new();
-        keep_leftovers(&state, &mut out).unwrap();
+        keep_leftovers(&batten_facts::unit_store::OnDisk, &state, &mut out).unwrap();
         assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
     }
 
@@ -33094,6 +33550,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache: &cache,
             digests: &digests,
             store: &store,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &Control::new(),
             reuse: None,
@@ -33746,6 +34203,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache,
             digests: &digests,
             store: base,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &control,
             reuse: None,
@@ -33789,6 +34247,7 @@ pub fn repo() -> u8 {{ scratch() }}
             cache,
             digests: &digests,
             store: base,
+            stores: &batten_facts::unit_store::OnDisk,
             red: &red,
             control: &control,
             reuse: None,

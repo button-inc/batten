@@ -171,16 +171,18 @@ fn the_reach_store_writes_no_file_per_case() {
         let dir = reach.join(case);
         common::write(&dir, "case", &format!("tests::{case}\tfix"));
         common::write(&dir, "done", "0");
-        schema::pack_record(&dir).expect("pack the finished case");
+        schema::pack_record(&batten_facts::unit_store::OnDisk, &dir)
+            .expect("pack the finished case");
     }
     stable::keep(
+        &batten_facts::unit_store::OnDisk,
         &reach,
         &(String::from("tests::adds"), String::from("fix")),
         &[String::from("d0")].into(),
     )
     .expect("keep a witness");
     assert_eq!(
-        schema::passed_count(&reach),
+        schema::passed_count(&batten_facts::unit_store::OnDisk, &reach),
         3,
         "the premise: the sweep recorded cases"
     );
@@ -194,4 +196,32 @@ fn the_reach_store_writes_no_file_per_case() {
         dirs.is_empty(),
         "no directory per case or witness: {dirs:?}"
     );
+}
+
+/// A sweep's verdict journal is kept in the run's unit stores, never in a
+/// process-wide store on the disk (AU31): written and read back through an
+/// in-memory set, it is whole, and the state directory holds no store file.
+/// Fails by: an opener that reaches the disk's store instead of the run's (the
+/// in-memory set then reads back nothing, or a file appears).
+#[test]
+fn a_verdict_journal_lands_only_in_the_runs_stores() {
+    let state = std::path::Path::new("/memory/mutate/schema");
+    let verdicts = state.join("verdicts");
+    let stores = batten_facts::unit_store::InMemory::default();
+    batten::mutate::schema::journal(&stores, &verdicts, "k1\tcaught\tm1\nk2\tmissed\tm2\n")
+        .expect("the journal is written");
+    let text = batten::mutate::schema::journal_text(&stores, &verdicts);
+    assert!(
+        text.contains("k1\tcaught\tm1\n") && text.contains("k2\tmissed\tm2\n"),
+        "both lines read back from the run's stores: {text:?}"
+    );
+    assert!(
+        batten::mutate::schema::journal_text(
+            &batten_facts::unit_store::InMemory::default(),
+            &verdicts
+        )
+        .is_empty(),
+        "another run's stores hold nothing"
+    );
+    assert!(!state.exists(), "nothing reached the disk");
 }

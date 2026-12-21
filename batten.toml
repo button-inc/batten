@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "a0705cd88f201a2516d04d43180b2062596052fce0cbba52604096594e4eed15" }
+engine = { source = "d8fc572eafa06ef5a28d23f28e650a00d7314f1f18d1fb3a4071ff88e7df4d5d" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22938,3 +22938,27 @@ file = "crates/batten-codemods/recipes/disk-cases-hand-the-disk-stores.toml"
 [[codemod]]
 name = "integration-helpers-unthread-and-land-record-takes-the-disk-stores"
 file = "crates/batten-codemods/recipes/integration-helpers-unthread-and-land-record-takes-the-disk-stores.toml"
+
+[[codemod]]
+name = "mutate-store-openers-take-the-runs-stores"
+file = "crates/batten-codemods/recipes/mutate-store-openers-take-the-runs-stores.toml"
+
+[[codemod]]
+name = "mutate-judging-carries-the-runs-stores"
+file = "crates/batten-codemods/recipes/mutate-judging-carries-the-runs-stores.toml"
+
+[[codemod]]
+name = "mutate-reach-joins-the-runs-stores"
+file = "crates/batten-codemods/recipes/mutate-reach-joins-the-runs-stores.toml"
+
+[[codemod]]
+name = "mutate-sweep-under-the-length-limit"
+file = "crates/batten-codemods/recipes/mutate-sweep-under-the-length-limit.toml"
+
+[[codemod]]
+name = "mutate-schema-cases-spell-the-disk-stores-short"
+file = "crates/batten-codemods/recipes/mutate-schema-cases-spell-the-disk-stores-short.toml"
+
+[[codemod]]
+name = "mutate-disk-cases-hand-the-disk-stores"
+file = "crates/batten-codemods/recipes/mutate-disk-cases-hand-the-disk-stores.toml"

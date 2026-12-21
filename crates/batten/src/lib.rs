@@ -8966,6 +8966,7 @@ fn publish_in_flight(
     reach: &Path,
     k: usize,
 ) {
+    let stores = cache.stores();
     let _ = (|| -> Result<()> {
         let here = root;
         let value = host::var(session::STATE_REPO_ENV);
@@ -8989,7 +8990,7 @@ fn publish_in_flight(
         )?
         .unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-        let records = mutate::schema::in_flight_records(reach);
+        let records = mutate::schema::in_flight_records(stores, reach);
         land::receipts::publish_reach_in_flight(
             cache,
             fixture,
@@ -23510,6 +23511,7 @@ fn run_reach_seed(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let stores = cache.stores();
     let git_dir = crate::git::store_git_dir(root)?;
     let pid = std::process::id().to_string();
     match task::singleton_acquire(&git_dir, mutate::resume::SEED_TASK, &pid, SINGLETON_RECHECK) {
@@ -23554,7 +23556,7 @@ fn run_reach_seed(
         threads: None,
     };
     let swept = mutate::schema::sweep(
-        (run_suite, &git::WorktreeRoot::at(root)?),
+        (stores, run_suite, &git::WorktreeRoot::at(root)?),
         &listed,
         &listed_over,
         (one, scope),
@@ -23676,16 +23678,24 @@ fn judges_on(
 }
 
 /// A `mutate cargo` run's exit, its `pass` recorded where it passed whole.
-fn recorded(pass: Option<&mutate::CargoPass>, code: ExitCode) -> ExitCode {
+fn recorded(
+    stores: &dyn batten_facts::unit_store::Stores,
+    pass: Option<&mutate::CargoPass>,
+    code: ExitCode,
+) -> ExitCode {
     if let (ExitCode::Success, Some(pass)) = (code, pass) {
-        pass.record();
+        pass.record(stores);
     }
     code
 }
 
 /// Whether `pass` answers a `mutate cargo` run, said where it does.
-fn passed_whole(pass: Option<&mutate::CargoPass>, out: &mut dyn Write) -> Result<bool> {
-    let passed = pass.is_some_and(mutate::CargoPass::passed);
+fn passed_whole(
+    stores: &dyn batten_facts::unit_store::Stores,
+    pass: Option<&mutate::CargoPass>,
+    out: &mut dyn Write,
+) -> Result<bool> {
+    let passed = pass.is_some_and(|pass| pass.passed(stores));
     if passed {
         writeln!(
             out,
@@ -23740,6 +23750,7 @@ fn run_mutate_cargo(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let stores = cache.stores();
     // THE REACH SEED IS DETACHED ON PURPOSE (CLOUD-2842): it outlives the step
     // that spawned it, so it is dispatched before the orphan watch below.
     if host::var(mutate::resume::SEED_ENV).is_some() {
@@ -23805,7 +23816,7 @@ fn run_mutate_cargo(
     // C7) before anything is listed, rendered or reached: a land lap's rerun
     // over the same tree paid all of it to find every verdict journaled.
     let pass = mutate::CargoPass::of(root, listing);
-    if passed_whole(pass.as_ref(), out)? {
+    if passed_whole(stores, pass.as_ref(), out)? {
         return Ok(ExitCode::Success);
     }
     let Some(runner) = mutate_cargo_runner(cache, fixture.answering(), root, out, err)? else {
@@ -23838,7 +23849,7 @@ fn run_mutate_cargo(
         disk: Some((mutate::JobCost::declared_disk_mb()?, floor)),
     };
     let swept = mutate::schema::sweep(
-        (run_suite, &git::WorktreeRoot::at(root)?),
+        (stores, run_suite, &git::WorktreeRoot::at(root)?),
         &listed,
         &listed_over,
         (judges, scope),
@@ -23849,7 +23860,7 @@ fn run_mutate_cargo(
         out,
     )?;
     after_the_sweep(cache.stores(), root, out)?;
-    let code = recorded(pass.as_ref(), mutate::schema::exit_of(swept.code));
+    let code = recorded(stores, pass.as_ref(), mutate::schema::exit_of(swept.code));
     if whole_range && base.is_some() && matches!(code, ExitCode::Success) {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         since::record(cache.files(), &store, MUTANT_CHANGED, &head, seconds)?;
@@ -24106,7 +24117,7 @@ pub fn after_the_sweep_in(
         resources,
         &|env: &str| {
             let judged =
-                mutate::resume::held_census_over(root, base, resources, env, build, index)?;
+                mutate::resume::held_census_over(stores, root, base, resources, env, build, index)?;
             Ok((judged.held, judged.census))
         },
         out,
@@ -24190,7 +24201,10 @@ fn run_mutate_sweep(
         &narrowed.names,
         command,
     );
-    if pass.as_ref().is_some_and(mutate::ChangePass::passed) {
+    if pass
+        .as_ref()
+        .is_some_and(|pass| pass.passed(cache.stores()))
+    {
         writeln!(
             out,
             "mutate sweep: this change passed whole under the same patch and rows, so it is not run again"

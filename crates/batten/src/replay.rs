@@ -1574,6 +1574,7 @@ fn dependency_keys(
     resources: &BTreeMap<String, String>,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
 ) -> BTreeMap<String, String> {
+    let stores = cache.stores();
     let mut deps = BTreeMap::new();
     if !crate::git::changed_paths(root).is_ok_and(|changed| changed.is_empty()) {
         return deps;
@@ -1582,7 +1583,7 @@ fn dependency_keys(
         batten_ambient::host::vars_os(),
         &crate::mutate::resume::journal_env(cache, root),
     );
-    let Ok(held) = crate::mutate::resume::held_cases(root, resources, &env) else {
+    let Ok(held) = crate::mutate::resume::held_cases(stores, root, resources, &env) else {
         return deps;
     };
     for (path, (head_text, modified)) in splices {

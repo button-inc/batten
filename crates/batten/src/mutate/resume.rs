@@ -75,14 +75,15 @@ const RUN: &str = "run";
 /// The unit store the run state `state` keeps its dependency passes in
 /// (CLOUD-2979). A read never makes one.
 fn pass_store(
+    stores: &dyn batten_facts::unit_store::Stores,
     state: &Path,
     create: bool,
 ) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
     let store = pass_home(state).join(batten_facts::unit_store::REACH_FILE);
-    if !create && !store.is_file() {
+    if !create && !stores.is_file(&store) {
         return None;
     }
-    batten_facts::unit_store::open_shared(&store).ok()
+    stores.open(&store).ok()
 }
 
 /// Whether a run under `state` passed dependency key `key`: one row of the
@@ -151,7 +152,7 @@ fn held_took(
             .flatten()
             .and_then(|row| took_of(&row))
     };
-    pass_store(state, false)
+    pass_store(stores, state, false)
         .and_then(|units| took(&units))
         .or_else(|| shared_store(stores).and_then(|units| took(&units)))
 }
@@ -170,7 +171,7 @@ fn has_pass(state: &Path, key: &str) -> bool {
             Ok(Some(_))
         )
     };
-    pass_store(state, false).is_some_and(|units| held(&units))
+    pass_store(&batten_facts::unit_store::OnDisk, state, false).is_some_and(|units| held(&units))
         || shared_store(&batten_facts::unit_store::OnDisk).is_some_and(|units| held(&units))
 }
 
@@ -226,7 +227,7 @@ fn put_pass_took(
     key: &str,
     took: &[u8],
 ) -> Result<()> {
-    let units = pass_store(state, true)
+    let units = pass_store(stores, state, true)
         .ok_or_else(|| anyhow::anyhow!("pass: the unit store will not open"))?;
     units
         .put(
@@ -1110,6 +1111,7 @@ fn select(
     command: &[String],
     whole_tree: &[String],
 ) -> Result<Census> {
+    let stores = cache.stores();
     let expect = state.join(EXPECT);
     let _ = std::fs::remove_dir_all(&expect);
     // A RUN KILLED BEFORE ITS CLEAN END left its passes pending (CLOUD-2970
@@ -1138,7 +1140,7 @@ fn select(
     // THE RUN'S ENVIRONMENT, for a seed that runs under its own to key the
     // passes this run leaves on ([`seed_passes`]).
     crate::durable::replace(state.join(RUN_ENV), &env)?;
-    let (held, mut census) = held_census(root, resources, &env)?;
+    let (held, mut census) = held_census(stores, root, resources, &env)?;
     let expected = expectations(&held, whole_tree);
     census.held -= held.len() - expected.len();
     for ((name, binary), key) in &expected {
@@ -1307,11 +1309,12 @@ impl Census {
 ///
 /// The store's tree cannot be indexed, or the compiler cannot be asked.
 pub fn held_cases(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
 ) -> Result<std::collections::BTreeMap<(String, String), String>> {
-    held_census(root, resources, env).map(|(held, _)| held)
+    held_census(stores, root, resources, env).map(|(held, _)| held)
 }
 
 /// The cases a journaled run holds, keyed by binary and case, each with its
@@ -1324,6 +1327,7 @@ pub type HeldCases = std::collections::BTreeMap<(String, String), String>;
 ///
 /// As [`held_cases`].
 pub fn held_census(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
@@ -1331,7 +1335,7 @@ pub fn held_census(
     let dump = batten_ambient::host::var(CENSUS_DUMP).map(std::ffi::OsString::from);
     // THE COMPILER IS ASKED ONLY WHERE A RECORD IS SEALED: an empty store
     // decides nothing a build could key.
-    let judged = held_census_with(root, resources, env, || {
+    let judged = held_census_with(stores, root, resources, env, || {
         case_build_digest(root, resources).context("the compiler cannot be asked")
     })?;
     if let Some(dump) = dump {
@@ -1361,6 +1365,7 @@ pub struct Judged {
 /// The state directory cannot be named, a format's index cannot be read, or
 /// `build` fails.
 pub fn held_census_with(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
@@ -1370,7 +1375,7 @@ pub fn held_census_with(
         .join("mutate")
         .join("schema")
         .join("reach");
-    held_census_in(root, &base, resources, env, build)
+    held_census_in(stores, root, &base, resources, env, build)
 }
 
 /// [`held_census_with`] over the reach store at `base`, named rather than
@@ -1381,13 +1386,14 @@ pub fn held_census_with(
 ///
 /// As [`held_census_with`].
 pub fn held_census_in(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     base: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
     build: impl FnOnce() -> Result<String>,
 ) -> Result<Judged> {
-    held_census_over(root, base, resources, env, build, None)
+    held_census_over(stores, root, base, resources, env, build, None)
 }
 
 /// [`held_census_in`] over `index`, the tree's [`schema::dependency_index`]
@@ -1399,6 +1405,7 @@ pub fn held_census_in(
 ///
 /// As [`held_census_in`].
 pub fn held_census_over(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     base: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1409,8 +1416,8 @@ pub fn held_census_over(
     let mut lines = Vec::new();
     let mut keyed_moved = 0;
     let mut held = std::collections::BTreeMap::new();
-    let pruned = schema::prune_unreadable(base)?;
-    let sealed = schema::sealed_cases(base);
+    let pruned = schema::prune_unreadable(stores, base)?;
+    let sealed = schema::sealed_cases(stores, base);
     let mut census = Census {
         pruned,
         sealed: sealed.len(),
@@ -3404,12 +3411,15 @@ fn pending_from_xml(state: &Path, xml: &str) -> usize {
 /// the failure receipt the step records re-runs (CLOUD-2253): a failure whose
 /// every failing case is a suspect does, any other is red until its inputs move.
 #[must_use]
-pub fn flaky_suspects(tree: &crate::git::WorktreeRoot) -> Option<(Vec<(String, String)>, usize)> {
+pub fn flaky_suspects(
+    stores: &dyn batten_facts::unit_store::Stores,
+    tree: &crate::git::WorktreeRoot,
+) -> Option<(Vec<(String, String)>, usize)> {
     let root = tree.path();
     let report = crate::fsio::stream::source_text(report_path(root)?).ok()?;
     let held = schema::resource_ids(tree)
         .ok()
-        .and_then(|resources| held_cases(root, &resources, "").ok())
+        .and_then(|resources| held_cases(stores, root, &resources, "").ok())
         .unwrap_or_default();
     flaky_suspects_in(&report, &held)
 }
@@ -4067,7 +4077,7 @@ pub fn seed_passes(
         stores,
         &step_states(root),
         &resources,
-        &|env: &str| held_census(root, &resources, env),
+        &|env: &str| held_census(stores, root, &resources, env),
         &mut crate::exec::stderr(),
     )
 }
@@ -5367,7 +5377,7 @@ mod tests {
         assert!(keyed("a", &["", "--exact", "a"]));
         assert!(keyed("b", &[""]));
         assert!(!keyed("c", &["", "--exact", "c"]), "another tree");
-        let held = pass_store(&state, false)
+        let held = pass_store(&batten_facts::unit_store::OnDisk, &state, false)
             .and_then(|units| units.scan(batten_facts::unit_store::TEST_CASE).ok())
             .unwrap_or_default();
         assert_eq!(held.len(), 2);

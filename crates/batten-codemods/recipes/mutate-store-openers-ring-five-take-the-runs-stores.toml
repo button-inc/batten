@@ -1,0 +1,38 @@
+requires = "^1.18"
+summary = "The fifth ring of the mutation sweep's unit-store callers takes where the run keeps its unit stores (AU31): the stage drivers (`judge_todo`, `settle_handed`, `build_outputs`, `announce_reuse`, `take_selection_digest`) and the resume census (`held_census_in`); cases hand the disk set until they own an in-memory one"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/tests/it/step_journal.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "held_census_in",
+    "judge_todo",
+    "settle_handed",
+    "build_outputs",
+    "announce_reuse",
+    "take_selection_digest",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn announce_reuse(state: &Path, out: &mut dyn Write) -> usize {
+    restore(stores, state, "tree").map_or(0, |reuse| reuse.len())
+}
+fn build(state: &Path, out: &mut dyn Write) -> usize {
+    let note = "announce_reuse(state, out)"; // a decoy in a string
+    announce_reuse(state, out) + y::announce_reuse(state, out)
+}
+"""
+after = """
+fn announce_reuse(stores: &dyn batten_facts::unit_store::Stores, state: &Path, out: &mut dyn Write) -> usize {
+    restore(stores, state, "tree").map_or(0, |reuse| reuse.len())
+}
+fn build(state: &Path, out: &mut dyn Write) -> usize {
+    let note = "announce_reuse(state, out)"; // a decoy in a string
+    announce_reuse(stores, state, out) + y::announce_reuse(state, out)
+}
+"""

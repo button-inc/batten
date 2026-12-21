@@ -655,6 +655,7 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
         // carried the other's records (format b26a… against 6116…).
         let code = batten_ambient::host::with_env(common::case_env(), || {
             batten::mutate::schema::swept_in(
+                &batten_facts::unit_store::OnDisk,
                 &batten::mutate::schema::RunSuite::default(),
                 &repo,
                 (&file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
@@ -1222,8 +1223,14 @@ fn at_kill(repo: &std::path::Path) -> AtKill {
         .parent()
         .and_then(std::path::Path::parent)
         .expect("the mirror state");
-    let finished = batten::mutate::schema::passed_count(&state.join("reach"));
-    let journal = batten::mutate::schema::journal_text(&state.join("verdicts"));
+    let finished = batten::mutate::schema::passed_count(
+        &batten_facts::unit_store::OnDisk,
+        &state.join("reach"),
+    );
+    let journal = batten::mutate::schema::journal_text(
+        &batten_facts::unit_store::OnDisk,
+        &state.join("verdicts"),
+    );
     let field = |line: &str| line.split('\t').nth(1).unwrap_or_default().to_owned();
     let controls = journal
         .lines()
@@ -1360,6 +1367,7 @@ fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         batten_ambient::host::with_env(common::case_env(), || {
             batten::mutate::schema::swept_in(
+                &batten_facts::unit_store::OnDisk,
                 &batten::mutate::schema::RunSuite::default(),
                 repo,
                 (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),

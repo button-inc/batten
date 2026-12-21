@@ -1,0 +1,49 @@
+requires = "^1.18"
+summary = "The sweep's stage drivers stay under clippy's length limit with the run's unit stores threaded (AU31): the stage judging carries them, so `judge_todo` and `settle_handed` drop the separate argument; the build outputs take them inside the tuple they already take; the journal writer takes them paired with the journal's path"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "judge_todo",
+    "settle_handed",
+  ], only = [
+    "stores: &dyn batten_facts::unit_store::Stores",
+    "stores",
+  ] },
+  { primitive = "join-tuple-argument", functions = [
+    "build_outputs",
+  ], first = "stores" },
+  { primitive = "pair-arguments", functions = [
+    "journal_or_say",
+  ], pair = [
+    "stores",
+    "store",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn journal_or_say(
+    stores: &dyn batten_facts::unit_store::Stores,
+    store: &Path,
+    line: &str,
+) -> usize {
+    let note = "journal_or_say(stores, store, line)"; // a decoy in a string
+    journal(stores, store, line)
+}
+fn judge_todo(stores: &dyn batten_facts::unit_store::Stores, judging: Judging<'_>) -> usize {
+    journal_or_say(judging.stores, judging.store, "l") + build_outputs(stores, (&work, &target), &[])
+}
+"""
+after = """
+fn journal_or_say(
+    (stores, store): (&dyn batten_facts::unit_store::Stores, &Path),
+    line: &str,
+) -> usize {
+    let note = "journal_or_say(stores, store, line)"; // a decoy in a string
+    journal(stores, store, line)
+}
+fn judge_todo(judging: Judging<'_>) -> usize {
+    journal_or_say((judging.stores, judging.store), "l") + build_outputs(stores, (&work, &target), &[])
+}
+"""

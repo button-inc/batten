@@ -393,6 +393,10 @@ pub trait Stores: Send + Sync + std::fmt::Debug {
     /// Remove the store at `path` with every row it holds; the next
     /// [`Stores::open`] there finds it empty.
     fn remove(&self, path: &Path);
+
+    /// Whether a store is held at `path`, without making one: a reader that
+    /// must never create a store asks this before [`Stores::open`].
+    fn is_file(&self, path: &Path) -> bool;
 }
 
 /// The unit stores on the disk: one open of each file per process, as redb
@@ -409,6 +413,10 @@ impl Stores for OnDisk {
         forget_shared(path);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(length_sidecar(path));
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
     }
 }
 
@@ -437,6 +445,10 @@ impl Stores for InMemory {
         if let Ok(mut held) = self.held.lock() {
             held.remove(path);
         }
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.held.lock().is_ok_and(|held| held.contains_key(path))
     }
 }
 
@@ -1563,8 +1575,9 @@ mod tests {
     /// What one script of opens, puts, reads, deletes and removals observes
     /// through `stores` at `path`, in order.
     fn store_transcript(stores: &dyn super::Stores, path: &std::path::Path) -> Vec<String> {
-        let mut seen = Vec::new();
+        let mut seen = vec![format!("held before open {}", stores.is_file(path))];
         let units = stores.open(path).expect("open");
+        seen.push(format!("held after open {}", stores.is_file(path)));
         units.put(super::STEP, b"a", b"one", "c1").expect("put a");
         units.put(super::STEP, b"b", b"two", "c1").expect("put b");
         units
@@ -1595,6 +1608,7 @@ mod tests {
         ));
         drop((units, again));
         stores.remove(path);
+        seen.push(format!("held after removal {}", stores.is_file(path)));
         let fresh = stores.open(path).expect("open after removal");
         seen.push(format!(
             "{:?}",

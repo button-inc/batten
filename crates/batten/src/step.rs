@@ -5283,7 +5283,9 @@ fn after_failure(
     run: &Ran<'_>,
     err: &mut dyn Write,
 ) {
-    let flaky = run.root.and_then(|root| report_flaky(step, root, err));
+    let flaky = run
+        .root
+        .and_then(|root| report_flaky(cache.stores(), step, root, err));
     let cases = run
         .root
         .and_then(|root| failed_cases_said(root.path(), command));
@@ -5624,12 +5626,13 @@ pub fn run_cover(
 /// Returns the suspects and the failed count, which decide whether the
 /// failure receipt re-runs (CLOUD-2253).
 fn report_flaky(
+    stores: &dyn batten_facts::unit_store::Stores,
     step: &str,
     root: &crate::git::WorktreeRoot,
     err: &mut dyn Write,
 ) -> Option<(usize, usize)> {
     use std::fmt::Write as _;
-    let (suspects, failed) = crate::mutate::resume::flaky_suspects(root)?;
+    let (suspects, failed) = crate::mutate::resume::flaky_suspects(stores, root)?;
     let counts = (suspects.len(), failed);
     let Some(listing) = flaky_listing(trace_file(Path::new("."), step), failed) else {
         return Some(counts);
