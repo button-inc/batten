@@ -3003,18 +3003,51 @@ fn nonce() -> String {
 /// **Per CLONE, not per process**, and that is forced: `hold`, `held` and
 /// `release` run as separate processes from the `acquire` that won, so a
 /// per-process holder id would leave the holder unable to recognise its own lease.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// **It carries the filesystem it is kept in** (AU31): every read and write
+/// below goes through it, so a case hands an in-memory store and a run hands
+/// its own. Two values are the same bookkeeping when they name the same
+/// directory; the store is how it is reached, not what it is.
+#[derive(Clone)]
 pub struct Local {
     /// `$GIT_DIR/batten-land-lock`.
     pub dir: std::path::PathBuf,
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
 }
 
+impl std::fmt::Debug for Local {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Local")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Local {
+    fn eq(&self, other: &Self) -> bool {
+        self.dir == other.dir
+    }
+}
+
+impl Eq for Local {}
+
 impl Local {
-    /// The bookkeeping directory under a git dir.
+    /// The bookkeeping directory under a git dir, kept on the disk.
     #[must_use]
     pub fn under(git_dir: &std::path::Path) -> Self {
+        Self::under_in(std::sync::Arc::new(crate::fsio::files::Disk), git_dir)
+    }
+
+    /// The bookkeeping directory under a git dir, kept in `files`.
+    #[must_use]
+    pub fn under_in(
+        files: std::sync::Arc<dyn crate::fsio::files::Files>,
+        git_dir: &std::path::Path,
+    ) -> Self {
         Self {
             dir: git_dir.join("batten-land-lock"),
+            files,
         }
     }
 
@@ -3028,7 +3061,7 @@ impl Local {
     /// the two-holders bug arriving through the identity rather than the CAS.
     pub fn holder(&self) -> Result<String> {
         let path = self.dir.join("holder");
-        if let Ok(existing) = crate::fsio::stream::source_text(&path) {
+        if let Ok(existing) = self.files.source_text(&path) {
             let existing = existing.trim();
             if !existing.is_empty() {
                 return Ok(existing.to_owned());
@@ -3040,8 +3073,9 @@ impl Local {
             std::process::id(),
             nonce()
         );
-        std::fs::create_dir_all(&self.dir)?;
-        crate::durable::replace(&path, format!("{minted}\n"))?;
+        self.files.create_dir_all(&self.dir)?;
+        self.files
+            .replace(&path, format!("{minted}\n").as_bytes())?;
         Ok(minted)
     }
 
@@ -3073,8 +3107,11 @@ impl Local {
     /// that failed to record reads as an unpoisoned clone on the next acquire,
     /// which is the defect this exists to close.
     pub fn poison(&self, tracking: &str, at: &str) -> Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        crate::durable::replace(self.dir.join("poisoned"), format!("{tracking}\t{at}\n"))?;
+        self.files.create_dir_all(&self.dir)?;
+        self.files.replace(
+            &self.dir.join("poisoned"),
+            format!("{tracking}\t{at}\n").as_bytes(),
+        )?;
         Ok(())
     }
 
@@ -3093,7 +3130,7 @@ impl Local {
     /// would resurrect the assumption the tab exists to remove.
     #[must_use]
     pub fn poisoned(&self) -> Option<(String, String)> {
-        let record = crate::fsio::stream::whole_text(self.dir.join("poisoned")).ok()?;
+        let record = self.files.source_text(&self.dir.join("poisoned")).ok()?;
         // Neither half can be empty: the record is trimmed first, so a tab it
         // still carries has a non-blank byte on each side of it.
         let (tracking, at) = record.trim().split_once('\t')?;
@@ -3125,15 +3162,17 @@ impl Local {
         let path = self.dir.join(name);
         // BOUNDED (S1): the record is `<token> <since>\n`, written below; one
         // longer than any token is no sighting, and is written over.
-        let seen = crate::fsio::stream::whole_text(&path).unwrap_or_default();
+        let seen = self.files.source_text(&path).unwrap_or_default();
         let mut fields = seen.split_whitespace();
         let previous = fields.next().unwrap_or_default();
         let since: Option<i64> = fields.next().and_then(|at| at.parse().ok());
         match since {
             Some(since) if previous == token => now.saturating_sub(since),
             _ => {
-                let _ = std::fs::create_dir_all(&self.dir);
-                let _ = crate::durable::replace(&path, format!("{token} {now}\n"));
+                let _ = self.files.create_dir_all(&self.dir);
+                let _ = self
+                    .files
+                    .replace(&path, format!("{token} {now}\n").as_bytes());
                 0
             }
         }
@@ -6200,7 +6239,10 @@ mod tests {
 
     #[test]
     fn a_first_sighting_is_zero_and_the_second_measures_from_it() {
-        let local = Local::under(&scratch("sighting"));
+        let local = Local::under_in(
+            std::sync::Arc::new(crate::fsio::files::Memory::new()),
+            Path::new("/memory/sighting/.git"),
+        );
         assert_eq!(local.held_for("seen", "abc", 100), 0);
         assert_eq!(local.held_for("seen", "abc", 130), 30);
         // A CHANGED VALUE RESTARTS THE CLOCK, which is what makes this evidence
@@ -6214,12 +6256,18 @@ mod tests {
         // `hold`, `held` and `release` are separate processes from the `acquire`
         // that won, so a per-process id would leave the holder unable to
         // recognise its own lease.
-        let local = Local::under(&scratch("holder"));
+        let files: std::sync::Arc<dyn crate::fsio::files::Files> =
+            std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let local = Local::under_in(files.clone(), Path::new("/memory/holder/.git"));
         let first = local.holder().expect("mint");
         assert_eq!(local.holder().expect("read"), first);
         assert!(!first.is_empty());
+        assert!(
+            files.is_file(&local.dir.join("holder")),
+            "the id is kept in the store the bookkeeping was handed"
+        );
         // Two clones never share an id, and each names the process that minted it.
-        let other = Local::under(&scratch("holder-other"))
+        let other = Local::under_in(files, Path::new("/memory/holder-other/.git"))
             .holder()
             .expect("mint");
         assert_ne!(other, first);
@@ -7190,9 +7238,9 @@ mod tests {
     /// as one.
     #[test]
     fn a_poison_reads_back_only_whole() {
-        let local = Local {
-            dir: crate::scratch::scratch("lease-poisoned"),
-        };
+        use crate::fsio::files::FilesAt as _;
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let local = Local::under_in(files.clone(), Path::new("/memory/lease-poisoned/.git"));
         assert_eq!(local.poisoned(), None, "never poisoned");
         local.poison("refs/heads/main", "abc").expect("poison");
         assert_eq!(
@@ -7200,7 +7248,9 @@ mod tests {
             Some(("refs/heads/main".to_owned(), "abc".to_owned()))
         );
         for malformed in ["abc\n", "\tabc\n", "refs/heads/main\t\n"] {
-            std::fs::write(local.dir.join("poisoned"), malformed).expect("write");
+            files
+                .write_at(local.dir.join("poisoned"), malformed)
+                .expect("write");
             assert_eq!(local.poisoned(), None, "{malformed:?}");
         }
     }

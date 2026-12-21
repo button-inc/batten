@@ -556,8 +556,10 @@ fn a_red_wait_on_this_clones_own_base_is_what_poisons_it() {
 /// module away.
 #[test]
 fn the_poison_record_names_the_ref_it_resolved_not_only_the_sha() {
-    let dir = crate::common::scratch("lease-poison-record");
-    let local = batten::lease::Local::under(&dir);
+    let local = batten::lease::Local::under_in(
+        std::sync::Arc::new(batten::fsio::files::Memory::new()),
+        std::path::Path::new("/memory/lease-poison-record/.git"),
+    );
 
     assert_eq!(
         local.poisoned(),
@@ -597,13 +599,21 @@ fn the_poison_record_names_the_ref_it_resolved_not_only_the_sha() {
 /// exists to remove.
 #[test]
 fn an_empty_or_untabbed_poison_record_reads_as_unpoisoned() {
-    let dir = crate::common::scratch("lease-poison-malformed");
-    let local = batten::lease::Local::under(&dir);
-    std::fs::create_dir_all(&local.dir).expect("the bookkeeping directory");
+    use batten::fsio::files::FilesAt as _;
+    let files = std::sync::Arc::new(batten::fsio::files::Memory::new());
+    let local = batten::lease::Local::under_in(
+        files.clone(),
+        std::path::Path::new("/memory/lease-poison-malformed/.git"),
+    );
+    files
+        .create_dir_all_at(&local.dir)
+        .expect("the bookkeeping directory");
     let record = local.dir.join("poisoned");
 
     for malformed in ["", "   \n", "deadbeef\n", "\tdeadbeef\n", "origin/main\t\n"] {
-        std::fs::write(&record, malformed).expect("the fixture is writable");
+        files
+            .write_at(&record, malformed)
+            .expect("the fixture is writable");
         assert_eq!(
             local.poisoned(),
             None,

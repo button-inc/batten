@@ -6,7 +6,7 @@ crates/batten-base/src/task.rs 22
 crates/batten-base/src/tools.rs 1
 crates/batten-core/src/git.rs 60
 crates/batten-core/src/gitwrite.rs 50
-crates/batten-core/src/lease.rs 8
+crates/batten-core/src/lease.rs 2
 crates/batten-facts/src/cache.rs 8
 crates/batten-facts/src/digest.rs 1
 crates/batten-facts/src/scratch.rs 15
