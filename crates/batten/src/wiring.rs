@@ -1265,7 +1265,7 @@ pub fn link_git_hooks(
     let owned = canonical_hooks.starts_with(git::canonical(&root))
         || common.is_some_and(|common| canonical_hooks.starts_with(git::canonical(&common)));
     let mut report = GateReport::default();
-    let resolves = |program: &String| crate::doctor::on_path(program);
+    let resolves = |program: &String| crate::doctor::on_path(cache, program);
     for (name, run) in &declared {
         if !run
             .argvs()

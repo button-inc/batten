@@ -527,13 +527,14 @@ fn stamped_pair(dir: &Path) -> Result<(String, String)> {
 ///
 /// Returns an error when the deny list does not compile.
 pub fn commit_stamp(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     site: &crate::hook::CommitSite,
     attribution: &Attribution,
 ) -> Result<batten_facts::json::Value> {
     let deny = Matchers::compile("identity_deny", &attribution.identity_deny)?;
-    let author = stamped_half(site, "author");
-    let committer = stamped_half(site, "committer");
+    let author = stamped_half(cache, site, "author");
+    let committer = stamped_half(cache, site, "committer");
     let denied = |half: &Option<String>| half.as_deref().is_some_and(|it| deny.matches(it));
     let denied_half = match (denied(&author), denied(&committer)) {
         (true, true) => "both",
@@ -554,7 +555,11 @@ pub fn commit_stamp(
 /// call's overrides field by field in git's order: config, then `-c`
 /// (`<half>.<field>` over `user.<field>`), then the env prefix, then
 /// `--author` for the author. `None` where a field resolves to nothing.
-fn stamped_half(site: &crate::hook::CommitSite, half: &str) -> Option<String> {
+fn stamped_half(
+    cache: &crate::config::ParseCache,
+    site: &crate::hook::CommitSite,
+    half: &str,
+) -> Option<String> {
     let var = format!("GIT_{}_IDENT", half.to_uppercase());
     let base = git::stamped_identity(&site.dir, &var).ok();
     let (mut name, mut email) = base
@@ -569,7 +574,7 @@ fn stamped_half(site: &crate::hook::CommitSite, half: &str) -> Option<String> {
     for (field, slot) in [("name", &mut name), ("email", &mut email)] {
         let env_key = format!("GIT_{}_{}", half.to_uppercase(), field.to_uppercase());
         // The hook's own environment is the shell's, and outranks `-c`.
-        if batten_ambient::host::var(&env_key).is_none() {
+        if cache.env().var(&env_key).is_none() {
             let configured = |key: String| {
                 site.config
                     .iter()

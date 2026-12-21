@@ -996,7 +996,7 @@ pub fn run(
             since,
             max_pages,
         } => crate::ci_signal::run_divergence(
-            (cache.stores(), cache.files(), fixture),
+            (cache, cache.stores(), cache.files(), fixture),
             ci_workflow.as_deref(),
             land_workflow.as_deref(),
             since.as_deref(),

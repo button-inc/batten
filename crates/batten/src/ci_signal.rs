@@ -698,10 +698,19 @@ pub fn nonverdict(
 // --- the verbs --------------------------------------------------------------------------
 
 /// A flag's value, else a non-empty environment variable's.
-fn flag_or_env(flag: Option<&str>, variable: &str) -> Option<String> {
+fn flag_or_env(
+    cache: &crate::config::ParseCache,
+    flag: Option<&str>,
+    variable: &str,
+) -> Option<String> {
     flag.map(str::to_owned)
         .filter(|value| !value.trim().is_empty())
-        .or_else(|| batten_ambient::host::var(variable).filter(|value| !value.trim().is_empty()))
+        .or_else(|| {
+            cache
+                .env()
+                .var(variable)
+                .filter(|value| !value.trim().is_empty())
+        })
 }
 
 /// A repeatable flag's values, else a comma-separated environment variable's.
@@ -807,7 +816,8 @@ fn locate() -> Result<(Option<String>, std::path::PathBuf)> {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run_divergence(
-    (stores, files, fixture): (
+    (cache, stores, files, fixture): (
+        &crate::config::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
         &crate::rest::Fixture,
@@ -820,7 +830,7 @@ pub fn run_divergence(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let named = |flag: Option<&str>, variable: &str, what: &str| {
-        flag_or_env(flag, variable).ok_or_else(|| {
+        flag_or_env(cache, flag, variable).ok_or_else(|| {
             UsageError::raise(format!(
                 "{DIVERGENCE}: {what} is named by neither its flag nor `${variable}`, and this \
                  engine does not know which of the repository's workflows it is"
@@ -833,7 +843,8 @@ pub fn run_divergence(
         Some(value) => bounded(DIVERGENCE, "--max-pages", value, u32::MAX)?,
         None => DEFAULT_PAGES,
     };
-    let (since, since_at) = if let Some(text) = flag_or_env(since, "BATTEN_DIVERGENCE_SINCE") {
+    let (since, since_at) = if let Some(text) = flag_or_env(cache, since, "BATTEN_DIVERGENCE_SINCE")
+    {
         let Some(at) = epoch(text.trim()) else {
             return Err(UsageError::raise(format!(
                 "{DIVERGENCE}: `--since` is not an RFC 3339 instant with a zone"

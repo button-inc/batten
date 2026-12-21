@@ -2167,7 +2167,7 @@ fn follow_pin(
         // never rebuilt behind the verb's back (owner, 8 Dec). A verb with no
         // stamped engine is refused naming the install; the hook falls to its
         // refusal floor, which names the same.
-        (None, Some(digest)) => match engine::source_engine(&root, digest) {
+        (None, Some(digest)) => match engine::source_engine(cache, &root, digest) {
             Some(build) => build,
             // A REFUSAL, NOT A FAULT: exit 1 with the remedy, as the floor's
             // own source-pin refusal is — never exit 3's "could not look".
@@ -3515,6 +3515,7 @@ fn writable_dir(dir: &Path) -> bool {
 ///
 /// Exits 1 naming `batten.toml` where it pins no release.
 fn engine_path(
+    cache: &config::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     out: &mut dyn Write,
@@ -3530,7 +3531,7 @@ fn engine_path(
             .and_then(|text| engine::declared(&text))
             .and_then(|pin| pin.source);
         if let Some(digest) = source {
-            if let Some(path) = engine::source_engine(root, &digest) {
+            if let Some(path) = engine::source_engine(cache, root, &digest) {
                 writeln!(out, "{}", path.display())?;
                 return Ok(ExitCode::Success);
             }
@@ -3624,7 +3625,7 @@ fn run_engine(
                 out,
             );
         }
-        cli::EngineCommand::Path => return engine_path(answering, &root, out),
+        cli::EngineCommand::Path => return engine_path(cache, answering, &root, out),
         cli::EngineCommand::Pin {
             require_source: true,
             ..
@@ -6389,7 +6390,7 @@ fn provisioned_launch(
     overrides: &Overrides,
 ) -> Option<Vec<String>> {
     let (program, rest) = command.split_first()?;
-    if program.contains(['/', '\\']) || rules::on_path_verbatim(program).is_some() {
+    if program.contains(['/', '\\']) || rules::on_path_verbatim(cache, program).is_some() {
         return None;
     }
     let binary = provisioned_binary(cache, answering, program, overrides)?;
@@ -23555,7 +23556,7 @@ fn run_mutate(
     };
     match command {
         cli::MutateCommand::Census => {
-            let registry = match mutate::Registry::from_env() {
+            let registry = match mutate::Registry::from_env(cache) {
                 Ok(registry) => registry,
                 Err(reason) => {
                     writeln!(err, "::error:: mutate census: {reason:#}")?;
@@ -23826,7 +23827,10 @@ type MutateCargoEnv = (
 
 /// The sweep's shard, phase and runner registry, read from its environment;
 /// `None`, with the reason written, where one will not parse (a usage error).
-fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
+fn mutate_cargo_env(
+    cache: &crate::config::ParseCache,
+    err: &mut dyn Write,
+) -> Result<Option<MutateCargoEnv>> {
     let shard = match mutate::shard_set(host::var(mutate::SHARD))
         .map(|shard| mutate::shard_parsed(&shard))
         .transpose()
@@ -23844,7 +23848,7 @@ fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
             return Ok(None);
         }
     };
-    let registry = match mutate::Registry::from_env() {
+    let registry = match mutate::Registry::from_env(cache) {
         Ok(registry) => registry,
         Err(reason) => {
             writeln!(err, "::error:: mutate cargo: {reason:#}")?;
@@ -23883,7 +23887,7 @@ fn run_mutate_cargo(
         }
         (base, _) => base,
     };
-    let Some((shard, phase, registry)) = mutate_cargo_env(err)? else {
+    let Some((shard, phase, registry)) = mutate_cargo_env(cache, err)? else {
         return Ok(ExitCode::Usage);
     };
     // NO cargo-mutants GLOB, NO LISTING (CLOUD-3123): with `MUTANT_RUNNERS`
@@ -24286,14 +24290,15 @@ fn run_mutate_sweep(
     if let Some(answered) = declared_phase_answer(out, err)? {
         return Ok(answered);
     }
-    let registry =
-        match mutate::Registry::from_env().and_then(|registry| registry.with_command(command)) {
-            Ok(registry) => registry,
-            Err(reason) => {
-                writeln!(err, "::error:: mutate: {reason}")?;
-                return Ok(ExitCode::Usage);
-            }
-        };
+    let registry = match mutate::Registry::from_env(cache)
+        .and_then(|registry| registry.with_command(command))
+    {
+        Ok(registry) => registry,
+        Err(reason) => {
+            writeln!(err, "::error:: mutate: {reason}")?;
+            return Ok(ExitCode::Usage);
+        }
+    };
     let narrowed = narrow_to_change(cache, root, names, err)?;
     // ONE SHARD IS A SLICE OF BOTH HALVES (CLOUD-1746). The declared runner's
     // gates cost a suite build per mutant, and 94 of them across 14 touched gates
@@ -26320,7 +26325,9 @@ fn commit_stamp_for(
     hook::CommitStamp::Placed(
         sites
             .iter()
-            .filter_map(|site| attribution::commit_stamp(cache.files(), site, &attribution).ok())
+            .filter_map(|site| {
+                attribution::commit_stamp(cache, cache.files(), site, &attribution).ok()
+            })
             .collect(),
     )
 }
@@ -42486,7 +42493,7 @@ fn run_doctor(
         cli::DoctorCommand::Gaps => doctor::run_gaps(cache, root, out),
         cli::DoctorCommand::Diagnose { json } => run_diagnose(cache, root, json, out, err),
         cli::DoctorCommand::Hooks { json } => run_doctor_hooks(cache, root, json, out),
-        cli::DoctorCommand::Mediator { json } => run_doctor_mediator(root, json, out),
+        cli::DoctorCommand::Mediator { json } => run_doctor_mediator(cache, root, json, out),
         cli::DoctorCommand::Session { json } => run_doctor_session(cache, root, json, out),
         cli::DoctorCommand::Egress { json } => {
             run_doctor_egress(cache, fixture.answering(), json, out)
@@ -42909,8 +42916,13 @@ fn run_doctor_egress(
     Ok(report.code())
 }
 
-fn run_doctor_mediator(root: &Path, json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let report = doctor::diagnose_mediator(root);
+fn run_doctor_mediator(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let report = doctor::diagnose_mediator(cache, root);
     if json {
         // A data channel emits its document unconditionally, including when the
         // mediator is current: JSON that is sometimes absent is unparseable.

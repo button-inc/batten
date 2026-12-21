@@ -3023,7 +3023,7 @@ pub fn verify(
     // A LAP WORKTREE'S STAGES BUILD INTO `lap_tree::lap_target` AND KNOW THEIR
     // BRANCH (CLOUD-2971): the worktree is removed on any red, and is detached.
     let mut published = published.to_vec();
-    published.extend(crate::lap_tree::stage_env(root, branch));
+    published.extend(crate::lap_tree::stage_env(cache, root, branch));
     // UNDER THE LAP'S BOUNDARY (plan G3): inside a lap cgroup the gate's group
     // is owned whatever mise's marker says, so the race's cancel has a group.
     // A LAP RUN IN PROCESS RUNS ITS OWN ENGINE'S GRAPH IN PROCESS (CLOUD-2904):

@@ -992,10 +992,10 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
 /// it named no binary and refused every push with a remedy (`batten engine
 /// path`) a source pin cannot answer.
 #[must_use]
-pub fn source_pinned(root: &Path) -> Option<PathBuf> {
+pub fn source_pinned(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
     let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let text = pin_text(&authority, &crate::resolve::Overrides::default())?;
-    source_pinned_in(&text, |digest| source_engine(root, digest))
+    source_pinned_in(&text, |digest| source_engine(cache, root, digest))
 }
 
 /// [`source_pinned`] over the config `text` and a resolver from digest to
@@ -1013,13 +1013,19 @@ fn source_pinned_in(text: &str, resolve: impl FnOnce(&str) -> Option<PathBuf>) -
 /// STAMPED with `digest` (9 Dec). An unstamped or other-stamped binary is never
 /// that engine, wherever it lies; `None` when no candidate is.
 #[must_use]
-pub fn source_engine(root: &Path, digest: &str) -> Option<PathBuf> {
+pub fn source_engine(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    digest: &str,
+) -> Option<PathBuf> {
     let mut candidates = crate::own_image::named_image().map_or_else(
         |_| Vec::new(),
         |exe| {
             install_targets(
                 &exe,
-                batten_ambient::host::var("PATH")
+                cache
+                    .env()
+                    .var("PATH")
                     .map(std::ffi::OsString::from)
                     .as_deref(),
                 root,

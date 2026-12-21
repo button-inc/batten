@@ -5205,7 +5205,7 @@ pub fn resolve_command(
             .ok()
             .flatten()
             .or_else(|| {
-                crate::engine::source_pinned(root).map(|path| (String::from("source"), path))
+                crate::engine::source_pinned(cache, root).map(|path| (String::from("source"), path))
             })
     };
     expand_run(run, &files, &var, &engine, &pinned).map(Resolved::Run)
@@ -6740,8 +6740,12 @@ pub fn run_graph(
 /// another between shares, as a cut by listing position does. A row the share
 /// leaves joins `left`, done for its dependents: another share runs it. Every
 /// row where no share is set.
-fn this_share<'a>(rows: Vec<&'a Step>, left: &mut Vec<String>) -> Vec<&'a Step> {
-    let Some((share, of)) = lap_share() else {
+fn this_share<'a>(
+    cache: &crate::config::ParseCache,
+    rows: Vec<&'a Step>,
+    left: &mut Vec<String>,
+) -> Vec<&'a Step> {
+    let Some((share, of)) = lap_share(cache) else {
         return rows;
     };
     let (kept, others): (Vec<&Step>, Vec<&Step>) = rows
@@ -6756,8 +6760,8 @@ fn this_share<'a>(rows: Vec<&'a Step>, left: &mut Vec<String>) -> Vec<&'a Step> 
 pub const LAP_SHARE_ENV: &str = "BATTEN_LAP_SHARE";
 
 /// This lap's share `(k, n)`, from [`LAP_SHARE_ENV`].
-fn lap_share() -> Option<(u64, u64)> {
-    let value = batten_ambient::host::var(LAP_SHARE_ENV)?;
+fn lap_share(cache: &crate::config::ParseCache) -> Option<(u64, u64)> {
+    let value = cache.env().var(LAP_SHARE_ENV)?;
     let (share, of) = value.split_once('/')?;
     let (share, of): (u64, u64) = (share.parse().ok()?, of.parse().ok()?);
     (share < of).then_some((share, of))
@@ -6862,7 +6866,7 @@ fn run_graph_over(
             )?;
             return Ok(ExitCode::Usage);
         }
-        rows = this_share(rows, &mut unnamed);
+        rows = this_share(cache, rows, &mut unnamed);
         phases.push((group, rows, bound));
     }
     // A LAP ENDS WITH ITS STARTER (CLOUD-2955): armed once the table resolved,

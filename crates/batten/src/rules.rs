@@ -8797,10 +8797,14 @@ pub(crate) fn shebang_interpreter(path: &Path) -> Option<Vec<String>> {
 /// A `program` carrying a separator is not a PATH lookup at all and is left
 /// alone. `None` leaves the caller reporting the original spawn error, the
 /// one-way discipline the shebang fallback keeps.
-pub(crate) fn on_path_verbatim(program: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn on_path_verbatim(
+    cache: &crate::config::ParseCache,
+    program: &str,
+) -> Option<std::path::PathBuf> {
     lookup_verbatim(
+        cache,
         program,
-        &batten_ambient::host::var("PATH").map(std::ffi::OsString::from)?,
+        &cache.env().var("PATH").map(std::ffi::OsString::from)?,
     )
 }
 
@@ -8832,12 +8836,18 @@ fn executable_extensions(pathext: Option<&std::ffi::OsStr>) -> Vec<String> {
 /// that reached for the real variable could not be written at all. This is the
 /// `markers::scannable` shape the Rust rules prescribe — test the decision, not
 /// a conclusion drawn over a precondition the suite cannot create.
-fn lookup_verbatim(program: &str, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+fn lookup_verbatim(
+    cache: &crate::config::ParseCache,
+    program: &str,
+    path: &std::ffi::OsStr,
+) -> Option<std::path::PathBuf> {
     lookup_on(
         program,
         path,
         &executable_extensions(
-            batten_ambient::host::var("PATHEXT")
+            cache
+                .env()
+                .var("PATHEXT")
                 .map(std::ffi::OsString::from)
                 .as_deref(),
         ),
@@ -8995,7 +9005,7 @@ pub(crate) fn spawn_resolving<T>(
         outside: crate::pinned::outside,
         routed: crate::pinned::routed,
     };
-    spawn_resolving_pinned(&toolchain, root, program, spawn)
+    spawn_resolving_pinned(cache, &toolchain, root, program, spawn)
 }
 
 /// Where [`spawn_resolving`] asks the toolchain pin: the cheap reading, the
@@ -9036,6 +9046,7 @@ fn pinned_off_path(program: &str) -> std::io::Error {
 
 /// [`spawn_resolving`] over the pin `toolchain` answers.
 fn spawn_resolving_pinned<T>(
+    cache: &crate::config::ParseCache,
     toolchain: &Toolchain<'_>,
     root: Option<&Path>,
     program: &str,
@@ -9086,9 +9097,11 @@ fn spawn_resolving_pinned<T>(
         (crate::facts::Look::CouldNotLook, Some(root)) => (toolchain.repaired)(root),
         _ => read,
     };
-    let path = batten_ambient::host::var("PATH").map(std::ffi::OsString::from);
+    let path = cache.env().var("PATH").map(std::ffi::OsString::from);
     let extensions = executable_extensions(
-        batten_ambient::host::var("PATHEXT")
+        cache
+            .env()
+            .var("PATHEXT")
             .map(std::ffi::OsString::from)
             .as_deref(),
     );
@@ -15455,12 +15468,18 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     /// The first program the ladder tried for `sh` under `toolchain`, with a
     /// spawn that accepts anything.
-    fn first_attempt_for_sh(toolchain: &Toolchain) -> String {
+    fn first_attempt_for_sh(cache: &crate::config::ParseCache, toolchain: &Toolchain) -> String {
         let mut attempts = Vec::new();
-        let _ = spawn_resolving_pinned(toolchain, Some(Path::new(".")), "sh", |program, _| {
-            attempts.push(program.to_owned());
-            Ok::<(), std::io::Error>(())
-        });
+        let _ = spawn_resolving_pinned(
+            cache,
+            toolchain,
+            Some(Path::new(".")),
+            "sh",
+            |program, _| {
+                attempts.push(program.to_owned());
+                Ok::<(), std::io::Error>(())
+            },
+        );
         attempts.first().cloned().unwrap_or_default()
     }
 
@@ -15474,6 +15493,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// route taken through the pin's runner, or firing inside the pin.
     #[test]
     fn a_pinned_program_found_bare_runs_through_the_pin_only_from_outside_it() {
+        let cache = crate::config::ParseCache::off();
         let outside_pin = Toolchain {
             cached: pins_sh,
             repaired: &pins_sh,
@@ -15482,7 +15502,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             routed: routes_by_rustup,
         };
         assert_eq!(
-            first_attempt_for_sh(&outside_pin),
+            first_attempt_for_sh(&cache, &outside_pin),
             "rustup",
             "outside the pin, the found program runs under the pinned toolchain"
         );
@@ -15491,7 +15511,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..outside_pin
         };
         assert_eq!(
-            first_attempt_for_sh(&inside_pin),
+            first_attempt_for_sh(&cache, &inside_pin),
             "sh",
             "inside the pin, the found program is spawned as found"
         );
@@ -15507,6 +15527,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         fn refuses(_: &Path) -> crate::pinned::PinnedFacts {
             panic!("a path-named program read the pin")
         }
+        let cache = crate::config::ParseCache::off();
         let no_pin = Toolchain {
             cached: refuses,
             repaired: &refuses,
@@ -15517,14 +15538,15 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let root = crate::fixture_root::fixture_root("a_program_named_by_its_path_asks_no_pin");
         for found in [true, false] {
             let mut tried = Vec::new();
-            let _ = spawn_resolving_pinned(&no_pin, Some(&root), "/bin/sh", |program, _| {
-                tried.push(program.to_owned());
-                if found {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-                }
-            });
+            let _ =
+                spawn_resolving_pinned(&cache, &no_pin, Some(&root), "/bin/sh", |program, _| {
+                    tried.push(program.to_owned());
+                    if found {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                    }
+                });
             assert_eq!(
                 tried.first().map(String::as_str),
                 Some("/bin/sh"),
@@ -15535,17 +15557,25 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     /// Every program `spawn_resolving_pinned` tried, under a spawn that only
     /// the pin's runner would answer, and the refusal it ended with, if any.
-    fn attempts_under(toolchain: &Toolchain) -> (Option<String>, Vec<String>) {
+    fn attempts_under(
+        cache: &crate::config::ParseCache,
+        toolchain: &Toolchain,
+    ) -> (Option<String>, Vec<String>) {
         let mut attempts = Vec::new();
-        let ran =
-            spawn_resolving_pinned(toolchain, Some(Path::new(".")), PIN_ONLY, |program, _| {
+        let ran = spawn_resolving_pinned(
+            cache,
+            toolchain,
+            Some(Path::new(".")),
+            PIN_ONLY,
+            |program, _| {
                 attempts.push(program.to_owned());
                 if program == crate::pinned::MEDIATOR {
                     Ok(())
                 } else {
                     Err(std::io::Error::from(std::io::ErrorKind::NotFound))
                 }
-            });
+            },
+        );
         (ran.err().map(|error| error.to_string()), attempts)
     }
 
@@ -15558,13 +15588,17 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// program nor the pin, or the repair dropped (the bare name spawned first).
     #[test]
     fn an_unread_pin_is_repaired_and_its_off_path_program_refused() {
-        let (refused, attempts) = attempts_under(&Toolchain {
-            cached: unread,
-            repaired: &pins_it,
-            re_resolved: &unread,
-            outside: inside,
-            routed: routes_none,
-        });
+        let cache = crate::config::ParseCache::off();
+        let (refused, attempts) = attempts_under(
+            &cache,
+            &Toolchain {
+                cached: unread,
+                repaired: &pins_it,
+                re_resolved: &unread,
+                outside: inside,
+                routed: routes_none,
+            },
+        );
         assert!(attempts.is_empty(), "nothing is spawned: {attempts:?}");
         let refused = refused.expect("a refusal");
         assert!(
@@ -15581,13 +15615,17 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// pin), or the runner spawned for the program.
     #[test]
     fn a_pin_only_the_re_ask_finds_refuses_once_the_ladder_fails() {
-        let (refused, attempts) = attempts_under(&Toolchain {
-            cached: unread,
-            repaired: &unread,
-            re_resolved: &pins_it,
-            outside: inside,
-            routed: routes_none,
-        });
+        let cache = crate::config::ParseCache::off();
+        let (refused, attempts) = attempts_under(
+            &cache,
+            &Toolchain {
+                cached: unread,
+                repaired: &unread,
+                re_resolved: &pins_it,
+                outside: inside,
+                routed: routes_none,
+            },
+        );
         assert_eq!(attempts, [PIN_ONLY], "the bare name only: {attempts:?}");
         let refused = refused.expect("a refusal");
         assert!(refused.contains("pinned"), "{refused}");
@@ -15623,13 +15661,17 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// own `NotFound` standing.
     #[test]
     fn a_pin_nothing_finds_leaves_not_found_standing() {
-        let (refused, attempts) = attempts_under(&Toolchain {
-            cached: unread,
-            repaired: &unread,
-            re_resolved: &unread,
-            outside: inside,
-            routed: routes_none,
-        });
+        let cache = crate::config::ParseCache::off();
+        let (refused, attempts) = attempts_under(
+            &cache,
+            &Toolchain {
+                cached: unread,
+                repaired: &unread,
+                re_resolved: &unread,
+                outside: inside,
+                routed: routes_none,
+            },
+        );
         assert!(refused.is_some(), "{attempts:?}");
         assert!(
             !attempts
@@ -18826,16 +18868,17 @@ violation contains {
     /// Fails by: answering `None`.
     #[test]
     fn a_program_on_path_is_found() {
+        let cache = crate::config::ParseCache::off();
         if cfg!(unix) {
             assert!(
-                on_path_verbatim("sh").is_some(),
+                on_path_verbatim(&cache, "sh").is_some(),
                 "`sh` is on every Unix PATH"
             );
         }
         let dir = temp_dir("rules-lookup-verbatim");
         write(&dir, "tool", "");
         assert_eq!(
-            lookup_verbatim("tool", dir.as_os_str()),
+            lookup_verbatim(&cache, "tool", dir.as_os_str()),
             Some(dir.join("tool"))
         );
     }

@@ -1,0 +1,160 @@
+requires = "^1.18"
+summary = "Engine readers of the host environment and the callers between them and a holder of the run's parse cache take it (CLOUD-2904 AU30): each named function gains a leading `cache` parameter, threaded up its call chain to a function already holding the cache; the readers' `batten_ambient::host` reads go through `cache.env()`; each test case calling one binds a fresh cache of its own"
+edition = "2024"
+roots = ["crates/batten/src"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "spawn_resolving_pinned",
+    "attempts_under",
+    "first_attempt_for_sh",
+    "lookup_verbatim",
+    "on_path_verbatim",
+    "crate::rules::on_path_verbatim",
+    "rules::on_path_verbatim",
+    "on_path",
+    "crate::doctor::on_path",
+    "command_program_resolves",
+    "handler_program_resolves",
+    "diagnose_mediator",
+    "doctor::diagnose_mediator",
+    "run_doctor_mediator",
+    "trust_bundle",
+    "trust_names",
+    "path_var",
+    "stamped_half",
+    "commit_stamp",
+    "attribution::commit_stamp",
+    "flag_or_env",
+    "run_divergence",
+    "crate::ci_signal::run_divergence",
+    "source_engine",
+    "engine::source_engine",
+    "source_pinned",
+    "crate::engine::source_pinned",
+    "trusted_paths",
+    "stage_env",
+    "crate::lap_tree::stage_env",
+    "lap_share",
+    "this_share",
+    "suite_bound",
+    "unreported",
+    "from_env",
+    "mutate::Registry::from_env",
+    "Registry::from_env",
+    "mutate_cargo_env",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "bind-at-entry", within = [
+    "a_bound_ends_the_suites_whole_group_and_names_the_clock",
+    "a_command_program_resolves_by_image_path_or_pin_and_each_arm_decides",
+    "a_handler_naming_the_mediator_resolves_without_path",
+    "a_lap_worktree_names_the_branch_it_laps_for",
+    "a_path_bearing_program_is_checked_where_it_points",
+    "a_pin_nothing_finds_leaves_not_found_standing",
+    "a_pin_only_the_re_ask_finds_refuses_once_the_ladder_fails",
+    "a_pinned_program_found_bare_runs_through_the_pin_only_from_outside_it",
+    "a_program_named_by_its_path_asks_no_pin",
+    "a_program_on_path_is_found",
+    "a_release_pinned_tree_is_not_asked_for_its_build",
+    "a_set_credential_variable_resolves_on_either_route",
+    "a_set_placeholder_expands_between_its_literals",
+    "a_set_root_resolves_the_path_beneath_it",
+    "a_test_rewritten_as_it_moved_is_moved_unless_it_checks_less_or_is_ambiguous",
+    "a_tree_that_builds_no_mediator_is_not_asked",
+    "an_unclosed_or_misnamed_placeholder_is_refused_rather_than_read_as_text",
+    "an_unread_pin_is_repaired_and_its_off_path_program_refused",
+    "claims_and_cases_are_read_with_their_lines_and_names",
+    "the_host_bundle_names_what_it_carries_and_nothing_else",
+  ], statement = "let cache = crate::config::ParseCache::off();" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "spawn_resolving_pinned",
+    "lookup_verbatim",
+    "on_path_verbatim",
+    "trust_bundle",
+    "path_var",
+    "stamped_half",
+    "flag_or_env",
+    "source_engine",
+    "trusted_paths",
+    "lap_share",
+    "suite_bound",
+    "from_env",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var_os",
+  ], to = "cache.env().var_os", within = [
+    "spawn_resolving_pinned",
+    "lookup_verbatim",
+    "on_path_verbatim",
+    "trust_bundle",
+    "path_var",
+    "stamped_half",
+    "flag_or_env",
+    "source_engine",
+    "trusted_paths",
+    "lap_share",
+    "suite_bound",
+    "from_env",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::vars_os",
+  ], to = "cache.env().vars_os", within = [
+    "spawn_resolving_pinned",
+    "lookup_verbatim",
+    "on_path_verbatim",
+    "trust_bundle",
+    "path_var",
+    "stamped_half",
+    "flag_or_env",
+    "source_engine",
+    "trusted_paths",
+    "lap_share",
+    "suite_bound",
+    "from_env",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn stamped_half(sha: &str) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    batten_ambient::host::var("BATTEN_STAMP")
+}
+
+fn commit_stamp(sha: &str) -> Option<String> {
+    other::stamped_half(sha);
+    stamped_half(sha)
+}
+
+fn holder(cache: &crate::config::ParseCache, sha: &str) -> Option<String> {
+    let note = "commit_stamp(sha)";
+    attribution::commit_stamp(sha)
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("BATTEN_STAMP")
+}
+"""
+after = """
+fn stamped_half(cache: &crate::config::ParseCache, sha: &str) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    cache.env().var("BATTEN_STAMP")
+}
+
+fn commit_stamp(cache: &crate::config::ParseCache, sha: &str) -> Option<String> {
+    other::stamped_half(sha);
+    stamped_half(cache, sha)
+}
+
+fn holder(cache: &crate::config::ParseCache, sha: &str) -> Option<String> {
+    let note = "commit_stamp(sha)";
+    attribution::commit_stamp(cache, sha)
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("BATTEN_STAMP")
+}
+"""

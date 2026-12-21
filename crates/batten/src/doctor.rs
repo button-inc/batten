@@ -1356,7 +1356,7 @@ pub fn diagnose_toolchain(
 /// Reads both files and hashes them; spawns nothing. Length is compared first
 /// only as a short-circuit — two files of different lengths cannot be identical.
 #[must_use]
-pub fn diagnose_mediator(dir: &Path) -> Mediator {
+pub fn diagnose_mediator(cache: &crate::config::ParseCache, dir: &Path) -> Mediator {
     // The tree builds a mediator iff it carries the crate that produces one.
     // Asking the manifest rather than looking for the artifact keeps "a consumer
     // checkout" and "batten's own checkout before its first build" distinct: the
@@ -1379,7 +1379,7 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     if release_pinned {
         return Mediator::NotApplicable;
     }
-    let Some(resolved) = crate::rules::on_path_verbatim("batten") else {
+    let Some(resolved) = crate::rules::on_path_verbatim(cache, "batten") else {
         return Mediator::Unresolvable;
     };
     // THIS PROCESS'S NAMER, BECAUSE `dir` IS THIS PROCESS'S TREE (CLOUD-2376).
@@ -1494,11 +1494,11 @@ fn newest_source_under(root: &Path) -> Option<std::time::SystemTime> {
 /// repository failed its own `doctor` (CLOUD-617). Two answers to "is this
 /// program on PATH" is one too many: the probe must agree with the spawn it is
 /// predicting, or it diagnoses a run that would have worked.
-pub(crate) fn on_path(program: &str) -> bool {
+pub(crate) fn on_path(cache: &crate::config::ParseCache, program: &str) -> bool {
     if program.contains([std::path::MAIN_SEPARATOR, '/']) {
         return Path::new(program).is_file();
     }
-    crate::rules::on_path_verbatim(program).is_some()
+    crate::rules::on_path_verbatim(cache, program).is_some()
 }
 
 /// The hooks a commit in this clone must run for the gate to be on its path.
@@ -1815,8 +1815,8 @@ fn provided_by_pin(dir: &Path, program: &str) -> bool {
 /// * **The pin**, because nothing a toolchain manager provides is on bare
 ///   `PATH` — nor should it be — and without this arm every pinned program
 ///   reads as missing and the whole check is noise.
-fn command_program_resolves(dir: &Path, program: &str) -> bool {
-    crate::rules::is_own_image(program) || on_path(program) || provided_by_pin(dir, program)
+fn command_program_resolves(cache: &crate::config::ParseCache, dir: &Path, program: &str) -> bool {
+    crate::rules::is_own_image(program) || on_path(cache, program) || provided_by_pin(dir, program)
 }
 
 /// Whether a handler's declared program is something that could be spawned.
@@ -1843,14 +1843,14 @@ fn command_program_resolves(dir: &Path, program: &str) -> bool {
 /// `PATH` it failed a row the dispatch would have run, and pushed rows into a
 /// one-line task wrapper purely to satisfy this probe. The doctor asking is
 /// itself that image.
-fn handler_program_resolves(dir: &Path, program: &str) -> bool {
+fn handler_program_resolves(cache: &crate::config::ParseCache, dir: &Path, program: &str) -> bool {
     if crate::rules::is_own_image(program) {
         return true;
     }
     if program.contains([std::path::MAIN_SEPARATOR, '/']) {
         return dir.join(program).is_file();
     }
-    on_path(program)
+    on_path(cache, program)
 }
 
 /// Diagnose the repository rooted at `dir`.
@@ -1887,7 +1887,7 @@ pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
     let unreachable: Vec<String> = rules
         .iter()
         .filter_map(Rule::program)
-        .filter(|program| !command_program_resolves(dir, program))
+        .filter(|program| !command_program_resolves(cache, dir, program))
         .map(str::to_owned)
         .collect();
     let unreachable_names = unreachable.clone();
@@ -1982,7 +1982,7 @@ pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
                     handler
                         .run
                         .first()
-                        .filter(|program| !handler_program_resolves(dir, program))
+                        .filter(|program| !handler_program_resolves(cache, dir, program))
                         .map(|_| "handler-program-unresolvable")
                 })
             })
@@ -3717,9 +3717,15 @@ mod tests {
     /// dispatch would run. A name that is neither still has to be found.
     #[test]
     fn a_handler_naming_the_mediator_resolves_without_path() {
+        let cache = crate::config::ParseCache::off();
         let dir = std::env::temp_dir();
-        assert!(handler_program_resolves(&dir, crate::surface::BINARY));
+        assert!(handler_program_resolves(
+            &cache,
+            &dir,
+            crate::surface::BINARY
+        ));
         assert!(!handler_program_resolves(
+            &cache,
             &dir,
             "batten-no-such-program-anywhere"
         ));
@@ -3734,6 +3740,7 @@ mod tests {
     /// any test could see.
     #[test]
     fn a_command_program_resolves_by_image_path_or_pin_and_each_arm_decides() {
+        let cache = crate::config::ParseCache::off();
         let dir = std::env::temp_dir();
 
         // THE IMAGE ARM IS NOT DECIDED HERE, and saying so is the point. Under
@@ -3743,14 +3750,14 @@ mod tests {
         // decided where `PATH` is controllable, in
         // `tests/it/own_image_spawn.rs`'s doctor case.
         assert!(
-            command_program_resolves(&dir, crate::surface::BINARY),
+            command_program_resolves(&cache, &dir, crate::surface::BINARY),
             "a row naming this engine resolves, by one arm or another"
         );
 
         // THE `PATH` ARM, over a program every host running this suite has.
         // Dropping `on_path` fails here; `sh` is neither the image nor pinned.
         assert!(
-            command_program_resolves(&dir, "sh"),
+            command_program_resolves(&cache, &dir, "sh"),
             "a program PATH resolves is reachable: {:?}",
             batten_ambient::host::var("PATH").map(std::ffi::OsString::from)
         );
@@ -3759,7 +3766,7 @@ mod tests {
         // `true` unconditionally — the shape each surviving mutant produced —
         // fails here, which is what makes the two arms above mean anything.
         assert!(
-            !command_program_resolves(&dir, "batten-no-such-program-anywhere"),
+            !command_program_resolves(&cache, &dir, "batten-no-such-program-anywhere"),
             "a program nothing provides is what the check exists to name"
         );
     }
@@ -5295,8 +5302,9 @@ mod probe_tests {
 
     #[test]
     fn a_tree_that_builds_no_mediator_is_not_asked() {
+        let cache = crate::config::ParseCache::off();
         let dir = crate::scratch::scratch("doctor-mediator-na");
-        assert_eq!(diagnose_mediator(&dir), Mediator::NotApplicable);
+        assert_eq!(diagnose_mediator(&cache, &dir), Mediator::NotApplicable);
     }
 
     /// A RELEASE PIN HAS NO BUILD TO COMPARE AGAINST (CLOUD-3120). A tree that
@@ -5307,6 +5315,7 @@ mod probe_tests {
     /// `target/`, whose repair is a cold release build on every session start.
     #[test]
     fn a_release_pinned_tree_is_not_asked_for_its_build() {
+        let cache = crate::config::ParseCache::off();
         let tree = |name: &str, config: Option<&str>| {
             let dir = crate::scratch::scratch(name);
             std::fs::create_dir_all(dir.join("crates/batten")).expect("a crate");
@@ -5321,15 +5330,21 @@ mod probe_tests {
             "doctor-mediator-release-pin",
             Some("version = 1\nengine = { release = \"v0.0.220\" }\n"),
         );
-        assert_eq!(diagnose_mediator(&released), Mediator::NotApplicable);
+        assert_eq!(
+            diagnose_mediator(&cache, &released),
+            Mediator::NotApplicable
+        );
         let unpinned = tree("doctor-mediator-no-pin", Some("version = 1\n"));
-        assert_ne!(diagnose_mediator(&unpinned), Mediator::NotApplicable);
+        assert_ne!(
+            diagnose_mediator(&cache, &unpinned),
+            Mediator::NotApplicable
+        );
         let sourced = tree(
             "doctor-mediator-source-pin",
             Some("version = 1\nengine = { source = \"ab\" }\n"),
         );
         assert_ne!(
-            diagnose_mediator(&sourced),
+            diagnose_mediator(&cache, &sourced),
             Mediator::NotApplicable,
             "a source pin's build is the engine"
         );
@@ -5392,12 +5407,13 @@ mod probe_tests {
 
     #[test]
     fn a_path_bearing_program_is_checked_where_it_points() {
+        let cache = crate::config::ParseCache::off();
         let dir = crate::scratch::scratch("doctor-on-path");
         let program = dir.join("tool");
         std::fs::write(&program, "").expect("a file");
-        assert!(on_path(&program.to_string_lossy()));
-        assert!(!on_path(&dir.join("absent").to_string_lossy()));
-        assert!(!on_path("batten-no-such-program-anywhere"));
+        assert!(on_path(&cache, &program.to_string_lossy()));
+        assert!(!on_path(&cache, &dir.join("absent").to_string_lossy()));
+        assert!(!on_path(&cache, "batten-no-such-program-anywhere"));
     }
 
     #[test]

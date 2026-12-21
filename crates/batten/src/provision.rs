@@ -1364,8 +1364,8 @@ const SYSTEM_TRUST_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 /// fails in, and the safe one here: the cost of a wrong `false` is a refusal the
 /// operator can see, and the cost of a wrong `true` is traffic silently leaving
 /// a path they chose.
-fn trust_names(org: &str) -> bool {
-    let Ok(text) = crate::fsio::stream::source_text(trust_bundle()) else {
+fn trust_names(cache: &crate::config::ParseCache, org: &str) -> bool {
+    let Ok(text) = crate::fsio::stream::source_text(trust_bundle(cache)) else {
         return false;
     };
     bundle_names(&text, org)
@@ -1379,10 +1379,10 @@ fn trust_names(org: &str) -> bool {
 /// intercepting sandbox the system store carries the interceptor too, so the
 /// fallback would resurrect the bypass exactly where the operator had pointed
 /// the tool somewhere else. The system path is for a host that names none.
-fn trust_bundle() -> PathBuf {
+fn trust_bundle(cache: &crate::config::ParseCache) -> PathBuf {
     TRUST_BUNDLE_VARS
         .iter()
-        .find_map(|name| batten_ambient::host::var(name))
+        .find_map(|name| cache.env().var(name))
         .map_or_else(|| PathBuf::from(SYSTEM_TRUST_BUNDLE), PathBuf::from)
 }
 
@@ -1919,9 +1919,12 @@ fn resolved_env(
     // credentials, so the type starts at the boundary rather than being put on
     // afterwards — a value that is a `String` for three lines is a value three
     // lines can print.
-    resolved_env_from(rules, credential, &trust_names, &|name| {
-        cache.env().var(name).map(Secret::new)
-    })
+    resolved_env_from(
+        rules,
+        credential,
+        &|names| trust_names(cache, names),
+        &|name| cache.env().var(name).map(Secret::new),
+    )
 }
 
 /// Whether `rule` routes traffic around the host's proxy: a list row scoped to
@@ -3848,26 +3851,29 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
     /// for one it does not; an unreadable bundle answers for nothing.
     #[test]
     fn the_host_bundle_names_what_it_carries_and_nothing_else() {
-        assert!(!trust_names("no authority is named this"));
+        let cache = crate::config::ParseCache::off();
+        assert!(!trust_names(&cache, "no authority is named this"));
         let named = TRUST_BUNDLE_VARS
             .iter()
             .find_map(|name| batten_ambient::host::var(name));
         assert_eq!(
-            trust_bundle(),
+            trust_bundle(&cache),
             named.map_or_else(|| PathBuf::from(SYSTEM_TRUST_BUNDLE), PathBuf::from),
             "a variable that is set decides, else the system store"
         );
-        match crate::fsio::stream::source_text(trust_bundle()) {
+        match crate::fsio::stream::source_text(trust_bundle(&cache)) {
             Ok(text) => {
                 let carried = text
                     .split_inclusive(PEM_FOOTER)
                     .find_map(|block| organisation_of(block.trim_start()));
                 assert_eq!(
-                    carried.as_deref().is_some_and(trust_names),
+                    carried
+                        .as_deref()
+                        .is_some_and(|org| trust_names(&cache, org)),
                     carried.is_some()
                 );
             }
-            Err(_) => assert!(!trust_names("Internet Security Research Group")),
+            Err(_) => assert!(!trust_names(&cache, "Internet Security Research Group")),
         }
     }
 

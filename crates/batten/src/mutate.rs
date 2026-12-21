@@ -1619,8 +1619,8 @@ impl Registry {
     /// # Errors
     ///
     /// [`Registry::parse`]'s.
-    pub fn from_env() -> Result<Self> {
-        Self::parse(&batten_ambient::host::var(RUNNERS).unwrap_or_default())
+    pub fn from_env(cache: &crate::config::ParseCache) -> Result<Self> {
+        Self::parse(&cache.env().var(RUNNERS).unwrap_or_default())
     }
 
     /// The runner that owns `path`.
@@ -2747,7 +2747,7 @@ static CAPTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 /// here is a real defect rather than a slow build.
 const HOUSEKEEPING_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn suite_bound(suite: &Suite) -> std::time::Duration {
+fn suite_bound(cache: &crate::config::ParseCache, suite: &Suite) -> std::time::Duration {
     let declared = match suite {
         Suite::Cargo { .. } => 900,
         Suite::Tofu { .. }
@@ -2757,7 +2757,9 @@ fn suite_bound(suite: &Suite) -> std::time::Duration {
         | Suite::Policy { .. } => 120,
     };
     std::time::Duration::from_secs(
-        batten_ambient::host::var("BATTEN_MUTATE_SUITE_TIMEOUT")
+        cache
+            .env()
+            .var("BATTEN_MUTATE_SUITE_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(declared),
@@ -3593,7 +3595,7 @@ fn run_row_suite(
         stdin: None,
         env: env.iter().cloned().collect(),
     };
-    let Ok(ran) = spawn_arm(&arm, &env, suite_bound(suite)) else {
+    let Ok(ran) = spawn_arm(&arm, &env, suite_bound(cache, suite)) else {
         return Selection {
             reach: Reach::Unspawned,
             ..Selection::default()
@@ -4657,7 +4659,7 @@ fn judge_row(
     // neither. Reported as `names-no-case` it sent the reader to repair a
     // declaration that was already correct, and that is how the whole Rust half
     // of this mechanism read as coverage.
-    if let Some(unlooked) = unreported(&clean, suite, row) {
+    if let Some(unlooked) = unreported(cache, &clean, suite, row) {
         return Ok(unlooked);
     }
     // "Named no case" is read BEFORE the status, because a filter matching
@@ -4711,7 +4713,7 @@ fn judge_row(
     // mutation that breaks the parse is the same forged pass (CLOUD-2160): only
     // the named case's own failure kills a mutant. Fail-closed is not enough
     // when the failure mode is a forged pass.
-    if let Some(unlooked) = unreported(&mutated, suite, row) {
+    if let Some(unlooked) = unreported(cache, &mutated, suite, row) {
         return Ok(unlooked);
     }
     if mutated.selected == 0 {
@@ -4841,11 +4843,16 @@ fn first_line(error: &anyhow::Error) -> String {
 }
 
 /// The could-not-look a run's reach names, or `None` where it reported cases.
-fn unreported(run: &Selection, suite: &Suite, row: &Row) -> Option<Verdict> {
+fn unreported(
+    cache: &crate::config::ParseCache,
+    run: &Selection,
+    suite: &Suite,
+    row: &Row,
+) -> Option<Verdict> {
     let want = row.want.clone();
     match run.reach {
         Reach::TimedOut => Some(Verdict::SuiteTimedOut {
-            seconds: suite_bound(suite).as_secs(),
+            seconds: suite_bound(cache, suite).as_secs(),
         }),
         Reach::Errored => Some(Verdict::CaseErrored { want }),
         Reach::Silent => Some(Verdict::SuiteDidNotRun {
@@ -7140,6 +7147,28 @@ pub fn disk_short(at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>>
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// THE RUNNER REGISTRY IS READ FROM THE RUN'S ENVIRONMENT (AU30): a run
+    /// declaring a registry gets it, and a run declaring none gets the empty
+    /// one, whatever the process's own environment holds. Fails by: the read
+    /// put back on the process slot, where neither run's declaration is set.
+    #[test]
+    fn the_runner_registry_is_the_runs_own() {
+        let run = |env: batten_ambient::host::HostEnv| {
+            crate::config::ParseCache::off().with_host_env(env)
+        };
+        let declared =
+            run(batten_ambient::host::HostEnv::default().set(RUNNERS, "cargo-mutants=src/*.rs"));
+        assert_eq!(
+            Registry::from_env(&declared).expect("parses"),
+            Registry::parse("cargo-mutants=src/*.rs").expect("parses")
+        );
+        let undeclared = run(batten_ambient::host::HostEnv::default().unset(RUNNERS));
+        assert_eq!(
+            Registry::from_env(&undeclared).expect("parses"),
+            Registry::default()
+        );
+    }
 
     /// Every declared runner row in this repository, one
     /// `ROW\t<path>\t<slug>\t<script>` line each, for `mise run
@@ -10534,6 +10563,7 @@ mod tests {
 
     #[test]
     fn a_bound_ends_the_suites_whole_group_and_names_the_clock() {
+        let cache = crate::config::ParseCache::off();
         if !cfg!(unix) {
             return;
         }
@@ -10627,7 +10657,7 @@ mod tests {
         let selection = selection_of(&ran, &suite, &row.want, &dir, &dir.join("junit.xml"));
         assert_eq!(selection.reach, Reach::TimedOut, "{selection:?}");
         let verdict =
-            unreported(&selection, &suite, &row).expect("a timed-out run reports no case");
+            unreported(&cache, &selection, &suite, &row).expect("a timed-out run reports no case");
         assert!(
             matches!(verdict, Verdict::SuiteTimedOut { .. }),
             "{verdict}"

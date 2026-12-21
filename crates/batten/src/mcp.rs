@@ -2816,8 +2816,8 @@ mod tests {
     /// `PATH`, the one variable every host this suite runs on sets non-empty,
     /// asserted rather than assumed: the workspace forbids the `unsafe` that
     /// `set_var` requires, so the cases below read a variable that is there.
-    fn path_var() -> String {
-        let value = batten_ambient::host::var("PATH").unwrap_or_default();
+    fn path_var(cache: &crate::config::ParseCache) -> String {
+        let value = cache.env().var("PATH").unwrap_or_default();
         assert!(!value.trim().is_empty(), "these cases need PATH set");
         value
     }
@@ -2844,8 +2844,9 @@ mod tests {
     /// Fails by: a set variable read as unset, on either credential route.
     #[test]
     fn a_set_credential_variable_resolves_on_either_route() {
+        let cache = crate::config::ParseCache::off();
         let files = crate::fsio::files::Memory::new();
-        let path = path_var();
+        let path = path_var(&cache);
         let (header, secret) = credential(
             &crate::config::ParseCache::off(),
             &files,
@@ -2995,7 +2996,8 @@ mod tests {
     /// lost or misplaced, or an empty literal emitted before a leading one.
     #[test]
     fn a_set_placeholder_expands_between_its_literals() {
-        let path = path_var();
+        let cache = crate::config::ParseCache::off();
+        let path = path_var(&cache);
         assert_eq!(
             expand("a${PATH}b").unwrap(),
             Some(format!("a{path}b")),
@@ -3136,7 +3138,8 @@ mod tests {
     /// Fails by: a set root variable read as unset.
     #[test]
     fn a_set_root_resolves_the_path_beneath_it() {
-        let path = path_var();
+        let cache = crate::config::ParseCache::off();
+        let path = path_var(&cache);
         let mut source = source_with(None);
         source.root = Some("PATH".to_owned());
         assert_eq!(

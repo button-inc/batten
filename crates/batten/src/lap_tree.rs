@@ -325,7 +325,11 @@ pub fn holds(root: &Path) -> bool {
 /// `BATTEN_LAP_BRANCH`, because the worktree is detached and a claim is keyed
 /// by branch. Empty anywhere else.
 #[must_use]
-pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
+pub fn stage_env(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    branch: &str,
+) -> Vec<(String, String)> {
     let Some(marker) = crate::git::git_dir(root)
         .ok()
         .and_then(|own| crate::git::marker_in(&own))
@@ -343,7 +347,7 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
         ),
         (String::from("BATTEN_LAP_BRANCH"), branch.to_owned()),
         (String::from(TREE_VAR), root.display().to_string()),
-        (String::from(MISE_TRUSTED), trusted_paths(root)),
+        (String::from(MISE_TRUSTED), trusted_paths(cache, root)),
     ]
 }
 
@@ -436,9 +440,9 @@ pub const MISE_TRUSTED: &str = "MISE_TRUSTED_CONFIG_PATHS";
 /// to the system rustc (CLOUD-3001: `lint:clippy` on rustc 1.97 where the tree
 /// declares 1.100.1). The tree is the owner's own commit, so the owner's trust
 /// carries; whatever the variable already held is kept.
-fn trusted_paths(root: &Path) -> String {
+fn trusted_paths(cache: &crate::config::ParseCache, root: &Path) -> String {
     let tree = root.display().to_string();
-    match batten_ambient::host::var(MISE_TRUSTED) {
+    match cache.env().var(MISE_TRUSTED) {
         Some(held) if !held.is_empty() => format!("{held}:{tree}"),
         _ => tree,
     }
@@ -559,6 +563,7 @@ mod tests {
 
     #[test]
     fn a_lap_worktree_names_the_branch_it_laps_for() {
+        let cache = crate::config::ParseCache::off();
         let top = crate::scratch::scratch("lap-branch");
         gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
@@ -585,7 +590,7 @@ mod tests {
         assert_eq!(lap_branch(&top), None);
         // Fails by: a lap tree's stages left to a mise that does not trust its
         // path, so they run the system toolchain (CLOUD-2971, CLOUD-3001).
-        let env = stage_env(&lap, "main");
+        let env = stage_env(&cache, &lap, "main");
         let trusted = env
             .iter()
             .find(|(name, _)| name == MISE_TRUSTED)
@@ -596,7 +601,7 @@ mod tests {
                 .any(|path| path == lap.display().to_string()),
             "{trusted}"
         );
-        assert!(stage_env(&top, "main").is_empty());
+        assert!(stage_env(&cache, &top, "main").is_empty());
         // Fails by: a receipt publish in the lap tree keyed on `HEAD` alone,
         // which a detached lap cannot answer (CLOUD-2971).
         assert_eq!(keyed_branch(&lap).ok().flatten().as_deref(), Some("main"));
@@ -618,6 +623,7 @@ mod tests {
     /// is edited, left dirty or given a file the lapped commit never had.
     #[test]
     fn a_lap_answers_from_its_commit_whatever_the_owner_holds() {
+        let cache = crate::config::ParseCache::off();
         let top = crate::scratch::scratch("lap-poisoned-owner");
         gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
         let seeded = [
@@ -690,7 +696,7 @@ mod tests {
             composed,
             "a carried start composes from the commit it laps, not HEAD"
         );
-        let handed = stage_env(&lap, "main");
+        let handed = stage_env(&cache, &lap, "main");
         let lap_tree = crate::exec::lap_tree_of(&handed);
         assert_eq!(
             crate::exec::tools_root(lap_tree.as_ref(), &top),
