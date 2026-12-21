@@ -3713,6 +3713,10 @@ pub struct ParseCache {
     /// [`crate::step::StepMemo`]: held on this value (AU30), so two runs in
     /// one process never count each other's records or flaky keys.
     steps: crate::step::StepMemo,
+    /// What this run's mutation sweep keeps per root, see
+    /// [`crate::mutate::SweepMemo`]: held on this value (AU30), so two runs in
+    /// one process never key rows over each other's tree.
+    sweep: crate::mutate::SweepMemo,
 }
 
 /// The entry filed at `path` under exactly `key`, in the run's unit stores.
@@ -3754,6 +3758,7 @@ impl ParseCache {
             rule_census: crate::rules::RuleCensus::new(),
             lap: crate::land::LapMemo::new(),
             steps: crate::step::StepMemo::new(),
+            sweep: crate::mutate::SweepMemo::new(),
         }
     }
 
@@ -3837,6 +3842,12 @@ impl ParseCache {
     #[must_use]
     pub const fn step_memo(&self) -> &crate::step::StepMemo {
         &self.steps
+    }
+
+    /// What this run's mutation sweep has kept per root.
+    #[must_use]
+    pub const fn sweep_memo(&self) -> &crate::mutate::SweepMemo {
+        &self.sweep
     }
 
     /// The toolchain pin's answers as this run repaired them.

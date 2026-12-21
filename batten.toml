@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "c6f615761c7336eab26a8d602ed37e082cd0962b581b937b5ce05c2f4603f990" }
+engine = { source = "30b5249f3f4daef01b5736469fb0325e5d8fc19635888c1113669adba3d7d095" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23150,3 +23150,7 @@ file = "crates/batten-codemods/recipes/step-bookkeeping-on-the-run.toml"
 [[codemod]]
 name = "program-reach-on-the-call"
 file = "crates/batten-codemods/recipes/program-reach-on-the-call.toml"
+
+[[codemod]]
+name = "sweep-memo-on-the-run"
+file = "crates/batten-codemods/recipes/sweep-memo-on-the-run.toml"

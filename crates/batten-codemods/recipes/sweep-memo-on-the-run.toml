@@ -1,0 +1,77 @@
+requires = "^1.18"
+summary = "a run's mutation sweep keeps its per-root reads on the run (CLOUD-2904 AU30): the engine source digest, the case files and each directory's case index take the run's `SweepMemo` from the parse cache every caller holds, so no process slot keys a later run's rows by an earlier run's tree"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "case_index",
+  ], param = "memo: &SweepMemo", arg = "memo", test_arg = "&super::SweepMemo::new()" },
+  { primitive = "add-leading-argument", functions = [
+    "case_files",
+    "engine_source",
+  ], param = "memo: &SweepMemo", arg = "cache.sweep_memo()", test_arg = "&super::SweepMemo::new()" },
+]
+
+[[fixtures]]
+before = """
+fn case_index(root: &Path, dir: &str, extension: &'static str) -> Vec<String> {
+    Vec::new()
+}
+
+fn case_files(root: &Path, suite: &Suite, want: &str) -> Vec<String> {
+    case_index(root, "", "rs")
+}
+
+fn engine_source(root: &Path) -> String {
+    String::new()
+}
+
+fn row_key(cache: &ParseCache, root: &Path, row: &Row) -> String {
+    let note = "engine_source(root)"; // a decoy in a string
+    // case_files(root, suite, &row.want) in a comment
+    let digest = engine_source(root);
+    let files = case_files(root, &row.suite, &row.want);
+    let other = census::engine_source(root);
+    digest
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn digests() {
+        let one = super::engine_source(&root);
+        let files = super::case_files(&root, &suite, "m::case");
+    }
+}
+"""
+after = """
+fn case_index(memo: &SweepMemo, root: &Path, dir: &str, extension: &'static str) -> Vec<String> {
+    Vec::new()
+}
+
+fn case_files(memo: &SweepMemo, root: &Path, suite: &Suite, want: &str) -> Vec<String> {
+    case_index(memo, root, "", "rs")
+}
+
+fn engine_source(memo: &SweepMemo, root: &Path) -> String {
+    String::new()
+}
+
+fn row_key(cache: &ParseCache, root: &Path, row: &Row) -> String {
+    let note = "engine_source(root)"; // a decoy in a string
+    // case_files(root, suite, &row.want) in a comment
+    let digest = engine_source(cache.sweep_memo(), root);
+    let files = case_files(cache.sweep_memo(), root, &row.suite, &row.want);
+    let other = census::engine_source(root);
+    digest
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn digests() {
+        let one = super::engine_source(&super::SweepMemo::new(), &root);
+        let files = super::case_files(&super::SweepMemo::new(), &root, &suite, "m::case");
+    }
+}
+"""

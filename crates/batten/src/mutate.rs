@@ -1349,7 +1349,7 @@ fn changed_by(
     let by_case = || {
         gate.rows.iter().any(|row| {
             gate.suite_for(row).is_some_and(|suite| {
-                case_files(root, suite, &row.want)
+                case_files(cache.sweep_memo(), root, suite, &row.want)
                     .iter()
                     .any(|path| code_changed.contains(path))
             })
@@ -4512,15 +4512,47 @@ fn judged_by_module(cache: &crate::config::ParseCache, root: &Path, row: &Row) -
     declares_own_case(root, row) && registered_modules(cache, root).contains(&row.source)
 }
 
+/// A case index's key: the absolute root, the directory and the extension.
+type CaseKey = (PathBuf, String, &'static str);
+
+/// A directory's case index: each file by path, with the case names it defines.
+type CaseIndex = Vec<(String, Vec<String>)>;
+
+/// What one run's mutation sweep reads once per root and asks for every row
+/// (CLOUD-2904 AU30): the registered policy modules, the engine source digest
+/// and each directory's case index. Carried by the run's parse cache
+/// ([`crate::config::ParseCache::sweep_memo`]), never a process slot: kept for
+/// the process, a second run over the same root after the tree changed keyed
+/// its rows by the first run's tree.
+#[derive(Debug, Default)]
+pub struct SweepMemo {
+    /// [`registered_modules`]' answers, by absolute root.
+    modules: std::sync::Mutex<BTreeMap<PathBuf, std::collections::BTreeSet<String>>>,
+    /// [`engine_source`]'s digests, by absolute root.
+    sources: std::sync::Mutex<BTreeMap<PathBuf, String>>,
+    /// [`case_index`]'s answers, by [`CaseKey`].
+    cases: std::sync::Mutex<BTreeMap<CaseKey, CaseIndex>>,
+}
+
+impl SweepMemo {
+    /// A memo that has read nothing.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            modules: std::sync::Mutex::new(BTreeMap::new()),
+            sources: std::sync::Mutex::new(BTreeMap::new()),
+            cases: std::sync::Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
 /// The modules the committed config registers as policy rows, read once per
-/// process per root: every row of a sweep asks.
+/// run per root: every row of a sweep asks.
 fn registered_modules(
     cache: &crate::config::ParseCache,
     root: &Path,
 ) -> std::collections::BTreeSet<String> {
-    type Index = std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>;
-    static INDEX: std::sync::OnceLock<std::sync::Mutex<Index>> = std::sync::OnceLock::new();
-    let index = INDEX.get_or_init(Default::default);
+    let index = &cache.sweep_memo().modules;
     // KEYED BY THE ABSOLUTE ROOT: a sweep passes `.`, and two in one process
     // from two directories shared one entry (#1276).
     let key = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
@@ -4879,7 +4911,7 @@ fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Ro
     // changed, `mutant-sweep` stayed red, and `mutant-changed` (the reach run)
     // never ran behind it. The tree's source digest until a case's own reach
     // record can narrow it; a digest that cannot be taken keys nothing reused.
-    material.update(engine_source(root).as_bytes());
+    material.update(engine_source(cache.sweep_memo(), root).as_bytes());
     material.update([0]);
     if let Some(suite) = gate
         .suite_for(row)
@@ -4890,7 +4922,7 @@ fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Ro
         material.update(crate::git::without_comments(path, &text).into_bytes());
         // AND EVERY FILE ITS CASE CAN LIVE IN (#1276): a case weakened in a
         // sibling module must not keep the catch recorded against the suite.
-        for path in case_files(root, suite, &row.want) {
+        for path in case_files(cache.sweep_memo(), root, suite, &row.want) {
             let text = crate::fsio::stream::source_text(root.join(&path)).unwrap_or_default();
             material.update([0]);
             material.update(path.as_bytes());
@@ -4902,13 +4934,10 @@ fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Ro
 }
 
 /// The source digest of the code at `root` ([`crate::engine::digest`]), taken
-/// once per root a process keys rows over. A tree that tracks no engine source
+/// once per root a run keys rows over. A tree that tracks no engine source
 /// has no code a verdict could depend on, so it keys as `-`.
-fn engine_source(root: &Path) -> String {
-    static TAKEN: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
-    > = std::sync::OnceLock::new();
-    let taken = TAKEN.get_or_init(Default::default);
+fn engine_source(memo: &SweepMemo, root: &Path) -> String {
+    let taken = &memo.sources;
     // KEYED BY THE ABSOLUTE ROOT, as `registered_modules` is.
     let key = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     if let Some(held) = taken.lock().ok().and_then(|held| held.get(&key).cloned()) {
@@ -4939,7 +4968,7 @@ fn engine_source(root: &Path) -> String {
 ///
 /// A function NAMED like the case is enough, so a name the filter does not in
 /// fact select (another module's path prefix) widens; it never narrows.
-fn case_files(root: &Path, suite: &Suite, want: &str) -> Vec<String> {
+fn case_files(memo: &SweepMemo, root: &Path, suite: &Suite, want: &str) -> Vec<String> {
     // libtest's filter is a substring of the case's path; a `test_` rule is
     // named exactly.
     let (extension, wanted, exact) = match suite {
@@ -4964,7 +4993,7 @@ fn case_files(root: &Path, suite: &Suite, want: &str) -> Vec<String> {
     };
     let own = suite.path();
     let dir = own.rsplit_once('/').map_or("", |(dir, _)| dir);
-    case_index(root, dir, extension)
+    case_index(memo, root, dir, extension)
         .iter()
         .filter(|(path, names)| path != own && names.iter().any(selects))
         .map(|(path, _)| path.clone())
@@ -4972,19 +5001,21 @@ fn case_files(root: &Path, suite: &Suite, want: &str) -> Vec<String> {
 }
 
 /// The case names each `extension` file under `dir` defines, by path, read once
-/// per process: a sweep keys every row and a narrowing walks every gate, and
+/// per run: a sweep keys every row and a narrowing walks every gate, and
 /// both ask the same directory each time.
-fn case_index(root: &Path, dir: &str, extension: &'static str) -> Vec<(String, Vec<String>)> {
-    type Index =
-        std::collections::HashMap<(PathBuf, String, &'static str), Vec<(String, Vec<String>)>>;
-    static INDEX: std::sync::OnceLock<std::sync::Mutex<Index>> = std::sync::OnceLock::new();
+fn case_index(
+    memo: &SweepMemo,
+    root: &Path,
+    dir: &str,
+    extension: &'static str,
+) -> Vec<(String, Vec<String>)> {
     // KEYED BY THE ABSOLUTE ROOT, as `registered_modules` is.
     let key = (
         std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf()),
         dir.to_owned(),
         extension,
     );
-    let index = INDEX.get_or_init(Default::default);
+    let index = &memo.cases;
     if let Some(found) = index.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return found;
     }
@@ -9434,8 +9465,35 @@ mod tests {
             path: String::from("tests/it/a.rs"),
         };
         assert_eq!(
-            case_files(&root, &suite, "m::wanted_case"),
+            case_files(&super::SweepMemo::new(), &root, &suite, "m::wanted_case"),
             ["tests/it/b.rs", "tests/it/sub/d.rs"].map(String::from)
+        );
+    }
+
+    /// A run's sweep memo is its own (CLOUD-2904 AU30): a run reading the
+    /// tree after a case file was added sees it, while the run that read the
+    /// tree before keeps its own answer for the rest of that run.
+    ///
+    /// Fails by: the case index kept anywhere but the run's memo — one slot
+    /// shared by runs keys the later run's rows by the earlier run's tree.
+    #[test]
+    fn a_runs_case_index_is_its_own() {
+        let root = fixture("case-files-own");
+        put(&root, "tests/it/a.rs", "fn wanted_case() {}\n");
+        let suite = Suite::Cargo {
+            path: String::from("tests/it/a.rs"),
+        };
+        let earlier = super::SweepMemo::new();
+        assert!(case_files(&earlier, &root, &suite, "m::wanted_case").is_empty());
+        put(&root, "tests/it/b.rs", "fn wanted_case() {}\n");
+        assert_eq!(
+            case_files(&super::SweepMemo::new(), &root, &suite, "m::wanted_case"),
+            [String::from("tests/it/b.rs")],
+            "a later run reads the tree it runs over"
+        );
+        assert!(
+            case_files(&earlier, &root, &suite, "m::wanted_case").is_empty(),
+            "the earlier run keeps its own reading"
         );
     }
 
@@ -9452,7 +9510,7 @@ mod tests {
             path: String::from("policy/a_test.rego"),
         };
         assert_eq!(
-            case_files(&root, &suite, "deny"),
+            case_files(&super::SweepMemo::new(), &root, &suite, "deny"),
             [String::from("policy/b_test.rego")]
         );
     }
@@ -10903,17 +10961,30 @@ mod tests {
                 .expect("commit");
             root
         };
-        let one = engine_source(&tree("engine-source-one", "fn a() {}\n"));
-        let other = engine_source(&tree("engine-source-other", "fn a() { b() }\n"));
+        let one = engine_source(
+            &super::SweepMemo::new(),
+            &tree("engine-source-one", "fn a() {}\n"),
+        );
+        let other = engine_source(
+            &super::SweepMemo::new(),
+            &tree("engine-source-other", "fn a() { b() }\n"),
+        );
         assert_ne!(one, other, "a code change moves the key");
         assert_eq!(
             one,
-            engine_source(&tree("engine-source-again", "fn a() {}\n")),
+            engine_source(
+                &super::SweepMemo::new(),
+                &tree("engine-source-again", "fn a() {}\n")
+            ),
             "the same code keys the same"
         );
         let bare = fixture("engine-source-none");
         crate::gitwrite::init_on_main(&bare).expect("a repository");
-        assert_eq!(engine_source(&bare), "-", "a tree with no engine source");
+        assert_eq!(
+            engine_source(&super::SweepMemo::new(), &bare),
+            "-",
+            "a tree with no engine source"
+        );
     }
 
     /// AN OWN-CASE ROW'S DECLARED SUITE IS NEVER RUN, SO IT IS NEITHER ITS KEY
