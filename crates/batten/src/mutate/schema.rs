@@ -11327,6 +11327,7 @@ struct OwnText {
 fn own_file(source: &str) -> std::collections::BTreeMap<String, Vec<OwnText>> {
     type Memo =
         std::collections::HashMap<blake3::Hash, std::collections::BTreeMap<String, Vec<OwnText>>>;
+    // PROCESS-WIDE: a pure parse keyed by the source's content hash; any run asking with that text is owed these tests
     static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
     let key = blake3::hash(source.as_bytes());
     let memo = MEMO.get_or_init(Default::default);
@@ -16943,6 +16944,7 @@ pub fn census_keep<T: serde::Serialize>(inputs: &[u8], census: &T) {
 /// This process's handle on the machine-wide store ([`Derived::shared`]),
 /// opened once: what is derived from this module's code alone.
 fn shared_store() -> Option<&'static Derived> {
+    // PROCESS-WIDE: the one handle on the machine-wide store redb allows a process, holding what this module's code alone derives
     static SHARED: std::sync::OnceLock<Option<Derived>> = std::sync::OnceLock::new();
     SHARED.get_or_init(|| Derived::shared("code")).as_ref()
 }
@@ -16968,6 +16970,7 @@ fn selection_render(
 ) -> std::sync::Arc<Rendered> {
     type Key = (String, blake3::Hash, Option<usize>);
     type Memo = std::collections::HashMap<Key, std::sync::Arc<Rendered>>;
+    // PROCESS-WIDE: a pure rendering keyed by the file's name, its content hash and where its probes start; any run asking with them is owed it
     static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
     let key = (file.to_owned(), blake3::hash(source.as_bytes()), probe_from);
     let memo = MEMO.get_or_init(Default::default);
