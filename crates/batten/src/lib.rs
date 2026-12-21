@@ -36023,6 +36023,7 @@ fn rows_selected<'rows>(
                     let mediated_probe = crate::recorder::Context {
                         result: answer,
                         input: params,
+                        lease: crate::lease::Paired::default(),
                         ..*probe
                     };
                     crate::facts::selects_tool_name(&row.tool, tool)
@@ -36131,6 +36132,7 @@ fn write_records_for(
         root,
         branch: Some(&branch),
         now: 0,
+        lease: crate::lease::Paired::default(),
     };
     let selected = rows_selected(by_tool, raw_tool, &probe, answer.as_ref());
     if selected.is_empty() {
@@ -36159,6 +36161,7 @@ fn write_records_for(
                 root,
                 branch: Some(&branch),
                 now,
+                lease: crate::lease::Paired::default(),
             };
             crate::recorder::append_all(
                 (cache, cache.stores(), cache.files(), &git_dir),
@@ -36215,6 +36218,7 @@ fn defer_backgrounded(
         root,
         branch: None,
         now: i64::try_from(now_unix()).unwrap_or(i64::MAX),
+        lease: crate::lease::Paired::default(),
     };
     // THE MEDIATED CALL IS SELECTED AS THE DIRECT ONE (CLOUD-2789): its rows
     // judged over its params, so a backgrounded `batten mcp call` is kept for
@@ -36224,6 +36228,7 @@ fn defer_backgrounded(
             tool.as_str(),
             crate::recorder::Context {
                 input: params,
+                lease: crate::lease::Paired::default(),
                 ..context
             },
         )

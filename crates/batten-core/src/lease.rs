@@ -2437,7 +2437,17 @@ pub fn holds_now(observed: &Observed, holder: &str, now: i64) -> bool {
         .is_some_and(|body| body.holder == holder)
 }
 
-/// The lease reading this run's recorder columns share.
+/// The lease reading one evaluation's recorder columns share ([`adjudicate`]):
+/// held by the recorder's context, built once per call with the one instant
+/// its columns grade against.
+///
+/// ON THE EVALUATION, NEVER A PROCESS SLOT (AU30): one keyed by the root
+/// alone handed a second run over the same root the first run's reading, a
+/// lease that may since have lapsed or moved.
+#[derive(Debug, Default)]
+pub struct Paired(std::sync::Mutex<Option<(std::path::PathBuf, Terms, Observed)>>);
+
+/// The lease reading `paired` holds for this evaluation's columns.
 ///
 /// `None` is could-not-look, collapsed: no remote, no terms, or a lease that
 /// would not read are all answers the caller turns into the same `3`.
@@ -2447,13 +2457,14 @@ pub fn holds_now(observed: &Observed, holder: &str, now: i64) -> bool {
 /// second to could-not-look for the rest of the run. Only a reading that
 /// succeeded is worth pairing, because only that one has something for the
 /// second column to agree with.
-fn paired_reading(fixture: &crate::rest::Fixture, root: &Path) -> Option<(Terms, Observed)> {
-    static READING: std::sync::Mutex<Option<(std::path::PathBuf, Terms, Observed)>> =
-        std::sync::Mutex::new(None);
-
+fn paired_reading(
+    paired: &Paired,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+) -> Option<(Terms, Observed)> {
     // A poisoned lock is could-not-look like any other unreadable input; it is
     // not worth a panic on a path whose whole posture is to answer `3`.
-    let mut held = READING.lock().ok()?;
+    let mut held = paired.0.lock().ok()?;
     if let Some((_, resolved, observed)) = held.as_ref().filter(|(at, ..)| at == root) {
         return Some((resolved.clone(), observed.clone()));
     }
@@ -2515,6 +2526,7 @@ pub enum Asked {
 /// is never "is this current", it is "do these two answers describe one lease".
 #[must_use]
 pub fn adjudicate(
+    paired: &Paired,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     asked: Asked,
@@ -2522,7 +2534,7 @@ pub fn adjudicate(
     now: i64,
 ) -> Option<(i32, String)> {
     let unknown = Some((crate::exit::ExitCode::Internal.code(), String::new()));
-    let Some((_resolved, observed)) = paired_reading(fixture, root) else {
+    let Some((_resolved, observed)) = paired_reading(paired, fixture, root) else {
         return unknown;
     };
     match asked {
@@ -5077,17 +5089,16 @@ mod tests {
     }
 
     /// Every answer a recorder column gives, over a stand-in lease, and ONE
-    /// reading per root while a different root takes its own.
-    ///
-    /// One case rather than two, because the pairing is one process-wide slot:
-    /// a second case adjudicating on another thread would move it between
-    /// this case's two reads of one root.
+    /// reading per root within an evaluation, while a different root, or
+    /// another evaluation over the same root, takes its own (AU30).
     ///
     /// Fails by: any constant reply, a reading never taken, a garbage ref
-    /// graded as a holder, or the cache answering for a root it was not taken
-    /// for or not answering for the one it was.
+    /// graded as a holder, the cache answering for a root it was not taken
+    /// for or not answering for the one it was, or one reading shared across
+    /// evaluations.
     #[test]
     fn a_recorder_column_grades_the_lease_it_reads() {
+        let paired = super::Paired::default();
         let mine = leased_clone("adjudicate-mine");
         let holder = own_holder(&mine);
         let lease = lease_of(&held_by(&holder, "feature/next"));
@@ -5095,6 +5106,7 @@ mod tests {
         let stand = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
             adjudicate(
+                &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
                 Asked::Status,
@@ -5105,6 +5117,7 @@ mod tests {
         );
         assert_eq!(
             adjudicate(
+                &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
                 Asked::Successor,
@@ -5119,6 +5132,7 @@ mod tests {
         let stand = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
             adjudicate(
+                &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
                 Asked::Status,
@@ -5133,6 +5147,7 @@ mod tests {
         let stand = standing(&[(&reference, &junk.id)], vec![junk.clone()]);
         assert_eq!(
             adjudicate(
+                &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
                 Asked::Status,
@@ -5141,11 +5156,24 @@ mod tests {
             ),
             Some((crate::exit::ExitCode::Internal.code(), String::new()))
         );
+    }
 
+    /// ONE reading per root within an evaluation, while a different root, or
+    /// another evaluation over the same root, takes its own (AU30).
+    ///
+    /// Fails by: the reading answering for a root it was not taken for, not
+    /// answering for the one it was, or one reading shared across
+    /// evaluations, as a process-wide slot keyed by the root did.
+    #[test]
+    fn a_lease_reading_is_one_evaluations_own() {
+        let paired = super::Paired::default();
+        let reference = Terms::default().reference;
+        let mine = leased_clone("adjudicate-pair-mine");
         let free = leased_clone("adjudicate-free");
         let stand = standing(&[], Vec::new());
         assert_eq!(
             adjudicate(
+                &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
                 Asked::Successor,
@@ -5158,6 +5186,7 @@ mod tests {
         let restood = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
             adjudicate(
+                &paired,
                 &crate::fsio::files::Disk,
                 restood.forge(),
                 Asked::Successor,
@@ -5171,6 +5200,19 @@ mod tests {
         assert_eq!(stand.borrow().asked.len(), 1, "one discovery, no lease ref");
         assert_eq!(
             adjudicate(
+                &super::Paired::default(),
+                &crate::fsio::files::Disk,
+                restood.forge(),
+                Asked::Successor,
+                &free,
+                0
+            ),
+            Some((0, String::from("renewed-next\n"))),
+            "another evaluation over the free root takes its own"
+        );
+        assert_eq!(
+            adjudicate(
+                &paired,
                 &crate::fsio::files::Disk,
                 restood.forge(),
                 Asked::Successor,

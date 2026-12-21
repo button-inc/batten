@@ -467,6 +467,10 @@ pub struct Context<'a> {
     /// whole reason — the function stays a pure function of its inputs — and it
     /// is what makes two evaluations over one lease produce one answer.
     pub now: i64,
+    /// The lease reading this evaluation's columns pair
+    /// ([`crate::lease::adjudicate`]): built with the context, so two columns
+    /// grading the lease read it once, and another evaluation reads its own.
+    pub lease: crate::lease::Paired,
 }
 
 /// Evaluate one expression, or `None` where it could not be resolved.
@@ -552,6 +556,7 @@ pub fn evaluate(
                 // column whose expression could not resolve must record
                 // could-not-look rather than quietly answering about the lease.
                 Ask::LeaseStatus => crate::lease::adjudicate(
+                    &context.lease,
                     context.cache.files(),
                     fixture,
                     crate::lease::Asked::Status,
@@ -559,6 +564,7 @@ pub fn evaluate(
                     context.now,
                 )?,
                 Ask::LeaseSuccessor => crate::lease::adjudicate(
+                    &context.lease,
                     context.cache.files(),
                     fixture,
                     crate::lease::Asked::Successor,
@@ -1236,6 +1242,7 @@ mod outcome_tests {
             // is unread here, so a clock would only make the case
             // non-deterministic for nothing.
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         let _ = &context;
 
@@ -1249,6 +1256,7 @@ mod outcome_tests {
             grammar: None,
             cache: &crate::config::ParseCache::off(),
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         assert_eq!(
             outcome(&row, &blocked),
@@ -1266,6 +1274,7 @@ mod outcome_tests {
             grammar: None,
             cache: &crate::config::ParseCache::off(),
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         assert_eq!(
             outcome(&row, &missed),
@@ -1284,6 +1293,7 @@ mod outcome_tests {
             grammar: None,
             cache: &crate::config::ParseCache::off(),
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         assert_eq!(outcome(&row, &applies), Outcome::Applies);
         assert!(satisfied(&row, &applies));
@@ -1316,6 +1326,7 @@ mod outcome_tests {
             grammar: None,
             cache: &cache,
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         assert_eq!(outcome(&row, &context(&backgrounded)), Outcome::NotSelected);
         assert_eq!(outcome(&row, &context(&foreground)), Outcome::Applies);
@@ -1341,6 +1352,7 @@ mod outcome_tests {
             root,
             branch: Some("work"),
             now: 0,
+            lease: crate::lease::Paired::default(),
         }
     }
 
