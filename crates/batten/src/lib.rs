@@ -26600,6 +26600,9 @@ struct CallFacts {
     budgeted: hook::BudgetFacts,
     ratcheted: hook::RatchetFacts,
     frontmatter: facts::Look<std::collections::BTreeMap<String, Option<batten_facts::json::Value>>>,
+    /// This call's policy answer memo (CLOUD-2315): every ask the call makes
+    /// reads it, and it dies with the call (AU30).
+    answers: policy::Answers,
 }
 
 impl CallFacts {
@@ -26636,6 +26639,7 @@ impl CallFacts {
             red_head: &self.red_head,
             pathspec_status: &self.pathspec_status,
             shell_introduced: &self.shell_introduced,
+            answers: Some(&self.answers),
             ..hook::Facts::none(stop)
         }
     }
@@ -26684,6 +26688,7 @@ fn call_facts(
         budgeted: budgeted_for(cache.files(), policy, envelope),
         ratcheted: ratcheted_for(cache.stores(), cache.files(), policy, envelope),
         frontmatter: frontmatter_facts(cache.files(), policy, envelope, hook_authority_root()),
+        answers: policy::Answers::default(),
     }
 }
 
@@ -26877,17 +26882,12 @@ fn destructive_call_facts(
 }
 
 /// The per-call memos one `run_hook` holds for its life (CLOUD-2315): one config
-/// load, one evaluation per bundle per input, and one open per repository
-/// (CLOUD-2433). The on-disk parse cache is switched on earlier, in [`enter`],
-/// because the `[forge]` prologue reads it before this function is reached.
-fn hook_call_memos(
-    harness: crate::config_model::Harness,
-) -> (HookLoads, policy::AnswerScope, git::OpenScope) {
-    (
-        HookLoads::scope_for(harness),
-        policy::answer_scope(),
-        git::open_scope(),
-    )
+/// load and one open per repository (CLOUD-2433). One evaluation per bundle per
+/// input is the call's [`CallFacts`]' own answer memo (AU30). The on-disk parse
+/// cache is switched on earlier, in [`enter`], because the `[forge]` prologue
+/// reads it before this function is reached.
+fn hook_call_memos(harness: crate::config_model::Harness) -> (HookLoads, git::OpenScope) {
+    (HookLoads::scope_for(harness), git::open_scope())
 }
 
 fn run_hook(

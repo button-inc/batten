@@ -6628,6 +6628,9 @@ pub struct Facts<'a> {
     /// store (the directive journal's owed account) open through, beside
     /// `files` because a redb store is not a file the `Files` seam can hold.
     pub stores: &'a dyn batten_facts::unit_store::Stores,
+    /// The call's policy answer memo (CLOUD-2315, AU30): one evaluation per
+    /// bundle per input across this call's asks. `None` memoises nothing.
+    pub answers: Option<&'a crate::policy::Answers>,
     /// Each `[budget.*]` set this write would change, measured before and
     /// after (CLOUD-2661), read at the boundary.
     pub budgeted: &'a BudgetFacts,
@@ -6830,6 +6833,8 @@ impl<'a> Facts<'a> {
             // The disk, as a caller that holds no run of its own reads it.
             files: &crate::fsio::files::Disk,
             stores: &batten_facts::unit_store::OnDisk,
+            // No call to hold answers for: every ask is evaluated afresh.
+            answers: None,
             spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             // Could-not-look, never zero: a caller that resolved nothing has not
             // established that the projection names no artifact.
@@ -9706,7 +9711,8 @@ fn policy_refusal(
     };
     let mut strongest: Option<(RuleSeverity, Refusal)> = None;
     for bundle in &policy.bundles {
-        let crate::facts::Look::Is(denials) = crate::policy::deny(bundle, &input) else {
+        let crate::facts::Look::Is(denials) = crate::policy::deny_in(facts.answers, bundle, &input)
+        else {
             continue;
         };
         // The first denial WITHIN a bundle decides for that bundle — one module's
@@ -9781,7 +9787,8 @@ fn policy_advisories(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) ->
     };
     let mut advised = Vec::new();
     for bundle in &policy.bundles {
-        let crate::facts::Look::Is(denials) = crate::policy::deny(bundle, &input) else {
+        let crate::facts::Look::Is(denials) = crate::policy::deny_in(facts.answers, bundle, &input)
+        else {
             continue;
         };
         let Some(violation) = denials.first() else {
@@ -9826,7 +9833,8 @@ pub fn policy_preapproval(
     }
     let input = call_document(envelope, facts).ok()?;
     for bundle in &policy.bundles {
-        if let crate::facts::Look::Is(ids) = crate::policy::preapprove(bundle, &input)
+        if let crate::facts::Look::Is(ids) =
+            crate::policy::preapprove_in(facts.answers, bundle, &input)
             && let Some(id) = ids.first()
         {
             return Some(preapproval_refusal(id));
@@ -9858,7 +9866,9 @@ pub fn policy_rewrite(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -
     let input = call_document(envelope, facts).ok()?;
     let mut changed = false;
     for bundle in &policy.bundles {
-        if let crate::facts::Look::Is(rewrites) = crate::policy::rewrite(bundle, &input) {
+        if let crate::facts::Look::Is(rewrites) =
+            crate::policy::rewrite_in(facts.answers, bundle, &input)
+        {
             for rewrite in rewrites {
                 updated.insert(rewrite.key, Value::from(rewrite.value));
                 changed = true;
@@ -16451,6 +16461,7 @@ mod tests {
                 prospective: &crate::facts::Look::CouldNotLook,
                 files: &crate::fsio::files::Memory::new(),
                 stores: &batten_facts::unit_store::InMemory::default(),
+                answers: None,
                 spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
                 manifest: None,
                 tasks: &crate::facts::Look::CouldNotLook,

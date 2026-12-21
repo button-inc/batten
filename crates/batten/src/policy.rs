@@ -2725,7 +2725,8 @@ fn record_execution(bundle: &Bundle) {
 /// call that asks one question.
 ///
 /// `None` is could-not-look: the input will not parse or the bundle faults.
-fn answer(bundle: &Bundle, input: &str, rules: &[&str]) -> Option<Answer> {
+/// `memo` is the asking call's [`Answers`]; without one, nothing is memoised.
+fn answer(memo: Option<&Answers>, bundle: &Bundle, input: &str, rules: &[&str]) -> Option<Answer> {
     record_execution(bundle);
     match &bundle.evaluator {
         Evaluator::Interpreted { engine, .. } => {
@@ -2755,9 +2756,9 @@ fn answer(bundle: &Bundle, input: &str, rules: &[&str]) -> Option<Answer> {
             Some(Answer::Members(members))
         }
         Evaluator::Compiled(compiled, _) => {
-            if !Answers::open() {
+            let Some(memo) = memo else {
                 return compiled.answer(&regorus::Value::from_json_str(input).ok()?, rules);
-            }
+            };
             // ONE VM PER BUNDLE PER INPUT, AND EACH FAULT ITS OWN RULE'S. The
             // first ask evaluates every rule; each later ask reads back exactly
             // what an unscoped call over its rules returns — could-not-look if
@@ -2769,13 +2770,13 @@ fn answer(bundle: &Bundle, input: &str, rules: &[&str]) -> Option<Answer> {
                     .all(|rule| held.asked.contains(*rule))
                     .then(|| select(held, rules))
             };
-            if let Some(Some(answer)) = Answers::recall(compiled, input, read) {
+            if let Some(Some(answer)) = memo.recall(compiled, input, read) {
                 return answer;
             }
             let wanted = family(rules);
-            let evaluated = compiled.evaluate(&Answers::parsed(input)?, &wanted)?;
+            let evaluated = compiled.evaluate(&memo.parsed(input)?, &wanted)?;
             let answer = select(&evaluated, rules);
-            Answers::keep(compiled, input, evaluated);
+            memo.keep(compiled, input, evaluated);
             answer
         }
     }
@@ -2810,21 +2811,24 @@ fn select(evaluated: &Evaluated, rules: &[&str]) -> Option<Answer> {
 /// it: one rule's fault never reaches a sibling's verdict (code review of
 /// CLOUD-2315), and evaluating per ask instead would build a VM per rule set.
 ///
-/// **SCOPED, never process-wide**, for `HookLoads`' reason: the memo exists only
-/// while an [`AnswerScope`] is alive, and `run_hook` holds the only one. Keyed
-/// on the program's `Arc` — HELD in the key, so its address cannot be freed and
-/// reused within the scope — and on the exact input text. Only bytecode is
-/// memoised; the interpreter path is the rare fallback and is left as it was.
+/// **A VALUE THE CALL OWNS, never a process slot** (AU30): a hook call holds one
+/// in its facts and hands it to every ask, so two calls in one process never
+/// read each other's evaluations, and an ask handed none is evaluated afresh.
+/// Keyed on the program's `Arc` — HELD in the key, so its address cannot be
+/// freed and reused while the memo lives — and on the exact input text. Only
+/// bytecode is memoised; the interpreter path is the rare fallback and is left
+/// as it was.
 ///
 /// The INPUT is parsed once per call too: every bundle is handed the same
 /// document text, and each used to parse it into a `regorus::Value` of its own.
 /// Each distinct text is held once, with the evaluations over it.
-struct Answers {
+#[derive(Default)]
+pub struct Answers {
     /// Every distinct input the call asked over, held once with its parse and
     /// each bundle's evaluation over it: a call can ask over more than one
     /// document, and alternating between them must not cost the answers
     /// already had (code review of CLOUD-2315).
-    inputs: Vec<Asked>,
+    inputs: std::sync::Mutex<Vec<Asked>>,
 }
 
 /// One input's text, its parse, and every bundle evaluated over it.
@@ -2870,19 +2874,6 @@ fn family(rules: &[&str]) -> BTreeSet<String> {
     wanted
 }
 
-/// The per-call answer memo [`answer_scope`] opens: the process's, never a
-/// thread's (CLOUD-3135). A pure cache keyed by input text and program, so a
-/// scope overlapping another on a second thread loses hits, never an answer.
-static ANSWERS: std::sync::Mutex<Option<Answers>> = std::sync::Mutex::new(None);
-
-/// `body` over the memo, under its lock.
-fn with_answers<R>(body: impl FnOnce(&mut Option<Answers>) -> R) -> R {
-    let mut held = ANSWERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    body(&mut held)
-}
-
 /// How many bytecode evaluations `bundle` has run (CLOUD-2315) — a counter,
 /// never a clock, for [`new_engine`]'s reason. Counted on the compiled program
 /// the bundle (and its clones) share (AU26), so a delta around one call is
@@ -2897,91 +2888,84 @@ pub fn bytecode_evaluations(bundle: &Bundle) -> usize {
     }
 }
 
-/// The guard [`answer_scope`] returns: the memo dies with it.
-#[derive(Debug)]
-pub struct AnswerScope;
+impl std::fmt::Debug for Answers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Answers").finish_non_exhaustive()
+    }
+}
 
-impl Drop for AnswerScope {
+impl Drop for Answers {
     fn drop(&mut self) {
         // Closed, not freed, for `HookLoads`' reason: the call's answers
         // are returned to the system whole when the process exits behind it.
-        with_answers(|cell| std::mem::forget(cell.take()));
+        let inputs = self
+            .inputs
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::forget(std::mem::take(inputs));
     }
 }
 
-/// Open the per-call answer memo for the life of the returned guard.
-#[must_use]
-pub fn answer_scope() -> AnswerScope {
-    with_answers(|cell| {
-        *cell = Some(Answers { inputs: Vec::new() });
-    });
-    AnswerScope
+/// Which of the held inputs `input` is.
+fn input_at(inputs: &[Asked], input: &str) -> Option<usize> {
+    inputs.iter().position(|(text, _, _)| text == input)
 }
 
 impl Answers {
-    fn open() -> bool {
-        with_answers(|cell| cell.is_some())
-    }
-
-    /// Which of the held inputs `input` is.
-    fn input_at(&self, input: &str) -> Option<usize> {
-        self.inputs.iter().position(|(text, _, _)| text == input)
+    /// The held inputs, under their lock.
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<Asked>> {
+        self.inputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// `input` parsed, once per distinct text within the scope.
-    fn parsed(input: &str) -> Option<regorus::Value> {
-        with_answers(|cell| {
-            let answers = cell.as_mut()?;
-            if let Some(at) = answers.input_at(input) {
-                return Some(answers.inputs[at].1.clone());
-            }
-            let value = regorus::Value::from_json_str(input).ok()?;
-            answers
-                .inputs
-                .push((input.to_owned(), value.clone(), Vec::new()));
-            Some(value)
-        })
+    fn parsed(&self, input: &str) -> Option<regorus::Value> {
+        let mut inputs = self.held();
+        if let Some(at) = input_at(&inputs, input) {
+            return Some(inputs[at].1.clone());
+        }
+        let value = regorus::Value::from_json_str(input).ok()?;
+        inputs.push((input.to_owned(), value.clone(), Vec::new()));
+        Some(value)
     }
 
     /// `read` over `compiled`'s evaluation of `input`, if it was evaluated: read
     /// under the borrow, so nothing unasked is copied out.
     fn recall<R>(
+        &self,
         compiled: &std::sync::Arc<Compiled>,
         input: &str,
         read: impl FnOnce(&Evaluated) -> R,
     ) -> Option<R> {
-        with_answers(|cell| {
-            let answers = cell.as_ref()?;
-            let at = answers.input_at(input)?;
-            let (_, evaluated) = answers.inputs[at]
-                .2
-                .iter()
-                .find(|(held, _)| std::sync::Arc::ptr_eq(held, compiled))?;
-            Some(read(evaluated))
-        })
+        let inputs = self.held();
+        let at = input_at(&inputs, input)?;
+        let (_, evaluated) = inputs[at]
+            .2
+            .iter()
+            .find(|(held, _)| std::sync::Arc::ptr_eq(held, compiled))?;
+        Some(read(evaluated))
     }
 
     /// Hold `compiled`'s evaluation over `input`, which [`Answers::parsed`] holds.
-    fn keep(compiled: &std::sync::Arc<Compiled>, input: &str, evaluated: Evaluated) {
-        with_answers(|cell| {
-            if let Some(answers) = cell.as_mut()
-                && let Some(at) = answers.input_at(input)
-            {
-                let held = &mut answers.inputs[at].2;
-                // A later family joins the evaluation already held for this
-                // program, so one entry answers every family it has run.
-                if let Some((_, kept)) = held
-                    .iter_mut()
-                    .find(|(program, _)| std::sync::Arc::ptr_eq(program, compiled))
-                {
-                    kept.asked.extend(evaluated.asked);
-                    kept.faulted.extend(evaluated.faulted);
-                    kept.members.extend(evaluated.members);
-                } else {
-                    held.push((std::sync::Arc::clone(compiled), evaluated));
-                }
-            }
-        });
+    fn keep(&self, compiled: &std::sync::Arc<Compiled>, input: &str, evaluated: Evaluated) {
+        let mut inputs = self.held();
+        let Some(at) = input_at(&inputs, input) else {
+            return;
+        };
+        let held = &mut inputs[at].2;
+        // A later family joins the evaluation already held for this
+        // program, so one entry answers every family it has run.
+        if let Some((_, kept)) = held
+            .iter_mut()
+            .find(|(program, _)| std::sync::Arc::ptr_eq(program, compiled))
+        {
+            kept.asked.extend(evaluated.asked);
+            kept.faulted.extend(evaluated.faulted);
+            kept.members.extend(evaluated.members);
+        } else {
+            held.push((std::sync::Arc::clone(compiled), evaluated));
+        }
     }
 }
 
@@ -4689,7 +4673,18 @@ fn relative_package(package: &str) -> Option<Vec<String>> {
 /// could not exercise.
 #[must_use]
 pub fn deny(bundle: &Bundle, input: &str) -> Look<Vec<Violation>> {
-    deny_why(bundle, input).map_or(Look::CouldNotLook, Look::Is)
+    deny_in(None, bundle, input)
+}
+
+/// [`deny`], asked inside a call that holds `answers`: one evaluation per
+/// bundle per input across the call's asks (CLOUD-2315).
+#[must_use]
+pub fn deny_in(answers: Option<&Answers>, bundle: &Bundle, input: &str) -> Look<Vec<Violation>> {
+    denials(
+        bundle,
+        answer(answers, bundle, input, &[DENY_RULE, VIOLATION_RULE]),
+    )
+    .map_or(Look::CouldNotLook, Look::Is)
 }
 
 /// [`deny`], with the reason a could-not-look carries (CLOUD-2789): the tree
@@ -4703,15 +4698,17 @@ pub fn deny_why(bundle: &Bundle, input: &str) -> Result<Vec<Violation>, String> 
     // ONE EVALUATION for both shapes, because the engine is the unit now: the
     // answer comes back once and is walked twice, rather than paying an
     // evaluation per rule name.
-    denials(bundle, answer(bundle, input, &[DENY_RULE, VIOLATION_RULE]))
+    denials(
+        bundle,
+        answer(None, bundle, input, &[DENY_RULE, VIOLATION_RULE]),
+    )
 }
 
 /// [`deny_why`] over an input already held as a value (CLOUD-2904).
 ///
-/// A compiled bundle with no [`Answers`] scope open converts the value
-/// directly, which is what [`answer`] does after parsing the text; every other
-/// path — the interpreted engine, and the scope keyed by input text — takes
-/// the text, so it answers exactly as [`deny_why`] does.
+/// A compiled bundle converts the value directly, which is what [`answer`]
+/// does after parsing the text; the interpreted engine takes the text, so it
+/// answers exactly as [`deny_why`] does.
 ///
 /// # Errors
 ///
@@ -4721,9 +4718,7 @@ pub fn deny_why_value(
     input: batten_facts::json::Value,
 ) -> Result<Vec<Violation>, String> {
     let rules = [DENY_RULE, VIOLATION_RULE];
-    if let Evaluator::Compiled(compiled, _) = &bundle.evaluator
-        && !Answers::open()
-    {
+    if let Evaluator::Compiled(compiled, _) = &bundle.evaluator {
         record_execution(bundle);
         return denials(
             bundle,
@@ -4779,7 +4774,13 @@ fn denials(bundle: &Bundle, answered: Option<Answer>) -> Result<Vec<Violation>, 
 /// pre-approval always names a declared, waivable, mutable predicate.
 #[must_use]
 pub fn preapprove(bundle: &Bundle, input: &str) -> Look<Vec<String>> {
-    let Some(answered) = answer(bundle, input, &[PREAPPROVE_RULE]) else {
+    preapprove_in(None, bundle, input)
+}
+
+/// [`preapprove`], asked inside a call that holds `answers`.
+#[must_use]
+pub fn preapprove_in(answers: Option<&Answers>, bundle: &Bundle, input: &str) -> Look<Vec<String>> {
+    let Some(answered) = answer(answers, bundle, input, &[PREAPPROVE_RULE]) else {
         return Look::CouldNotLook;
     };
     let Some(ids) = collect_string_list(&answered, &bundle.packages, PREAPPROVE_RULE) else {
@@ -4816,7 +4817,13 @@ pub fn rewritable(key: &str) -> bool {
 /// The caller treats could-not-look as no rewrite: the call runs as written.
 #[must_use]
 pub fn rewrite(bundle: &Bundle, input: &str) -> Look<Vec<Rewrite>> {
-    let Some(answered) = answer(bundle, input, &[REWRITE_RULE]) else {
+    rewrite_in(None, bundle, input)
+}
+
+/// [`rewrite`], asked inside a call that holds `answers`.
+#[must_use]
+pub fn rewrite_in(answers: Option<&Answers>, bundle: &Bundle, input: &str) -> Look<Vec<Rewrite>> {
+    let Some(answered) = answer(answers, bundle, input, &[REWRITE_RULE]) else {
         return Look::CouldNotLook;
     };
     let mut found = Vec::new();
@@ -4898,7 +4905,7 @@ pub fn deny_and_strings(
     // them without compiling.
     let mut wanted = vec![DENY_RULE, VIOLATION_RULE];
     wanted.extend_from_slice(rules);
-    let Some(answered) = answer(bundle, input, &wanted) else {
+    let Some(answered) = answer(None, bundle, input, &wanted) else {
         return Look::CouldNotLook;
     };
     let mut lists = Vec::with_capacity(rules.len());
@@ -9360,7 +9367,12 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
 
     /// The verdicts `deny` answers over `input`, or `None` for could-not-look.
     fn verdicts(bundle: &Bundle, input: &str) -> Option<Vec<String>> {
-        match deny(bundle, input) {
+        verdicts_in(None, bundle, input)
+    }
+
+    /// [`verdicts`], asked through a call's answer memo.
+    fn verdicts_in(answers: Option<&Answers>, bundle: &Bundle, input: &str) -> Option<Vec<String>> {
+        match deny_in(answers, bundle, input) {
             Look::Is(found) => Some(found.into_iter().map(|v| v.verdict).collect()),
             Look::CouldNotLook | Look::IsNot => None,
         }
@@ -10513,8 +10525,9 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         assert!(compiled.described().is_none(), "no AST, no reading");
     }
 
+    /// Fails by: the memo kept anywhere but the value the call holds.
     #[test]
-    fn bytecode_answers_with_or_without_a_scope_and_once_per_input_within_one() {
+    fn bytecode_answers_with_or_without_a_memo_and_once_per_input_within_one() {
         let bundle = bytecode(bundle_of("row", &[("policy/d.rego", GATED)]));
         assert!(bundle.is_bytecode());
         assert!(
@@ -10532,7 +10545,6 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             Ok(Look::CouldNotLook)
         ));
         let tok = Some(vec!["tok".to_owned()]);
-        assert!(!Answers::open());
         let before = bytecode_evaluations(&bundle);
         for _ in 0..2 {
             assert_eq!(verdicts(&bundle, GO), tok);
@@ -10540,23 +10552,26 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         assert_eq!(
             bytecode_evaluations(&bundle) - before,
             2,
-            "unscoped, every ask evaluates"
+            "without a memo, every ask evaluates"
         );
-        {
-            let _scope = answer_scope();
-            assert!(Answers::open());
-            let before = bytecode_evaluations(&bundle);
-            for _ in 0..2 {
-                assert_eq!(verdicts(&bundle, GO), tok);
-                assert_eq!(verdicts(&bundle, STOP), Some(Vec::new()));
-            }
-            assert_eq!(
-                bytecode_evaluations(&bundle) - before,
-                2,
-                "scoped, each input once"
-            );
+        let answers = Answers::default();
+        let before = bytecode_evaluations(&bundle);
+        for _ in 0..2 {
+            assert_eq!(verdicts_in(Some(&answers), &bundle, GO), tok);
+            assert_eq!(verdicts_in(Some(&answers), &bundle, STOP), Some(Vec::new()));
         }
-        assert!(!Answers::open(), "the memo dies with its scope");
+        assert_eq!(
+            bytecode_evaluations(&bundle) - before,
+            2,
+            "through one memo, each input once"
+        );
+        let before = bytecode_evaluations(&bundle);
+        assert_eq!(verdicts_in(Some(&Answers::default()), &bundle, GO), tok);
+        assert_eq!(
+            bytecode_evaluations(&bundle) - before,
+            1,
+            "another call's memo holds none of this one's answers"
+        );
     }
 
     fn hot(

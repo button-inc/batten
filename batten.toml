@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "118d1b166934eb163a3fb5311af8ad11ef0aa233c701007dba7dc2c53d862b3f" }
+engine = { source = "17fe0d811863e2d0198624547584bf0777a3397f8e3e27462ec7bc695da9c500" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23134,3 +23134,7 @@ file = "crates/batten-codemods/recipes/declared-acquisition-counts-its-reads.tom
 [[codemod]]
 name = "rule-census-cases-read-their-own-run"
 file = "crates/batten-codemods/recipes/rule-census-cases-read-their-own-run.toml"
+
+[[codemod]]
+name = "hook-asks-through-the-calls-answers"
+file = "crates/batten-codemods/recipes/hook-asks-through-the-calls-answers.toml"

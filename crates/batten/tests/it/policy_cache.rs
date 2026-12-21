@@ -123,10 +123,15 @@ type Decided = (
 
 /// Everything a hook call reads off a bundle for `input`, in one comparable value.
 fn decided(bundle: &policy::Bundle, input: &str) -> Decided {
+    decided_in(None, bundle, input)
+}
+
+/// [`decided`], asked through one call's answer memo.
+fn decided_in(answers: Option<&policy::Answers>, bundle: &policy::Bundle, input: &str) -> Decided {
     (
-        policy::deny(bundle, input),
-        policy::preapprove(bundle, input),
-        policy::rewrite(bundle, input),
+        policy::deny_in(answers, bundle, input),
+        policy::preapprove_in(answers, bundle, input),
+        policy::rewrite_in(answers, bundle, input),
     )
 }
 
@@ -260,11 +265,12 @@ fn a_warm_load_from_the_working_directory_compiles_no_engine() {
     assert!(warm.is_bytecode());
 }
 
-/// CLOUD-2315: inside one hook call's scope each rule of a bundle is evaluated
-/// ONCE per input, however often it is asked — and the answers are the ones an
-/// unscoped evaluation gives. Outside the scope nothing is memoised. A rule is
-/// evaluated with its family and no other, so a call asking only `deny` never
-/// runs the grant's rules.
+/// CLOUD-2315: through one hook call's answer memo each rule of a bundle is
+/// evaluated ONCE per input, however often it is asked — and the answers are
+/// the ones an unmemoised evaluation gives. The memo is the call's own (AU30):
+/// another call's holds none of its answers. A rule is evaluated with its
+/// family and no other, so a call asking only `deny` never runs the grant's
+/// rules.
 #[test]
 fn one_call_evaluates_each_rule_once() {
     let stores = batten_facts::unit_store::InMemory::default();
@@ -273,10 +279,11 @@ fn one_call_evaluates_each_rule_once() {
     let bundle = load(&stores, &root, policy::ModuleChecks::SkipOnHotPath);
     assert!(bundle.is_bytecode());
     let unscoped: Vec<Decided> = CALLS.iter().map(|input| decided(&bundle, input)).collect();
-    let scope = policy::answer_scope();
+    let answers = policy::Answers::default();
+    let call = Some(&answers);
     for (input, expected) in CALLS.iter().zip(&unscoped) {
         let before = policy::bytecode_evaluations(&bundle);
-        assert_eq!(&decided(&bundle, input), expected, "{input}");
+        assert_eq!(&decided_in(call, &bundle, input), expected, "{input}");
         // TWO, one per family asked: the adjudication, then the grant, whose
         // two rules share theirs. A `PostToolUse` asks only the first.
         assert_eq!(
@@ -285,7 +292,11 @@ fn one_call_evaluates_each_rule_once() {
             "deny is one evaluation, and preapprove and rewrite share a second: {input}"
         );
         let before = policy::bytecode_evaluations(&bundle);
-        assert_eq!(&decided(&bundle, input), expected, "{input}, asked again");
+        assert_eq!(
+            &decided_in(call, &bundle, input),
+            expected,
+            "{input}, asked again"
+        );
         assert_eq!(
             policy::bytecode_evaluations(&bundle) - before,
             0,
@@ -295,7 +306,7 @@ fn one_call_evaluates_each_rule_once() {
     let before = policy::bytecode_evaluations(&bundle);
     for (input, expected) in CALLS.iter().zip(&unscoped) {
         assert_eq!(
-            &decided(&bundle, input),
+            &decided_in(call, &bundle, input),
             expected,
             "{input}, after the others"
         );
@@ -305,13 +316,19 @@ fn one_call_evaluates_each_rule_once() {
         0,
         "an input asked again after another is still answered from the memo"
     );
-    drop(scope);
+    let before = policy::bytecode_evaluations(&bundle);
+    let _ = decided_in(Some(&policy::Answers::default()), &bundle, CALLS[1]);
+    assert_eq!(
+        policy::bytecode_evaluations(&bundle) - before,
+        2,
+        "another call's memo holds none of this call's answers: one per family"
+    );
     let before = policy::bytecode_evaluations(&bundle);
     let _ = decided(&bundle, CALLS[1]);
     assert_eq!(
         policy::bytecode_evaluations(&bundle) - before,
         3,
-        "with the scope closed, every ask evaluates"
+        "with no memo, every ask evaluates"
     );
 }
 
