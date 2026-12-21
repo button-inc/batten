@@ -111,7 +111,7 @@ pub(crate) fn install_module(root: &Path) {
 /// The vocabulary the installed module needs, read off the module itself
 /// (CLOUD-1050). Derived rather than listed: this fixture copies the COMMITTED
 /// module in so it cannot drift, and a hand-written table beside it would.
-pub(crate) fn scan(root: &Path) -> rules::Scan {
+pub(crate) fn scan(cache: &batten::loader::config::ParseCache, root: &Path) -> rules::Scan {
     let verdicts = common::verdicts_in(root);
     // THE COMMITTED PATTERN TABLE, and it stopped being optional the moment the
     // module started resolving `data.batten.patterns[…]` (CLOUD-1219). An empty
@@ -121,7 +121,7 @@ pub(crate) fn scan(root: &Path) -> rules::Scan {
     // pass here while the real gate was broken.
     let patterns = common::committed_patterns();
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        cache,
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -139,7 +139,7 @@ pub(crate) fn scan(root: &Path) -> rules::Scan {
 }
 
 fn findings(root: &Path) -> Vec<String> {
-    scan(root)
+    scan(&batten::loader::config::ParseCache::off(), root)
         .findings
         .into_iter()
         .map(|finding| finding.rule)
@@ -1294,7 +1294,9 @@ fn an_unresolvable_base_reports_nothing_rather_than_clean() {
         findings(&root)
     );
     assert!(
-        scan(&root).findings.is_empty(),
+        scan(&batten::loader::config::ParseCache::off(), &root)
+            .findings
+            .is_empty(),
         "and it is silence rather than a clean verdict"
     );
 }

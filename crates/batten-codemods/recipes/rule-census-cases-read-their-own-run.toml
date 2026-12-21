@@ -1,0 +1,82 @@
+requires = "^1.18"
+summary = "a rule-cost or document-count case reads the census of the run it made (CLOUD-2904 AU30): one cache bound per case, handed to the run and read back, never the process's counters read as a delta"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/rule_cost_census.rs",
+  "crates/batten/tests/it/document_read_count.rs",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "rules::run_static",
+  ], from = [
+    "&batten::loader::config::ParseCache::off()",
+  ], to = "&cache", within = [
+    "every_rule_gets_one_census_row_in_declaration_order",
+    "a_rule_reports_one_read_per_file_its_glob_selected",
+    "the_census_describes_the_last_run_rather_than_accumulating",
+    "the_shared_acquisition_reports_the_documents_it_read",
+    "a_rule_set_declaring_no_documents_earns_no_acquisition_row",
+    "a_row_refused_before_any_io_reports_nothing_read",
+    "rows_declaring_one_path_read_it_once",
+    "one_row_declaring_n_paths_acquires_n_documents",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "rules::rule_costs",
+  ], to = "cache.rule_census().costs" },
+  { primitive = "redirect-calls", from = [
+    "rules::documents_acquired",
+  ], to = "cache.rule_census().documents_acquired" },
+  { primitive = "bind-at-entry", within = [
+    "every_rule_gets_one_census_row_in_declaration_order",
+    "a_rule_reports_one_read_per_file_its_glob_selected",
+    "the_census_describes_the_last_run_rather_than_accumulating",
+    "the_shared_acquisition_reports_the_documents_it_read",
+    "a_rule_set_declaring_no_documents_earns_no_acquisition_row",
+    "a_row_refused_before_any_io_reports_nothing_read",
+    "rows_declaring_one_path_read_it_once",
+    "one_row_declaring_n_paths_acquires_n_documents",
+  ], statement = "let cache = batten::loader::config::ParseCache::off();" },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn every_rule_gets_one_census_row_in_declaration_order() {
+    let note = "rules::rule_costs()"; // a decoy in a string
+    // rules::rule_costs() in a comment
+    let other = metrics::rule_costs();
+    rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[row("a")],
+        &root,
+    )
+    .expect("runs");
+    let costs = rules::rule_costs();
+}
+
+#[test]
+fn an_unlisted_case() {
+    rules::run_static(&batten::loader::config::ParseCache::off(), &[], &root);
+}
+"""
+after = """
+#[test]
+fn every_rule_gets_one_census_row_in_declaration_order() {
+    let cache = batten::loader::config::ParseCache::off();
+    let note = "rules::rule_costs()"; // a decoy in a string
+    // rules::rule_costs() in a comment
+    let other = metrics::rule_costs();
+    rules::run_static(
+        &cache,
+        &[row("a")],
+        &root,
+    )
+    .expect("runs");
+    let costs = cache.rule_census().costs();
+}
+
+#[test]
+fn an_unlisted_case() {
+    rules::run_static(&batten::loader::config::ParseCache::off(), &[], &root);
+}
+"""

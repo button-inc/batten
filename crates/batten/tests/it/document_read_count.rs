@@ -103,6 +103,7 @@ fn scratch(name: &str) -> PathBuf {
 
 #[test]
 fn rows_declaring_one_path_read_it_once() {
+    let cache = batten::loader::config::ParseCache::off();
     // THE DEFECT THIS ASSERTS AWAY. `run`'s `for rule in rules` wrapped
     // `tree_document`'s `for path in documents` with no dedup and no cache, so
     // two rows declaring one path read and parsed it twice — 79 rules x N
@@ -115,9 +116,9 @@ fn rows_declaring_one_path_read_it_once() {
     fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["first", "second", "third"]);
 
-    let before = rules::documents_acquired();
+    let before = cache.rule_census().documents_acquired();
     let scan = rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &cache,
         &[
             row("first", &["config.toml"]),
             row("second", &["config.toml"]),
@@ -128,7 +129,7 @@ fn rows_declaring_one_path_read_it_once() {
         &root,
     )
     .expect("the read surface runs the rows");
-    let delta = rules::documents_acquired() - before;
+    let delta = cache.rule_census().documents_acquired() - before;
 
     assert_eq!(
         delta, 1,
@@ -144,18 +145,18 @@ fn rows_declaring_one_path_read_it_once() {
 
     // ANTI-VACUITY, in the same function: a counter that never moves would make
     // the assertion above pass however the cache behaved.
-    let before = rules::documents_acquired();
+    let before = cache.rule_census().documents_acquired();
     fs::write(root.join("other.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["fourth"]);
     let _ = rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &cache,
         &[row("fourth", &["other.toml"])],
         &[],
         fixtures(&root),
         &root,
     );
     assert!(
-        rules::documents_acquired() > before,
+        cache.rule_census().documents_acquired() > before,
         "the counter moves for a path not already cached, so the delta above \
          asserts something"
     );
@@ -202,6 +203,7 @@ fn one_row_declaring_n_paths_acquires_n_documents() {
     // Small enough to stay a unit test, large enough that an off-by-one is
     // unambiguous rather than arguable.
     const N: usize = 8;
+    let cache = batten::loader::config::ParseCache::off();
 
     let root = scratch("scaling");
     let paths: Vec<String> = (0..N).map(|i| format!("config{i}.toml")).collect();
@@ -216,16 +218,16 @@ fn one_row_declaring_n_paths_acquires_n_documents() {
     }
     write_bundles(&root, &["sweep"]);
 
-    let before = rules::documents_acquired();
+    let before = cache.rule_census().documents_acquired();
     let scan = rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &cache,
         &[row("sweep", &path_refs)],
         &[],
         fixtures(&root),
         &root,
     )
     .expect("the read surface runs the row");
-    let delta = rules::documents_acquired() - before;
+    let delta = cache.rule_census().documents_acquired() - before;
 
     assert_eq!(
         delta, N,

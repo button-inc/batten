@@ -14453,6 +14453,7 @@ fn run_policy_test(
     // one the engine would build — including the one-read-per-path property
     // (CLOUD-850).
     let documents = rules::acquire_declared(
+        &crate::rules::Reads::counting(cache.rule_census()),
         stores,
         cache.files(),
         &config.rules,
@@ -41076,11 +41077,10 @@ fn announce_config(mode: Mode, err: &mut dyn Write, config: &resolve::Resolved) 
 /// §6. It is a measurement about the run, not a finding about the tree, and the
 /// two channels stay separate.
 ///
-/// Read from `rules::rule_costs()` rather than off the `Scan`: a census is a
-/// measurement ABOUT a run, not part of its value, and `batten semver check`
+/// Read from the run's [`rules::RuleCensus`] rather than off the `Scan`: a census
+/// is a measurement ABOUT a run, not part of its value, and `batten semver check`
 /// refused the field on that public struct — correctly, and the refusal named the
-/// design as well as the API. Read immediately after the runner returns, because
-/// the store holds the run that just finished.
+/// design as well as the API. It holds the run that just finished, and no other.
 ///
 /// Sorted by cost descending, ties broken by rule id, because the question this
 /// answers is "what is the pole" and a reader should not have to sort 84 lines.
@@ -41088,9 +41088,13 @@ fn announce_config(mode: Mode, err: &mut dyn Write, config: &resolve::Resolved) 
 ///
 /// Pointer-only (non-negotiable rule 4): an id, two counts and a duration. Never
 /// a path, never a scanned byte.
-fn report_rule_costs(census: &policy::Census, mode: Mode, err: &mut dyn Write) -> Result<()> {
+fn report_rule_costs(
+    (census, rule_census): (&policy::Census, &rules::RuleCensus),
+    mode: Mode,
+    err: &mut dyn Write,
+) -> Result<()> {
     report_policy_executions(census, mode, err)?;
-    let costs = rules::rule_costs();
+    let costs = rule_census.costs();
     if costs.is_empty() {
         return Ok(());
     }
@@ -41278,7 +41282,7 @@ fn run_rules(
         &root,
         opts,
     )?;
-    report_rule_costs(cache.census(), mode, err)?;
+    report_rule_costs((cache.census(), cache.rule_census()), mode, err)?;
     if live {
         perform_requested_sinks(cache.files(), surface, &root, &scan);
     }

@@ -1048,6 +1048,35 @@ fn declared_sinks(rules: &[Rule]) -> impl Iterator<Item = (&str, &Sink)> {
         .filter_map(|rule| Some((rule.id.as_str(), rule.produces.as_ref()?)))
 }
 
+/// What earlier runs produced for the keys this rule set's sinks declare,
+/// read through the run's filesystem. Empty when no rule declares a sink —
+/// the guard `run`'s comment on `produced` explains — or outside a checkout
+/// (could-not-look over the whole store); an unreadable record is an error.
+fn produced_records(
+    files: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    root: &Path,
+) -> std::io::Result<BTreeMap<String, String>> {
+    if !crate::sink::any_declared(declared_sinks(rules)) {
+        return Ok(BTreeMap::new());
+    }
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+        return Ok(BTreeMap::new());
+    };
+    // The branch is a second read, so it is resolved only when a sink is
+    // keyed by one — the economy `receipt::verdicts` already states.
+    let branch = if crate::sink::any_branch_keyed(declared_sinks(rules)) {
+        crate::git::current_branch(root).ok().flatten()
+    } else {
+        None
+    };
+    crate::sink::store(
+        files,
+        &git_dir,
+        &crate::sink::declared_records(declared_sinks(rules), branch.as_deref()),
+    )
+}
+
 // Housed in `crate::facts` (CLOUD-2789), which reads it too; the path here is
 // unchanged.
 use crate::facts::selects_tool_name;
@@ -2453,12 +2482,13 @@ fn run(
     // That is the entire point: the shell layer this replaces re-derives because
     // a producer's value cannot cross the boundary, so it pays the extraction
     // per consumer. Here the producer pays once and every reader reads.
-    let derived = resolve_derived(cache.stores(), cache.files(), rules, root, &files);
+    let census = cache.rule_census();
+    let derived = resolve_derived(census, stores, fs, rules, root, &files);
     // Resolved ONCE for the whole run, beside the two above and for the same
     // reason (CLOUD-850), and measured onto its own census row. Extracted rather
     // than inline only because it put `run` over `too_many_lines`; the reasoning
     // it carries is the callee's own.
-    let documents = acquire_declared_measured(stores, fs, rules, root, &files, &scoped)?;
+    let documents = acquire_declared_measured(census, stores, fs, rules, root, &files, &scoped)?;
 
     // WHAT EARLIER RUNS PRODUCED, acquired once for the whole run beside the
     // three above and for the same reason (CLOUD-851). Bounded by DECLARATION —
@@ -2475,26 +2505,10 @@ fn run(
     // 4.76ms -> 10.01ms (2.103x) against the merge base — `perf-compare` refused
     // the branch — for a question no rule in the set had asked. A run whose rules
     // declare no sink now does exactly what it did before this row landed.
-    let produced = if !tree_half && crate::sink::any_declared(declared_sinks(rules)) {
-        match crate::git::store_git_dir(root) {
-            Err(_) => BTreeMap::new(),
-            Ok(git_dir) => {
-                // The branch is a second read, so it is resolved only when a sink is
-                // keyed by one — the economy `receipt::verdicts` already states.
-                let branch = if crate::sink::any_branch_keyed(declared_sinks(rules)) {
-                    crate::git::current_branch(root).ok().flatten()
-                } else {
-                    None
-                };
-                crate::sink::store(
-                    cache.files(),
-                    &git_dir,
-                    &crate::sink::declared_records(declared_sinks(rules), branch.as_deref()),
-                )?
-            }
-        }
-    } else {
+    let produced = if tree_half {
         BTreeMap::new()
+    } else {
+        produced_records(fs, rules, root)?
     };
 
     // THE GIT FACT FAMILY (CLOUD-907), acquired once for the whole run beside
@@ -2524,7 +2538,13 @@ fn run(
     // It shares `READ_BUDGET` with the document family rather than carrying its
     // own: both are "declared files this run may open", and two budgets over one
     // resource is two numbers that can disagree.
-    let external = external_facts(cache.stores(), cache.files(), rules, READ_BUDGET);
+    let external = external_facts(
+        cache.rule_census(),
+        cache.stores(),
+        cache.files(),
+        rules,
+        READ_BUDGET,
+    );
     // THE ENGINE'S OWN FINDING STORE (CLOUD-1203 unit B), per declared ref and
     // guarded on the declaration for `produced`'s reason: resolving the store
     // locates the git dir and reads every record file, which a run whose rows ask
@@ -2806,7 +2826,7 @@ fn evaluate_rules(
     for (rule, done) in due.iter().zip(evaluated) {
         scan.findings.extend(done.findings);
         scan.classes.extend(done.classes);
-        costs_lock().push(done.cost);
+        inputs.cache.rule_census().costs_lock().push(done.cost);
         match done.outcome {
             Isolated::Evaluated => {}
             Isolated::NotEvaluated(why) => {
@@ -2853,7 +2873,7 @@ fn evaluate_due(
 ) -> Vec<Evaluated> {
     let one = |rule: &Rule| {
         let started = std::time::Instant::now();
-        let reads = Reads::default();
+        let reads = Reads::counting(inputs.cache.rule_census());
         let mut findings = Vec::new();
         let mut classes = BTreeMap::new();
         let outcome = isolate(|| {
@@ -3209,7 +3229,15 @@ impl<'a> RunTables<'a> {
     ) -> anyhow::Result<Self> {
         let (stores, fs) = (cache.stores(), cache.files());
         let patterns = crate::pattern::compiled(vocabulary.patterns);
-        let traversals = walk_traversals(stores, fs, vocabulary, root, files, &patterns)?;
+        let traversals = walk_traversals(
+            cache.rule_census(),
+            stores,
+            fs,
+            vocabulary,
+            root,
+            files,
+            &patterns,
+        )?;
         Ok(Self {
             registers: vocabulary.registers,
             patterns,
@@ -3545,124 +3573,110 @@ pub(crate) enum Acquired {
     No(NotAcquired),
 }
 
-/// How many documents this process has acquired (CLOUD-850).
+/// What one run's rules acquired and cost (CLOUD-850, CLOUD-1217): the run's,
+/// on its parse cache ([`crate::config::ParseCache::rule_census`]), never the
+/// process's (CLOUD-2904 AU30), so two runs in one process each read only
+/// their own.
 ///
-/// **A counter, because a clock cannot discriminate here** — the same argument
-/// [`crate::git::queries_spawned`] rests on. The claim it defends is that N rows
-/// declaring one path read and parse it ONCE, and a single small read is well
-/// inside the noise of a process start, so a timing assertion would see nothing.
+/// **Counts, because a clock cannot discriminate here** — the same argument
+/// [`crate::git::queries_spawned`] rests on. The claim the document count
+/// defends is that N rows declaring one path read and parse it ONCE, and a
+/// single small read is well inside the noise of a process start, so a timing
+/// assertion would see nothing. Sound because [`acquire_reading`] is the ONE
+/// place a document is read, kept one by `tests::one_document_acquisition_exists`.
 ///
-/// Sound because [`acquire_document`] is the ONE place a document is read, kept
-/// one by `tests::one_document_acquisition_exists`.
+/// **The cost table is a measurement ABOUT a run, not part of its value**:
+/// it was a `pub` field on [`Scan`] for one commit, and `batten semver check`
+/// refused it (`constructible_struct_adds_field`); keeping it there also forced
+/// a hand-written `PartialEq` skipping the clock. Cleared at the top of every
+/// [`run`], so reading it means "the run that just finished".
 ///
-/// Monotonic and process-global: a caller takes a delta, which is why the test
-/// asserting one lives in its own binary.
-static DOCUMENTS_ACQUIRED: AtomicUsize = AtomicUsize::new(0);
-
-/// How many documents this process has acquired.
-#[must_use]
-pub fn documents_acquired() -> usize {
-    DOCUMENTS_ACQUIRED.load(Ordering::Relaxed)
-}
-
-/// How many working-tree files this process has read on a rule's behalf
-/// (CLOUD-1217), and how many bytes those reads returned.
-///
-/// **Two counters beside [`DOCUMENTS_ACQUIRED`] rather than one widened counter**,
-/// because they answer different questions. That one is bounded to the document
-/// cache and is what `document_read_count.rs` asserts; these cover every read a
-/// rule kind performs for itself — the `forbid` scan, both of a `ratchet`'s
-/// passes, and the two conservation walks — which is precisely the population the
-/// cache never covered.
-///
-/// **Monotonic and process-global.** A rule's census reads its delta from
-/// [`thread_reads`], this thread's share, because rules run side by side off
-/// the hook surface (#1276); these stay the process totals a test reads, which
-/// is why that test lives in its own binary, exactly as
-/// `document_read_count.rs` does and for the same reason.
-static FILES_READ: AtomicUsize = AtomicUsize::new(0);
-static BYTES_READ: AtomicUsize = AtomicUsize::new(0);
-
-/// Record one read of `bytes` bytes against the counters above.
-///
-/// Called at each site that reads on a rule's behalf, after the read has
-/// succeeded — a read that failed spent an `open` and returned nothing, and
-/// counting it would make an absent file indistinguishable from an empty one.
-fn count_read(bytes: usize) {
-    FILES_READ.fetch_add(1, Ordering::Relaxed);
-    BYTES_READ.fetch_add(bytes, Ordering::Relaxed);
-}
-
-/// One rule's share of [`FILES_READ`] and [`BYTES_READ`], handed to every read
-/// it makes: its census once rules run side by side (#1276), carried as a value
-/// so the count follows the rule, not the thread it happens to run on
-/// (CLOUD-3135).
+/// An atomic and a lock because the rules of one run evaluate on worker
+/// threads side by side (#1276): sharing between them is the subject.
 #[derive(Debug, Default)]
-pub(crate) struct Reads(std::cell::Cell<(usize, usize)>);
+pub struct RuleCensus {
+    documents: AtomicUsize,
+    costs: Mutex<Vec<RuleCost>>,
+}
 
-impl Reads {
-    /// Count one read of `bytes` bytes, in this rule's share and the totals.
+impl RuleCensus {
+    /// A census of nothing yet, as a `const` initialiser can hold.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            documents: AtomicUsize::new(0),
+            costs: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// How many documents this run has acquired.
+    #[must_use]
+    pub fn documents_acquired(&self) -> usize {
+        self.documents.load(Ordering::Relaxed)
+    }
+
+    /// What each rule of this run's last [`run`] cost, in declaration order.
+    #[must_use]
+    pub fn costs(&self) -> Vec<RuleCost> {
+        self.costs_lock().clone()
+    }
+
+    /// Count one document acquired.
+    fn document(&self) {
+        self.documents.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Take the lock, treating a poisoned one as the data it still holds: a
+    /// panic in another rule's thread says nothing about whether this census
+    /// is readable, and the workspace lints refuse an `unwrap` here besides.
+    fn costs_lock(&self) -> std::sync::MutexGuard<'_, Vec<RuleCost>> {
+        self.costs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// What one read site counts into: the files and bytes it read, its own, and
+/// the documents it acquired, in its run's [`RuleCensus`] where it has one.
+///
+/// A rule's census once rules run side by side (#1276), carried as a value so
+/// the count follows the rule, not the thread it happens to run on
+/// (CLOUD-3135). Counted after a read has succeeded — a read that failed spent
+/// an `open` and returned nothing, and counting it would make an absent file
+/// indistinguishable from an empty one. `Default` counts into no run: a
+/// caller outside one, whose reads nothing reports.
+#[derive(Debug, Default)]
+pub(crate) struct Reads<'run> {
+    own: std::cell::Cell<(usize, usize)>,
+    run: Option<&'run RuleCensus>,
+}
+
+impl<'run> Reads<'run> {
+    /// Reads counting their documents into `run`.
+    pub(crate) const fn counting(run: &'run RuleCensus) -> Self {
+        Self {
+            own: std::cell::Cell::new((0, 0)),
+            run: Some(run),
+        }
+    }
+
+    /// Count one read of `bytes` bytes.
     fn count(&self, bytes: usize) {
-        count_read(bytes);
-        let (files, total) = self.0.get();
-        self.0.set((files + 1, total + bytes));
+        let (files, total) = self.own.get();
+        self.own.set((files + 1, total + bytes));
     }
 
-    /// The files and bytes this rule has read.
+    /// Count one document acquired, in the run's census.
+    fn document(&self) {
+        if let Some(run) = self.run {
+            run.document();
+        }
+    }
+
+    /// The files and bytes these reads have read.
     fn get(&self) -> (usize, usize) {
-        self.0.get()
+        self.own.get()
     }
-}
-
-/// How many files this process has read on a rule's behalf.
-#[must_use]
-pub fn files_read() -> usize {
-    FILES_READ.load(Ordering::Relaxed)
-}
-
-/// How many bytes those reads returned.
-#[must_use]
-pub fn bytes_read() -> usize {
-    BYTES_READ.load(Ordering::Relaxed)
-}
-
-/// What each rule of the LAST run cost (CLOUD-1217), in declaration order.
-///
-/// **Out of [`Scan`] deliberately, and the gate is what settled it.** It was a
-/// `pub` field on that struct for one commit; `batten semver check` refused the
-/// branch with `constructible_struct_adds_field`, because a consumer
-/// constructing `Scan { .. }` cannot keep compiling across the addition. The
-/// refusal was right on the API, and reading it also settled the design
-/// question: a census is a MEASUREMENT ABOUT a run, not part of the run's value,
-/// and the tell was that keeping it on `Scan` forced a hand-written `PartialEq`
-/// that skipped the clock so scan equality would not become timing-dependent. A
-/// value type that has to lie about one of its fields to stay comparable is
-/// carrying something that is not its own.
-///
-/// **Cleared at the top of every [`run`], not appended to forever**, which is the
-/// one thing this owes over the two counters above: they are monotonic and read
-/// as a delta, and a per-rule LIST read that way would hand a caller the previous
-/// run's rows as well. Reading it therefore means "the run that just finished",
-/// and a caller reads it immediately after the runner returns.
-///
-/// Process-global for the counters' reason, with the counters' consequence: the
-/// test that reads it lives in its own binary.
-static RULE_COSTS: Mutex<Vec<RuleCost>> = Mutex::new(Vec::new());
-
-/// Take the lock, treating a poisoned one as the data it still holds.
-///
-/// A panic in another thread says nothing about whether this census is readable,
-/// and the workspace lints refuse an `unwrap` on a reachable path besides.
-fn costs_lock() -> std::sync::MutexGuard<'static, Vec<RuleCost>> {
-    RULE_COSTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// What each rule of the last [`run`] cost, in declaration order.
-#[must_use]
-pub fn rule_costs() -> Vec<RuleCost> {
-    costs_lock().clone()
 }
 
 /// **The one function that acquires a document** (CLOUD-849).
@@ -3682,8 +3696,10 @@ pub fn rule_costs() -> Vec<RuleCost> {
 /// and a missing one identically.
 ///
 /// `format` is `None` when the caller could not classify the extension; that is
-/// [`NotAcquired::UnknownFormat`] and costs no I/O.
+/// [`NotAcquired::UnknownFormat`] and costs no I/O. The document counts in
+/// `census`, the run's.
 pub(crate) fn acquire(
+    census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -3691,7 +3707,8 @@ pub(crate) fn acquire(
     want: Option<Want>,
 ) -> Acquired {
     let mut read = None;
-    acquire_reading(stores, fs, root, rel_path, want, (&mut read, None))
+    let reads = Reads::counting(census);
+    acquire_reading(stores, fs, root, rel_path, want, (&mut read, &reads))
 }
 
 /// [`acquire`], counted in `reads` where a rule is judged: a read a rule
@@ -3702,7 +3719,7 @@ fn acquire_counted(
     root: &Path,
     rel_path: &str,
     want: Option<Want>,
-    reads: Option<&Reads>,
+    reads: &Reads,
 ) -> Acquired {
     let mut read = None;
     acquire_reading(stores, fs, root, rel_path, want, (&mut read, reads))
@@ -3718,10 +3735,7 @@ fn acquire_reading(
     root: &Path,
     rel_path: &str,
     want: Option<Want>,
-    (read, reads): (
-        &mut Option<Result<Vec<u8>, std::io::ErrorKind>>,
-        Option<&Reads>,
-    ),
+    (read, reads): (&mut Option<Result<Vec<u8>, std::io::ErrorKind>>, &Reads),
 ) -> Acquired {
     let Some(want) = want else {
         // Before any I/O, deliberately: an extension this build cannot parse is
@@ -3732,7 +3746,7 @@ fn acquire_reading(
     // Counted here rather than at the call sites: this is the point past which
     // work is actually spent, and the `UnknownFormat` arm above deliberately
     // costs nothing and is deliberately not counted.
-    DOCUMENTS_ACQUIRED.fetch_add(1, Ordering::Relaxed);
+    reads.document();
     // A MARKDOWN DOCUMENT IS READ TO ITS CLOSING FENCE AND NO FURTHER
     // (CLOUD-3135): its frontmatter is the document and its body is prose, so a
     // whole-file read buffers what no answer needs. Only when nothing has read
@@ -3748,10 +3762,7 @@ fn acquire_reading(
         let mut reader = std::io::BufReader::new(crate::fsio::stream::Tally::new(opened));
         let looked = crate::facts::Format::Markdown.read_stream(&mut reader);
         let consumed = reader.get_ref().consumed();
-        match reads {
-            Some(reads) => reads.count(consumed),
-            None => count_read(consumed),
-        }
+        reads.count(consumed);
         return match looked {
             Ok(crate::facts::Look::Is(node)) => Acquired::Parsed(node),
             Ok(crate::facts::Look::IsNot) => Acquired::No(NotAcquired::NoDocument),
@@ -3799,10 +3810,7 @@ fn acquire_reading(
     // `UnknownFormat` arm above stays uncounted for the reason stated there — it
     // is decided before any I/O — which is the same asymmetry `DOCUMENTS_ACQUIRED`
     // is placed for.
-    match reads {
-        Some(reads) => reads.count(bytes.len()),
-        None => count_read(bytes.len()),
-    }
+    reads.count(bytes.len());
     let Ok(text) = String::from_utf8(bytes) else {
         return Acquired::No(NotAcquired::Unreadable);
     };
@@ -4244,6 +4252,7 @@ fn select_declared(
 /// measured it — silently, since a missing census row and a step that cost nothing
 /// read identically.
 fn acquire_declared_measured(
+    census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
@@ -4251,16 +4260,20 @@ fn acquire_declared_measured(
     files: &[String],
     line_files: &[String],
 ) -> anyhow::Result<BTreeMap<(String, Wanted), Acquired>> {
-    costs_lock().clear();
+    census.costs_lock().clear();
     let started = std::time::Instant::now();
-    let (files_before, bytes_before) = (files_read(), bytes_read());
-    let documents = acquire_declared(stores, fs, rules, root, files, line_files)?;
+    // The step's own reads, counted apart from any rule's: what it read is
+    // what its row reports, never a delta of a total other reads also move.
+    let step = Reads::counting(census);
+    let reads = &step;
+    let documents = acquire_declared(reads, stores, fs, rules, root, files, line_files)?;
     if !documents.is_empty() {
-        costs_lock().push(RuleCost {
+        let (files_read, bytes_read) = reads.get();
+        census.costs_lock().push(RuleCost {
             rule: DECLARED_ACQUISITION.to_owned(),
             elapsed: started.elapsed(),
-            files_read: files_read().saturating_sub(files_before),
-            bytes_read: bytes_read().saturating_sub(bytes_before),
+            files_read,
+            bytes_read,
         });
     }
     Ok(documents)
@@ -4271,7 +4284,10 @@ fn acquire_declared_measured(
 /// is `files` itself unless `check --staged`/`--since` narrowed it (CLOUD-2789).
 /// Reading every tracked `.rs` file's lines to judge the one being committed is
 /// what made the commit-time cfg-gated-test step 4.4 s.
+///
+/// Every read counts in `reads`: the step's own, and its run's census.
 pub(crate) fn acquire_declared(
+    reads: &Reads,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
@@ -4401,7 +4417,7 @@ pub(crate) fn acquire_declared(
             root,
             &key.0,
             want_for(&key.0, key.1),
-            (&mut read.1, None),
+            (&mut read.1, reads),
         );
         cache.insert(key, acquired);
     }
@@ -4875,6 +4891,7 @@ fn project_uses(
 /// the read budget, the counter and the error mapping the document family
 /// already has.
 fn external_facts(
+    census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
@@ -4915,7 +4932,7 @@ fn external_facts(
             let want = want_for(&row.path, Wanted::Document);
             acquired.insert(
                 row.id.clone(),
-                acquire(stores, fs, Path::new(&dir), &row.path, want),
+                acquire(census, stores, fs, Path::new(&dir), &row.path, want),
             );
         }
     }
@@ -9753,7 +9770,7 @@ fn document_in_file_counted(
         root,
         rel_path,
         Some(Want::Parsed(format)),
-        Some(reads),
+        reads,
     );
     // One arm per acquisition outcome, wildcard-free, so a new `NotAcquired`
     // cause or a new `Acquired` shape has to be decided here rather than
@@ -9883,7 +9900,7 @@ fn reference_rule_counted(
         files: inputs.files,
         fs: inputs.fs,
         patterns: &inputs.tables.patterns,
-        reads: Some(reads),
+        reads,
     };
     let build = |id: &str| -> anyhow::Result<Built> {
         let declared = inputs
@@ -10123,8 +10140,8 @@ struct RegisterInputs<'a> {
     /// The run's filesystem, which every register document is acquired through.
     fs: &'a dyn crate::fsio::files::Files,
     patterns: &'a crate::pattern::CompiledPatterns,
-    /// The rule whose census these reads count, where one is judged.
-    reads: Option<&'a Reads>,
+    /// What these reads count into: the judged rule's, else the walk's own.
+    reads: &'a Reads<'a>,
 }
 
 /// Every tracked path one of `declared`'s globs selects, unioned, in order.
@@ -10217,6 +10234,7 @@ fn build_register(
 /// document for one. Each walk reads frontmatter through [`acquire`], the one
 /// acquisition, and only for the nodes it visits.
 fn walk_traversals(
+    census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -10227,11 +10245,13 @@ fn walk_traversals(
     if vocabulary.traversals.is_empty() {
         return Ok(batten_facts::json::Value::Null);
     }
+    // The walk's own reads: no rule is judged yet, so they count in the run.
+    let reads = Reads::counting(census);
     let inputs_for_registers = RegisterInputs {
         files,
         fs,
         patterns,
-        reads: None,
+        reads: &reads,
     };
     // Every register a walk names, as a terminal or as an edge target, built
     // ONCE. One set rather than two branches: cargo-mutants showed each
@@ -10264,6 +10284,7 @@ fn walk_traversals(
     }
     let read = |path: &str, field: &str| -> crate::traversal::Read {
         match acquire(
+            census,
             stores,
             fs,
             root,
@@ -10352,6 +10373,7 @@ fn unreadable_document(rule: &Rule, rel_path: &str, node_path: &str) -> anyhow::
 /// node is absent, or whose own input could not be resolved yields
 /// [`crate::facts::Look::CouldNotLook`] — never a value that reads as agreement.
 fn resolve_derived(
+    census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
@@ -10376,7 +10398,10 @@ fn resolve_derived(
             {
                 continue;
             }
-            resolved.insert(name.to_owned(), derive_one(stores, fs, rule, root, files));
+            resolved.insert(
+                name.to_owned(),
+                derive_one(census, stores, fs, rule, root, files),
+            );
             advanced = true;
         }
         if !advanced {
@@ -10388,6 +10413,7 @@ fn resolve_derived(
 
 /// The value one deriving row publishes: the scalar at its node, three-valued.
 fn derive_one(
+    census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
@@ -10423,7 +10449,7 @@ fn derive_one(
     // fail to acquire was already `CouldNotLook` here, and still is. What moves
     // is that the four causes are now *stated* in one place rather than three
     // `let ... else` arms that happened to agree.
-    match acquire(stores, fs, root, path, Some(Want::Parsed(format))) {
+    match acquire(census, stores, fs, root, path, Some(Want::Parsed(format))) {
         // Unreachable: this site always asks for `Want::Parsed`. An arm rather
         // than a wildcard, so a caller that ever asks for lines here has to
         // decide what a node path means over them.
@@ -11153,6 +11179,7 @@ mod tests {
 
         let acquire = |name: &str| {
             super::acquire(
+                &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &dir,
@@ -11928,6 +11955,7 @@ mod tests {
         };
         let files = vec!["subject.rs".to_owned()];
         let cache = super::acquire_declared(
+            &super::Reads::default(),
             &batten_facts::unit_store::OnDisk,
             &crate::fsio::files::Disk,
             &[as_lines.clone(), as_calls.clone()],
@@ -12349,6 +12377,7 @@ mod tests {
         ];
 
         let acquired = super::external_facts(
+            &super::RuleCensus::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
             std::slice::from_ref(&rule),
@@ -12385,6 +12414,7 @@ mod tests {
         rule.scope = RuleScope::Tree;
         assert!(
             super::external_facts(
+                &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 std::slice::from_ref(&rule),
@@ -16583,21 +16613,29 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// A scan counts the files and bytes it read, and records a cost row per
     /// rule.
     ///
-    /// Fails by: a counter answering a constant, `count_read` counting
-    /// nothing, or an empty cost census.
+    /// Fails by: a rule's reads counting nothing, or an empty cost census.
     #[test]
     fn a_scan_counts_what_it_read_and_what_each_rule_cost() {
         let dir = temp_dir("rules-read-counters");
         write(&dir, "src/a.rs", "TODO one\n");
         write(&dir, "src/b.rs", "TODO two\n");
-        let (files, bytes) = (files_read(), bytes_read());
-        run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir).expect("runs");
-        assert!(files_read() >= files + 2, "two files read");
-        assert!(bytes_read() >= bytes + 18, "eighteen bytes read");
-        let costs: Vec<String> = rule_costs().into_iter().map(|cost| cost.rule).collect();
-        // Exact, because the census is cleared per run and this case is the only
-        // run in its process: nextest forks per case, which `test:cargo` uses.
-        assert_eq!(costs, ["no-todo"]);
+        // The run's own census (AU30): exact, whatever else runs beside it.
+        let cache = crate::config::ParseCache::off();
+        super::run_static(
+            &cache,
+            &[forbid("no-todo", "**/*.rs", "TODO")],
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            &dir,
+        )
+        .expect("runs");
+        let costs: Vec<(String, usize, usize)> = cache
+            .rule_census()
+            .costs()
+            .into_iter()
+            .map(|cost| (cost.rule, cost.files_read, cost.bytes_read))
+            .collect();
+        assert_eq!(costs, [(String::from("no-todo"), 2, 18)]);
     }
 
     /// Each acquisition is counted, and a target that is not a readable file
@@ -16614,16 +16652,16 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             .expect("a directory");
         let want = want_for("dir.json", Wanted::Document);
         let stores = batten_facts::unit_store::InMemory::default();
-        let before = documents_acquired();
+        let census = super::RuleCensus::default();
         assert!(matches!(
-            acquire(&stores, &memory, &dir, "dir.json", want),
+            acquire(&census, &stores, &memory, &dir, "dir.json", want),
             Acquired::No(NotAcquired::Unreadable)
         ));
         assert!(matches!(
-            acquire(&stores, &memory, &dir, "absent.json", want),
+            acquire(&census, &stores, &memory, &dir, "absent.json", want),
             Acquired::No(NotAcquired::Absent)
         ));
-        assert!(documents_acquired() >= before + 2);
+        assert_eq!(census.documents_acquired(), 2);
     }
 
     /// A row's declared documents and uses are its literals plus what its
@@ -16668,7 +16706,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             documents: vec![String::from("a.json")],
             ..blank("p", RuleKind::Policy)
         };
+        let census = super::RuleCensus::default();
         let tree = acquire_declared_measured(
+            &census,
             &batten_facts::unit_store::OnDisk,
             &memory,
             &[row(RuleScope::Tree)],
@@ -16678,15 +16718,15 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         )
         .expect("acquires");
         assert_eq!(tree.len(), 1);
-        // Exact, for `a_scan_counts_what_it_read_and_what_each_rule_cost`'s reason:
-        // one run per process under nextest, which `test:cargo` uses.
-        let rows = || -> Vec<String> { rule_costs().into_iter().map(|cost| cost.rule).collect() };
+        // Exact: the census is this case's own (AU30).
+        let rows = || -> Vec<String> { census.costs().into_iter().map(|cost| cost.rule).collect() };
         assert_eq!(
             rows(),
             [DECLARED_ACQUISITION],
             "the acquisition is its own cost row"
         );
         let mediated = acquire_declared_measured(
+            &census,
             &batten_facts::unit_store::OnDisk,
             &memory,
             &[row(RuleScope::MediatedCall)],
@@ -17286,15 +17326,30 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let markdown = Some(Want::Parsed(crate::facts::Format::Markdown));
         let stores = batten_facts::unit_store::InMemory::default();
         assert!(matches!(
-            acquire(&stores, &files, &root, "doc.md", markdown),
+            acquire(
+                &super::RuleCensus::default(),
+                &stores,
+                &files,
+                &root,
+                "doc.md",
+                markdown
+            ),
             Acquired::Parsed(_)
         ));
-        match acquire(&stores, &files, &root, "doc.md", Some(Want::Lines)) {
+        match acquire(
+            &super::RuleCensus::default(),
+            &stores,
+            &files,
+            &root,
+            "doc.md",
+            Some(Want::Lines),
+        ) {
             Acquired::Lines(lines) => assert_eq!(lines, ["---", "id: omega", "---", "body"]),
             _ => panic!("the lines of the in-memory document"),
         }
         assert!(matches!(
             acquire(
+                &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &root,
@@ -17392,6 +17447,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let stores = batten_facts::unit_store::InMemory::default();
         let parsed = || {
             acquire(
+                &super::RuleCensus::default(),
                 &stores,
                 &memory,
                 &dir,
@@ -17474,6 +17530,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         };
         let acquired = |rule: Rule| {
             external_facts(
+                &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &[rule],
@@ -17516,6 +17573,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             (
                 String::from("p"),
                 acquire(
+                    &super::RuleCensus::default(),
                     &stores,
                     &memory,
                     &dir,
@@ -19064,7 +19122,7 @@ violation contains {
             files: &files,
             fs: &memory,
             patterns: &tables.patterns,
-            reads: None,
+            reads: &Reads::default(),
         };
         let gather = |rule: &Rule| {
             let mut findings = Vec::new();
@@ -19139,7 +19197,7 @@ violation contains {
             files: &files,
             fs: &memory,
             patterns: &patterns,
-            reads: None,
+            reads: &Reads::default(),
         };
         let globbed = crate::register::DeclaredRegister {
             paths: vec![String::from("*.md")],
@@ -19170,7 +19228,7 @@ violation contains {
                 files: &doc_files,
                 fs: &memory,
                 patterns: &patterns,
-                reads: None,
+                reads: &Reads::default(),
             },
         )
         .expect("builds");
@@ -19205,6 +19263,7 @@ violation contains {
             producer("a", "a", None, "a.json"),
         ];
         let resolved: Vec<(String, Option<String>)> = resolve_derived(
+            &super::RuleCensus::default(),
             &batten_facts::unit_store::InMemory::default(),
             &memory,
             &rules,
@@ -19321,6 +19380,7 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let walked = walk_traversals(
+            &super::RuleCensus::default(),
             &batten_facts::unit_store::OnDisk,
             &memory,
             vocabulary,
@@ -19371,6 +19431,7 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let refused = walk_traversals(
+            &super::RuleCensus::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
             vocabulary,

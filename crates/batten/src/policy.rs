@@ -9116,6 +9116,7 @@ pub fn case(
     };
     let tracked = crate::git::tree_files(root)?;
     let documents = crate::rules::acquire_declared(
+        &crate::rules::Reads::counting(cache.rule_census()),
         stores,
         cache.files(),
         std::slice::from_ref(rule),
@@ -9231,6 +9232,7 @@ pub(crate) fn policy_rule_verdict(
     };
     let tracked = crate::git::tree_files(root)?;
     let documents = crate::rules::acquire_declared(
+        &crate::rules::Reads::counting(cache.rule_census()),
         stores,
         cache.files(),
         std::slice::from_ref(row),

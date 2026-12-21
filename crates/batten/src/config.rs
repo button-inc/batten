@@ -3702,6 +3702,9 @@ pub struct ParseCache {
     /// [`crate::policy::Census`]: held on this value (AU30), so `-vv` reports
     /// what this run evaluated and no other.
     census: std::sync::OnceLock<std::sync::Arc<crate::policy::Census>>,
+    /// What this run's rules acquired and cost, see [`crate::rules::RuleCensus`]:
+    /// held on this value (AU30), so `-vv` and a case read this run's alone.
+    rule_census: crate::rules::RuleCensus,
 }
 
 /// The entry filed at `path` under exactly `key`, in the run's unit stores.
@@ -3740,6 +3743,7 @@ impl ParseCache {
             findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             pins: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             census: std::sync::OnceLock::new(),
+            rule_census: crate::rules::RuleCensus::new(),
         }
     }
 
@@ -3747,6 +3751,12 @@ impl ParseCache {
     #[must_use]
     pub fn census(&self) -> &std::sync::Arc<crate::policy::Census> {
         self.census.get_or_init(std::sync::Arc::default)
+    }
+
+    /// What this run's rules acquired and cost.
+    #[must_use]
+    pub const fn rule_census(&self) -> &crate::rules::RuleCensus {
+        &self.rule_census
     }
 
     /// This run keeping its unit stores in `stores` rather than on disk

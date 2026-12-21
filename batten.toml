@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "41f3d3591a76a8ac2ca25937fa013f2fe0cd9a481de31cb9b3d8614759deadfc" }
+engine = { source = "118d1b166934eb163a3fb5311af8ad11ef0aa233c701007dba7dc2c53d862b3f" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23122,3 +23122,15 @@ file = "crates/batten-codemods/recipes/policy-bundle-carries-a-census.toml"
 [[codemod]]
 name = "policy-load-cases-hand-a-census"
 file = "crates/batten-codemods/recipes/policy-load-cases-hand-a-census.toml"
+
+[[codemod]]
+name = "rule-census-on-the-run"
+file = "crates/batten-codemods/recipes/rule-census-on-the-run.toml"
+
+[[codemod]]
+name = "declared-acquisition-counts-its-reads"
+file = "crates/batten-codemods/recipes/declared-acquisition-counts-its-reads.toml"
+
+[[codemod]]
+name = "rule-census-cases-read-their-own-run"
+file = "crates/batten-codemods/recipes/rule-census-cases-read-their-own-run.toml"

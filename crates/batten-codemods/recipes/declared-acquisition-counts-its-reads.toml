@@ -1,0 +1,78 @@
+requires = "^1.18"
+summary = "a declared-document acquisition counts into the Reads it is handed (CLOUD-2904 AU30): the step's own in a rule run, a run-counted one where a caller holds the parse cache, an uncounted one in a case"
+edition = "2024"
+roots = [
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/policy.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "acquire_declared",
+    "rules::acquire_declared",
+    "crate::rules::acquire_declared",
+  ], param = "reads: &Reads", arg = "reads", test_arg = "&super::Reads::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "acquire_declared",
+    "rules::acquire_declared",
+    "crate::rules::acquire_declared",
+  ], from = [
+    "reads",
+  ], to = "&crate::rules::Reads::counting(cache.rule_census())", within = [
+    "run_policy_test",
+    "case",
+    "policy_rule_verdict",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn acquire_declared(stores: &dyn Stores, fs: &dyn Files, rules: &[Rule]) {
+    let note = "acquire_declared(stores, fs)"; // a decoy in a string
+    // acquire_declared(stores, fs) in a comment
+    let _ = loader.acquire_declared(stores, fs, rules);
+}
+
+fn measured(stores: &dyn Stores, fs: &dyn Files, rules: &[Rule]) {
+    let step = Reads::counting(census);
+    let reads = &step;
+    let documents = acquire_declared(stores, fs, rules);
+}
+
+fn case(cache: &ParseCache, rules: &[Rule]) {
+    let documents = crate::rules::acquire_declared(cache.stores(), cache.files(), rules);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let cache = super::acquire_declared(&OnDisk, &Disk, &[]);
+    }
+}
+"""
+after = """
+fn acquire_declared(reads: &Reads, stores: &dyn Stores, fs: &dyn Files, rules: &[Rule]) {
+    let note = "acquire_declared(stores, fs)"; // a decoy in a string
+    // acquire_declared(stores, fs) in a comment
+    let _ = loader.acquire_declared(stores, fs, rules);
+}
+
+fn measured(stores: &dyn Stores, fs: &dyn Files, rules: &[Rule]) {
+    let step = Reads::counting(census);
+    let reads = &step;
+    let documents = acquire_declared(reads, stores, fs, rules);
+}
+
+fn case(cache: &ParseCache, rules: &[Rule]) {
+    let documents = crate::rules::acquire_declared(&crate::rules::Reads::counting(cache.rule_census()), cache.stores(), cache.files(), rules);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let cache = super::acquire_declared(&super::Reads::default(), &OnDisk, &Disk, &[]);
+    }
+}
+"""

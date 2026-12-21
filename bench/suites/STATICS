@@ -19,5 +19,5 @@ crates/batten/src/mutate/resume.rs 2
 crates/batten/src/mutate/schema.rs 7
 crates/batten/src/own_image.rs 1
 crates/batten/src/policy.rs 1
-crates/batten/src/rules.rs 5
+crates/batten/src/rules.rs 1
 crates/batten/src/step.rs 8

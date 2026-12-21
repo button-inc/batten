@@ -1,0 +1,71 @@
+requires = "^1.18"
+summary = "a rule run's document count and cost table are its own (CLOUD-2904 AU30): the acquisition functions take the run's RuleCensus, handed from the parse cache where a function holds it, a fresh one in a case"
+edition = "2024"
+roots = [
+  "crates/batten/src/rules.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "external_facts",
+    "resolve_derived",
+    "derive_one",
+    "acquire",
+    "walk_traversals",
+    "acquire_declared_measured",
+  ], param = "census: &RuleCensus", arg = "census", test_arg = "&super::RuleCensus::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "external_facts",
+    "resolve_derived",
+    "walk_traversals",
+    "acquire_declared_measured",
+  ], from = [
+    "census",
+  ], to = "cache.rule_census()", within = [
+    "run",
+    "new",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn external_facts(stores: &dyn Stores, fs: &dyn Files, rules: &[Rule], budget: usize) {
+    let note = "acquire(stores, fs, root)"; // a decoy in a string
+    // acquire(stores, fs, root) in a comment
+    let _ = loader.acquire(stores, fs, root);
+    let _ = other::acquire_lock(stores);
+    acquire(stores, fs, root, path, want);
+}
+
+fn run(cache: &ParseCache, rules: &[Rule]) {
+    let external = external_facts(cache.stores(), cache.files(), rules, 9);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        super::external_facts(&OnDisk, &Disk, &[], 1);
+    }
+}
+"""
+after = """
+fn external_facts(census: &RuleCensus, stores: &dyn Stores, fs: &dyn Files, rules: &[Rule], budget: usize) {
+    let note = "acquire(stores, fs, root)"; // a decoy in a string
+    // acquire(stores, fs, root) in a comment
+    let _ = loader.acquire(stores, fs, root);
+    let _ = other::acquire_lock(stores);
+    acquire(census, stores, fs, root, path, want);
+}
+
+fn run(cache: &ParseCache, rules: &[Rule]) {
+    let external = external_facts(cache.rule_census(), cache.stores(), cache.files(), rules, 9);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        super::external_facts(&super::RuleCensus::default(), &OnDisk, &Disk, &[], 1);
+    }
+}
+"""

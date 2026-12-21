@@ -51,19 +51,14 @@
 //! every arm asserts a clean verdict first, so the case can only ever be
 //! measuring evaluation and never a finding.
 //!
-//! `rules::rule_costs()` is process-global and cleared per `run`, so the arms
-//! live in one `#[test] fn`, read back between runs. Under nextest — which is how
-//! `mise run test` invokes this — that function owns its process. Under a bare
-//! `cargo test` a sibling could interleave, which is the hazard `mise.toml`
-//! documents for exactly this reason.
+//! Each run reads its own census off the cache it ran over (AU30), so no
+//! sibling case can interleave its rows with these.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fmt::Write as _;
 use std::time::Duration;
-
-use batten::rules;
 
 use crate::shell_retirement::{Head, install_module, repo, scan};
 
@@ -206,7 +201,9 @@ fn arm(name: &str, count: usize) -> (Duration, usize) {
     let mut counted: Option<usize> = None;
     for run in 0..RUNS {
         let region = stats_alloc::Region::new(crate::ALLOCATOR);
-        let scanned = scan(&root);
+        // A run of its own (AU30): its census is this run's cost alone.
+        let cache = batten::loader::config::ParseCache::off();
+        let scanned = scan(&cache, &root);
         let allocations = region.change().allocations;
         // A COUNT THAT MOVES BETWEEN RUNS OF ONE ARM IS NOT A COUNT. Asserted, not
         // assumed: the case's whole claim is that this number is the same on every
@@ -236,7 +233,7 @@ fn arm(name: &str, count: usize) -> (Duration, usize) {
                 .map(|finding| finding.rule.as_str())
                 .collect::<Vec<_>>()
         );
-        let costs = rules::rule_costs();
+        let costs = cache.rule_census().costs();
         let cost = costs
             .iter()
             .find(|cost| cost.rule == "shell retire partial")
