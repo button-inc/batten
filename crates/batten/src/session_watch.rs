@@ -802,6 +802,7 @@ pub fn envelope(report: &Report) -> crate::hook::Envelope {
         mode: None,
         forge: None,
         mediated: None,
+        reach: crate::hook::ReachMemo::default(),
     }
 }
 

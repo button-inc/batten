@@ -26351,7 +26351,7 @@ fn install_pending_for(
         Vec::new()
     } else {
         let roots = install_roots();
-        hook::command_programs(files, &envelope.command)
+        hook::command_programs(&envelope.reach, files, &envelope.command)
             .into_iter()
             .filter(|program| !SHELL_BUILTINS.contains(&program.as_str()))
             // `$T …` names what the shell expands at run time, not a file this

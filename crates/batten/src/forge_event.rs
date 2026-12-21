@@ -149,6 +149,7 @@ fn envelope(row: &CatalogRow, payload: &Value, repo: Option<String>) -> Envelope
             key,
         }),
         mediated: None,
+        reach: crate::hook::ReachMemo::default(),
     }
 }
 

@@ -3338,7 +3338,71 @@ pub struct Envelope {
     /// document all go through [`Envelope::tools`] and
     /// [`Envelope::arguments`]. `None` for every call that mediates nothing.
     pub mediated: Option<(String, Value)>,
+    /// This call's program reach, walked once and asked by every reader of
+    /// the call (CLOUD-2904 AU30): the call's value, never a process slot.
+    pub reach: ReachMemo,
 }
+
+/// One call's program reach, kept for that call alone (CLOUD-2904 AU30).
+///
+/// ONCE PER CALL, NOT ONCE PER ASKER: the document, the permission subject,
+/// the singleton check, the push test and the reset test each ask for the same
+/// command's reach; up to five walks of one call without it.
+///
+/// THE CALL'S VALUE, NOT A PROCESS SLOT: kept in one process-wide slot keyed by
+/// the git scope's epoch, two calls on two threads read one global epoch, so
+/// one was served the other's reach over another filesystem. Here the memo
+/// lives on the call's own envelope, which a call's one filesystem judges.
+///
+/// KEYED BY THE COMMAND IT WALKED: an envelope settled or changed in place
+/// walks again rather than answer for a command it no longer carries. A clone
+/// starts empty, since a cloned envelope is another call's value; and every
+/// memo compares equal, since what a call remembers is not what it is.
+#[derive(Default)]
+pub struct ReachMemo(std::sync::Mutex<Option<(String, std::sync::Arc<Vec<Value>>)>>);
+
+impl ReachMemo {
+    /// `command`'s reach over `files`: the kept answer when it was walked for
+    /// this very command, else a fresh walk, kept. The lock is not held across
+    /// the walk, which may ask again for a nested command.
+    pub(crate) fn of(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        command: &str,
+    ) -> std::sync::Arc<Vec<Value>> {
+        if let Ok(kept) = self.0.lock()
+            && let Some((walked, reach)) = kept.as_ref()
+            && walked == command
+        {
+            return std::sync::Arc::clone(reach);
+        }
+        let reach = program_reach(files, command);
+        if let Ok(mut kept) = self.0.lock() {
+            *kept = Some((command.to_owned(), std::sync::Arc::clone(&reach)));
+        }
+        reach
+    }
+}
+
+impl Clone for ReachMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for ReachMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReachMemo")
+    }
+}
+
+impl PartialEq for ReachMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ReachMemo {}
 
 /// The mode a host names when the turn may propose but not perform.
 ///
@@ -3893,6 +3957,7 @@ pub fn decode_named(harness: Harness, named: Option<&str>, value: &Value) -> Opt
     Some(Envelope {
         call_id: present_str(value, "tool_use_id"),
         mediated: mediated_mcp_call(&fields.command),
+        reach: crate::hook::ReachMemo::default(),
         ..fields
     })
 }
@@ -4054,6 +4119,7 @@ fn decode_fields(harness: Harness, value: &Value, raw_event: String) -> Envelope
         background_ceiling: background_ceiling(harness),
         forge: None,
         mediated: None,
+        reach: crate::hook::ReachMemo::default(),
     }
 }
 
@@ -9903,7 +9969,9 @@ pub fn permission_counted(envelope: &Envelope, granted: bool) -> bool {
 /// argument and never the host's `reason`, which is the classifier's text.
 #[must_use]
 pub fn permission_subject(files: &dyn crate::fsio::files::Files, envelope: &Envelope) -> String {
-    program_reach(files, &envelope.command)
+    envelope
+        .reach
+        .of(files, &envelope.command)
         .first()
         .and_then(|program| program.get("name"))
         .and_then(Value::as_str)
@@ -10675,7 +10743,7 @@ fn call_document_wanting(
             // asks whether the program is one the pin provides; it does not
             // re-parse the command to find out what the program was.
             "programs": if wants.reads("programs") {
-                batten_facts::json::json!(program_reach(files, &envelope.command).as_slice())
+                batten_facts::json::json!(envelope.reach.of(files, &envelope.command).as_slice())
             } else {
                 Value::Null
             },
@@ -10727,7 +10795,7 @@ fn call_document_wanting(
         if wants.reads("task-programs") {
             call.insert(
                 "task-programs".to_owned(),
-                task_programs(files, &envelope.command, facts.task_bodies),
+                task_programs(&envelope.reach, files, &envelope.command, facts.task_bodies),
             );
         }
         // THE DIRECTIVES A COMPACTED SESSION HAS NOT READ (17 Dec): the count
@@ -10966,6 +11034,7 @@ fn entry_tasks(
 /// spelling of what it runs, so a module that refuses a bare `cargo clippy`
 /// must not refuse `mise run lint` for containing one.
 pub(crate) fn task_programs(
+    memo: &ReachMemo,
     files: &dyn crate::fsio::files::Files,
     command: &str,
     bodies: &crate::taskset::TaskBodies,
@@ -10975,7 +11044,7 @@ pub(crate) fn task_programs(
     };
     let mut seen = std::collections::BTreeSet::new();
     let mut found: Vec<Value> = Vec::new();
-    let mut pending = program_reach(files, command).to_vec();
+    let mut pending = memo.of(files, command).to_vec();
     while let Some(entry) = pending.pop() {
         // THE CALL'S OWN ARGUMENTS ARE PART OF WHAT THE TASK RUNS: mise appends
         // them to the task's last `run` line. Dropped, `mise run test:filter -E
@@ -11223,56 +11292,26 @@ fn program_reach(
     files: &dyn crate::fsio::files::Files,
     command: &str,
 ) -> std::sync::Arc<Vec<batten_facts::json::Value>> {
-    // ONCE PER CALL, NOT ONCE PER ASKER (CLOUD-2904): the document, the
-    // permission subject, the singleton check, the push test and the reset
-    // test each asked for the same command's reach — up to five walks of one
-    // call. The last answer is kept for the life of ONE hook call's scope
-    // (`git::open_scope`, keyed by its epoch) and handed out shared: kept per
-    // thread instead, an answer from one in-process decision was served to the
-    // next, which `preapprove::a_destructive_shell_write_is_left_to_the_host_in_auto`
-    // caught. Outside a scope every ask walks.
-    //
-    // ONE PROCESS-WIDE SLOT, NOT A THREAD'S (CLOUD-2904): the epoch is global, so
-    // the key is exact whichever thread asks, and nothing binds to the thread a
-    // call started on.
-    type Held = Option<(u64, String, std::sync::Arc<Vec<batten_facts::json::Value>>)>;
-    static LAST: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
-    let walk = || {
-        std::sync::Arc::new(reach_into(
-            command,
-            false,
-            None,
-            REACH_DEPTH,
-            call_stage(files),
-        ))
-    };
-    let Some(epoch) = crate::git::scope_epoch() else {
-        return walk();
-    };
-    // The lock is not held across the walk, which may ask again for a nested
-    // command.
-    if let Ok(last) = LAST.lock()
-        && let Some((at, held, reach)) = last.as_ref()
-        && *at == epoch
-        && held == command
-    {
-        return std::sync::Arc::clone(reach);
-    }
-    let reach = walk();
-    if let Ok(mut last) = LAST.lock() {
-        *last = Some((epoch, command.to_owned(), std::sync::Arc::clone(&reach)));
-    }
-    reach
+    // Every ask walks: a call keeps its answer on its own envelope
+    // (`ReachMemo::of`), never in a process slot (CLOUD-2904 AU30).
+    std::sync::Arc::new(reach_into(
+        command,
+        false,
+        None,
+        REACH_DEPTH,
+        call_stage(files),
+    ))
 }
 
 /// The command words of `command`'s programs, as `input.call.programs[]`
 /// carries them (CLOUD-2840): what a host resolves on `PATH` to run each.
 #[must_use]
 pub(crate) fn command_programs(
+    memo: &ReachMemo,
     files: &dyn crate::fsio::files::Files,
     command: &str,
 ) -> Vec<String> {
-    program_reach(files, command)
+    memo.of(files, command)
         .iter()
         .filter_map(|program| program["program"].as_str().map(str::to_owned))
         .collect()
@@ -15180,7 +15219,9 @@ pub(crate) fn tasks_started(
     files: &dyn crate::fsio::files::Files,
     envelope: &Envelope,
 ) -> Vec<String> {
-    program_reach(files, &envelope.command)
+    envelope
+        .reach
+        .of(files, &envelope.command)
         .iter()
         .filter(|entry| {
             entry
@@ -15205,22 +15246,26 @@ pub(crate) fn tasks_started(
 /// [`destructive_reset_target`] steps past them.
 #[must_use]
 pub(crate) fn pushes_git(files: &dyn crate::fsio::files::Files, envelope: &Envelope) -> bool {
-    program_reach(files, &envelope.command).iter().any(|entry| {
-        let arguments: Vec<&str> = entry
-            .get("arguments")
-            .and_then(batten_facts::json::Value::as_array)
-            .map_or_default(|list| {
-                list.iter()
-                    .filter_map(batten_facts::json::Value::as_str)
-                    .collect()
-            });
-        entry
-            .get("name")
-            .and_then(batten_facts::json::Value::as_str)
-            == Some("git")
-            && subcommand_index(&arguments, &GIT_VALUE_OPTIONS)
-                .is_some_and(|verb| arguments[verb] == "push")
-    })
+    envelope
+        .reach
+        .of(files, &envelope.command)
+        .iter()
+        .any(|entry| {
+            let arguments: Vec<&str> = entry
+                .get("arguments")
+                .and_then(batten_facts::json::Value::as_array)
+                .map_or_default(|list| {
+                    list.iter()
+                        .filter_map(batten_facts::json::Value::as_str)
+                        .collect()
+                });
+            entry
+                .get("name")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some("git")
+                && subcommand_index(&arguments, &GIT_VALUE_OPTIONS)
+                    .is_some_and(|verb| arguments[verb] == "push")
+        })
 }
 
 /// The target of a `git reset --hard` in this call, if it makes one (CLOUD-462).
@@ -15243,7 +15288,7 @@ pub(crate) fn destructive_reset_target(
     files: &dyn crate::fsio::files::Files,
     envelope: &Envelope,
 ) -> Option<String> {
-    let reach = program_reach(files, &envelope.command);
+    let reach = envelope.reach.of(files, &envelope.command);
     for entry in reach.iter() {
         let name = entry
             .get("name")
@@ -16830,6 +16875,7 @@ mod tests {
             result: Value::Null,
             command: command.to_owned(),
             mediated: mediated_mcp_call(command),
+            reach: crate::hook::ReachMemo::default(),
             writes: None,
             reads: None,
             cwd: None,
@@ -16892,6 +16938,7 @@ mod tests {
             mode: None,
             forge: None,
             mediated: None,
+            reach: crate::hook::ReachMemo::default(),
         }
     }
 
@@ -18734,6 +18781,43 @@ mod tests {
     ///
     /// Fails by: an append, an array assignment, a function's name or a call
     /// to it extracted as a program; or a real program in the script missed.
+    /// A call's program reach is its own (CLOUD-2904 AU30): two calls carrying
+    /// one command over two filesystems each read their own script, and a call
+    /// whose command changes in place walks again.
+    ///
+    /// Fails by: a reach kept anywhere but the call's own envelope — one slot
+    /// shared by calls serves the second call the first call's script.
+    #[test]
+    fn a_calls_program_reach_is_its_own() {
+        let pushing = crate::fsio::files::Memory::new();
+        let script = pushing.scratch("hook-reach-own").join("s.sh");
+        pushing
+            .replace_at(&script, "git push origin main\n")
+            .expect("an in-memory script");
+        let listing = crate::fsio::files::Memory::new();
+        assert_eq!(
+            listing.scratch("hook-reach-own").join("s.sh"),
+            script,
+            "both stores hold the script at one path"
+        );
+        listing
+            .replace_at(&script, "ls\n")
+            .expect("an in-memory script");
+        let command = format!("sh {}", script.display());
+        let mut first = envelope(&command);
+        let second = envelope(&command);
+        assert!(super::pushes_git(&pushing, &first), "its script pushes");
+        assert!(
+            !super::pushes_git(&listing, &second),
+            "another call over another store reads its own script"
+        );
+        first.command = String::from("ls");
+        assert!(
+            !super::pushes_git(&pushing, &first),
+            "a command changed in place is walked again"
+        );
+    }
+
     #[test]
     fn a_sourced_scripts_functions_and_assignments_are_no_programs() {
         let files = crate::fsio::files::Memory::new();
@@ -18745,7 +18829,11 @@ mod tests {
             )
             .expect("an in-memory script");
         assert!(!script.exists(), "the script lives in the store alone");
-        let programs = super::command_programs(&files, &format!("source {}", script.display()));
+        let programs = super::command_programs(
+            &crate::hook::ReachMemo::default(),
+            &files,
+            &format!("source {}", script.display()),
+        );
         assert!(
             programs.iter().any(|program| program == "cargo"),
             "{programs:?}"
@@ -18778,7 +18866,13 @@ mod tests {
     /// an install behind a same-named function reaches no module.
     #[test]
     fn a_function_name_hides_only_a_later_unwrapped_call() {
-        let programs = |text: &str| super::command_programs(&crate::fsio::files::Disk, text);
+        let programs = |text: &str| {
+            super::command_programs(
+                &crate::hook::ReachMemo::default(),
+                &crate::fsio::files::Disk,
+                text,
+            )
+        };
         for (text, program) in [
             ("git push --force origin main; git() { :; }", "git"),
             ("mise() { :; }; env mise install", "mise"),
@@ -18823,7 +18917,13 @@ mod tests {
     /// definition, so `git` is reached in none of these.
     #[test]
     fn a_function_call_reaches_the_program_its_arguments_name() {
-        let programs = |text: &str| super::command_programs(&crate::fsio::files::Disk, text);
+        let programs = |text: &str| {
+            super::command_programs(
+                &crate::hook::ReachMemo::default(),
+                &crate::fsio::files::Disk,
+                text,
+            )
+        };
         for text in [
             "sudo() { \"$@\"; }; sudo git push --force origin main",
             "env() { \"$@\"; }; env git push --force origin main",
@@ -18876,7 +18976,13 @@ mod tests {
     /// removed, still hiding the forced push after it.
     #[test]
     fn an_uncertain_or_removed_definition_hides_no_program() {
-        let programs = |text: &str| super::command_programs(&crate::fsio::files::Disk, text);
+        let programs = |text: &str| {
+            super::command_programs(
+                &crate::hook::ReachMemo::default(),
+                &crate::fsio::files::Disk,
+                text,
+            )
+        };
         for text in [
             "false && git() { :; }; git push --force origin main",
             "true || git() { :; }; git push --force origin main",
@@ -18923,7 +19029,11 @@ mod tests {
             "touched() { echo x; }; cat <(touched)",
             "touched() { echo x; }; out=$(touched)",
         ] {
-            let programs = super::command_programs(&crate::fsio::files::Disk, text);
+            let programs = super::command_programs(
+                &crate::hook::ReachMemo::default(),
+                &crate::fsio::files::Disk,
+                text,
+            );
             assert!(
                 !programs.iter().any(|found| found == "touched"),
                 "`{text}`: {programs:?}"
@@ -18963,7 +19073,13 @@ mod tests {
     /// or a clustered, long or abbreviated split string read as an option.
     #[test]
     fn an_empty_segment_and_every_split_string_spelling_reach_the_program() {
-        let programs = |text: &str| super::command_programs(&crate::fsio::files::Disk, text);
+        let programs = |text: &str| {
+            super::command_programs(
+                &crate::hook::ReachMemo::default(),
+                &crate::fsio::files::Disk,
+                text,
+            )
+        };
         for text in [
             "cd /tmp\ngit push --force origin main; ''",
             "cd /tmp\ngit push --force origin main; \"\"",
@@ -23198,6 +23314,7 @@ deny contains "refused by themodule" if {
             mode: None,
             forge: None,
             mediated: None,
+            reach: crate::hook::ReachMemo::default(),
         };
         assert!(
             policy.required_checks_for(&read).is_empty(),
@@ -25660,15 +25777,18 @@ deny contains "refused by themodule" if {
             .collect(),
         );
         let nextest = |command: &str| -> Vec<Vec<String>> {
-            task_programs(&crate::fsio::files::Disk, command, &bodies)
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|program| program["subcommand"] == "nextest")
-                .map(|program| {
-                    batten_facts::json::from_value(program["arguments"].clone()).unwrap()
-                })
-                .collect()
+            task_programs(
+                &crate::hook::ReachMemo::default(),
+                &crate::fsio::files::Disk,
+                command,
+                &bodies,
+            )
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|program| program["subcommand"] == "nextest")
+            .map(|program| batten_facts::json::from_value(program["arguments"].clone()).unwrap())
+            .collect()
         };
         assert_eq!(
             nextest("mise run filter -E 'test(x)'"),
@@ -25709,12 +25829,17 @@ deny contains "refused by themodule" if {
             .collect(),
         );
         let names = |command: &str| -> Vec<String> {
-            task_programs(&crate::fsio::files::Disk, command, &bodies)
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|entry| entry["name"].as_str().unwrap().to_owned())
-                .collect()
+            task_programs(
+                &crate::hook::ReachMemo::default(),
+                &crate::fsio::files::Disk,
+                command,
+                &bodies,
+            )
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .collect()
         };
         let reached = names("mise run outer");
         assert!(reached.contains(&"batten".to_owned()), "{reached:?}");
@@ -25726,6 +25851,7 @@ deny contains "refused by themodule" if {
         );
         assert_eq!(
             task_programs(
+                &crate::hook::ReachMemo::default(),
                 &crate::fsio::files::Disk,
                 "ls",
                 &crate::facts::Look::CouldNotLook

@@ -739,7 +739,12 @@ run = ["batten", "check"]
         assert!(tasks.contains_key("lint") && tasks.contains_key("ci"));
         assert_eq!(bodies, Look::CouldNotLook);
         assert_eq!(
-            crate::hook::task_programs(&crate::fsio::files::Disk, "mise run lint", &bodies),
+            crate::hook::task_programs(
+                &crate::hook::ReachMemo::default(),
+                &crate::fsio::files::Disk,
+                "mise run lint",
+                &bodies
+            ),
             batten_facts::json::Value::Null
         );
     }
