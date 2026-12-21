@@ -4124,7 +4124,7 @@ fn decode_fields(harness: Harness, value: &Value, raw_event: String) -> Envelope
         agent: present_str(value, "agent_id"),
         start_source: present_str(value, "source"),
         call_id: None,
-        background_ceiling: background_ceiling(harness),
+        background_ceiling: None,
         forge: None,
         mediated: None,
         reach: crate::hook::ReachMemo::default(),
@@ -4133,13 +4133,18 @@ fn decode_fields(harness: Harness, value: &Value, raw_event: String) -> Envelope
 
 /// The host's background ceiling, for the one host that reports one
 /// (CLOUD-2365): Claude Code, from the two variables its hook spawn inherits.
-fn background_ceiling(harness: Harness) -> Option<u64> {
+///
+/// Read from the run's environment (CLOUD-2904 AU30), never at decode: a
+/// payload decodes the same wherever it is read, and the run that adjudicates
+/// it states the host it answers for.
+pub(crate) fn background_ceiling(
+    cache: &crate::config::ParseCache,
+    harness: Harness,
+) -> Option<u64> {
     (harness == Harness::ClaudeCode).then(|| {
-        // Through the host-environment seam (CLOUD-2904), so an in-process
-        // adjudication pins what the spawned hook would.
         background_max(
-            batten_ambient::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
-            batten_ambient::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
+            cache.env().var("BASH_MAX_TIMEOUT_MS").as_deref(),
+            cache.env().var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
         )
     })
 }
@@ -24004,16 +24009,23 @@ deny contains "refused by themodule" if {
     /// Fails by: answering for another host, or a constant for Claude.
     #[test]
     fn only_claude_code_reports_a_background_ceiling() {
+        let raised = <crate::config::ParseCache>::off().with_host_env(
+            batten_ambient::host::HostEnv::default()
+                .set("BASH_MAX_TIMEOUT_MS", "604800000")
+                .unset("BASH_DEFAULT_TIMEOUT_MS"),
+        );
         assert_eq!(
-            background_ceiling(Harness::ClaudeCode),
-            Some(background_max(
-                batten_ambient::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
-                batten_ambient::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
-            ))
+            background_ceiling(&raised, Harness::ClaudeCode),
+            Some(background_max(Some("604800000"), None))
         );
         // The host's floor, whatever its two variables say.
-        assert!(background_ceiling(Harness::ClaudeCode).is_some_and(|ms| ms >= 7_200_000));
-        assert_eq!(background_ceiling(Harness::Cursor), None);
+        let unset = <crate::config::ParseCache>::off().with_host_env(
+            batten_ambient::host::HostEnv::default()
+                .unset("BASH_MAX_TIMEOUT_MS")
+                .unset("BASH_DEFAULT_TIMEOUT_MS"),
+        );
+        assert!(background_ceiling(&unset, Harness::ClaudeCode).is_some_and(|ms| ms >= 7_200_000));
+        assert_eq!(background_ceiling(&raised, Harness::Cursor), None);
     }
 
     /// Cursor's renamed events normalize to their concepts.

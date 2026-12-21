@@ -26925,7 +26925,7 @@ fn run_hook(
         return Ok(code);
     }
     let Some((raw, envelope, spilled, _spool)) =
-        decode_payload((harness, named), payload, mode, err)?
+        decode_payload(cache, (harness, named), payload, mode, err)?
     else {
         return Ok(ExitCode::Success);
     };
@@ -27023,7 +27023,8 @@ pub fn adjudicate_payload_promoted(
             files: cache.shared_files(),
         },
     };
-    let Some((raw, envelope, spilled, _spool)) = decode_payload((harness, None), read, mode, err)?
+    let Some((raw, envelope, spilled, _spool)) =
+        decode_payload(cache, (harness, None), read, mode, err)?
     else {
         return Ok(ExitCode::Success);
     };
@@ -28132,6 +28133,7 @@ struct Payload {
 /// not an option — the stream is consumed — and re-serializing the envelope would
 /// hand a handler a document the host never sent.
 fn decode_payload(
+    cache: &config::ParseCache,
     // The host's dialect, and the event the call's registration named on argv.
     (harness, named): (crate::config_model::Harness, Option<&str>),
     payload: Payload,
@@ -28139,10 +28141,13 @@ fn decode_payload(
     err: &mut dyn Write,
 ) -> Result<Option<HookRead>> {
     let Payload { streamed, spool } = payload;
-    let Some(envelope) = hook::decode_named(harness, named, &streamed.value) else {
+    let Some(mut envelope) = hook::decode_named(harness, named, &streamed.value) else {
         output::message(mode, Verbosity::Normal, err, UNDECODABLE_PAYLOAD)?;
         return Ok(None);
     };
+    // THE HOST'S CEILING IS THE RUN'S (CLOUD-2904 AU30): the payload decodes
+    // the same anywhere; the run adjudicating it states the host it answers for.
+    envelope.background_ceiling = hook::background_ceiling(cache, harness);
     // THE DOCUMENT HANDLERS READ IS THE HOST'S OWN BYTES (CLOUD-2224), read
     // back from the spool, which holds at most the bound when nothing spilled.
     // A spilled payload is by definition one memory must not hold, so there the

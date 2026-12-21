@@ -564,6 +564,31 @@ fn a_raised_host_maximum_is_the_pinned_timeout() {
     assert_eq!(updated["timeout"], 604_800_000, "{updated}");
 }
 
+/// The host's raised maximum is read from the run that adjudicates the call
+/// (CLOUD-2904 AU30): stated on the run alone, with the process's own scope
+/// untouched, it is still the pinned timeout.
+///
+/// Fails by: the ceiling read from the process environment (or at decode),
+/// which never holds the run's maximum, pinning the two-hour default instead.
+#[test]
+fn a_host_maximum_stated_on_the_run_alone_is_the_pinned_timeout() {
+    let payload = background(&batten_facts::json::json!({
+        "command": "mise run mutant",
+        "run_in_background": true,
+    }));
+    // A maximum no host sets by default, so only the run can have stated it.
+    let env = common::session_env().set("BASH_MAX_TIMEOUT_MS", "500000000");
+    let (code, out, err) =
+        common::adjudicate_on_the_run(env, &root(), &["--harness", "claude-code"], &payload);
+    assert_ne!(code, Some(3), "the verb answered: {err}");
+    let documents = out
+        .lines()
+        .filter_map(|line| batten_facts::json::from_str(line).ok())
+        .collect();
+    let updated = updated_in(documents).expect("the grant carries the rewrite");
+    assert_eq!(updated["timeout"], 500_000_000, "{updated}");
+}
+
 #[test]
 fn an_explicit_timeout_is_left_alone() {
     let payload = background(&batten_facts::json::json!({

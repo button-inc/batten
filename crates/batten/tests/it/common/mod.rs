@@ -5865,9 +5865,34 @@ pub(crate) fn policy_in_session(
 
 /// [`adjudicate_as`] under `env` in place of [`spawn_env`]: a case that means a
 /// host variable (`BASH_MAX_TIMEOUT_MS`, say) sets it on the spawn's scope,
-/// as a spawned case sets it on the child (CLOUD-2904).
+/// as a spawned case sets it on the child (CLOUD-2904). The run's parse cache
+/// carries `env` too, so a read already on the run sees it either way.
 pub(crate) fn adjudicate_under(
     env: batten_ambient::host::HostEnv,
+    dir: &Path,
+    flags: &[&str],
+    payload: &str,
+) -> (Option<i32>, String, String) {
+    adjudicate_scoped(env, true, dir, flags, payload)
+}
+
+/// [`adjudicate_under`] with `env` stated on the RUN alone, the process slot
+/// left as the host's (CLOUD-2904 AU30): a case proving a read moved onto the
+/// run, where a read of the process would miss `env`.
+pub(crate) fn adjudicate_on_the_run(
+    env: batten_ambient::host::HostEnv,
+    dir: &Path,
+    flags: &[&str],
+    payload: &str,
+) -> (Option<i32>, String, String) {
+    adjudicate_scoped(env, false, dir, flags, payload)
+}
+
+/// The in-process adjudication both of the above share; `on_slot` also holds
+/// `env` as the process's scope for reads not yet on the run.
+fn adjudicate_scoped(
+    env: batten_ambient::host::HostEnv,
+    on_slot: bool,
     dir: &Path,
     flags: &[&str],
     payload: &str,
@@ -5909,12 +5934,10 @@ pub(crate) fn adjudicate_under(
     // THE SPAWN'S ENVIRONMENT, IN PROCESS (CLOUD-2904): what [`batten_as`] pins
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
-    let answered = batten_ambient::host::with_env(env, || {
+    let cache = batten::loader::config::ParseCache::off().with_host_env(env.clone());
+    let mut decide = || {
         batten::adjudicate_payload_promoted(
-            (
-                &batten::loader::config::ParseCache::off(),
-                &batten::rest::Fixture::live(),
-            ),
+            (&cache, &batten::rest::Fixture::live()),
             harness,
             instant,
             promoted,
@@ -5922,7 +5945,12 @@ pub(crate) fn adjudicate_under(
             &mut out,
             &mut err,
         )
-    });
+    };
+    let answered = if on_slot {
+        batten_ambient::host::with_env(env, decide)
+    } else {
+        decide()
+    };
     let code = match answered {
         Ok(code) => code.code(),
         Err(failure) => {
