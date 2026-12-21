@@ -92,7 +92,9 @@ pub fn root_under(parent: &Path) -> Option<PathBuf> {
         }
         retire_directories(&root);
         if let (Ok(units), Ok(exe)) = (
-            crate::unit_store::open_shared(&root.join(STORE)),
+            // The partition claim is the disk cache's own bookkeeping: this
+            // directory is on the disk, so its store is the disk's.
+            crate::unit_store::Stores::open(&crate::unit_store::OnDisk, &root.join(STORE)),
             std::env::current_exe(),
         ) {
             claim_path(&units, &exe.to_string_lossy(), name);

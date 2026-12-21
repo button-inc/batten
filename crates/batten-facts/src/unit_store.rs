@@ -319,7 +319,11 @@ static SHARED: std::sync::LazyLock<
 /// # Errors
 ///
 /// As [`open`].
-pub fn open_shared(path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
+///
+/// Reached only through [`OnDisk`], the run's disk stores: a caller holding a
+/// run opens through its [`Stores`], so a case's in-memory set is never
+/// bypassed for the disk.
+fn open_shared(path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
     let mut shared = SHARED
         .lock()
         .map_err(|_| OpenError::Other("the shared store cache is poisoned".to_owned()))?;

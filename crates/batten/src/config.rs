@@ -3685,10 +3685,10 @@ pub struct ParseCache {
     /// this value (AU26), so two readers in one process never answer from each
     /// other's working directory or filesystem.
     last_canonical: std::sync::Mutex<Option<(Asked, String)>>,
-    /// Where this value files its entries, see [`Entries`].
-    entries: Entries,
     /// Where the run keeps its unit stores (CLOUD-2904 AU31): set when the
     /// run is built, `None` being the disk; a case hands an in-memory one.
+    /// The parse cache files its own entries there too, so a case holding an
+    /// in-memory set caches no parse on the disk.
     stores: Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
     /// The findings store's records as last read, see [`crate::findings::Memo`]:
     /// held on this value (AU30, AU31), so two runs in one process never answer
@@ -3696,46 +3696,14 @@ pub struct ParseCache {
     findings: std::sync::Mutex<crate::findings::Memo>,
 }
 
-/// WHERE A [`ParseCache`] FILES ITS ENTRIES (CLOUD-2904, AU31): the unit store
-/// under its directory on disk, as the binary always did, or a store the value
-/// owns — redb's `InMemoryBackend` in a case, so no case shares a store, and
-/// none reaches the disk to cache a parse.
-#[derive(Debug)]
-enum Entries {
-    /// The unit store beside the entry's path.
-    OnDisk,
-    /// A store this value owns, keyed by the entry's partition and file name.
-    Held(std::sync::Arc<batten_facts::unit_store::Units>),
-}
-
-/// The entry filed at `path` under exactly `key`, from wherever `cache` files.
+/// The entry filed at `path` under exactly `key`, in the run's unit stores.
 fn read_entry(cache: &ParseCache, path: &Path, key: &str) -> Option<crate::cache::Body> {
-    let stores = cache.stores();
-    match &cache.entries {
-        Entries::OnDisk => batten_facts::cache::read(stores, path, key),
-        Entries::Held(units) => crate::cache::read_in(units, &held_row(path)?, key),
-    }
+    batten_facts::cache::read(cache.stores(), path, key)
 }
 
-/// File `body` at `path` under `key`, wherever `cache` files. Best-effort.
+/// File `body` at `path` under `key`, in the run's unit stores. Best-effort.
 fn write_entry(cache: &ParseCache, path: &Path, key: &str, body: &[u8]) {
-    let stores = cache.stores();
-    match &cache.entries {
-        Entries::OnDisk => batten_facts::cache::write(stores, path, key, body),
-        Entries::Held(units) => {
-            if let Some(row) = held_row(path) {
-                crate::cache::write_in(units, &row, key, body);
-            }
-        }
-    }
-}
-
-/// An entry's row in a held store: its partition and file name, as the disk
-/// store keys it.
-fn held_row(path: &Path) -> Option<Vec<u8>> {
-    let partition = path.parent()?.file_name()?.to_str()?;
-    let name = path.file_name()?.to_str()?;
-    Some(format!("{partition}/{name}").into_bytes())
+    batten_facts::cache::write(cache.stores(), path, key, body);
 }
 
 /// What [`canonical_source`] was asked: the spelling, and the working directory
@@ -3760,7 +3728,6 @@ impl ParseCache {
             last_text: std::sync::Mutex::new(None),
             files: None,
             last_canonical: std::sync::Mutex::new(None),
-            entries: Entries::OnDisk,
             stores: None,
             findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }
@@ -3793,14 +3760,6 @@ impl ParseCache {
         self.stores
             .as_deref()
             .unwrap_or(&batten_facts::unit_store::OnDisk)
-    }
-
-    /// This cache filing its entries in `store` rather than on disk (CLOUD-2904
-    /// AU31): a store the caller owns, an in-memory one in a case.
-    #[must_use]
-    pub fn with_store(mut self, store: std::sync::Arc<batten_facts::unit_store::Units>) -> Self {
-        self.entries = Entries::Held(store);
-        self
     }
 
     /// This cache reading through `files` rather than the disk (CLOUD-2904
@@ -5516,6 +5475,31 @@ mod tests {
         ));
     }
 
+    /// A parse the cache remembers is filed in the run's own unit stores
+    /// (AU31): a second run over the same directory, holding its own stores,
+    /// never reads it — one filed on the disk would answer both.
+    #[test]
+    fn a_remembered_parse_is_filed_in_the_runs_own_stores() {
+        let ours = held_cache();
+        let text = "version = 1\n# filed in our own stores\n";
+        parse_remembered_with(&ours, text, "batten.toml", true).unwrap();
+        assert!(
+            matches!(
+                forge_from_cache(&ours, text, "batten.toml"),
+                CachedForge::Held(_)
+            ),
+            "premise: the run that filed the parse reads it back"
+        );
+        let theirs = held_cache();
+        assert!(
+            matches!(
+                forge_from_cache(&theirs, text, "batten.toml"),
+                CachedForge::Missed
+            ),
+            "another run's stores hold none of this run's parses"
+        );
+    }
+
     /// Where a held cache's filesystem keeps a case's authorities.
     const HELD_ROOT: &str = "/batten-config-case";
 
@@ -5526,9 +5510,8 @@ mod tests {
     fn held_cache() -> ParseCache {
         super::ParseCache::at(&Path::new(HELD_ROOT).join("state"))
             .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
-            .with_store(std::sync::Arc::new(
-                batten_facts::unit_store::open_in_memory("config-case")
-                    .expect("an in-memory unit store"),
+            .with_stores(std::sync::Arc::new(
+                batten_facts::unit_store::InMemory::default(),
             ))
     }
 
