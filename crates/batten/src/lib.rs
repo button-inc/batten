@@ -4830,7 +4830,7 @@ fn run_startup(
     let config = resolve::resolve(cache, root, overrides)?;
     let here = root;
     // THE BUILT-IN STEP FIRST, with or without a `batten.toml` (CLOUD-2953).
-    let (registration, warnings) = startup::registration(cache.files(), here, repair);
+    let (registration, warnings) = startup::registration(cache, cache.files(), here, repair);
     let mut outcomes = vec![registration];
     outcomes.extend(if repair {
         startup::repair(cache, here, &config.startup)
@@ -12437,12 +12437,12 @@ fn run_wiring_register(
             owed |= !events.is_empty();
         }
     }
-    let Some(home) = crate::hook::home_dir() else {
+    let Some(home) = crate::hook::home_dir(cache) else {
         return Err(UsageError::raise(
             "wiring register: no home directory resolves, so there is no user level to register at",
         ));
     };
-    let done = wiring::register_user(cache.files(), &home, Some(&repo), check)?;
+    let done = wiring::register_user(cache, cache.files(), &home, Some(&repo), check)?;
     let verb = if done.written { "registered" } else { "owed" };
     for (harness, surface) in &done.owed {
         output::message(
@@ -12484,11 +12484,11 @@ fn run_wiring_reclaim(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let home = hook::home_dir();
+    let home = hook::home_dir(cache);
     wiring_reclaim_on(
         (cache, hook_authority_root()),
         home.as_deref(),
-        &hook::process_env,
+        &|key| cache.env().var_os(key),
         Reclaim {
             yes,
             dry_run,
@@ -12519,7 +12519,7 @@ pub struct Reclaim {
 pub fn wiring_reclaim_on(
     (cache, repo): (&config::ParseCache, &Path),
     home: Option<&Path>,
-    env: &hook::EnvRead,
+    env: &hook::EnvRead<'_>,
     flags: Reclaim,
     mode: Mode,
     overrides: &Overrides,
@@ -31026,7 +31026,7 @@ impl session_setup::Steps for SessionSteps<'_> {
         let _ = crate::pinned::refresh(self.root);
         // The built-in harness registration first, as `startup --repair` runs
         // it (CLOUD-2953): this is the path rows run on since CLOUD-2840.
-        let _ = startup::registration(cache.files(), self.root, true);
+        let _ = startup::registration(cache, cache.files(), self.root, true);
         let _ = startup::repair(cache, self.root, rows);
     }
 

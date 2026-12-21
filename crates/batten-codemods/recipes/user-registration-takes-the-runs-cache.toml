@@ -1,0 +1,70 @@
+requires = "^1.18"
+summary = "A user-level registration reads the run's environment (CLOUD-2904 AU30): `wiring::register_user`, `hook::disposable_here` and `hook::user_config_path` take the run's parse cache, so whether the machine is disposable and where Claude Code's user directory lives are the run's answers, not the process's; the wiring cases bind a fresh cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/wiring.rs",
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/startup.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "register_user",
+    "wiring::register_user",
+    "crate::wiring::register_user",
+    "disposable_here",
+    "hook::disposable_here",
+    "user_config_path",
+    "hook::user_config_path",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "bind-at-entry", within = [
+    "a_check_owes_the_user_surface_only_where_disposable_and_writes_nothing",
+    "a_disarm_reports_whether_its_environment_is_disposable",
+    "a_foreign_merged_hook_is_removed_or_reported",
+    "a_merged_sibling_is_counted_and_reclaimed_only_where_disposable",
+    "a_repository_beside_the_home_does_not_hide_the_user_surface",
+    "a_user_surface_is_owned_only_where_disposable",
+    "a_user_surface_that_is_the_committed_one_is_skipped",
+  ], statement = "let cache = crate::config::ParseCache::off();" },
+]
+
+[[fixtures]]
+before = """
+pub fn register_user(files: &dyn Files, home: &Path, check: bool) -> Result<UserRegistration> {
+    let note = "hook::disposable_here(Some(home))"; // a decoy in a string
+    let authoritative = hook::disposable_here(Some(home));
+    let path = hook::user_config_path(Harness::ClaudeCode, home, ".claude/settings.json");
+    let other = std::env::home_dir();
+    Ok(UserRegistration::new(authoritative, path))
+}
+
+fn holder(cache: &crate::config::ParseCache, home: &Path) {
+    let done = wiring::register_user(cache.files(), home, true);
+}
+
+#[test]
+fn a_user_surface_is_owned_only_where_disposable() {
+    let done = register_user(&files, &home, false).unwrap();
+    assert_eq!(done.authoritative, hook::disposable_here(Some(&home)));
+}
+"""
+after = """
+pub fn register_user(cache: &crate::config::ParseCache, files: &dyn Files, home: &Path, check: bool) -> Result<UserRegistration> {
+    let note = "hook::disposable_here(Some(home))"; // a decoy in a string
+    let authoritative = hook::disposable_here(cache, Some(home));
+    let path = hook::user_config_path(cache, Harness::ClaudeCode, home, ".claude/settings.json");
+    let other = std::env::home_dir();
+    Ok(UserRegistration::new(authoritative, path))
+}
+
+fn holder(cache: &crate::config::ParseCache, home: &Path) {
+    let done = wiring::register_user(cache, cache.files(), home, true);
+}
+
+#[test]
+fn a_user_surface_is_owned_only_where_disposable() {
+    let cache = crate::config::ParseCache::off();
+    let done = register_user(&cache, &files, &home, false).unwrap();
+    assert_eq!(done.authoritative, hook::disposable_here(&cache, Some(&home)));
+}
+"""

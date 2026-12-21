@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "234feeca71b65c1eb6dbaa263d1cf513fd0d805462593a1979ab8c7caa84d507" }
+engine = { source = "c90634a9f141c18d9488335b45190efef0c0ae4b65cf4e4162400fb2c7882186" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23210,3 +23210,15 @@ file = "crates/batten-codemods/recipes/engine-kept-takes-the-runs-cache.toml"
 [[codemod]]
 name = "policy-from-resolved-takes-the-runs-cache"
 file = "crates/batten-codemods/recipes/policy-from-resolved-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "home-dir-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/home-dir-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "env-read-borrows"
+file = "crates/batten-codemods/recipes/env-read-borrows.toml"
+
+[[codemod]]
+name = "user-registration-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/user-registration-takes-the-runs-cache.toml"

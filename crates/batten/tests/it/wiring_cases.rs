@@ -98,7 +98,7 @@ mod reclaim {
 
     /// Parse `argv` with the real parser and answer `wiring reclaim` or
     /// `doctor hooks` in process, in `repo`, under `home` and `env`.
-    fn answer(repo: &Path, home: &Path, env: &hook::EnvRead, args: &[&str]) -> Ran {
+    fn answer(repo: &Path, home: &Path, env: &hook::EnvRead<'_>, args: &[&str]) -> Ran {
         let words: Vec<OsString> = std::iter::once("batten")
             .chain(args.iter().copied())
             .map(OsString::from)

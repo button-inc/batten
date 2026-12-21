@@ -367,7 +367,7 @@ pub(crate) fn reclaim_in(
     dir: &Path,
     home: &Path,
     dry_run: bool,
-    env: &hook::EnvRead,
+    env: &hook::EnvRead<'_>,
 ) -> Result<Reclaimed> {
     // WHOSE `$HOME` IS THIS (CLOUD-1383). The census below is right about WHAT is
     // a sibling on either kind of machine; what it cannot know is whether removing
@@ -646,13 +646,14 @@ pub struct UserRegistration {
 /// When an owed surface cannot be written back. A surface that will not parse
 /// is left alone.
 pub fn register_user(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     home: &Path,
     repo: Option<&Path>,
     check: bool,
 ) -> Result<UserRegistration> {
     let mut out = UserRegistration {
-        authoritative: hook::disposable_here(Some(home)),
+        authoritative: hook::disposable_here(cache, Some(home)),
         ..UserRegistration::default()
     };
     let mut planned: Vec<(PathBuf, batten_facts::json::Value)> = Vec::new();
@@ -663,7 +664,7 @@ pub fn register_user(
         let command = hook::wiring_command(*harness);
         let user = harness.user_surface();
         for surface in harness.merge_surfaces() {
-            let path = hook::user_config_path(*harness, home, surface);
+            let path = hook::user_config_path(cache, *harness, home, surface);
             // The lexical arm covers a surface not yet written: `same_file`
             // canonicalizes, so a missing file at a home that IS the checkout
             // would otherwise be judged the user's and owed.
@@ -1082,7 +1083,7 @@ pub(crate) fn disarm_in(
     home: &Path,
     declared: &[Disarm],
     dry_run: bool,
-    env: &hook::EnvRead,
+    env: &hook::EnvRead<'_>,
 ) -> Result<Disarmed> {
     // The posture gate is [`reclaim`]'s, and sharing it is the point: a machine
     // whose home directory is somebody's own must not have its scripts rewritten
@@ -1716,21 +1717,26 @@ mod tests {
 
     #[test]
     fn a_user_surface_that_is_the_committed_one_is_skipped() {
+        let cache = crate::config::ParseCache::off();
         let files = crate::fsio::files::Memory::new();
         // A checkout AT the home: the user surface is the committed file, which
         // is never this verb's subject.
         let home = files.scratch("register-user-at-home");
-        let done = register_user(&files, &home, Some(&home), true).unwrap();
+        let done = register_user(&cache, &files, &home, Some(&home), true).unwrap();
         assert!(done.owed.is_empty(), "{done:?}");
         assert!(done.conflicts.is_empty(), "{done:?}");
     }
 
     #[test]
     fn a_check_owes_the_user_surface_only_where_disposable_and_writes_nothing() {
+        let cache = crate::config::ParseCache::off();
         let files = crate::fsio::files::Memory::new();
         let home = files.scratch("register-user-check");
-        let done = register_user(&files, &home, None, true).unwrap();
-        assert_eq!(done.authoritative, hook::disposable_here(Some(&home)));
+        let done = register_user(&cache, &files, &home, None, true).unwrap();
+        assert_eq!(
+            done.authoritative,
+            hook::disposable_here(&cache, Some(&home))
+        );
         let expected: Vec<(crate::config_model::Harness, &str)> = if done.authoritative {
             vec![(
                 crate::config_model::Harness::ClaudeCode,
@@ -1754,8 +1760,10 @@ mod tests {
     #[test]
     fn a_user_surface_is_owned_only_where_disposable() {
         use crate::fsio::files::Files as _;
+        let cache = crate::config::ParseCache::off();
         let home = scratch("register-user-existing");
         let path = hook::user_config_path(
+            &cache,
             crate::config_model::Harness::ClaudeCode,
             &home,
             crate::config_model::Harness::ClaudeCode
@@ -1767,7 +1775,7 @@ mod tests {
         let files = crate::fsio::files::Memory::default();
         files.create_dir_all(path.parent().unwrap()).unwrap();
         files.replace(&path, b"{\"permissions\": {}}\n").unwrap();
-        let done = register_user(&files, &home, None, false).unwrap();
+        let done = register_user(&cache, &files, &home, None, false).unwrap();
         assert_eq!(done.written, done.authoritative);
         assert!(
             crate::fsio::files::Disk.source_text(&path).is_err(),
@@ -1793,6 +1801,7 @@ mod tests {
     /// counted conflict everywhere else.
     #[test]
     fn a_foreign_merged_hook_is_removed_or_reported() {
+        let cache = crate::config::ParseCache::off();
         let files = crate::fsio::files::Memory::new();
         let home = files.scratch("register-user-foreign");
         let local = home.join(".claude").join("settings.local.json");
@@ -1803,7 +1812,7 @@ mod tests {
                 r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/opt/x"}]}]}}"#,
             )
             .unwrap();
-        let done = register_user(&files, &home, None, true).unwrap();
+        let done = register_user(&cache, &files, &home, None, true).unwrap();
         let harness = crate::config_model::Harness::ClaudeCode;
         if done.authoritative {
             assert!(
@@ -1886,6 +1895,7 @@ mod tests {
     /// disposable environment, rewritten with the record taken first.
     #[test]
     fn a_merged_sibling_is_counted_and_reclaimed_only_where_disposable() {
+        let cache = crate::config::ParseCache::off();
         let dir = scratch("reclaim-repo");
         crate::gitwrite::init_on_main(&dir).unwrap();
         let home = scratch("reclaim-home");
@@ -1901,7 +1911,10 @@ mod tests {
         )
         .unwrap();
         let checked = reclaim(&dir, &home, true).unwrap();
-        assert_eq!(checked.authoritative, hook::disposable_here(Some(&home)));
+        assert_eq!(
+            checked.authoritative,
+            hook::disposable_here(&cache, Some(&home))
+        );
         assert_eq!(
             checked.rows,
             vec![AtLoadRow {
@@ -1922,9 +1935,13 @@ mod tests {
     /// A disarm carries the environment's own posture, whatever it declared.
     #[test]
     fn a_disarm_reports_whether_its_environment_is_disposable() {
+        let cache = crate::config::ParseCache::off();
         let home = scratch("disarm-posture");
         let done = disarm(&home, &[], true).unwrap();
-        assert_eq!(done.authoritative, hook::disposable_here(Some(&home)));
+        assert_eq!(
+            done.authoritative,
+            hook::disposable_here(&cache, Some(&home))
+        );
         assert!(done.rows.is_empty());
     }
 
@@ -2003,12 +2020,13 @@ mod tests {
 
     #[test]
     fn a_repository_beside_the_home_does_not_hide_the_user_surface() {
+        let cache = crate::config::ParseCache::off();
         let files = crate::fsio::files::Memory::new();
         let parent = files.scratch("register-sibling");
         let (home, repo) = (parent.join("home"), parent.join("repo"));
         files.create_dir_all_at(&home).unwrap();
         files.create_dir_all_at(&repo).unwrap();
-        let done = register_user(&files, &home, Some(&repo), true).unwrap();
+        let done = register_user(&cache, &files, &home, Some(&repo), true).unwrap();
         assert_eq!(done.owed.is_empty(), !done.authoritative, "{done:?}");
     }
 

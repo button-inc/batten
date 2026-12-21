@@ -1967,6 +1967,35 @@ fn a_token_path_is_respelled_in_macro_arguments_and_nowhere_else() {
     assert!(out.contains("\"a::host::var\"; // a::host::var"), "{out}");
 }
 
+/// A token path rewritten to itself plus a suffix leaves a path already
+/// carrying that suffix alone, so a second run rewrites nothing.
+/// Fails by: the suffix appended again on every run (`EnvRead<'_><'_>`).
+#[test]
+fn a_token_path_already_carrying_the_suffix_is_kept() {
+    let source = concat!(
+        "fn moved(env: &hook::EnvRead) {}\n",
+        "fn kept(env: &hook::EnvRead<'_>) {}\n",
+    );
+    let rewrite = |text: &str| {
+        batten::codemod::rewrite_token_paths(
+            text,
+            batten::codemod::Edition::E2024,
+            "hook::EnvRead",
+            "hook::EnvRead<'_>",
+        )
+        .expect("parses")
+    };
+    let once = rewrite(source);
+    assert_eq!(
+        once,
+        concat!(
+            "fn moved(env: &hook::EnvRead<'_>) {}\n",
+            "fn kept(env: &hook::EnvRead<'_>) {}\n",
+        )
+    );
+    assert_eq!(rewrite(&once), once);
+}
+
 /// A token path rewrite named `within` functions respells only inside them: a
 /// case that keeps the disk keeps its spelling, macro arguments included.
 #[test]

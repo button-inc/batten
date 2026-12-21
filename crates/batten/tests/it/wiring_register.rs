@@ -507,3 +507,40 @@ fn register_all_writes_flat_hosts_flat() {
         "idempotent"
     );
 }
+
+/// The user level a session-start check reads is the one at the run's `HOME`,
+/// over the run's filesystem: a home wired in memory passes, an empty one owes
+/// the registration.
+///
+/// Fails by: `hook::home_dir` or the disposable reading taking the process's
+/// environment, so both runs judge the container's own home, which the
+/// in-memory store does not hold.
+#[test]
+fn a_registration_check_reads_the_home_the_run_states() {
+    let files = std::sync::Arc::new(batten::fsio::files::Memory::new());
+    let run = |home: &str| {
+        batten::loader::config::ParseCache::off()
+            .with_files(files.clone())
+            .with_host_env(
+                batten_ambient::host::HostEnv::default()
+                    .set("HOME", home)
+                    .set("CLAUDE_CODE_REMOTE", "true")
+                    .unset("CLAUDE_CONFIG_DIR"),
+            )
+    };
+    let wired = run("/home/wired");
+    batten::wiring::register_user(
+        &wired,
+        files.as_ref(),
+        Path::new("/home/wired"),
+        None,
+        false,
+    )
+    .expect("the user surface is written into memory");
+    let check = |cache: &batten::loader::config::ParseCache| {
+        batten::startup::registration(cache, files.as_ref(), Path::new("/no-repository"), false)
+            .0
+            .ok
+    };
+    assert_eq!((check(&wired), check(&run("/home/empty"))), (true, false));
+}

@@ -2474,21 +2474,15 @@ fn diagnose_harness(
     harness: crate::config_model::Harness,
     exclusive: bool,
 ) -> Option<HarnessWiring> {
+    let cache = crate::config::ParseCache::off();
     diagnose_harness_in(
         &crate::fsio::files::Disk,
         dir,
         harness,
         exclusive,
-        &process_home,
-        &hook::process_env,
+        &|| hook::home_dir(&cache),
+        &|key| cache.env().var_os(key),
     )
-}
-
-/// The home directory as the process resolves it: `hook::home_dir`, the one
-/// resolver, so `HOME` comes through the host seam (#1276). Read straight off
-/// etcetera, an in-process caller's scoped `HOME` never reached it.
-fn process_home() -> Option<std::path::PathBuf> {
-    hook::home_dir()
 }
 
 /// [`diagnose_harness`] over an injected home and environment (CLOUD-2904).
@@ -2502,7 +2496,7 @@ fn diagnose_harness_in(
     harness: crate::config_model::Harness,
     exclusive: bool,
     home: &dyn Fn() -> Option<std::path::PathBuf>,
-    env: &hook::EnvRead,
+    env: &hook::EnvRead<'_>,
 ) -> Option<HarnessWiring> {
     let wiring = harness.wiring()?;
     let path = match wiring.file {
@@ -2835,7 +2829,7 @@ fn diagnose_merged(
     command: &str,
     exclusive: bool,
     home: &dyn Fn() -> Option<std::path::PathBuf>,
-    env: &hook::EnvRead,
+    env: &hook::EnvRead<'_>,
 ) -> MergedTally {
     // Nothing to resolve a home for: the lookup is paid only where it is read.
     if harness.merge_surfaces().is_empty() {
@@ -2886,7 +2880,7 @@ fn merged_from_in(
     harness: crate::config_model::Harness,
     command: &str,
     exclusive: bool,
-    env: &hook::EnvRead,
+    env: &hook::EnvRead<'_>,
 ) -> MergedTally {
     let Some(home) = home else {
         let declared = harness.merge_surfaces().len();
@@ -2934,7 +2928,7 @@ fn merged_under_in(
     harness: crate::config_model::Harness,
     command: &str,
     exclusive: bool,
-    env: &hook::EnvRead,
+    env: &hook::EnvRead<'_>,
 ) -> MergedTally {
     let surfaces = harness.merge_surfaces();
     let mut tally = MergedTally::default();
@@ -3055,7 +3049,9 @@ fn merged_under_in(
 /// unloadable config; this verb does not re-report it.
 #[must_use]
 pub fn diagnose_hooks(cache: &crate::config::ParseCache, dir: &Path) -> WiringReport {
-    diagnose_hooks_in(cache, dir, &process_home, &hook::process_env)
+    diagnose_hooks_in(cache, dir, &|| hook::home_dir(cache), &|key| {
+        cache.env().var_os(key)
+    })
 }
 
 /// [`diagnose_hooks`] over an injected home and environment (CLOUD-2904).
@@ -3063,7 +3059,7 @@ pub fn diagnose_hooks_in(
     cache: &crate::config::ParseCache,
     dir: &Path,
     home: &dyn Fn() -> Option<std::path::PathBuf>,
-    env: &hook::EnvRead,
+    env: &hook::EnvRead<'_>,
 ) -> WiringReport {
     // ONE RESOLUTION, TWO READINGS. Both the exclusivity flag and the declared
     // disarm targets come off the same load, because a second `resolve` here

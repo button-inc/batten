@@ -2662,6 +2662,15 @@ pub fn rewrite_token_paths_within(
         .filter(|token| !token.kind().is_trivia())
         .collect();
     let want: String = from.split_whitespace().collect();
+    // A `to` that is `from` plus a suffix (`EnvRead` to `EnvRead<'_>`): a path
+    // already followed by the suffix is the rewrite's own output, so a second
+    // run leaves it alone instead of appending the suffix again.
+    let done_suffix: Option<String> = to
+        .split_whitespace()
+        .collect::<String>()
+        .strip_prefix(want.as_str())
+        .filter(|suffix| !suffix.is_empty())
+        .map(str::to_owned);
     let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
     let mut index = 0;
     while index < tokens.len() {
@@ -2682,7 +2691,19 @@ pub fn rewrite_token_paths_within(
         if whole {
             let start = usize::from(tokens[index].text_range().start());
             let stop = usize::from(tokens[end - 1].text_range().end());
-            ranges.push(start..stop);
+            let already = done_suffix.as_deref().is_some_and(|suffix| {
+                let mut after = String::new();
+                for token in &tokens[end..] {
+                    if after.len() >= suffix.len() {
+                        break;
+                    }
+                    after.push_str(token.text());
+                }
+                after.starts_with(suffix)
+            });
+            if !already {
+                ranges.push(start..stop);
+            }
             index = end;
         } else {
             index += 1;

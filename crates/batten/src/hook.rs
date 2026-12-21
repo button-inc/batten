@@ -2218,13 +2218,19 @@ const CLAUDE_HOME: &str = ".claude/";
 /// Claude Code's user config directory is `$CLAUDE_CONFIG_DIR` when it is set,
 /// and `.claude` under the home otherwise; every other harness's layout is the
 /// home's.
-pub(crate) fn user_config_path(harness: Harness, home: &Path, surface: &str) -> PathBuf {
-    user_config_path_in(harness, home, surface, &process_env)
+pub(crate) fn user_config_path(
+    cache: &crate::config::ParseCache,
+    harness: Harness,
+    home: &Path,
+    surface: &str,
+) -> PathBuf {
+    user_config_path_in(harness, home, surface, &|key| cache.env().var_os(key))
 }
 
 /// An environment reader: the process's own in production, a fixture's in an
-/// in-process case (CLOUD-2904), since `set_var` is `unsafe`.
-pub type EnvRead = dyn Fn(&str) -> Option<std::ffi::OsString>;
+/// in-process case (CLOUD-2904), since `set_var` is `unsafe`; it may borrow the
+/// run it reads from (`|key| cache.env().var_os(key)`).
+pub type EnvRead<'a> = dyn Fn(&str) -> Option<std::ffi::OsString> + 'a;
 
 /// The process environment, as an [`EnvRead`].
 pub(crate) fn process_env(key: &str) -> Option<std::ffi::OsString> {
@@ -2236,7 +2242,7 @@ pub(crate) fn user_config_path_in(
     harness: Harness,
     home: &Path,
     surface: &str,
-    env: &EnvRead,
+    env: &EnvRead<'_>,
 ) -> PathBuf {
     let config = env("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
     match (harness, config, surface.strip_prefix(CLAUDE_HOME)) {
@@ -2248,12 +2254,12 @@ pub(crate) fn user_config_path_in(
 /// Whether this machine is disposable, by [`crate::environment::disposable`]
 /// over every harness's own host statement (CLOUD-2953): the variable, or the
 /// marker directory under its user config directory.
-pub(crate) fn disposable_here(home: Option<&Path>) -> bool {
-    disposable_here_in(home, &process_env)
+pub(crate) fn disposable_here(cache: &crate::config::ParseCache, home: Option<&Path>) -> bool {
+    disposable_here_in(home, &|key| cache.env().var_os(key))
 }
 
 /// [`disposable_here`] over an injected environment.
-pub(crate) fn disposable_here_in(home: Option<&Path>, env: &EnvRead) -> bool {
+pub(crate) fn disposable_here_in(home: Option<&Path>, env: &EnvRead<'_>) -> bool {
     let read = |key: &str| env(key).and_then(|value| value.into_string().ok());
     Harness::ALL.iter().any(|harness| {
         let marker = home.zip(harness.host_marker()).map(|(home, marker)| {
@@ -2265,11 +2271,13 @@ pub(crate) fn disposable_here_in(home: Option<&Path>, env: &EnvRead) -> bool {
 
 /// The home directory every merged surface is joined to, or `None` where none
 /// resolves.
-pub(crate) fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir(cache: &crate::config::ParseCache) -> Option<PathBuf> {
     use etcetera::BaseStrategy as _;
     // `HOME` THROUGH THE HOST SEAM FIRST (CLOUD-3135): etcetera reads the
     // process environment, which a stated scope never reaches.
-    batten_ambient::host::var("HOME")
+    cache
+        .env()
+        .var("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .or_else(|| {

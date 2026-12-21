@@ -192,18 +192,19 @@ pub const HARNESS_REGISTRATION: &str = "harness-registration";
 /// warnings only — the step stays `ok` and the exit code does not move.
 #[must_use]
 pub fn registration(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     repair: bool,
 ) -> (Outcome, Vec<String>) {
-    let Some(home) = crate::hook::home_dir() else {
+    let Some(home) = crate::hook::home_dir(cache) else {
         return (
             Outcome::failed(HARNESS_REGISTRATION, CHECK_UNRUNNABLE),
             Vec::new(),
         );
     };
     let repo = crate::git::worktree_root(root).ok();
-    let user = crate::wiring::register_user(files, &home, repo.as_deref(), !repair);
+    let user = crate::wiring::register_user(cache, files, &home, repo.as_deref(), !repair);
     let committed = repo
         .as_deref()
         .map(|repo| crate::wiring::register_committed(files, repo, !repair))
