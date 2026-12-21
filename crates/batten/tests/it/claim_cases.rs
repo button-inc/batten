@@ -1058,7 +1058,7 @@ mod claim {
         std::fs::write(refs.join("heads/feature/claim"), format!("{tip}\n")).unwrap();
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/feature/claim\n").unwrap();
         let store = dir.join(".git").join("batten-receipts");
-        batten::claim::stamp_session(&store).unwrap();
+        batten::claim::stamp_session(&batten::fsio::files::Disk, &store).unwrap();
         let digest = batten::git::blob_id(&refined_body()).unwrap();
         std::fs::write(
             store.join("issue-read.CLOUD-1"),

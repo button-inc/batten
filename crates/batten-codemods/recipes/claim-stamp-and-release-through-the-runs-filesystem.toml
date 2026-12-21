@@ -1,0 +1,65 @@
+requires = "^1.16"
+summary = "A session stamp is written, and a claim receipt removed on release, through the filesystem the caller hands (AU31): `stamp_session` and the sequence cases' helper take it first, and the sequence case owns a fresh in-memory store, its receipt writes made there"
+edition = "2024"
+roots = ["crates/batten/src/claim.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "stamp_session",
+    "sequence",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+  { primitive = "bind-at-entry", within = [
+    "the_sequence_rule_reads_the_stamp_the_receipt_and_the_body",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "files.write_at", within = [
+    "the_sequence_rule_reads_the_stamp_the_receipt_and_the_body",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn stamp_session(receipts: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    fn sequence(receipts: &Path, description: &str) -> Option<String> {
+        None
+    }
+    #[test]
+    fn the_sequence_rule_reads_the_stamp_the_receipt_and_the_body() {
+        let note = "sequence(&receipts, body)"; // a decoy in a string
+        stamp_session(&receipts).unwrap();
+        assert!(sequence(&receipts, body).is_none());
+        std::fs::write(&receipt, "a b c -\\n").unwrap();
+    }
+    #[test]
+    fn an_unrelated_case() {
+        std::fs::write(&receipt, "x").unwrap();
+    }
+}
+"""
+after = """
+pub fn stamp_session(files: &dyn crate::fsio::files::Files, receipts: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    fn sequence(files: &dyn crate::fsio::files::Files, receipts: &Path, description: &str) -> Option<String> {
+        None
+    }
+    #[test]
+    fn the_sequence_rule_reads_the_stamp_the_receipt_and_the_body() {
+        let files = crate::fsio::files::Memory::new();
+        let note = "sequence(&receipts, body)"; // a decoy in a string
+        stamp_session(&files, &receipts).unwrap();
+        assert!(sequence(&files, &receipts, body).is_none());
+        files.write_at(&receipt, "a b c -\\n").unwrap();
+    }
+    #[test]
+    fn an_unrelated_case() {
+        std::fs::write(&receipt, "x").unwrap();
+    }
+}
+"""

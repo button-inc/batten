@@ -661,9 +661,12 @@ const SESSION_STAMP: &str = "session-start";
 ///
 /// Whatever creating the store or writing the file reports; the caller decides
 /// whether a session start may continue without it.
-pub fn stamp_session(receipts: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(receipts)?;
-    crate::durable::replace(receipts.join(SESSION_STAMP), b"")
+pub fn stamp_session(
+    files: &dyn crate::fsio::files::Files,
+    receipts: &Path,
+) -> std::io::Result<()> {
+    files.create_dir_all(receipts)?;
+    files.replace(&receipts.join(SESSION_STAMP), b"")
 }
 
 /// The prefix `[[mint]] issue-read` writes one file per issue key under.
@@ -1008,7 +1011,7 @@ fn claim_text(files: &dyn crate::fsio::files::Files, receipt: &Path) -> Option<S
 /// # Errors
 ///
 /// [`UsageError`] when the store refuses the tombstone or the file will not go.
-pub fn release(receipts: &Path, branch: &str) -> Result<()> {
+pub fn release(files: &dyn crate::fsio::files::Files, receipts: &Path, branch: &str) -> Result<()> {
     let name = receipt_name(branch);
     if let Some(units) = units_beside(receipts) {
         units
@@ -1019,7 +1022,7 @@ pub fn release(receipts: &Path, branch: &str) -> Result<()> {
                 ))
             })?;
     }
-    match std::fs::remove_file(receipts.join(&name)) {
+    match files.remove_file(&receipts.join(&name)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(UsageError::raise(
             format!("claim: could not remove the claim receipt `{name}`"),
         )),
@@ -1187,16 +1190,30 @@ pub(crate) mod tests {
     /// (the guard read as `NotFound` only).
     #[test]
     fn a_gone_receipt_releases_and_one_that_will_not_go_is_refused() {
-        let dir = crate::scratch::scratch("claim-release-guard");
-        let receipts = dir.join("repo").join(".git").join("receipts");
-        std::fs::create_dir_all(&receipts).unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let receipts = Path::new("/memory/claim-release-guard/repo/.git/receipts");
+        files.create_dir_all_at(receipts).unwrap();
+        files
+            .write_at(receipts.join(receipt_name("held")), "a b c -\n")
+            .unwrap();
         assert!(
-            release(&receipts, "gone").is_ok(),
+            release(&files, receipts, "held").is_ok(),
+            "a held receipt releases"
+        );
+        assert!(
+            !files.exists(&receipts.join(receipt_name("held"))),
+            "the released receipt is gone from the store it was handed"
+        );
+        assert!(
+            release(&files, receipts, "gone").is_ok(),
             "no receipt file releases cleanly"
         );
-        std::fs::create_dir_all(receipts.join(receipt_name("stuck")).join("held")).unwrap();
+        files
+            .create_dir_all_at(receipts.join(receipt_name("stuck")).join("held"))
+            .unwrap();
         assert!(
-            release(&receipts, "stuck").is_err(),
+            release(&files, receipts, "stuck").is_err(),
             "a receipt path that cannot be removed is refused"
         );
     }
@@ -1856,47 +1873,52 @@ pub(crate) mod tests {
     }
 
     /// The rule half of a sequence verdict, or `None`.
-    fn sequence(receipts: &Path, description: &str) -> Option<String> {
-        sequence_refusal(
-            &crate::fsio::files::Disk,
-            &issue("CLOUD-1", "Todo"),
-            description,
-            receipts,
-        )
-        .unwrap()
-        .map(|refusal| refusal.rule)
+    fn sequence(
+        files: &dyn crate::fsio::files::Files,
+        receipts: &Path,
+        description: &str,
+    ) -> Option<String> {
+        sequence_refusal(files, &issue("CLOUD-1", "Todo"), description, receipts)
+            .unwrap()
+            .map(|refusal| refusal.rule)
     }
 
     /// Fails by: a missing stamp, a missing or hollow receipt, or a changed
     /// body admitted, or an unchanged one refused.
     #[test]
     fn the_sequence_rule_reads_the_stamp_the_receipt_and_the_body() {
-        let receipts = scratch("sequence");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        // THE STORE IS THE CASE'S OWN (AU31), rooted where only it holds a file.
+        let receipts = PathBuf::from("/memory/batten-claim-tests/sequence");
+        files.create_dir_all_at(&receipts).unwrap();
         let body = "the body as read";
         assert!(
-            sequence(&receipts, body)
+            sequence(&files, &receipts, body)
                 .unwrap()
                 .starts_with("no-session-stamp")
         );
-        stamp_session(&receipts).unwrap();
-        assert!(receipts.join(SESSION_STAMP).is_file());
+        stamp_session(&files, &receipts).unwrap();
+        assert!(files.is_file(&receipts.join(SESSION_STAMP)));
         assert!(
-            sequence(&receipts, body)
+            sequence(&files, &receipts, body)
                 .unwrap()
                 .starts_with("no-read-receipt")
         );
         let receipt = receipts.join(format!("{READ_RECEIPT_PREFIX}CLOUD-1"));
-        std::fs::write(&receipt, "a b c -\n").unwrap();
+        files.write_at(&receipt, "a b c -\n").unwrap();
         assert!(
-            sequence(&receipts, body)
+            sequence(&files, &receipts, body)
                 .unwrap()
                 .starts_with("no-read-receipt")
         );
         let digest = crate::git::blob_id(body).unwrap();
-        std::fs::write(&receipt, format!("a b c {digest}\n")).unwrap();
-        assert_eq!(sequence(&receipts, body), None);
+        files
+            .write_at(&receipt, format!("a b c {digest}\n"))
+            .unwrap();
+        assert_eq!(sequence(&files, &receipts, body), None);
         assert!(
-            sequence(&receipts, "a body rewritten since")
+            sequence(&files, &receipts, "a body rewritten since")
                 .unwrap()
                 .starts_with("refined-this-session")
         );

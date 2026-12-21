@@ -2198,7 +2198,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
         "B holds the claim before the release"
     );
 
-    batten::claim::release(&receipts_one, "work").unwrap();
+    batten::claim::release(&batten::fsio::files::Disk, &receipts_one, "work").unwrap();
     assert_eq!(
         batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_one, "work"),
         None,
