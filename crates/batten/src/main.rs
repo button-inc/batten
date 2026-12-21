@@ -61,7 +61,7 @@ fn main() -> ExitCode {
     }
     // THE WRAPPER EACH CASE OF A JOURNALED STEP RUNS UNDER (CLOUD-2772): the
     // argv is the journal's directory, then the case's.
-    if let Some(code) = batten::mutate::resume::wrapped(std::env::args_os()) {
+    if let Some(code) = batten::mutate::resume::wrapped(cache.stores(), std::env::args_os()) {
         return code;
     }
     // AS A GIT HOOK (CLOUD-2339): every git hook links to this binary, and

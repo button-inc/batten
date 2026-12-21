@@ -897,7 +897,7 @@ fn a_failing_command_passes_its_code_through_and_records_no_pass() {
     }
     // THROUGH THE PROCESS'S OWN HANDLE: the run holds the store open, and a
     // second open of one redb file in one process is refused.
-    let receipts: Vec<String> = batten::record::open_units(&dir)
+    let receipts: Vec<String> = batten::record::open_units(&batten_facts::unit_store::OnDisk, &dir)
         .expect("the run opened the unit store")
         .scan(batten_facts::unit_store::STEP)
         .expect("scan the step table")

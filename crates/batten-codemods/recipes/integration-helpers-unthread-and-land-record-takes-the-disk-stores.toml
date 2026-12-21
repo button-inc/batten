@@ -1,0 +1,59 @@
+requires = "^1.11"
+summary = "two integration helpers that share a name with a threaded library function (`record_at`, `wrapped`) lose the `stores` the ring wrongly gave them; `land::record`'s cases, whose records stay on the real disk until their own slice, hand the disk's stores (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/decision_record.rs",
+  "crates/batten/tests/it/session_watch.rs",
+  "crates/batten/tests/it/land.rs",
+]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "record_at",
+    "wrapped",
+  ], only = [
+    "stores: &dyn batten_facts::unit_store::Stores",
+    "&batten_facts::unit_store::OnDisk",
+    "stores",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "land::record",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "&batten_facts::unit_store::OnDisk", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn record_at(stores: &dyn batten_facts::unit_store::Stores, epoch: &str) -> R {
+    let note = "record_at(stores, e)";
+    build(epoch)
+}
+fn case() {
+    other::record_at(stores, "e");
+    record_at(&batten_facts::unit_store::OnDisk, "e");
+}
+"""
+after = """
+fn record_at(epoch: &str) -> R {
+    let note = "record_at(stores, e)";
+    build(epoch)
+}
+fn case() {
+    other::record_at(stores, "e");
+    record_at("e");
+}
+"""
+
+[[fixtures]]
+before = """
+fn case() {
+    let note = "land::record(files, repo)";
+    other::record(&batten::fsio::files::Disk, &repo);
+    land::record(&batten::fsio::files::Disk, &repo, &branch, &Replay::Current);
+}
+"""
+after = """
+fn case() {
+    let note = "land::record(files, repo)";
+    other::record(&batten::fsio::files::Disk, &repo);
+    land::record(&batten_facts::unit_store::OnDisk, &batten::fsio::files::Disk, &repo, &branch, &Replay::Current);
+}
+"""

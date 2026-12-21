@@ -733,32 +733,34 @@ pub fn run(
         // THE SOURCE IS READ FROM THE STORE, never re-walked: the members are
         // what the source family RECORDED, which is also what a module joining
         // the two reads, so the fan-out and the join cannot disagree.
-        Some(each) => match crate::record::load_named(cache.files(), VERB, &each.query)? {
-            None => Produced::CouldNotLook(format!(
-                "the source family `{}` is not recorded; run `record query {}` first",
-                each.query, each.query
-            )),
-            Some(body) => match members_of(&body, &each.field) {
-                Err(why) => Produced::CouldNotLook(why),
-                Ok(members) => produce_each(
-                    (files, query),
-                    &inputs,
-                    &members,
-                    slug.as_deref(),
-                    crate::clock::now_unix(),
-                    &git_dir,
-                    &transport,
-                )?,
-            },
-        },
+        Some(each) => {
+            match crate::record::load_named(cache.stores(), cache.files(), VERB, &each.query)? {
+                None => Produced::CouldNotLook(format!(
+                    "the source family `{}` is not recorded; run `record query {}` first",
+                    each.query, each.query
+                )),
+                Some(body) => match members_of(&body, &each.field) {
+                    Err(why) => Produced::CouldNotLook(why),
+                    Ok(members) => produce_each(
+                        (files, query),
+                        &inputs,
+                        &members,
+                        slug.as_deref(),
+                        crate::clock::now_unix(),
+                        &git_dir,
+                        &transport,
+                    )?,
+                },
+            }
+        }
     };
     match produced {
         Produced::Recorded(body) => {
-            crate::record::store_named(cache.files(), VERB, &query.id, &body)?;
+            crate::record::store_named(cache.stores(), cache.files(), VERB, &query.id, &body)?;
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(cache.files(), VERB, &query.id)?;
+            crate::record::clear_named(cache.stores(), cache.files(), VERB, &query.id)?;
             writeln!(err, "batten: {VERB} {}: could not look: {why}", query.id)?;
             Ok(ExitCode::Internal)
         }

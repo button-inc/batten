@@ -1319,6 +1319,7 @@ fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
     }
     let mut out = Vec::new();
     let keyed = batten::after_the_sweep_in(
+        &batten_facts::unit_store::OnDisk,
         (&repo, &reach_beside(&repo)),
         &[state],
         (&resources, Some(&index)),

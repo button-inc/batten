@@ -1,0 +1,71 @@
+requires = "^1.16"
+summary = "the record store's callers take where the run keeps its unit stores (AU31), handed on to the openers; the cases hand the disk until each moves to an in-memory set"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "export_soon",
+    "receipts::export_soon",
+    "crate::land::receipts::export_soon",
+    "run_receipt",
+    "retain_local",
+    "load_slot",
+    "file_slot",
+    "units_beside",
+    "admission::load",
+    "admission::consume",
+    "crate::admission::load",
+    "crate::admission::consume",
+    "batten::admission::load",
+    "batten::admission::consume",
+    "receipt_read",
+    "receipt_write",
+    "record_write",
+    "record_at",
+    "closed_records",
+    "slot_read",
+    "slot_write",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn record_at(root: &Path, step: &str) -> Option<Record> {
+    let units = crate::record::open_units(stores, root)?;
+    None
+}
+fn closed_records(root: &Path) -> Vec<Record> {
+    let note = "record_at(root, step)"; // a decoy in a string
+    record_at(root, "verify").into_iter().collect()
+}
+fn other(root: &Path) -> Vec<Record> {
+    journal::record_at(root, "verify") // a longer path names another function
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_record_reads_back() {
+        assert!(record_at(&dir, "verify").is_none());
+    }
+}
+"""
+after = """
+fn record_at(stores: &dyn batten_facts::unit_store::Stores, root: &Path, step: &str) -> Option<Record> {
+    let units = crate::record::open_units(stores, root)?;
+    None
+}
+fn closed_records(stores: &dyn batten_facts::unit_store::Stores, root: &Path) -> Vec<Record> {
+    let note = "record_at(root, step)"; // a decoy in a string
+    record_at(stores, root, "verify").into_iter().collect()
+}
+fn other(root: &Path) -> Vec<Record> {
+    journal::record_at(root, "verify") // a longer path names another function
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_record_reads_back() {
+        assert!(record_at(&batten_facts::unit_store::OnDisk, &dir, "verify").is_none());
+    }
+}
+"""

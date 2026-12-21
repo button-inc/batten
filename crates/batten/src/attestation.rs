@@ -101,6 +101,7 @@ fn could(why: &str) -> Produced {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     tag: Option<&str>,
@@ -113,11 +114,11 @@ pub fn run(
     let root = Path::new(".");
     match produce(fixture, root, tag, &binary, verifier) {
         Produced::Recorded(body) => {
-            crate::record::store_named(files, VERB, FAMILY, &body)?;
+            crate::record::store_named(stores, files, VERB, FAMILY, &body)?;
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(files, VERB, FAMILY)?;
+            crate::record::clear_named(stores, files, VERB, FAMILY)?;
             writeln!(err, "batten: {VERB}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }

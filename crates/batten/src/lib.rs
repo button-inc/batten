@@ -1330,6 +1330,7 @@ pub fn run(
         Some(Command::Record {
             command: cli::RecordCommand::Release { tag, manifest },
         }) => release::run_record(
+            cache.stores(),
             cache.files(),
             fixture,
             std::path::Path::new("."),
@@ -1345,6 +1346,7 @@ pub fn run(
                     verifier,
                 },
         }) => attestation::run(
+            cache.stores(),
             cache.files(),
             fixture,
             tag.as_deref(),
@@ -1434,7 +1436,7 @@ pub fn run(
                     )? {
                         crate::step::Resolved::Run(command) => command,
                         crate::step::Resolved::NoFiles => {
-                            return Ok(crate::step::answer_no_files(&step, err));
+                            return Ok(crate::step::answer_no_files(cache.stores(), &step, err));
                         }
                     };
                     let ran = leased(|| {
@@ -1461,7 +1463,7 @@ pub fn run(
                 )? {
                     crate::step::Resolved::Run(command) => command,
                     crate::step::Resolved::NoFiles => {
-                        return Ok(crate::step::answer_no_files(&step, err));
+                        return Ok(crate::step::answer_no_files(cache.stores(), &step, err));
                     }
                 };
                 // A HIT IS ANSWERED BEFORE THE WATCHER AND THE CARRY (CLOUD-2974):
@@ -2357,6 +2359,7 @@ fn say_follow_once(
 /// install can fail after it has replaced a binary, and a restored pin would
 /// then disagree with the engine on disk.
 fn engine_update(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     root: &Path,
@@ -2463,7 +2466,7 @@ fn engine_update(
             .filter_map(|doc| doc.get("record")?.as_array_of_tables())
             .flat_map(toml_edit::ArrayOfTables::iter)
             .filter_map(|row| row.get("record")?.as_str());
-        cleared = record::clear_kind(files, "engine update", "engine-fresh", families);
+        cleared = record::clear_kind(stores, files, "engine update", "engine-fresh", families);
     }
     let installed = install_wanted(answering, want, Some(root), &repository, out)?;
     cleared?;
@@ -2733,6 +2736,7 @@ fn notice_stamp(root: &Path, branch: Option<&str>) -> Result<std::path::PathBuf>
 /// is more releases or more days behind than it allows. Days count from the
 /// date of the first release newer than the pin.
 fn record_freshness(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     record: &Record,
     tag: &str,
@@ -2750,6 +2754,7 @@ fn record_freshness(
         u64::try_from(behind).unwrap_or(u64::MAX) > record.max_releases || days > record.max_days;
     let verdict = if stale { "stale" } else { "fresh" };
     record::store_named(
+        stores,
         files,
         "engine outdated",
         &record.family,
@@ -2762,9 +2767,13 @@ fn record_freshness(
 
 /// Remove the record `--record` names, where one was asked for: a run that
 /// could not look leaves no reading standing in for a fresh one.
-fn clear_outdated(files: &dyn crate::fsio::files::Files, ask: &Outdated) -> Result<()> {
+fn clear_outdated(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    ask: &Outdated,
+) -> Result<()> {
     match &ask.record {
-        Some(record) => record::clear_named(files, "engine outdated", &record.family),
+        Some(record) => record::clear_named(stores, files, "engine outdated", &record.family),
         None => Ok(()),
     }
 }
@@ -2789,13 +2798,14 @@ fn declared_release(
 /// it last spoke is not repeated. A suppressed notice with no record to write
 /// looks at nothing. Fallible here; its caller makes it best-effort.
 fn notice_once(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     ask: &Outdated,
     out: &mut dyn Write,
 ) -> Result<()> {
     let (root, text, pin) = declared_release(files, Path::new("."))?;
     let Some(engine::PinKind::Release(tag)) = pin.map(crate::config_model::Pin::kind) else {
-        return clear_outdated(files, ask);
+        return clear_outdated(stores, files, ask);
     };
     let now = now_unix();
     let branch = git::current_branch(&root)?;
@@ -2813,10 +2823,10 @@ fn notice_once(
     match &found {
         Some(found) => {
             if let Some(record) = &ask.record {
-                record_freshness(files, record, &tag, found, now)?;
+                record_freshness(stores, files, record, &tag, found, now)?;
             }
         }
-        None => clear_outdated(files, ask)?,
+        None => clear_outdated(stores, files, ask)?,
     }
     let outcome = if found.is_some() { "ok" } else { "failed" };
     if let Some(parent) = stamp.parent() {
@@ -2856,6 +2866,7 @@ fn notice_once(
 /// looks at nothing, and a run that fails before it reads the pin (no worktree,
 /// no branch), which cannot name the record it would clear.
 fn engine_outdated(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     ask: &Outdated,
@@ -2865,7 +2876,7 @@ fn engine_outdated(
         // BEST-EFFORT, AND SO DISCARDED: a store it cannot write, a worktree it
         // cannot find or a lookup that does not answer is never a session
         // start's failure.
-        let _ = notice_once(files, ask, out);
+        let _ = notice_once(stores, files, ask, out);
         return Ok(ExitCode::Success);
     }
     let (root, _, pin) = declared_release(files, Path::new("."))?;
@@ -2875,12 +2886,12 @@ fn engine_outdated(
         // A SOURCE PIN names a build, not a release: no release distance to
         // measure, and nothing wrong with the config.
         Some(engine::PinKind::Source(_)) => {
-            return clear_outdated(files, ask).map(|()| ExitCode::Success);
+            return clear_outdated(stores, files, ask).map(|()| ExitCode::Success);
         }
         // No release pin is nothing to be fresh against, and a finding about
         // the config: absent, or naming both or neither.
         unpinned @ (Some(engine::PinKind::Malformed) | None) => {
-            clear_outdated(files, ask)?;
+            clear_outdated(stores, files, ask)?;
             let path = root.join(crate::config_model::CONFIG_FILE);
             let what = if unpinned.is_some() {
                 engine::MALFORMED_PIN
@@ -2897,11 +2908,11 @@ fn engine_outdated(
         Err(why) => {
             let blind =
                 anyhow::anyhow!("engine outdated: could not look up the latest release ({why:#})");
-            return clear_outdated(files, ask).and(Err(blind));
+            return clear_outdated(stores, files, ask).and(Err(blind));
         }
     };
     if let Some(record) = &ask.record {
-        record_freshness(files, record, &tag, &found, now_unix())?;
+        record_freshness(stores, files, record, &tag, &found, now_unix())?;
     }
     if found.newer.is_empty() {
         return Ok(ExitCode::Success);
@@ -3528,7 +3539,9 @@ fn run_engine(
                 out,
             );
         }
-        cli::EngineCommand::Update => return engine_update(cache.files(), answering, root, out),
+        cli::EngineCommand::Update => {
+            return engine_update(cache.stores(), cache.files(), answering, root, out);
+        }
         cli::EngineCommand::Outdated {
             notice,
             record,
@@ -3536,7 +3549,7 @@ fn run_engine(
             max_days,
         } => {
             return run_outdated(
-                cache.files(),
+                (cache.stores(), cache.files()),
                 answering,
                 notice,
                 record,
@@ -3568,7 +3581,13 @@ fn run_engine(
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
         cli::EngineCommand::Update => {
-            return engine_update(cache.files(), answering, Path::new("."), out);
+            return engine_update(
+                cache.stores(),
+                cache.files(),
+                answering,
+                Path::new("."),
+                out,
+            );
         }
         cli::EngineCommand::Path => return engine_path(answering, &root, out),
         cli::EngineCommand::Pin {
@@ -3597,7 +3616,7 @@ fn run_engine(
             max_days,
         } => {
             return run_outdated(
-                cache.files(),
+                (cache.stores(), cache.files()),
                 answering,
                 notice,
                 record,
@@ -3646,7 +3665,10 @@ impl output::Line for engine::ToolsReading {
 /// `engine outdated`'s flags, read into an [`Outdated`] request: `--record` and
 /// its two thresholds arrive together or are refused.
 fn run_outdated(
-    files: &dyn crate::fsio::files::Files,
+    (stores, files): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
     answering: &crate::fetch::Answering,
     notice: bool,
     record: Option<String>,
@@ -3683,7 +3705,7 @@ fn run_outdated(
             )));
         }
     };
-    engine_outdated(files, answering, &Outdated { notice, record }, out)
+    engine_outdated(stores, files, answering, &Outdated { notice, record }, out)
 }
 
 /// `batten engine pin` (CLOUD-2063): write the config's one `engine` line.
@@ -8673,6 +8695,7 @@ fn run_receipt(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let stores = cache.stores();
     match command {
         ReceiptCommand::Clean => receipt::run_clean(root, out, err),
         ReceiptCommand::Record { check } => receipt::run_record(cache, root, &check, mode, err),
@@ -8696,7 +8719,7 @@ fn run_receipt(
         ReceiptCommand::Revoke { build, failures_of } => {
             let Some(units) = git::repo_root(root)
                 .ok()
-                .and_then(|root| record::open_units(Path::new(&root)))
+                .and_then(|root| record::open_units(stores, Path::new(&root)))
             else {
                 writeln!(out, "receipt revoke: no unit store in this checkout")?;
                 return Ok(ExitCode::Usage);
@@ -8729,7 +8752,7 @@ fn run_receipt(
             // THE STORE IS OPENED, which arms the drainer over whatever a
             // killed process left, and the join waits for that push.
             if let Ok(root) = git::repo_root(Path::new(".")) {
-                drop(record::open_units(Path::new(&root)));
+                drop(record::open_units(stores, Path::new(&root)));
             }
             land::receipts::join();
             moved
@@ -8904,7 +8927,7 @@ fn carry(
         ];
         // THE SHARED STORE'S UNION (CLOUD-1544): every slot's rows, whichever
         // branch or container wrote them.
-        if let Some(units) = record::open_units(&repo_root) {
+        if let Some(units) = record::open_units(cache.stores(), &repo_root) {
             let count = land::receipts::pull_rows(cache, fixture, &remote, &git_dir, &units)?;
             moved.push(land::receipts::Moved {
                 reference: "refs/heads/batten/store/*".to_owned(),
@@ -9035,17 +9058,23 @@ fn retain_at_entry(
     };
     // THE PASS IS A RECORDED WAIT (CLOUD-1544 T9): a retention pass that never
     // returns leaves `wait retention` as the lap record's last line.
-    crate::recorder::record_wait_entry(cache.files(), root, "retention");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "retention");
     batten_ambient::stop::at("R1");
-    let pruned = retain_local(root, budget, branch, err);
+    let pruned = retain_local(cache.stores(), root, budget, branch, err);
     let _ = writeln!(err, "step counters pruned={pruned}");
     retain_shared_at_entry(cache, fixture, root, budget, branch, err);
 }
 
 /// The local side of [`retain_at_entry`]: the groups it removed, 0 where no
 /// budget is declared or the store will not open.
-fn retain_local(root: &Path, budget: u64, branch: &str, err: &mut dyn Write) -> usize {
-    let Some(units) = record::open_units(root) else {
+fn retain_local(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    budget: u64,
+    branch: &str,
+    err: &mut dyn Write,
+) -> usize {
+    let Some(units) = record::open_units(stores, root) else {
         return 0;
     };
     match record::retain_recent(&units, budget, branch) {
@@ -9483,6 +9512,7 @@ fn run_record_decide(
     // which the retired body (stderr and an exit code, no record) never was.
     // Removed whatever the decision said, so no rule reads it afterwards.
     record::clear_named(
+        cache.stores(),
         cache.files(),
         "record decide",
         &crate::config_check::record::safe_component("family", family)?,
@@ -9531,7 +9561,13 @@ fn run_pr_unsubscribed(
                 ));
             };
             let reading = unsubscribe::reading(cache, &git_dir, &host, pr);
-            record::store_named(cache.files(), "pr unsubscribed", &host.family, &reading)?;
+            record::store_named(
+                cache.stores(),
+                cache.files(),
+                "pr unsubscribed",
+                &host.family,
+                &reading,
+            )?;
             let flags = cli::CheckFlags {
                 rule: vec![rule],
                 ..cli::CheckFlags::default()
@@ -11520,7 +11556,10 @@ fn with_own_pr(
 /// `<row>-<n>`, held by `plan declare held` until it is built. `say` reports
 /// the count added.
 fn record_decided_mechanisms(
-    files: &dyn crate::fsio::files::Files,
+    (stores, files): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
     repo: &Path,
     branch: &str,
     issues: &[claim::Issue],
@@ -11540,7 +11579,7 @@ fn record_decided_mechanisms(
             )
         })
         .collect();
-    let added = record::plan_mechanisms(files, &git_dir, branch, &rows)?;
+    let added = record::plan_mechanisms(stores, files, &git_dir, branch, &rows)?;
     if say && added > 0 {
         output::message(
             mode,
@@ -11629,7 +11668,14 @@ pub fn claim_check_on(
         // No payload is read: adoption re-keys a claim that was already checked
         // when it was minted, and asking for stdin here would invite a caller to
         // re-assert a verdict this verb is not re-taking.
-        return run_claim_adopt(cache.files(), site, how.adopt_from, mode, out);
+        return run_claim_adopt(
+            cache.stores(),
+            cache.files(),
+            site,
+            how.adopt_from,
+            mode,
+            out,
+        );
     }
     let issues = payloads()?;
     claim_check_judged(
@@ -11778,7 +11824,7 @@ fn claim_check_judged(
     if let (Some(receipts), Some(branch)) = (receipts.as_deref(), site.branch().ok().flatten()) {
         let base = site.base()?;
         claim::mint(
-            (cache.files(), receipts),
+            (cache.stores(), cache.files(), receipts),
             &branch,
             &issues,
             &verdict,
@@ -11787,7 +11833,15 @@ fn claim_check_judged(
             &crate::clock::rfc3339_utc(now_unix()),
         )?;
         // After the mint, so the entries key on the claim the receipt just recorded.
-        record_decided_mechanisms(cache.files(), repo, &branch, &issues, !json, mode, out)?;
+        record_decided_mechanisms(
+            (cache.stores(), cache.files()),
+            repo,
+            &branch,
+            &issues,
+            !json,
+            mode,
+            out,
+        )?;
     }
     if !json {
         // Not under `-J`, for the reason `ready lint` states: stdout is one
@@ -11947,6 +12001,7 @@ fn run_claim_carry(
 
 /// Re-key a stranded claim receipt onto this branch.
 fn run_claim_adopt(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     site: &dyn ClaimSite,
     from: Option<&str>,
@@ -11966,7 +12021,7 @@ fn run_claim_adopt(
         ));
     };
     let lives = |name: &str| site.branch_exists(name);
-    let orphan = claim::adopt(files, &receipts, &branch, from, &lives)?;
+    let orphan = claim::adopt(stores, files, &receipts, &branch, from, &lives)?;
     output::message(
         mode,
         Verbosity::Normal,
@@ -13559,7 +13614,7 @@ fn run_override_spend(
     // It also stops `override spend` costing a full policy scan of the tree —
     // measured at ~90s on this repository, on a verb whose entire job is to
     // render a block it was handed the address for.
-    let anchor = admission::load(cache.files(), root, admission).map_or_else(
+    let anchor = admission::load(cache.stores(), cache.files(), root, admission).map_or_else(
         // No record under that address. Passing the empty token rather than
         // failing keeps the refusal where it belongs: `consume` reports
         // `Unknown`, which is what an unrecognised address IS, instead of this
@@ -13596,7 +13651,7 @@ fn run_override_spend(
         anchor: &anchor,
         epoch: &epoch,
     };
-    match admission::consume(cache.files(), root, admission, &situation)? {
+    match admission::consume(cache.stores(), cache.files(), root, admission, &situation)? {
         Ok(record) => {
             // The pointer line first and unchanged: the address and the class,
             // which is what a reader needs to find the record.
@@ -14234,7 +14289,7 @@ fn run_override_request(
         prev,
         author,
     };
-    let issued = admission::issue(cache.files(), root, binding)?;
+    let issued = admission::issue(cache.stores(), cache.files(), root, binding)?;
     // The admission alone on stdout. It authorizes nothing on its own — the
     // record's existence and state do — which is exactly what makes it safe to
     // print, log, and quote in a commit.
@@ -15092,7 +15147,7 @@ fn run_land_verify_verb(
     // last process is this verb kept every row its nodes' pushes had
     // not finished. Open the store (arming the drainer here), wake it
     // over whatever is unexported, and wait for that pass, once a lap.
-    drop(record::open_units(&resolved));
+    drop(record::open_units(cache.stores(), &resolved));
     land::receipts::wake_leftovers();
     land::receipts::join();
     // A VERIFY HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (conformance
@@ -15215,7 +15270,9 @@ fn run_node_in_process<'run>(
     Box::pin(async move {
         let command = match crate::step::resolve_command(cache, root, step, &[])? {
             crate::step::Resolved::Run(command) => command,
-            crate::step::Resolved::NoFiles => return Ok(crate::step::answer_no_files(step, err)),
+            crate::step::Resolved::NoFiles => {
+                return Ok(crate::step::answer_no_files(cache.stores(), step, err));
+            }
         };
         if let Some(answered) =
             crate::step::answer_before_running(cache, root, step, &[], &command, None, err)
@@ -15237,16 +15294,25 @@ pub fn install_process_hooks() {
     // A PROCESS-WIDE HOOK carries no run, so its wait lines go to the real
     // disk until the output wait is handed the run's sink (AU30).
     exec::install_output_wait(|root, line| {
-        recorder::record_wait_entry(&fsio::files::Disk, root, line);
+        recorder::record_wait_entry(
+            &batten_facts::unit_store::OnDisk,
+            &fsio::files::Disk,
+            root,
+            line,
+        );
     });
     step::install_shared_store(step::SharedStore {
         refresh: land::receipts::refresh,
         join: land::receipts::join,
     });
+    // A PROCESS-WIDE HOOK carries no run, so its exports read the stores on
+    // the disk until the sweep is handed the run's (AU30).
     mutate::resume::install_lap_calls(mutate::resume::LapCalls {
         in_this_lap: land::in_this_lap,
-        export_soon: land::receipts::export_soon,
-        export_now: land::receipts::export_now,
+        export_soon: |root| {
+            land::receipts::export_soon(&batten_facts::unit_store::OnDisk, root);
+        },
+        export_now: |root| land::receipts::export_now(&batten_facts::unit_store::OnDisk, root),
         join_if_written: land::receipts::join_if_written,
     });
     let _armed = record::ON_OPEN.set(land::receipts::arm);
@@ -15891,7 +15957,7 @@ fn run_land_singleton(
     // THE LOCK. `recheck` is the pause a reclaim needs between two sightings;
     // production takes the default, as `singleton_acquire`'s own doc states.
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    crate::recorder::record_wait_entry(cache.files(), root, "singleton");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "singleton");
     match task::singleton_acquire(&git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
         task::Claim::Taken => {
             forget_dispatch(cache.files(), root, &git_dir);
@@ -16418,7 +16484,7 @@ fn run_land_lap(
         let watch = disk_watcher(root, prune_rules.as_ref()).map(|mut watch| {
             let (root, branch) = (root.to_path_buf(), branch.to_owned());
             watch.record = Some(Box::new(move |lines: &[String]| {
-                let _ = land::record_disk(cache.files(), &root, &branch, lines);
+                let _ = land::record_disk(cache.stores(), cache.files(), &root, &branch, lines);
             }));
             watch
         });
@@ -16811,7 +16877,7 @@ fn stop_held(
     let head = git::head_commit(root).unwrap_or_else(|_| String::from("-"));
     let line = hold.line(&head);
     writeln!(err, "land: held after verify ({head}): {line}")?;
-    land::record_line(cache.files(), root, branch, &line)?;
+    land::record_line((cache.stores(), cache.files()), root, branch, &line)?;
     Ok(code)
 }
 
@@ -17224,7 +17290,7 @@ fn provision_the_lap(
     room_for_a_lap(cache, owner, out)?;
     // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
     // that never returns leaves `wait worktree` as the record's last line.
-    crate::recorder::record_wait_entry(cache.files(), owner, "worktree");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), owner, "worktree");
     batten_ambient::stop::at("WT1");
     let (tree, _) = lap_tree::provision(owner, &from)?;
     writeln!(
@@ -17480,7 +17546,7 @@ fn carry_the_stop(
         verdict: seen,
         steps,
     };
-    land::record_line(cache.files(), root, branch, &carry.line())?;
+    land::record_line((cache.stores(), cache.files()), root, branch, &carry.line())?;
     writeln!(
         out,
         "land: the stop this lap owes is carried in the lap record for the next stop"
@@ -17496,7 +17562,12 @@ fn spend_the_carries(
     carries: &[land::Carry],
 ) -> Result<()> {
     for carry in carries {
-        land::record_line(cache.files(), root, branch, &carry.spent_line())?;
+        land::record_line(
+            (cache.stores(), cache.files()),
+            root,
+            branch,
+            &carry.spent_line(),
+        )?;
     }
     Ok(())
 }
@@ -17717,6 +17788,7 @@ fn run_the_step(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(ExitCode, Option<land::TapVerdict>, Option<String>, bool)> {
+    let stores = asked.cache.stores();
     let Asked {
         cache,
         root,
@@ -17731,7 +17803,7 @@ fn run_the_step(
     if let Some(phase) = land::phase_name(step) {
         let head = git::head_commit(root).unwrap_or_default();
         let _ = land::record_line(
-            cache.files(),
+            (stores, cache.files()),
             root,
             branch,
             &format!("phase {phase} {head}"),
@@ -18110,7 +18182,7 @@ fn unwind_the_bet(
         // replace it. It is reported, and the next lap's own push re-attempts it
         // from a tree that no longer carries the range.
         if bet.pushed {
-            match land::push(cache.files(), fixture, root, url, branch) {
+            match land::push(cache.stores(), cache.files(), fixture, root, url, branch) {
                 Ok(land::Pushed::Landed(head)) => writeln!(
                     out,
                     "land: the speculative range was pushed, so {branch} on the remote now reads {head} rather than another branch's commits"
@@ -18697,7 +18769,12 @@ fn run_land_fast_forward(
     };
     // THE POLL'S ENTRY IS RECORDED (CLOUD-2970 part 9), before the ask, so a
     // lap killed anywhere in the poll resumes from this line.
-    crate::recorder::record_wait_entry(cache.files(), root, &format!("fast-forward {sha}"));
+    crate::recorder::record_wait_entry(
+        cache.stores(),
+        cache.files(),
+        root,
+        &format!("fast-forward {sha}"),
+    );
     let ask = fast_forward::Ask {
         repo,
         pr,
@@ -18864,7 +18941,7 @@ fn run_land_push(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     report_push(
-        land::push(cache.files(), fixture, root, url, branch)?,
+        land::push(cache.stores(), cache.files(), fixture, root, url, branch)?,
         branch,
         out,
     )
@@ -18881,7 +18958,7 @@ fn run_land_push_verified(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let head = git::head_commit(root).ok();
-    let pushed = land::push_verified(cache.files(), fixture, root, url, branch)?;
+    let pushed = land::push_verified(cache.stores(), cache.files(), fixture, root, url, branch)?;
     if let Some(verified) = moved_past(head.as_deref(), &pushed) {
         writeln!(
             out,
@@ -18955,7 +19032,7 @@ fn run_land_replay(
     }
     let (replayed, candidates) = if propose {
         land::replay_proposing(
-            cache.files(),
+            (cache.stores(), cache.files()),
             fixture,
             root,
             url,
@@ -19753,7 +19830,7 @@ fn run_land_verify_seen(
         for row in &rows {
             let _ = writeln!(out, "{row}");
         }
-        let _ = land::record_lines(cache.files(), root, branch, &rows);
+        let _ = land::record_lines((cache.stores(), cache.files()), root, branch, &rows);
     }
     result
 }
@@ -19949,7 +20026,7 @@ fn run_land_verify_gate(
     if let Some((engine, used)) = lap_engine(root) {
         let digest = engine::digest(root).unwrap_or_else(|_| String::from("-"));
         land::record_line(
-            cache.files(),
+            (cache.stores(), cache.files()),
             root,
             branch,
             &format!("engine {digest} {}", used.as_str()),
@@ -20007,7 +20084,7 @@ fn run_land_verify_gate(
         environment: &environment,
     };
     let verified = land::verify_raced(
-        cache.files(),
+        (cache.stores(), cache.files()),
         (run_suite, fixture, root),
         branch,
         gate,
@@ -21315,7 +21392,7 @@ fn run_land_wait(
         writeln!(err, "::error:: land: cannot read this clone's HEAD")?;
         return Ok((ExitCode::Internal, None, None));
     };
-    crate::recorder::record_wait_entry(cache.files(), root, &format!("ci {sha}"));
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, &format!("ci {sha}"));
     let roster = land_roster();
     // BEFORE THE LOOP, exactly as `pr_watch::watch` does it: a roster that can
     // decide nothing is a statement about the invocation, and one polled forever
@@ -21424,7 +21501,7 @@ fn run_land_wait(
             ExitCode::Internal,
         ),
     };
-    land::record_wait(cache.files(), root, branch, &answers)?;
+    land::record_wait(cache.stores(), cache.files(), root, branch, &answers)?;
     // THE RED HEAD'S DEBT, recorded for `red-head` to read at the next push
     // (CLOUD-2270): which failed checks a push over this head owes a read, and
     // which the stop abandoned still running. A green head owes nothing, so its
@@ -23490,8 +23567,8 @@ fn run_reach_seed(
             // during it still leaves the keys; said at once, since a killed
             // seed never prints its stage-end lines. An economy: a key not
             // written here is keyed at the end or rerun.
-            let keyed =
-                git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(&tree));
+            let keyed = git::WorktreeRoot::at(root)
+                .and_then(|tree| mutate::resume::seed_passes(cache.stores(), &tree));
             let _ = match keyed {
                 Ok(keyed) => writeln!(
                     crate::exec::stderr(),
@@ -23507,7 +23584,7 @@ fn run_reach_seed(
         out,
     )?;
     if swept.code == 0 {
-        let keyed = mutate::resume::seed_passes(&git::WorktreeRoot::at(root)?)?;
+        let keyed = mutate::resume::seed_passes(cache.stores(), &git::WorktreeRoot::at(root)?)?;
         writeln!(
             out,
             "mutate cargo: reach seed keyed {keyed} journaled pass(es) for the next head"
@@ -23521,7 +23598,7 @@ fn run_reach_seed(
     // changed during its batch's push stayed unexported, and the next lap's
     // start carried it, so F3's measured lap pushed the seed's row one run in
     // three.
-    drop(record::open_units(root));
+    drop(record::open_units(cache.stores(), root));
     land::receipts::wake_leftovers();
     land::receipts::join();
     Ok(mutate::schema::exit_of(swept.code))
@@ -23771,7 +23848,7 @@ fn run_mutate_cargo(
         })),
         out,
     )?;
-    after_the_sweep(root, out)?;
+    after_the_sweep(cache.stores(), root, out)?;
     let code = recorded(pass.as_ref(), mutate::schema::exit_of(swept.code));
     if whole_range && base.is_some() && matches!(code, ExitCode::Success) {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
@@ -23990,8 +24067,13 @@ fn mutate_store(root: &Path) -> Result<PathBuf> {
 /// # Errors
 ///
 /// `out` cannot be written.
-pub fn after_the_sweep(root: &Path, out: &mut dyn Write) -> Result<usize> {
-    let Ok(keyed) = git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(&tree))
+pub fn after_the_sweep(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<usize> {
+    let Ok(keyed) =
+        git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(stores, &tree))
     else {
         return Ok(0);
     };
@@ -24008,6 +24090,7 @@ pub fn after_the_sweep(root: &Path, out: &mut dyn Write) -> Result<usize> {
 ///
 /// The store cannot be read, a pass cannot be written, or `out` cannot be.
 pub fn after_the_sweep_in(
+    stores: &dyn batten_facts::unit_store::Stores,
     (root, base): (&Path, &Path),
     states: &[std::path::PathBuf],
     (resources, index): (
@@ -24018,6 +24101,7 @@ pub fn after_the_sweep_in(
     out: &mut dyn Write,
 ) -> Result<usize> {
     let keyed = mutate::resume::seed_passes_in(
+        stores,
         states,
         resources,
         &|env: &str| {
@@ -24222,7 +24306,7 @@ fn disk_admits(
     while after < min {
         // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), against the root
         // this step was handed, never the working directory (CLOUD-2904).
-        crate::recorder::record_wait_entry(cache.files(), root, "disk");
+        crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "disk");
         let waited = if collect::await_collectors(&held) {
             "a collector".to_owned()
         } else if let Some(task) = foreign_singleton(cache.files(), root)
@@ -25099,6 +25183,9 @@ struct ReceiptLedger {
     skipped: usize,
     /// Where the receipted prefix is kept and the head it reaches.
     tip: Option<(Vec<u8>, String)>,
+    /// The store the walk read, which [`ReceiptLedger::settle`] writes: the
+    /// run's own, opened once from its stores.
+    units: Option<std::sync::Arc<batten_facts::unit_store::Units>>,
 }
 
 impl ReceiptLedger {
@@ -25113,7 +25200,7 @@ impl ReceiptLedger {
     ) -> Result<Self> {
         let root = Path::new(".");
         let policy = receipt_policy_digest(cache, overrides)?;
-        let units = record::open_units(root);
+        let units = record::open_units(cache.stores(), root);
         let mut keys = Vec::new();
         let mut held = std::collections::BTreeSet::new();
         // THE WALK STARTS AT THE LAST RECEIPTED HEAD (CLOUD-3043 G4): a range
@@ -25166,13 +25253,14 @@ impl ReceiptLedger {
             held,
             skipped,
             tip,
+            units,
         })
     }
 
     /// Write a receipt for every judged commit no finding names. Best effort:
     /// a receipt not written costs a re-judge, never a verdict.
     fn settle(&self, refused: &std::collections::BTreeSet<String>) {
-        let Some(units) = record::open_units(Path::new(".")) else {
+        let Some(units) = self.units.as_ref() else {
             return;
         };
         let stamp = crate::clock::rfc3339_utc(crate::clock::now_unix());
@@ -27218,6 +27306,7 @@ fn dispatch_envelope(
         task_bodies: &task_bodies,
         extracted: &extracted,
         files: cache.files(),
+        stores: cache.stores(),
         ..call.facts(policy, &stop)
     };
     // THE DOOR (CLOUD-898). Declared handlers run here, under the contract in
@@ -29786,7 +29875,13 @@ fn collect_batch_advice(
     expire_sightings(cache, envelope);
     expire_history_reads(cache.files(), envelope);
     expire_session_reads(cache.files(), envelope);
-    report_directives(cache.files(), Path::new("."), envelope, advice);
+    report_directives(
+        cache.stores(),
+        cache.files(),
+        Path::new("."),
+        envelope,
+        advice,
+    );
     Ok(())
 }
 
@@ -33010,9 +33105,12 @@ fn filed_rows_rung(
     let Some(branch) = git::current_branch(root).ok().flatten() else {
         return;
     };
-    let Some(claim) =
-        claim::claimed_token(cache.files(), &git_dir.join("batten-receipts"), &branch)
-    else {
+    let Some(claim) = claim::claimed_token(
+        cache.stores(),
+        cache.files(),
+        &git_dir.join("batten-receipts"),
+        &branch,
+    ) else {
         return;
     };
     let Some((_, filed)) = filed_here_rows(cache, overrides, root) else {
@@ -33571,6 +33669,7 @@ fn record_directive(
 /// is still in the window, and `startup`/`clear` are a new session whose
 /// operator has not spoken yet.
 fn report_directives(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     envelope: &hook::Envelope,
@@ -33597,7 +33696,7 @@ fn report_directives(
         })
     };
     let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
-    let corrections = record::family_path(files, &git_dir, &branch, CORRECTIONS);
+    let corrections = record::family_path(stores, files, &git_dir, &branch, CORRECTIONS);
     let mut subjects = Vec::new();
     for (path, noun) in [
         (&journal, "operator message(s)"),
@@ -33624,7 +33723,7 @@ fn report_directives(
     let owed = lines(&journal);
     if owed > 0 {
         let _ = files.replace(
-            &directives_owed_path(files, &git_dir, &branch),
+            &directives_owed_path(stores, files, &git_dir, &branch),
             format!("{owed}\n{}\n", envelope.context().unwrap_or_default()).as_bytes(),
         );
     }
@@ -34678,6 +34777,7 @@ fn already_marked(files: &dyn crate::fsio::files::Files, seen: Option<&Path>, ke
 /// The digest of the records the filed-here row reads, by content: a new
 /// board write or closing read changes a finding without changing a path.
 fn filed_records_digest(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     config: &resolve::Resolved,
@@ -34689,7 +34789,7 @@ fn filed_records_digest(
     let branch = git::current_branch(root).ok().flatten();
     if let (Some(git_dir), Some(branch)) = (git_dir, branch) {
         // THE CLAIM AND THE RECORDS FROM ONE FILESYSTEM, the run's.
-        let claim = claim::claimed_token(files, &git_dir.join("batten-receipts"), &branch);
+        let claim = claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), &branch);
         for name in [BOARD_RECORD, "pr-closes", "closing-key"] {
             let at = recorder::record_path(&git_dir, name, &branch, claim.as_deref());
             // An unreadable record contributes nothing, as before.
@@ -34774,6 +34874,7 @@ impl FiledScan {
 /// earlier findings kept for every path not re-read. A cursor the head does
 /// not descend from, or a different record, scans the whole tree once.
 fn filed_scan(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     config: &resolve::Resolved,
@@ -34783,7 +34884,7 @@ fn filed_scan(
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
     let label = root.to_string_lossy().into_owned();
-    let records = filed_records_digest(files, root, config);
+    let records = filed_records_digest(stores, files, root, config);
     let inputs =
         |label: &str| -> [Vec<u8>; 2] { [label.as_bytes().to_vec(), records.as_bytes().to_vec()] };
     let keyed = inputs(&label);
@@ -34890,7 +34991,7 @@ fn filed_here_rows(
     // one is a boundary and does. Latent here only because no `[[rule.minted]]`
     // row is declared today.
     let mut work = hook_work::Work::default();
-    let mut filed = filed_scan(cache.files(), root, &config, &mut work);
+    let mut filed = filed_scan(cache.stores(), cache.files(), root, &config, &mut work);
     let scope = std::mem::replace(&mut filed.scope, rules::Scope::Tree);
     let kept = std::mem::take(&mut filed.kept);
     let scan = rules::run_static_over(
@@ -34932,7 +35033,12 @@ fn filed_here_rows(
     // EVERY ROW THIS ATTEMPT FILED — the checklist's whole question. The same
     // partition the writer used (CLOUD-1300): a previous attempt's rows on a
     // reused branch name are not this checklist's business.
-    let claim = claim::claimed_token(cache.files(), &git_dir.join("batten-receipts"), &branch);
+    let claim = claim::claimed_token(
+        cache.stores(),
+        cache.files(),
+        &git_dir.join("batten-receipts"),
+        &branch,
+    );
     let record = recorder::record_path(&git_dir, BOARD_RECORD, &branch, claim.as_deref());
     let mut seen = std::collections::BTreeSet::new();
     let filed: Vec<String> = cache.files().source_text_at(record).map_or_default(|text| {
@@ -35884,7 +35990,7 @@ fn write_records_for(
                 now,
             };
             crate::recorder::append_all(
-                (cache.files(), &git_dir),
+                (cache.stores(), cache.files(), &git_dir),
                 fixture,
                 recorders,
                 &branch,
@@ -40272,6 +40378,7 @@ fn release_assets_missing(
 ) -> Result<Vec<String>, String> {
     const RULE: &str = "release grade other";
     if release::run_record(
+        cache.stores(),
         cache.files(),
         fixture,
         std::path::Path::new("."),
@@ -41843,7 +41950,7 @@ fn claimed_fork_point(
         .ok()?
         .join("batten-receipts");
     let branch = git::current_branch(here).ok()??;
-    claim::claimed_token(cache.files(), &receipts, &branch)?;
+    claim::claimed_token(cache.stores(), cache.files(), &receipts, &branch)?;
     let config = resolve::resolve(cache, here, overrides).ok()?;
     let target = worktree::land_target(here, config.must_land_on.as_deref()).ok()??;
     git::merge_base(here, &target).ok()?
@@ -43874,7 +43981,10 @@ mod tests {
         crate::gitwrite::init_on_main(&repo).unwrap();
         let mut out = Vec::new();
         super::record_decided_mechanisms(
-            &crate::fsio::files::Memory::default(),
+            (
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Memory::default(),
+            ),
             &repo,
             "main",
             &[],

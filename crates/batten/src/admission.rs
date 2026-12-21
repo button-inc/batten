@@ -770,6 +770,7 @@ fn lock(dir: &Path) -> Result<batten_ambient::lock_wait::Held> {
 /// a record that cannot be read is never an authorization.
 #[must_use]
 pub fn load(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     admission: &str,
@@ -782,7 +783,7 @@ pub fn load(
         .and_then(crate::fsio::stream::whole_bytes_of)
         .ok()
         .or_else(|| {
-            crate::record::open_units(repo_root)?
+            crate::record::open_units(stores, repo_root)?
                 .get(
                     batten_facts::unit_store::OVERRIDE,
                     format!("{admission}.json").as_bytes(),
@@ -848,6 +849,7 @@ fn store(files: &dyn crate::fsio::files::Files, repo_root: &Path, record: &Recor
 ///
 /// Returns an error when the store cannot be locked or written.
 pub fn issue(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     binding: Binding,
@@ -855,7 +857,7 @@ pub fn issue(
     let dir = store_dir(repo_root)?;
     let _guard = lock(&dir)?;
     let record = Record::issue(binding);
-    if load(files, repo_root, &record.admission).is_some() {
+    if load(stores, files, repo_root, &record.admission).is_some() {
         // Already articulated in exactly these words. Do not rewrite it — that
         // would reset a spent record to issued, which is the replay this scheme
         // exists to make impossible.
@@ -882,6 +884,7 @@ pub fn issue(
 /// unwritable record. A refusal is `Ok(Err(..))`-shaped through [`Refused`]
 /// because a rejected capability is a verdict about the request, not a fault.
 pub fn consume(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     admission: &str,
@@ -889,7 +892,7 @@ pub fn consume(
 ) -> Result<Result<Record, Refused>> {
     let dir = store_dir(repo_root)?;
     let _guard = lock(&dir)?;
-    let Some(record) = load(files, repo_root, admission) else {
+    let Some(record) = load(stores, files, repo_root, admission) else {
         return Ok(Err(Refused::Unknown));
     };
     if !record.recomputes() {
@@ -901,7 +904,7 @@ pub fn consume(
     if record.state == State::Spent {
         return Ok(Err(Refused::Spent));
     }
-    if !chain_terminates(files, repo_root, &record) {
+    if !chain_terminates(stores, files, repo_root, &record) {
         return Ok(Err(Refused::ChainBroken));
     }
     let spent = Record {
@@ -912,7 +915,7 @@ pub fn consume(
     // THE SPEND IS A ROW TOO (CLOUD-1544), published as every unit row is,
     // so the next container reads it spent. No store (not a repository)
     // keeps the file alone.
-    if let Some(units) = crate::record::open_units(repo_root) {
+    if let Some(units) = crate::record::open_units(stores, repo_root) {
         let bytes =
             batten_facts::json::to_vec_pretty(&spent).context("serialize the override record")?;
         units
@@ -992,6 +995,7 @@ impl Situation<'_> {
 /// abandoned head it would otherwise lose. History is read once, and only when
 /// the store misses; a walk that cannot read it refuses.
 fn chain_terminates(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     record: &Record,
@@ -1004,7 +1008,7 @@ fn chain_terminates(
         if !seen.insert(link.clone()) {
             return false;
         }
-        if let Some(previous) = load(files, repo_root, &link) {
+        if let Some(previous) = load(stores, files, repo_root, &link) {
             // A SPENT LINK IS A TERMINUS (CLOUD-2904): its own spend already
             // walked its chain to an end, so links older than it need not still
             // exist here (an unspent head issued in a reclaimed container never
@@ -1571,15 +1575,26 @@ mod tests {
         };
         std::fs::create_dir_all(store_dir(&repo).unwrap()).unwrap();
         assert!(
-            chain_terminates(&crate::fsio::files::Disk, &repo, &child(&root.admission)),
+            chain_terminates(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &repo,
+                &child(&root.admission)
+            ),
             "a spent link in history resolves"
         );
         assert!(
-            !chain_terminates(&crate::fsio::files::Disk, &repo, &child("never-spent-head")),
+            !chain_terminates(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &repo,
+                &child("never-spent-head")
+            ),
             "a link in neither the store nor history refuses, as a deleted middle would"
         );
         assert!(
             !chain_terminates(
+                &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &repo,
                 &child(&tampered.admission)
@@ -1626,15 +1641,30 @@ mod tests {
             })
         };
         assert!(
-            chain_terminates(&crate::fsio::files::Disk, &repo, &child(&spent.admission)),
+            chain_terminates(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &repo,
+                &child(&spent.admission)
+            ),
             "a spent link ends the chain"
         );
         assert!(
-            !chain_terminates(&crate::fsio::files::Disk, &repo, &child(&issued.admission)),
+            !chain_terminates(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &repo,
+                &child(&issued.admission)
+            ),
             "an issued link whose head is gone still refuses"
         );
         assert!(
-            !chain_terminates(&crate::fsio::files::Disk, &repo, &child(&edited.admission)),
+            !chain_terminates(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &repo,
+                &child(&edited.admission)
+            ),
             "a spent link edited after its spend refuses"
         );
     }

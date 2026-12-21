@@ -20,8 +20,10 @@ use crate::common::smart_http::{commit, written};
 pub(crate) use crate::common::state_host::Host;
 use crate::common::state_host::answer;
 use crate::common::{Fixture, StateHome as _, batten, git_in, scratch, stdout};
+use batten::fsio::files::Disk;
 use batten::land::receipts;
 use batten::lease;
+use batten_facts::unit_store::OnDisk;
 
 /// Any URL: the stand-in answers every call, so the host is never resolved.
 const REMOTE: &str = "https://state.invalid/owner/state";
@@ -1213,7 +1215,7 @@ fn a_second_container_hits_the_step_the_first_ran() {
             batten::claim::Issue::parse(&batten_facts::json::json!({"id": id, "status": "Todo"}))
                 .unwrap();
         batten::claim::mint(
-            (&batten::fsio::files::Disk, &claims),
+            (&OnDisk, &Disk, &claims),
             branch,
             &[issue],
             &batten::claim::Verdict::default(),
@@ -1286,7 +1288,7 @@ fn a_second_container_hits_the_step_the_first_ran() {
     assert!(!two.join("bin/ran.log").exists(), "B never ran the command");
     let carried = two.join(".git").join("batten-receipts");
     assert_eq!(
-        batten::claim::claimed_token(&batten::fsio::files::Disk, &carried, "work").as_deref(),
+        batten::claim::claimed_token(&OnDisk, &Disk, &carried, "work").as_deref(),
         Some("CLOUD-1"),
         "the branch's claim is honoured in B"
     );
@@ -2077,7 +2079,11 @@ fn a_claim_crosses_as_its_record_alone() {
     )
     .unwrap();
     batten::claim::mint(
-        (&batten::fsio::files::Disk, &receipts_one),
+        (
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &receipts_one,
+        ),
         "work",
         &[issue],
         &batten::claim::Verdict::default(),
@@ -2126,6 +2132,7 @@ fn a_claim_crosses_as_its_record_alone() {
     drop(reader);
     assert_eq!(
         batten::claim::claimed_token(
+            &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
             &two.join(".git").join("batten-receipts"),
             "work"
@@ -2158,7 +2165,11 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     )
     .unwrap();
     batten::claim::mint(
-        (&batten::fsio::files::Disk, &receipts_one),
+        (
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &receipts_one,
+        ),
         "work",
         &[issue],
         &batten::claim::Verdict::default(),
@@ -2193,20 +2204,42 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     };
     carry(&one, &two);
     assert_eq!(
-        batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_two, "work").as_deref(),
+        batten::claim::claimed_token(
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &receipts_two,
+            "work"
+        )
+        .as_deref(),
         Some("CLOUD-7"),
         "B holds the claim before the release"
     );
 
-    batten::claim::release(&batten::fsio::files::Disk, &receipts_one, "work").unwrap();
+    batten::claim::release(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &receipts_one,
+        "work",
+    )
+    .unwrap();
     assert_eq!(
-        batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_one, "work"),
+        batten::claim::claimed_token(
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &receipts_one,
+            "work"
+        ),
         None,
         "A reads no claim once released, record included"
     );
     carry(&one, &two);
     assert_eq!(
-        batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_two, "work"),
+        batten::claim::claimed_token(
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &receipts_two,
+            "work"
+        ),
         None,
         "B took the tombstone over the claim it held"
     );
@@ -2214,7 +2247,12 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     // A stale copy of the claim pulled again never revives it.
     carry(&two, &two);
     assert_eq!(
-        batten::claim::claimed_token(&batten::fsio::files::Disk, &receipts_two, "work"),
+        batten::claim::claimed_token(
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &receipts_two,
+            "work"
+        ),
         None
     );
 }

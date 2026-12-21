@@ -482,6 +482,46 @@ fn held_store(
     (files, cache)
 }
 
+/// **A recorded receipt's check slot is filed in the run's unit stores and
+/// nowhere else** (AU31).
+///
+/// The repository is real; the run's filesystem and its unit stores are fresh
+/// in-memory values the case owns. `receipt record` files the statement it
+/// mints under the check's slot in the record store: the in-memory store at the
+/// repository's store path must hold it, and the disk must hold no store there.
+///
+/// Fails by: the slot's store opened on the disk past the run's stores.
+#[test]
+fn a_recorded_receipts_slot_lands_only_in_the_runs_stores() {
+    let dir = repo("receipt-verified-stores");
+    let (_files, cache) = held_store(&dir);
+    let stores = std::sync::Arc::new(batten_facts::unit_store::InMemory::default());
+    let cache = cache.with_stores(stores.clone());
+
+    let mut err = Vec::new();
+    let code =
+        batten::receipt::run_record(&cache, &dir, "verify", batten::Mode::default(), &mut err)
+            .expect("record a receipt");
+    assert_eq!(
+        code,
+        batten::exit::ExitCode::Success,
+        "{}",
+        String::from_utf8_lossy(&err)
+    );
+
+    let path = batten::record::units_path(&dir).expect("the repository's store path");
+    let filed = batten_facts::unit_store::Stores::open(&*stores, &path)
+        .expect("the run's store opens")
+        .scan(batten_facts::unit_store::CHECK_SLOT)
+        .expect("the slots read");
+    assert_eq!(filed.len(), 1, "the run's store holds the one filed slot");
+    assert!(
+        !path.exists(),
+        "no store reached the disk: {}",
+        path.display()
+    );
+}
+
 /// **A record judges the tree it records, never the process's directory.**
 ///
 /// The fixture's working tree differs from HEAD, so its record is refused.

@@ -144,8 +144,13 @@ const SUPERSEDED_RECEIPTS: &str = "steps";
 /// (CLOUD-2979): one row per key the step passed or failed under, kept through
 /// landing and evicted only least-recently-used per (step, branch), never by
 /// count. `None` where there is none or the store will not open.
-fn receipt_read(root: &Path, step: &str, key: &str) -> Option<String> {
-    let units = crate::record::open_units(root)?;
+fn receipt_read(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    step: &str,
+    key: &str,
+) -> Option<String> {
+    let units = crate::record::open_units(stores, root)?;
     let table = batten_facts::unit_store::STEP;
     let read = |row_key: &[u8]| {
         let row = units.row(table, row_key).ok()??;
@@ -209,9 +214,15 @@ pub(crate) fn verdict_of(receipt: &str) -> &'static str {
 
 /// Store `receipt` as the step's receipt for `key`, at the commit checked out,
 /// in one durable transaction. `None` where the store will not open or take it.
-fn receipt_write(root: &Path, step: &str, key: &str, receipt: &str) -> Option<()> {
+fn receipt_write(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    step: &str,
+    key: &str,
+    receipt: &str,
+) -> Option<()> {
     let here = root;
-    let units = crate::record::open_units(here)?;
+    let units = crate::record::open_units(stores, here)?;
     let commit = crate::git::head_commit(here).unwrap_or_else(|_| "-".to_owned());
     let table = batten_facts::unit_store::STEP;
     // A PASS REPLACES A FAILURE RECORDED FLAKY-SUSPECT (CLOUD-2253): every
@@ -922,8 +933,15 @@ fn current_nonfile(
 /// costs a later run its base.
 /// Whether a record was written: `false` for one that says what the store
 /// already holds, or where no store opens.
-fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &StepRecord) -> bool {
-    if let Some(units) = crate::record::open_units(root) {
+fn record_write(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    step: &str,
+    run: &str,
+    at: &AtCommit,
+    record: &StepRecord,
+) -> bool {
+    if let Some(units) = crate::record::open_units(stores, root) {
         // A RECORD THAT SAYS THE SAME IS NOT WRITTEN AGAIN (CLOUD-3044): a
         // re-run at the same head writes 0 records, and so publishes nothing.
         let same = units
@@ -1066,8 +1084,14 @@ fn records_line(step: &str) -> String {
 }
 
 /// The record at `at` for this run, if any.
-fn record_at(root: &Path, step: &str, run: &str, at: &AtCommit) -> Option<StepRecord> {
-    let units = crate::record::open_units(root)?;
+fn record_at(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    step: &str,
+    run: &str,
+    at: &AtCommit,
+) -> Option<StepRecord> {
+    let units = crate::record::open_units(stores, root)?;
     let bytes = units
         .get(
             batten_facts::unit_store::STEP_AT_COMMIT,
@@ -1092,7 +1116,7 @@ fn record_at_start(
         return;
     }
     let run = run_digest(args, command, at.shards);
-    if record_at(root, step, &run, at).is_some_and(|held| !held.owed) {
+    if record_at(cache.stores(), root, step, &run, at).is_some_and(|held| !held.owed) {
         return;
     }
     let Ok(tree) = crate::git::tree_of(root, &at.head) else {
@@ -1115,7 +1139,7 @@ fn record_at_start(
     // K2 (conformance X6b): a lap stopped here has found its base and written
     // no record, so the next run writes it.
     batten_ambient::stop::at("K2");
-    let _ = record_write(root, step, &run, at, &record);
+    let _ = record_write(cache.stores(), root, step, &run, at, &record);
 }
 
 /// What forming this process's last key cost, in milliseconds; `u64::MAX`
@@ -1171,7 +1195,7 @@ pub fn run_costs(
 ) -> Result<ExitCode> {
     let (Ok(config), Some(units)) = (
         crate::resolve::committed_here(cache, root),
-        crate::record::open_units(root),
+        crate::record::open_units(cache.stores(), root),
     ) else {
         writeln!(
             err,
@@ -1252,7 +1276,7 @@ fn record_close(
     let run = run_digest(args, command, start.shards);
     // ONLY A CLOSED RECORD: a miss writes an owed one at its start
     // (`before_the_build`), which this run closes.
-    let held = crate::record::open_units(root).is_some_and(|units| {
+    let held = crate::record::open_units(cache.stores(), root).is_some_and(|units| {
         units
             .get(
                 batten_facts::unit_store::STEP_AT_COMMIT,
@@ -1283,12 +1307,12 @@ fn record_close(
         owed: false,
         seq: 0,
     };
-    let _ = record_write(root, step, &run, start, &record);
+    let _ = record_write(cache.stores(), root, step, &run, start, &record);
 }
 
 /// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
 fn answer_for(cache: &crate::config::ParseCache, step: &str, key: &str) -> Option<Answer> {
-    let body = receipt_read(Path::new("."), step, key)?;
+    let body = receipt_read(cache.stores(), Path::new("."), step, key)?;
     if stored_key(&body).as_deref() == Some(key) && replay_ready(cache, step, Some(&body)) {
         return Some(Answer::Hit(key.to_owned()));
     }
@@ -1322,8 +1346,13 @@ enum DiffBase {
 
 /// The closed, keyed records `step` wrote under this `run` digest, by commit;
 /// `None` where the store cannot be opened or scanned.
-fn closed_records(root: &Path, step: &str, run: &str) -> Option<BTreeMap<String, StepRecord>> {
-    let units = crate::record::open_units(root)?;
+fn closed_records(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    step: &str,
+    run: &str,
+) -> Option<BTreeMap<String, StepRecord>> {
+    let units = crate::record::open_units(stores, root)?;
     Some(
         units
             .scan_prefix(
@@ -1510,7 +1539,7 @@ fn base_answer(
 ) -> Option<Answer> {
     let row = declared(cache, root, step).filter(qualifies)?;
     let run = run_digest(args, command, at.shards);
-    let records = closed_records(root, step, &run)?;
+    let records = closed_records(cache.stores(), root, step, &run)?;
     if let Some(here) = records.get(&at.head) {
         return answer_at_head(cache, root, &row, (step, args), command, here, err);
     }
@@ -2600,8 +2629,13 @@ pub(crate) fn stored_key(value: &str) -> Option<String> {
 
 /// The key one family holds for `step`, or `None` — absent, unreadable and
 /// malformed all read as nothing, which every caller treats as "run".
-fn read_key(git_dir: Option<&Path>, family: &str, step: &str) -> Option<String> {
-    stored_key(&slot_read(git_dir?, family, step)?)
+fn read_key(
+    stores: &dyn batten_facts::unit_store::Stores,
+    git_dir: Option<&Path>,
+    family: &str,
+    step: &str,
+) -> Option<String> {
+    stored_key(&slot_read(stores, git_dir?, family, step)?)
 }
 
 /// A per-checkout slot's row key in the `step` table (CLOUD-2979): the step,
@@ -2616,8 +2650,13 @@ fn slot_key(git_dir: &Path, family: &str, step: &str) -> Vec<u8> {
 ///
 /// THE STORE OF THE CHECKOUT HANDED, never the working directory's guess
 /// (CLOUD-2904): `git_dir` reaches the common dir the store lives under.
-fn slot_read(git_dir: &Path, family: &str, step: &str) -> Option<String> {
-    let units = crate::record::open_units(git_dir)?;
+fn slot_read(
+    stores: &dyn batten_facts::unit_store::Stores,
+    git_dir: &Path,
+    family: &str,
+    step: &str,
+) -> Option<String> {
+    let units = crate::record::open_units(stores, git_dir)?;
     let bytes = units
         .get(
             batten_facts::unit_store::STEP,
@@ -2629,8 +2668,14 @@ fn slot_read(git_dir: &Path, family: &str, step: &str) -> Option<String> {
 
 /// Write `value` into the `family` slot of `step` for the checkout at
 /// `git_dir`. Best-effort: a slot not written costs a rerun, never a verdict.
-fn slot_write(git_dir: &Path, family: &str, step: &str, value: &str) {
-    if let Some(units) = crate::record::open_units(git_dir) {
+fn slot_write(
+    stores: &dyn batten_facts::unit_store::Stores,
+    git_dir: &Path,
+    family: &str,
+    step: &str,
+    value: &str,
+) {
+    if let Some(units) = crate::record::open_units(stores, git_dir) {
         let key = slot_key(git_dir, family, step);
         // AN EQUAL VALUE IS ALREADY THE ANSWER (5 Dec): a hit re-recorded the
         // pass it hit, and each put is a durable commit, 16 fdatasync on one
@@ -2679,7 +2724,7 @@ fn check(
     // key: no key is formed, no receipt read or minted; it runs, every lap.
     if let Some(why) = row.as_ref().and_then(|row| row.unreceipted.clone()) {
         if let Ok(git_dir) = crate::git::store_git_dir(root) {
-            slot_write(&git_dir, PENDING, step, "\n");
+            slot_write(cache.stores(), &git_dir, PENDING, step, "\n");
         }
         return Answer::Unreceipted(why);
     }
@@ -2708,14 +2753,14 @@ fn check(
         // Best-effort: a store that will not take it leaves a `record` that
         // recomputes and refuses anyway.
         if let Some(git_dir) = &git_dir {
-            slot_write(git_dir, PENDING, step, "\n");
+            slot_write(cache.stores(), git_dir, PENDING, step, "\n");
         }
         return Answer::NoKey;
     };
     // THE RECEIPT FOR THIS KEY, among the step's many (CLOUD-2784): one record
     // per key it passed under, so the lookup is by the fresh key itself, and its
     // last field still has to equal that key for a hit.
-    let body = receipt_read(root, step, &key);
+    let body = receipt_read(cache.stores(), root, step, &key);
     let ready = replay_ready(cache, step, body.as_deref());
     let observed = || {
         // THE WORKTREE'S FILES, NEVER THE CHECKOUT'S (task #31): in a lap
@@ -2753,7 +2798,7 @@ fn check(
             // that will not take it costs the economy, never the verdict:
             // `record` then refuses.
             if let Some(git_dir) = &git_dir {
-                slot_write(git_dir, PENDING, step, &format!("{key}\n"));
+                slot_write(cache.stores(), git_dir, PENDING, step, &format!("{key}\n"));
             }
             if decided == Decided::Suspect {
                 Answer::Suspect(key)
@@ -2899,7 +2944,7 @@ fn record_as(
         return Ok(ExitCode::Success);
     }
     let git_dir = crate::git::store_git_dir(root).ok();
-    let Some(expected) = read_key(git_dir.as_deref(), PENDING, step) else {
+    let Some(expected) = read_key(cache.stores(), git_dir.as_deref(), PENDING, step) else {
         writeln!(
             err,
             "step record: {step} — no pending key from a paired check; not recording"
@@ -2963,8 +3008,12 @@ fn record_as(
     // clone that hits still has the record a policy reads.
     if failed.is_none()
         && let Some(family) = row.as_ref().and_then(|row| row.replays.as_deref())
-        && let Some(text) =
-            crate::record::stored_derived(cache.files(), std::path::Path::new("."), family)
+        && let Some(text) = crate::record::stored_derived(
+            cache.stores(),
+            cache.files(),
+            std::path::Path::new("."),
+            family,
+        )
     {
         receipt.push_str(&replay_lines(&text));
     }
@@ -2979,7 +3028,7 @@ fn record_as(
         let _ = std::fmt::Write::write_fmt(&mut receipt, format_args!("keyed {keyed}ms\n"));
     }
     receipt.push_str(&reads);
-    if receipt_write(root, step, &expected, &receipt).is_none() {
+    if receipt_write(cache.stores(), root, step, &expected, &receipt).is_none() {
         writeln!(
             err,
             "step record: {step} — could not write the receipt; the next run re-derives"
@@ -3356,7 +3405,7 @@ async fn run_step_once(
     )
     .await;
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Ran, 1);
-    after_miss(root, archive, journaled.as_ref());
+    after_miss(cache.stores(), root, archive, journaled.as_ref());
     let elapsed = started.elapsed();
     // EVERY JOURNALED RUN SEEDS ITS PASSED CASES (CLOUD-2842, CLOUD-2961); the
     // verdict is `ran`'s, save that a run whose own key moved under it fails.
@@ -3420,7 +3469,7 @@ async fn run_step_once(
         }
     }
     if passed {
-        record_pass(root, step);
+        record_pass(cache.stores(), root, step);
     }
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis_of(elapsed))));
     // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
@@ -3595,7 +3644,7 @@ fn answered(
         counters(err, &records_line(step));
     }
     match answer {
-        Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),
+        Answer::Red(_, failure) => Some(answer_red(cache.stores(), step, key, failure, err)),
         _ => Some(Ok(answer_hit(cache, Path::new("."), step, key, err))),
     }
 }
@@ -3747,13 +3796,13 @@ fn answer_hit(
     key: &str,
     err: &mut dyn Write,
 ) -> ExitCode {
-    let body = receipt_read(root, step, key);
+    let body = receipt_read(cache.stores(), root, step, key);
     let recorded = body.as_deref().and_then(recorded_millis);
     // THE RECORD THE PASS CARRIED IS STORED AGAIN (CLOUD-2789): a hit ran
     // nothing, so a row whose command writes a record leaves it only this way.
     if let Some(family) = declared(cache, root, step).and_then(|row| row.replays)
         && let Some(text) = body.as_deref().and_then(replayed)
-        && crate::record::restore_derived(cache.files(), &family, &text).is_err()
+        && crate::record::restore_derived(cache.stores(), cache.files(), &family, &text).is_err()
     {
         let _ = writeln!(
             err,
@@ -3775,6 +3824,7 @@ fn answer_hit(
         // where every lap line is, beside the stage's ledger row.
         if crate::land::in_this_lap() {
             crate::recorder::record_lap_line(
+                cache.stores(),
                 cache.files(),
                 root,
                 &format!("hit {step} {} minted {stamp}", &key[..key.len().min(12)]),
@@ -3786,7 +3836,7 @@ fn answer_hit(
     counters(err, "step counters diffs=0 keys=0 minted=0");
     counters(err, &records_line(step));
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
-    record_pass(root, step);
+    record_pass(cache.stores(), root, step);
     ExitCode::Success
 }
 
@@ -3960,7 +4010,7 @@ pub fn run_selected(
         err,
     );
     journaled.0.run.promoter.join();
-    let _ = crate::mutate::resume::promote(&root);
+    let _ = crate::mutate::resume::promote(cache.stores(), &root);
     crate::mutate::resume::settle(step, &root, err).map_or(ran, Ok)
 }
 
@@ -4473,6 +4523,7 @@ type MissIo<'run> = (
 /// and the shard count.
 /// What a miss leaves behind, settled once its command exits.
 fn after_miss(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     archive: Option<&Path>,
     journaled: Option<&(crate::mutate::resume::Wrapped, crate::git::WorktreeRoot)>,
@@ -4487,7 +4538,7 @@ fn after_miss(
     // the whole of it; an economy either way, so its failure is swallowed.
     if let Some((wrapped, root)) = journaled {
         wrapped.run.promoter.join();
-        let _ = crate::mutate::resume::promote(root);
+        let _ = crate::mutate::resume::promote(stores, root);
     }
 }
 
@@ -5068,16 +5119,20 @@ pub fn resolve_command(
 }
 
 /// A `${FILES}` row whose set is empty: say so, record a pass, exit 0.
-pub fn answer_no_files(step: &str, err: &mut dyn Write) -> ExitCode {
+pub fn answer_no_files(
+    stores: &dyn batten_facts::unit_store::Stores,
+    step: &str,
+    err: &mut dyn Write,
+) -> ExitCode {
     let _ = writeln!(
         err,
         "no files — {step}: no tracked file matches its inputs; not running the step"
     );
-    record_pass(Path::new("."), step);
+    record_pass(stores, Path::new("."), step);
     ExitCode::Success
 }
 
-fn record_pass(root: &Path, step: &str) {
+fn record_pass(stores: &dyn batten_facts::unit_store::Stores, root: &Path, step: &str) {
     let (Ok(git_dir), Ok(Some(tree))) = (
         crate::git::store_git_dir(root),
         crate::git::resolve_ref(root, "HEAD^{tree}"),
@@ -5088,15 +5143,28 @@ fn record_pass(root: &Path, step: &str) {
     // with every branch switch, so a zero-change lap of one branch rewrote what
     // the other's lap left. A tree already passed finds its equal value and
     // writes nothing.
-    slot_write(&git_dir, &passes_family(&tree), step, &format!("{tree}\n"));
+    slot_write(
+        stores,
+        &git_dir,
+        &passes_family(&tree),
+        step,
+        &format!("{tree}\n"),
+    );
 }
 
 /// A KNOWN FAILURE IS ANSWERED, NOT RE-RUN (CLOUD-2253): its code, the pointer
 /// to its log, the cases and the command that confirms a fix, and a word to a
 /// supervising lap, which stops at once. The code is the recorded run's.
-fn answer_red(step: &str, key: &str, failure: &Failure, err: &mut dyn Write) -> Result<ExitCode> {
+fn answer_red(
+    stores: &dyn batten_facts::unit_store::Stores,
+    step: &str,
+    key: &str,
+    failure: &Failure,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     say_failure(step, failure, err);
-    let recorded = receipt_read(Path::new("."), step, key).and_then(|body| recorded_millis(&body));
+    let recorded =
+        receipt_read(stores, Path::new("."), step, key).and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
     red_to_supervisor(Path::new("."), step);
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
@@ -5503,7 +5571,7 @@ pub fn run_cover(
         writeln!(err, "step cover: HEAD names no tree")?;
         return Ok(ExitCode::Internal);
     };
-    let one = |step: &str| slot_read(&git_dir, &passes_family(&tree), step);
+    let one = |step: &str| slot_read(cache.stores(), &git_dir, &passes_family(&tree), step);
     // A TARGET THAT NAMES A GROUP COVERS ITS CHECK ONLY WHEN EVERY ROW OF THE
     // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
     // loads it. A target that names no group is one row, as before.
@@ -5734,6 +5802,7 @@ fn step_lock_ending(
         }
         if live.is_some() {
             crate::recorder::record_wait_entry(
+                cache.stores(),
                 cache.files(),
                 root.unwrap_or(Path::new(".")),
                 &format!("step-lock {step}"),
@@ -6732,7 +6801,7 @@ fn run_graph_over(
         if crate::land::in_this_lap()
             && let Ok(root) = crate::git::repo_root(Path::new("."))
         {
-            crate::land::receipts::export_now(&root);
+            crate::land::receipts::export_now(cache.stores(), &root);
         }
     }
     // THE LAP'S ONE LIST OF REDS (CLOUD-2789): every row that ran and failed, in
@@ -6829,7 +6898,7 @@ fn answered_in_process(
             .map_or(ExitCode::Internal.code(), |carried| carried.0),
     };
     if code == 0 {
-        record_pass(Path::new("."), &row.id);
+        record_pass(cache.stores(), Path::new("."), &row.id);
         return Some((code, None));
     }
     // A RED ANSWERED IN PROCESS KEEPS ITS POINTER (CLOUD-3050): a failure
@@ -6850,7 +6919,7 @@ fn say_waiting(cache: &crate::config::ParseCache, root: &Path, id: &str) {
         let _ = writeln!(out, "step graph: wait step {id}");
         let _ = out.flush();
     }
-    crate::recorder::record_wait_entry(cache.files(), root, &format!("step {id}"));
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, &format!("step {id}"));
 }
 
 fn graph_phase<'a>(
@@ -6887,7 +6956,7 @@ fn graph_phase<'a>(
                 .clone()
                 .or_else(|| takes_files.then(|| files_of(root, row)).flatten());
             if row.is_keyed() && takes_files && selected.as_ref().is_some_and(Vec::is_empty) {
-                record_pass(root, &row.id);
+                record_pass(cache.stores(), root, &row.id);
                 return (0, Some(String::from(NO_FILES)));
             }
             if row.is_keyed()
@@ -6971,7 +7040,7 @@ fn graph_phase<'a>(
             // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
             // nodes included: they take no receipt, and `step cover` reads this.
             if code == 0 {
-                record_pass(root, &row.id);
+                record_pass(cache.stores(), root, &row.id);
                 // A PASSED NODE'S RECEIPT LEAVES AS IT LANDS (conformance A8):
                 // another container laping this head reuses it while this group
                 // still runs. The drainer coalesces the wakes; the group end's
@@ -6979,7 +7048,7 @@ fn graph_phase<'a>(
                 if crate::land::in_this_lap()
                     && let Ok(root) = crate::git::repo_root(Path::new("."))
                 {
-                    crate::land::receipts::export_soon(&root);
+                    crate::land::receipts::export_soon(cache.stores(), &root);
                 }
             }
             (code, logged_or_said(&row.id, code, &report))

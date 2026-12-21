@@ -42,6 +42,7 @@ fn record(dir: &Path, family: &str) -> PathBuf {
     let branch = branch(dir);
     let git_dir = dir.join(".git");
     let claim = batten::claim::claimed_token(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &git_dir.join("batten-receipts"),
         &branch,

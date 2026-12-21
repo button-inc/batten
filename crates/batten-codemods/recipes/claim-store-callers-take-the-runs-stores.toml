@@ -1,0 +1,65 @@
+requires = "^1.16"
+summary = "a claim's mint, adoption, release and read take where the run keeps its unit stores (AU31); `claim.rs`'s test helper named `issue` (a tracker row, not an override) never does"
+edition = "2024"
+roots = ["crates/batten/src/claim.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mint",
+    "adopt",
+    "release",
+    "claim_text",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "drop-leading-argument", functions = [
+    "issue",
+  ], only = [
+    "stores: &dyn batten_facts::unit_store::Stores",
+    "&batten_facts::unit_store::OnDisk",
+    "stores",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn claim_text(files: &dyn Files, receipt: &Path) -> Option<String> {
+    let units = receipt.parent().and_then(|dir| units_beside(stores, dir))?;
+    None
+}
+pub fn release(files: &dyn Files, receipts: &Path, branch: &str) -> Result<()> {
+    let note = "claim_text(files, receipt)"; // a decoy in a string
+    let _ = claim_text(files, receipts);
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    fn issue(stores: &dyn batten_facts::unit_store::Stores, id: &str, status: &str) -> Issue {
+        Issue { id: id.to_owned() }
+    }
+    #[test]
+    fn a_row_reads() {
+        let row = issue(&batten_facts::unit_store::OnDisk, "CLOUD-1", "Todo");
+        assert!(release(&Disk, &dir, "b").is_ok());
+    }
+}
+"""
+after = """
+fn claim_text(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, receipt: &Path) -> Option<String> {
+    let units = receipt.parent().and_then(|dir| units_beside(stores, dir))?;
+    None
+}
+pub fn release(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, receipts: &Path, branch: &str) -> Result<()> {
+    let note = "claim_text(files, receipt)"; // a decoy in a string
+    let _ = claim_text(stores, files, receipts);
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    fn issue(id: &str, status: &str) -> Issue {
+        Issue { id: id.to_owned() }
+    }
+    #[test]
+    fn a_row_reads() {
+        let row = issue("CLOUD-1", "Todo");
+        assert!(release(&batten_facts::unit_store::OnDisk, &Disk, &dir, "b").is_ok());
+    }
+}
+"""

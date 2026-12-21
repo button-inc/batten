@@ -1,0 +1,97 @@
+requires = "^1.16"
+summary = "every producer filing a named record takes where the run keeps its unit stores (AU31), since a record's partition is named by the claim the store holds; a caller holding the run's parse cache hands its stores"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_divergence",
+    "crate::ci_signal::run_divergence",
+    "directives_owed",
+    "crate::directive_journal::directives_owed",
+    "push_verified",
+    "land::push_verified",
+    "record_watch",
+    "branch_moved_since",
+    "verify_raced",
+    "land::verify_raced",
+    "batten::land::verify_raced",
+    "replay_onto_proposing",
+    "run_the_step",
+    "after_the_sweep",
+    "engine_update",
+    "record_freshness",
+    "clear_outdated",
+    "run_named",
+    "derive_binary",
+    "record_conformance",
+    "attestation::run",
+    "land::push",
+    "release::run_record",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::load_named",
+    "crate::record::store_named",
+    "crate::record::clear_named",
+    "store_named",
+    "clear_named",
+    "record",
+    "record_decided_mechanisms",
+    "land::record_disk",
+    "land::record_line",
+    "land::record_lines",
+    "land::record_wait",
+    "mutate::resume::seed_passes",
+    "report_directives",
+    "record::clear_named",
+    "record::store_named",
+    "crate::record::restore_derived",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "catch_up",
+    "replay_onto",
+    "claim_check_judged",
+    "run_land_lap",
+    "stop_held",
+    "carry_the_stop",
+    "spend_the_carries",
+    "run_land_verify_seen",
+    "run_land_verify_gate",
+    "run_land_wait",
+    "run_reach_seed",
+    "collect_batch_advice",
+    "run_record_decide",
+    "run_pr_unsubscribed",
+    "run_derive",
+    "decide_record",
+    "answer_hit",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn record_freshness(files: &dyn Files, root: &Path) {
+    let _ = record::store_named(stores, files, root, "freshness", b"ok");
+}
+fn run_pr_unsubscribed((cache, root): (&ParseCache, &Path)) {
+    let note = "record_freshness(files, root)"; // a decoy in a string
+    let _ = record::store_named(stores, cache.files(), root, "unsubscribed", b"1");
+    record_freshness(cache.files(), root);
+}
+fn other(files: &dyn Files, root: &Path) {
+    engine::record_freshness(files, root); // a longer path names another function
+}
+"""
+after = """
+fn record_freshness(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) {
+    let _ = record::store_named(stores, files, root, "freshness", b"ok");
+}
+fn run_pr_unsubscribed((cache, root): (&ParseCache, &Path)) {
+    let note = "record_freshness(files, root)"; // a decoy in a string
+    let _ = record::store_named(cache.stores(), cache.files(), root, "unsubscribed", b"1");
+    record_freshness(stores, cache.files(), root);
+}
+fn other(files: &dyn Files, root: &Path) {
+    engine::record_freshness(files, root); // a longer path names another function
+}
+"""

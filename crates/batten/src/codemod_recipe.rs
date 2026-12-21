@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 17, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 18, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -277,6 +277,20 @@ pub enum Step {
         /// Only inside functions of these names; every function when empty.
         #[serde(default)]
         within: Vec<String>,
+    },
+    /// The parameter `first` of each of `functions` joins the tuple parameter
+    /// right after it, `(first, a, b): (F, A, B)`, and each call's argument in
+    /// its place joins the tuple literal after it (schema 1.18): a value
+    /// threaded beside one a function already takes paired.
+    JoinTupleArgument {
+        /// The functions, by name.
+        functions: Vec<String>,
+        /// The parameter that joins the tuple, by its pattern.
+        first: String,
+        /// Its position at a call, for a file holding no definition. Absent,
+        /// such a file is left.
+        #[serde(default)]
+        at: Option<usize>,
     },
     /// Each argument-less method call `recv.m()`, `m` one of `methods`,
     /// becomes `{to}m(&recv)` (schema 1.17): `path.exists()` asked of the seam
@@ -678,6 +692,20 @@ fn pair_each(
         })
 }
 
+/// `join-tuple-argument` applied to each named function in turn.
+fn join_each(
+    text: &str,
+    edition: crate::codemod::Edition,
+    functions: &[String],
+    (first, at): (&str, Option<usize>),
+) -> Result<String, crate::codemod::CouldNotLook> {
+    functions
+        .iter()
+        .try_fold(text.to_owned(), |text, function| {
+            crate::codemod::join_tuple_argument(&text, edition, function, first, at)
+        })
+}
+
 fn door_step(
     step: &Step,
     text: &str,
@@ -685,13 +713,16 @@ fn door_step(
 ) -> Result<String, crate::codemod::CouldNotLook> {
     match step {
         Step::KeepLeadingArguments { from, keep } => {
-            let from: Vec<&str> = from.iter().map(String::as_str).collect();
-            crate::codemod::keep_leading_arguments(text, edition, &from, *keep)
+            crate::codemod::keep_leading_arguments(text, edition, &strs(from), *keep)
         }
         Step::InlineScopeCalls { from, bind, ctor } => {
-            let from: Vec<&str> = from.iter().map(String::as_str).collect();
-            crate::codemod::inline_scope_calls(text, edition, &from, (bind, ctor))
+            crate::codemod::inline_scope_calls(text, edition, &strs(from), (bind, ctor))
         }
+        Step::JoinTupleArgument {
+            functions,
+            first,
+            at,
+        } => join_each(text, edition, functions, (first, *at)),
         Step::DropLeadingArgument { functions, only } => {
             let only: Vec<&str> = only.iter().map(String::as_str).collect();
             functions
@@ -873,6 +904,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::StreamLines { .. }
             | Step::FoldRead { .. }
             | Step::PairArguments { .. }
+            | Step::JoinTupleArgument { .. }
             | Step::KeepLeadingArguments { .. }
             | Step::InlineScopeCalls { .. }
             | Step::DropLeadingArgument { .. }
@@ -1002,6 +1034,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
                 functions: from, ..
             } => from.iter().map(|path| last(path)).collect(),
             Step::DropLeadingArgument { functions, .. }
+            | Step::JoinTupleArgument { functions, .. }
             | Step::RespellLeadingArgument { functions, .. }
             | Step::BindCalls { functions, .. }
             | Step::BindAtEntry {
@@ -1176,7 +1209,8 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::AddStructField { .. }
         | Step::RemoveStructField { .. }
         | Step::AddPatternAlternative { .. }
-        | Step::PairArguments { .. }) => other.clone(),
+        | Step::PairArguments { .. }
+        | Step::JoinTupleArgument { .. }) => other.clone(),
         Step::RespellMacro { from, to } => Step::RespellMacro {
             from: from.clone(),
             to: spell(to),

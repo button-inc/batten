@@ -3776,6 +3776,15 @@ impl ParseCache {
         self
     }
 
+    /// The same stores as a shared handle, for a value that outlives a borrow
+    /// of this cache (a sweep's promoter, working beside the run).
+    #[must_use]
+    pub fn shared_stores(&self) -> std::sync::Arc<dyn batten_facts::unit_store::Stores> {
+        self.stores
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(batten_facts::unit_store::OnDisk))
+    }
+
     /// Where this run keeps its unit stores: the set handed, else the disk.
     #[must_use]
     pub fn stores(&self) -> &dyn batten_facts::unit_store::Stores {

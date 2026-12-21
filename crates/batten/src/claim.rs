@@ -745,11 +745,12 @@ pub fn receipt_name(branch: &str) -> String {
 /// `-` never matches, because [`mint`] writes it for a base that did not resolve
 /// and two unresolvable bases are not evidence of the same branch.
 fn carried_ids(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     receipt: &Path,
     base: Option<&str>,
 ) -> Vec<String> {
-    let Some(existing) = receipt_on_the_same_base(files, receipt, base) else {
+    let Some(existing) = receipt_on_the_same_base(stores, files, receipt, base) else {
         return Vec::new();
     };
     existing
@@ -775,12 +776,13 @@ fn carried_ids(
 /// `-` never matches, because [`mint`] writes it for a base that did not resolve
 /// and two unresolvable bases are not evidence of the same branch.
 fn receipt_on_the_same_base(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     receipt: &Path,
     base: Option<&str>,
 ) -> Option<String> {
     let base = base?;
-    let existing = claim_text(files, receipt)?;
+    let existing = claim_text(stores, files, receipt)?;
     existing
         .lines()
         .filter_map(|line| line.strip_prefix("base "))
@@ -811,11 +813,12 @@ fn receipt_on_the_same_base(
 /// partition, so a branch with no claim behaves exactly as it did before.
 #[must_use]
 pub fn claimed_token(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     receipts: &Path,
     branch: &str,
 ) -> Option<String> {
-    let body = claim_text(files, &receipts.join(receipt_name(branch)))?;
+    let body = claim_text(stores, files, &receipts.join(receipt_name(branch)))?;
     // LINE 1 IS THE ID LIST and `mint` says so in as many words, so this reads the
     // documented position rather than scanning for a shape.
     let ids = body.lines().next()?.trim();
@@ -851,7 +854,11 @@ pub fn claimed_token(
 ///
 /// [`UsageError`] when the receipt cannot be written.
 pub fn mint(
-    (files, receipts): (&dyn crate::fsio::files::Files, &Path),
+    (stores, files, receipts): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+        &Path,
+    ),
     branch: &str,
     issues: &[Issue],
     verdict: &Verdict,
@@ -884,7 +891,7 @@ pub fn mint(
     // keyed by the name, survives — so ids carry over only when the recorded base
     // still matches. A restarted branch starts a fresh list, which is exactly the
     // stale-claim defect CLOUD-516 records rather than a case this widens.
-    let mut ids: Vec<String> = carried_ids(files, &dest, base);
+    let mut ids: Vec<String> = carried_ids(stores, files, &dest, base);
     for issue in issues {
         if !ids.iter().any(|held| held == &issue.id) {
             ids.push(issue.id.clone());
@@ -931,7 +938,7 @@ pub fn mint(
     // store (not a repository) writes the file alone; a store that refuses the
     // row fails the claim, since a claim that cannot cross is one the next
     // container cannot see.
-    if let Some(units) = units_beside(receipts) {
+    if let Some(units) = units_beside(stores, receipts) {
         units
             .put(
                 batten_facts::unit_store::CLAIM,
@@ -960,14 +967,21 @@ pub fn mint(
 /// tree [`crate::record::open_units`] resolves from is two levels up. Opened
 /// from the git directory itself, `common_dir` resolved another path and the
 /// claim's record was read from a store that never held it.
-fn units_beside(receipts: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
-    crate::record::open_units_to_read(receipts.parent()?.parent()?)
+fn units_beside(
+    stores: &dyn batten_facts::unit_store::Stores,
+    receipts: &Path,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    crate::record::open_units_to_read(stores, receipts.parent()?.parent()?)
 }
 
 /// The claim receipt at `receipt`: its file, else the unit-store row keyed by
 /// its file name (CLOUD-1544), which is how a claim minted in another
 /// container reads here after the store's rows are pulled.
-fn claim_text(files: &dyn crate::fsio::files::Files, receipt: &Path) -> Option<String> {
+fn claim_text(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    receipt: &Path,
+) -> Option<String> {
     if let Ok(text) = files.source_text(receipt) {
         return Some(text);
     }
@@ -991,7 +1005,7 @@ fn claim_text(files: &dyn crate::fsio::files::Files, receipt: &Path) -> Option<S
     {
         return None;
     }
-    let units = receipt.parent().and_then(units_beside)?;
+    let units = receipt.parent().and_then(|dir| units_beside(stores, dir))?;
     let row = units
         .get(batten_facts::unit_store::CLAIM, name.as_bytes())
         .ok()
@@ -1011,9 +1025,14 @@ fn claim_text(files: &dyn crate::fsio::files::Files, receipt: &Path) -> Option<S
 /// # Errors
 ///
 /// [`UsageError`] when the store refuses the tombstone or the file will not go.
-pub fn release(files: &dyn crate::fsio::files::Files, receipts: &Path, branch: &str) -> Result<()> {
+pub fn release(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    receipts: &Path,
+    branch: &str,
+) -> Result<()> {
     let name = receipt_name(branch);
-    if let Some(units) = units_beside(receipts) {
+    if let Some(units) = units_beside(stores, receipts) {
         units
             .bury(batten_facts::unit_store::CLAIM, name.as_bytes(), "-")
             .map_err(|error| {
@@ -1064,6 +1083,7 @@ pub struct Orphan {
 /// [`UsageError`] when this branch already carries a receipt, when nothing is
 /// adoptable, or when more than one candidate is and `from` did not pick one.
 pub fn adopt(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     receipts: &Path,
     branch: &str,
@@ -1168,7 +1188,7 @@ pub fn adopt(
     // THE ORPHAN'S RECORD IS BURIED WITH ITS FILE (CLOUD-1544), or the old
     // branch's claim would come back from the record in the next container.
     if let (Some(units), Some(key)) = (
-        units_beside(receipts),
+        units_beside(stores, receipts),
         orphan.path.file_name().and_then(|name| name.to_str()),
     ) {
         let _ = units.bury(batten_facts::unit_store::CLAIM, key.as_bytes(), "-");
@@ -1198,7 +1218,7 @@ pub(crate) mod tests {
             .write_at(receipts.join(receipt_name("held")), "a b c -\n")
             .unwrap();
         assert!(
-            release(&files, receipts, "held").is_ok(),
+            release(&batten_facts::unit_store::OnDisk, &files, receipts, "held").is_ok(),
             "a held receipt releases"
         );
         assert!(
@@ -1206,14 +1226,14 @@ pub(crate) mod tests {
             "the released receipt is gone from the store it was handed"
         );
         assert!(
-            release(&files, receipts, "gone").is_ok(),
+            release(&batten_facts::unit_store::OnDisk, &files, receipts, "gone").is_ok(),
             "no receipt file releases cleanly"
         );
         files
             .create_dir_all_at(receipts.join(receipt_name("stuck")).join("held"))
             .unwrap();
         assert!(
-            release(&files, receipts, "stuck").is_err(),
+            release(&batten_facts::unit_store::OnDisk, &files, receipts, "stuck").is_err(),
             "a receipt path that cannot be removed is refused"
         );
     }
@@ -1420,7 +1440,11 @@ pub(crate) mod tests {
     /// engine actually performs rather than a hand-rolled file.
     fn mint_one(receipts: &Path, id: &str, base: Option<&str>) -> String {
         let dest = mint(
-            (&crate::fsio::files::Disk, receipts),
+            (
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                receipts,
+            ),
             "user/branch",
             &[issue(id, "Todo")],
             &Verdict::default(),
@@ -1443,7 +1467,7 @@ pub(crate) mod tests {
         let files = crate::fsio::files::Memory::new();
         let receipts = PathBuf::from("/claim-held/.git/batten-receipts");
         let dest = mint(
-            (&files, &receipts),
+            (&batten_facts::unit_store::OnDisk, &files, &receipts),
             "user/branch",
             &[issue("CLOUD-7", "Todo"), issue("CLOUD-3", "Todo")],
             &Verdict::default(),
@@ -1459,7 +1483,13 @@ pub(crate) mod tests {
             dest.display()
         );
         assert_eq!(
-            claimed_token(&files, &receipts, "user/branch").as_deref(),
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &receipts,
+                "user/branch"
+            )
+            .as_deref(),
             Some("CLOUD-3-CLOUD-7")
         );
     }
@@ -1478,7 +1508,13 @@ pub(crate) mod tests {
         mint_one(&receipts, "CLOUD-9", Some("abc123"));
         std::fs::remove_file(receipts.join(receipt_name("user/branch"))).unwrap();
         assert_eq!(
-            claimed_token(&crate::fsio::files::Disk, &receipts, "user/branch").as_deref(),
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &receipts,
+                "user/branch"
+            )
+            .as_deref(),
             Some("CLOUD-9")
         );
     }
@@ -1494,7 +1530,12 @@ pub(crate) mod tests {
         crate::gitwrite::init_on_main(&repo).unwrap();
         let receipts = repo.join(".git").join("batten-receipts");
         assert_eq!(
-            claimed_token(&crate::fsio::files::Disk, &receipts, "user/branch"),
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &receipts,
+                "user/branch"
+            ),
             None
         );
         let store = crate::record::units_path(&repo).unwrap();
@@ -1962,7 +2003,11 @@ pub(crate) mod tests {
             overridden: vec![String::from("CLOUD-1 assigned")],
         };
         let dest = mint(
-            (&crate::fsio::files::Disk, &receipts),
+            (
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &receipts,
+            ),
             "user/branch",
             &[issue("CLOUD-1", "Todo")],
             &overrode,
@@ -2000,7 +2045,15 @@ pub(crate) mod tests {
                 .replace(&receipts.join(name), body.as_bytes())
                 .unwrap();
         }
-        let orphan = adopt(&files, &receipts, "new", Some("old"), &|_| false).unwrap();
+        let orphan = adopt(
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            &receipts,
+            "new",
+            Some("old"),
+            &|_| false,
+        )
+        .unwrap();
         assert_eq!(orphan.recorded, "old");
         assert_eq!(
             files
@@ -2016,7 +2069,15 @@ pub(crate) mod tests {
         let files = crate::fsio::files::Memory::new();
         let receipts = files.scratch("token");
         assert_eq!(receipt_name("user/branch"), "claim.user-branch");
-        assert_eq!(claimed_token(&files, &receipts, "user/branch"), None);
+        assert_eq!(
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &receipts,
+                "user/branch"
+            ),
+            None
+        );
         files
             .replace_at(
                 receipts.join(receipt_name("user/branch")),
@@ -2024,7 +2085,13 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(
-            claimed_token(&files, &receipts, "user/branch").as_deref(),
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &receipts,
+                "user/branch"
+            )
+            .as_deref(),
             Some("CLOUD-1-CLOUD-2")
         );
     }

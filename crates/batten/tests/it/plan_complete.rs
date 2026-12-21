@@ -91,6 +91,7 @@ fn write_record(root: &Path, record: &str, lines: &[&str]) {
         None
     } else {
         batten::claim::claimed_token(
+            &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
             &git_dir.join("batten-receipts"),
             "work",
@@ -370,6 +371,7 @@ fn plan_store(root: &Path) -> String {
     let git_dir = common::git_in(root, &["rev-parse", "--absolute-git-dir"]);
     let git_dir = Path::new(git_dir.trim());
     let claim = batten::claim::claimed_token(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &git_dir.join("batten-receipts"),
         "work",
@@ -466,6 +468,7 @@ fn branch_plan_store(dir: &Path) -> String {
     let branch = common::git_in(dir, &["branch", "--show-current"]);
     let branch = branch.trim();
     let claim = batten::claim::claimed_token(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &git_dir.join("batten-receipts"),
         branch,

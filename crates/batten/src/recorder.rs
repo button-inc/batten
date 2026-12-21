@@ -77,11 +77,13 @@ use std::path::Path;
 /// reader here: the writer already refused a bad line, so anything unparseable at
 /// read time is a torn store and not an author's claim.
 pub(crate) fn recorder_blocked(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     git_dir: &std::path::Path,
     branch: &str,
 ) -> std::collections::BTreeMap<String, String> {
-    let claim = crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch);
+    let claim =
+        crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch);
     let path = crate::recorder::blocked_path(git_dir, branch, claim.as_deref());
     let Ok(text) = files.open(&path).map(crate::fsio::stream::lines_of) else {
         return std::collections::BTreeMap::new();
@@ -102,6 +104,7 @@ pub(crate) fn recorder_blocked(
 // ambient sweep this table exists to refuse — it passes the present case and
 // only a case asserting that an UNDECLARED family stays unprojected can see it.
 pub(crate) fn recorder_records(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     git_dir: &std::path::Path,
     branch: &str,
@@ -141,7 +144,8 @@ pub(crate) fn recorder_records(
     // changes rather than either one: the engine's own records are keyed by branch
     // exactly as a declared recorder's are, so leaving them unpartitioned would have
     // reopened the defect on the half that arrived later.
-    let claim = crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch);
+    let claim =
+        crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch);
     for name in names {
         if found.contains_key(name) {
             continue;
@@ -181,6 +185,7 @@ pub(crate) fn recorder_records(
 /// on. The tree half reads both too: their exact contents are folded into its
 /// inputs digest by [`recorded_for_digest`] (CLOUD-2329).
 pub(crate) fn recorded_stores(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     recorders: &[crate::config_model::RecorderDeclared],
@@ -195,6 +200,7 @@ pub(crate) fn recorded_stores(
     ) {
         (Ok(git_dir), Ok(branch)) => (
             recorder_records(
+                stores,
                 files,
                 &git_dir,
                 &branch,
@@ -202,7 +208,7 @@ pub(crate) fn recorded_stores(
                 families,
                 crate::config_check::record::VERB_WRITTEN,
             ),
-            recorder_blocked(files, &git_dir, &branch),
+            recorder_blocked(stores, files, &git_dir, &branch),
         ),
         _ => (
             std::collections::BTreeMap::new(),
@@ -222,8 +228,14 @@ pub(crate) fn recorded_for_digest(
     let config = crate::config::load(cache, &root.join(crate::config_model::CONFIG_FILE)).ok();
     let files = cache.files();
     let (records, blocked) = match &config {
-        Some(config) => recorded_stores(files, root, config.recorders(), config.records()),
-        None => recorded_stores(files, root, &[], &[]),
+        Some(config) => recorded_stores(
+            cache.stores(),
+            files,
+            root,
+            config.recorders(),
+            config.records(),
+        ),
+        None => recorded_stores(cache.stores(), files, root, &[], &[]),
     };
     batten_facts::json::to_string(&(records, blocked)).ok()
 }
@@ -775,7 +787,11 @@ pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
 /// Every failure is silent per the module doc. The return value is for a caller
 /// that wants to count, never for a verdict — a recorder decides nothing.
 pub fn append_all(
-    (files, git_dir): (&dyn crate::fsio::files::Files, &Path),
+    (stores, files, git_dir): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+        &Path,
+    ),
     fixture: &crate::rest::Fixture,
     recorders: &[Declared],
     branch: &str,
@@ -788,7 +804,8 @@ pub fn append_all(
     // per row: every row on this call writes under the same attempt, and re-reading
     // the receipt per row would let a claim minted mid-loop split one call's lines
     // across two files.
-    let claim = crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch);
+    let claim =
+        crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch);
     // THE SNAPSHOT IS TAKEN ONCE, BEFORE ANY APPEND, and that is a correctness
     // property rather than an economy. Several rows write one record, so a row
     // evaluated later in this loop would otherwise read what an earlier row just
@@ -972,7 +989,12 @@ fn append(files: &dyn crate::fsio::files::Files, path: &Path, line: &str) -> Opt
 /// branch `root`'s `HEAD` names: `wait ci <sha>`, `wait step-lock <step>` and
 /// the rest. A detached `HEAD` writes nothing, and so does a record that
 /// cannot be written: the line marks the wait, it never stops it.
-pub fn record_wait_entry(files: &dyn crate::fsio::files::Files, root: &Path, line: &str) {
+pub fn record_wait_entry(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    line: &str,
+) {
     if let Ok(Some(branch)) = crate::git::current_branch(root) {
         // EVERY WAIT IS TIMED (plan step 8, 8 Dec): laps of four 0.5 s hits
         // took 109–291 s, and the record named its waits (`decide-lock`, `push
@@ -982,6 +1004,7 @@ pub fn record_wait_entry(files: &dyn crate::fsio::files::Files, root: &Path, lin
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
         let _ = append_lap(
+            stores,
             files,
             root,
             &branch,
@@ -993,9 +1016,14 @@ pub fn record_wait_entry(files: &dyn crate::fsio::files::Files, root: &Path, lin
 /// Append one `line` to the lap record of the branch `root` laps, a lap
 /// worktree's detached `HEAD` included ([`crate::lap_tree::keyed_branch`]).
 /// Best effort: a record that cannot be written loses the line, never the run.
-pub fn record_lap_line(files: &dyn crate::fsio::files::Files, root: &Path, line: &str) {
+pub fn record_lap_line(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    line: &str,
+) {
     if let Ok(Some(branch)) = crate::lap_tree::keyed_branch(root) {
-        let _ = append_lap(files, root, &branch, &[line.to_owned()]);
+        let _ = append_lap(stores, files, root, &branch, &[line.to_owned()]);
     }
 }
 
@@ -1019,6 +1047,7 @@ pub fn record_lap_line(files: &dyn crate::fsio::files::Files, root: &Path, line:
 /// The one public door is `land::record_disk`: the watcher's lines reach the record
 /// through it as each collection ends, so the record keeps one writer.
 pub(crate) fn append_lap(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     branch: &str,
@@ -1028,7 +1057,8 @@ pub(crate) fn append_lap(
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Ok(());
     };
-    let claim = crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch);
+    let claim =
+        crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch);
     let path = record_path(
         &git_dir,
         crate::config_model::LAP_RECORD,
@@ -1621,7 +1651,7 @@ mod outcome_tests {
         // `first` appended, so only `first` writes.
         assert_eq!(
             append_all(
-                (&files, &git_dir),
+                (&batten_facts::unit_store::OnDisk, &files, &git_dir),
                 &crate::rest::Fixture::live(),
                 &rows,
                 "main",
@@ -1636,7 +1666,7 @@ mod outcome_tests {
         // Now the snapshot carries `one`, so both earn a line.
         assert_eq!(
             append_all(
-                (&files, &git_dir),
+                (&batten_facts::unit_store::OnDisk, &files, &git_dir),
                 &crate::rest::Fixture::live(),
                 &rows,
                 "main",

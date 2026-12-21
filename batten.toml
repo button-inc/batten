@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "160dd274e9bc0336685b536356712f75a84adbb94192abc858acb13990f79ee1" }
+engine = { source = "a0705cd88f201a2516d04d43180b2062596052fce0cbba52604096594e4eed15" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22922,3 +22922,19 @@ file = "crates/batten-codemods/recipes/run-spill-bound-tests.toml"
 [[codemod]]
 name = "skill-budget-tokens"
 file = "crates/batten-codemods/recipes/skill-budget-tokens.toml"
+
+[[codemod]]
+name = "record-store-callers-under-the-argument-limit"
+file = "crates/batten-codemods/recipes/record-store-callers-under-the-argument-limit.toml"
+
+[[codemod]]
+name = "land-race-pairs-the-runs-stores"
+file = "crates/batten-codemods/recipes/land-race-pairs-the-runs-stores.toml"
+
+[[codemod]]
+name = "disk-cases-hand-the-disk-stores"
+file = "crates/batten-codemods/recipes/disk-cases-hand-the-disk-stores.toml"
+
+[[codemod]]
+name = "integration-helpers-unthread-and-land-record-takes-the-disk-stores"
+file = "crates/batten-codemods/recipes/integration-helpers-unthread-and-land-record-takes-the-disk-stores.toml"

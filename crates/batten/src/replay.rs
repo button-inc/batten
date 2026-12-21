@@ -1968,8 +1968,17 @@ fn run_union(
     let argv = match wrapped {
         Some((state, key)) => {
             crate::mutate::resume::clear_tallies(state);
-            crate::mutate::resume::wrap(tree, state, key, &argv, (&[], &[]))
-                .map_or(argv, |wrapped| wrapped.argv)
+            // A replay's spliced tree is cargo's hand-off and keeps its
+            // stores on the disk until replay's own slice (AU31).
+            crate::mutate::resume::wrap(
+                std::sync::Arc::new(batten_facts::unit_store::OnDisk),
+                tree,
+                state,
+                key,
+                &argv,
+                (&[], &[]),
+            )
+            .map_or(argv, |wrapped| wrapped.argv)
         }
         None => argv,
     };

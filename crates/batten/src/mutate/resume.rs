@@ -139,7 +139,11 @@ fn pass_home(state: &Path) -> &Path {
 /// microseconds, where a run under `state` passed it and timed it. `None` both
 /// where it is not held and where its row predates the timing (CLOUD-2904): a
 /// pass of unknown duration is RUN, never replayed as fast.
-fn held_took(state: &Path, key: &str) -> Option<u64> {
+fn held_took(
+    stores: &dyn batten_facts::unit_store::Stores,
+    state: &Path,
+    key: &str,
+) -> Option<u64> {
     let took = |units: &batten_facts::unit_store::Units| {
         units
             .get(batten_facts::unit_store::TEST_CASE, key.as_bytes())
@@ -149,7 +153,7 @@ fn held_took(state: &Path, key: &str) -> Option<u64> {
     };
     pass_store(state, false)
         .and_then(|units| took(&units))
-        .or_else(|| shared_store().and_then(|units| took(&units)))
+        .or_else(|| shared_store(stores).and_then(|units| took(&units)))
 }
 
 /// A sealed duration as a journal file or store row spells it: its decimal
@@ -167,7 +171,7 @@ fn has_pass(state: &Path, key: &str) -> bool {
         )
     };
     pass_store(state, false).is_some_and(|units| held(&units))
-        || shared_store().is_some_and(|units| held(&units))
+        || shared_store(&batten_facts::unit_store::OnDisk).is_some_and(|units| held(&units))
 }
 
 /// The checkout's own unit store, the one its receipts are published from
@@ -179,12 +183,14 @@ fn has_pass(state: &Path, key: &str) -> bool {
 /// container published under the same key was never found, and every fresh
 /// container re-ran the whole suite. Here it is published with the receipts
 /// and read back from whatever a pull brought.
-fn shared_store() -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+fn shared_store(
+    stores: &dyn batten_facts::unit_store::Stores,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
     if !SHARED.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     let root = crate::git::repo_root(Path::new(".")).ok()?;
-    crate::record::open_units(&root)
+    crate::record::open_units(stores, &root)
 }
 
 /// Whether this process keeps passes in the repository's shared store: set
@@ -205,7 +211,7 @@ fn enable_shared_store() {
 /// The store will not open or take the row.
 #[cfg(test)]
 fn put_pass(state: &Path, key: &str) -> Result<()> {
-    put_pass_took(state, key, b"")
+    put_pass_took(&batten_facts::unit_store::OnDisk, state, key, b"")
 }
 
 /// [`put_pass`] with the row's value `took`, the case's sealed duration
@@ -214,7 +220,12 @@ fn put_pass(state: &Path, key: &str) -> Result<()> {
 /// # Errors
 ///
 /// The store will not open or take the row.
-fn put_pass_took(state: &Path, key: &str, took: &[u8]) -> Result<()> {
+fn put_pass_took(
+    stores: &dyn batten_facts::unit_store::Stores,
+    state: &Path,
+    key: &str,
+    took: &[u8],
+) -> Result<()> {
     let units = pass_store(state, true)
         .ok_or_else(|| anyhow::anyhow!("pass: the unit store will not open"))?;
     units
@@ -234,7 +245,7 @@ fn put_pass_took(state: &Path, key: &str, took: &[u8]) -> Result<()> {
     // the suite (300 for one changed unit). Store traffic follows what changed.
     // A ROW SEALED BEFORE ITS TIMING (CLOUD-2904) is written again once a
     // run has timed it, so the next head can replay it at its real duration.
-    if let Some(shared) = shared_store()
+    if let Some(shared) = shared_store(stores)
         && !matches!(
             shared.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
             Ok(Some(row)) if took.is_empty() || row == took
@@ -252,7 +263,10 @@ fn put_pass_took(state: &Path, key: &str, took: &[u8]) -> Result<()> {
 
 /// As the run-wrapper: run the case unless its pass is journaled under its key,
 /// and journal the pass. `None` when this process is not the wrapper.
-pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::process::ExitCode> {
+pub fn wrapped(
+    stores: &dyn batten_facts::unit_store::Stores,
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<std::process::ExitCode> {
     let args: Vec<String> = args
         .skip(1)
         .filter_map(|arg| arg.into_string().ok())
@@ -261,7 +275,7 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
         return None;
     }
     enable_shared_store();
-    let code = case(args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
+    let code = case(stores, args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
         let _ = std::io::Write::write_fmt(
             &mut crate::exec::stderr(),
             format_args!("batten: {CASE_ARG}: {why:#}\n"),
@@ -384,7 +398,14 @@ pub fn journaled(
         ),
         Err(_) => (Vec::new(), Vec::new()),
     };
-    wrap(root, &state, &inputs, command, (&skip, &unwrapped))
+    wrap(
+        cache.shared_stores(),
+        root,
+        &state,
+        &inputs,
+        command,
+        (&skip, &unwrapped),
+    )
 }
 
 /// The marker a case with no binary digest is pointed at: a name no case key
@@ -788,6 +809,7 @@ pub fn closing_line(step: &str, held: usize, ran: usize) -> String {
 ///
 /// The journal or the config cannot be written, or the config does not parse.
 pub fn wrap(
+    stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
     config_root: &Path,
     state: &Path,
     key: &str,
@@ -812,7 +834,7 @@ pub fn wrap(
     Ok(Wrapped {
         argv: with_config(command, &config.to_string_lossy()),
         run: JournaledRun {
-            promoter: Promoter::new(config_root, state),
+            promoter: Promoter::new(stores, config_root, state),
             journal,
             skip: skip.to_vec(),
             unwrapped: unwrapped.to_vec(),
@@ -878,6 +900,7 @@ pub struct JournaledRun {
 ///
 /// The journal cannot be read or written.
 pub fn run_case(
+    stores: &dyn batten_facts::unit_store::Stores,
     package_dir: &Path,
     run: &JournaledRun,
     program: &str,
@@ -889,7 +912,9 @@ pub fn run_case(
         program.to_owned(),
     ];
     args.extend(test.iter().map(|arg| (*arg).to_owned()));
-    case_with(package_dir, &args, &|_, _| Ok((u8::from(!passes()), true)))
+    case_with(stores, package_dir, &args, &|_, _| {
+        Ok((u8::from(!passes()), true))
+    })
 }
 
 /// The wrapper every case execs, PINNED under `state` rather than named where
@@ -1092,7 +1117,7 @@ fn select(
     // [`promote`]'s own test, so a pass of a moved tree still never outlives it.
     let now = schema::tree_ids_digest(resources);
     let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
-    promote_pending(state, stood(started.as_deref(), Some(&now)))?;
+    promote_pending(cache.stores(), state, stood(started.as_deref(), Some(&now)))?;
     let _ = std::fs::remove_dir_all(state.join(RAN));
     let _ = std::fs::remove_dir_all(state.join(HIT));
     let _ = std::fs::remove_dir_all(state.join(SPAWNED));
@@ -1119,7 +1144,7 @@ fn select(
     for ((name, binary), key) in &expected {
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
     }
-    census.skip = receipted(state, &expected)?;
+    census.skip = receipted(cache.stores(), state, &expected)?;
     // A CASE WITH A KEPT RED RUNS UNDER THE WRAPPER, which replays it
     // ([`DEP_RED`]); unwrapped, it would run and fail again.
     census.expected = expected
@@ -1139,10 +1164,14 @@ fn select(
 /// # Errors
 ///
 /// A hit tally cannot be written.
-fn receipted(state: &Path, expected: &HeldCases) -> Result<Vec<(String, String)>> {
+fn receipted(
+    stores: &dyn batten_facts::unit_store::Stores,
+    state: &Path,
+    expected: &HeldCases,
+) -> Result<Vec<(String, String)>> {
     let mut skip = Vec::new();
     for ((name, binary), key) in expected {
-        if held_took(state, &case_key(Key::Dep(key), &[])).is_some() {
+        if held_took(stores, state, &case_key(Key::Dep(key), &[])).is_some() {
             std::fs::create_dir_all(state.join(HIT))?;
             crate::durable::replace(state.join(HIT).join(expect_name(name, binary)), "")?;
             skip.push((name.clone(), binary.clone()));
@@ -1183,6 +1212,7 @@ pub fn census_said(selected: std::result::Result<&Census, &anyhow::Error>) -> St
 /// before anyone attributed it. The record survives restarts and reseals.
 pub fn record_census(cache: &crate::config::ParseCache, root: &Path, step_id: &str, line: &str) {
     crate::recorder::record_lap_line(
+        cache.stores(),
         cache.files(),
         root,
         &format!(
@@ -2319,7 +2349,10 @@ fn retire_legacy(state: &Path) -> Result<()> {
 /// # Errors
 ///
 /// The state cannot be read or written.
-pub fn promote(tree: &crate::git::WorktreeRoot) -> Result<usize> {
+pub fn promote(
+    stores: &dyn batten_facts::unit_store::Stores,
+    tree: &crate::git::WorktreeRoot,
+) -> Result<usize> {
     let root = tree.path();
     enable_shared_store();
     let now = schema::resource_ids(tree)
@@ -2329,7 +2362,7 @@ pub fn promote(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     for state in step_states(root) {
         pending_from_report(&state, root);
         let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
-        promoted += promote_pending(&state, stood(started.as_deref(), now.as_deref()))?;
+        promoted += promote_pending(stores, &state, stood(started.as_deref(), now.as_deref()))?;
     }
     Ok(promoted)
 }
@@ -2408,7 +2441,11 @@ fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
 /// # Errors
 ///
 /// The state cannot be read or written.
-pub fn promote_passed(tree: &crate::git::WorktreeRoot, state: &Path) -> Result<usize> {
+pub fn promote_passed(
+    stores: &dyn batten_facts::unit_store::Stores,
+    tree: &crate::git::WorktreeRoot,
+    state: &Path,
+) -> Result<usize> {
     enable_shared_store();
     let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
     let now = stood_digest(tree);
@@ -2423,6 +2460,7 @@ pub fn promote_passed(tree: &crate::git::WorktreeRoot, state: &Path) -> Result<u
         let path = entry?.path();
         if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
             put_pass_took(
+                stores,
                 state,
                 name,
                 crate::fsio::stream::whole_text(&path)
@@ -2549,6 +2587,9 @@ pub struct Promoter {
     worker: crate::exec::Coalesced,
     /// The unfinished last line of this run's output read so far.
     tail: std::sync::Mutex<Vec<u8>>,
+    /// Where the run keeps its unit stores, which its passes are promoted
+    /// into (AU31): the run's own, held for the worker's life.
+    stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
 }
 
 impl std::fmt::Debug for Promoter {
@@ -2564,13 +2605,18 @@ impl std::fmt::Debug for Promoter {
 impl Promoter {
     /// The promoter of the run under `state` in the checkout at `tree`.
     #[must_use]
-    pub fn new(tree: &Path, state: &Path) -> std::sync::Arc<Self> {
+    pub fn new(
+        stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
+        tree: &Path,
+        state: &Path,
+    ) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             tree: tree.to_path_buf(),
             state: state.to_path_buf(),
             passed: std::sync::atomic::AtomicBool::new(false),
             worker: crate::exec::Coalesced::new(),
             tail: std::sync::Mutex::new(Vec::new()),
+            stores,
         })
     }
 
@@ -2605,7 +2651,8 @@ impl Promoter {
                 // end, which a killed long node never reaches. This driver
                 // arms one drainer for the step; its wakes coalesce, so the
                 // pushes follow the push round trip, never one per case.
-                if promote_passed(&tree, &self.state).is_ok_and(|promoted| promoted > 0)
+                if promote_passed(&*self.stores, &tree, &self.state)
+                    .is_ok_and(|promoted| promoted > 0)
                     && in_this_lap()
                     && let Some(calls) = LAP_CALLS.get()
                 {
@@ -2627,7 +2674,11 @@ impl Promoter {
 /// # Errors
 ///
 /// The state cannot be read or written.
-pub fn promote_pending(state: &Path, stood: bool) -> Result<usize> {
+pub fn promote_pending(
+    stores: &dyn batten_facts::unit_store::Stores,
+    state: &Path,
+    stood: bool,
+) -> Result<usize> {
     let pending = state.join(PENDING);
     let Ok(entries) = std::fs::read_dir(&pending) else {
         return Ok(0);
@@ -2637,6 +2688,7 @@ pub fn promote_pending(state: &Path, stood: bool) -> Result<usize> {
         let path = entry?.path();
         if stood && let Some(name) = path.file_name().and_then(|name| name.to_str()) {
             put_pass_took(
+                stores,
                 state,
                 name,
                 crate::fsio::stream::whole_text(&path)
@@ -3382,8 +3434,8 @@ fn flaky_suspects_in(report: &str, held: &HeldCases) -> Option<(Vec<(String, Str
 /// THE WRAPPER'S OWN PROCESS BOUNDARY: nextest starts each case in its
 /// package's directory, so this is the one place the working directory is
 /// read; everything under [`case_with`] takes it as a value (CLOUD-2904).
-fn case(args: &[String]) -> Result<u8> {
-    case_with(&std::env::current_dir()?, args, &spawn_case)
+fn case(stores: &dyn batten_facts::unit_store::Stores, args: &[String]) -> Result<u8> {
+    case_with(stores, &std::env::current_dir()?, args, &spawn_case)
 }
 
 /// [`case`], running a case through `run` (its program and the rest of its
@@ -3392,7 +3444,12 @@ fn case(args: &[String]) -> Result<u8> {
 /// whether the case itself said it out.
 type RunCase<'a> = dyn Fn(&str, &[String]) -> Result<(u8, bool)> + 'a;
 
-fn case_with(package_dir: &Path, args: &[String], run: &RunCase<'_>) -> Result<u8> {
+fn case_with(
+    stores: &dyn batten_facts::unit_store::Stores,
+    package_dir: &Path,
+    args: &[String],
+    run: &RunCase<'_>,
+) -> Result<u8> {
     // A CASE OUTLIVES NO RUNNER (CLOUD-2970): nextest runs each case in its own
     // group, so a killed run's nextest left this wrapper and its case under
     // init. At 60 s libtest's "running for over 60 seconds" line hit the dead
@@ -3476,7 +3533,7 @@ fn case_with(package_dir: &Path, args: &[String], run: &RunCase<'_>) -> Result<u
     }
     if let Some(took) = state
         .zip(dependency.as_deref())
-        .and_then(|(state, key)| held_took(state, key))
+        .and_then(|(state, key)| held_took(stores, state, key))
     {
         replayed(took);
         if replay_source(false, false, true) == Some(Replay::Hold) {
@@ -3772,7 +3829,8 @@ fn a_laps_own_sweep_keys_the_next_heads_selection() {
     ]
     .into();
     assert_eq!(
-        key_ran_passes(&state, "tree-now", &held).expect("keyed"),
+        key_ran_passes(&batten_facts::unit_store::OnDisk, &state, "tree-now", &held)
+            .expect("keyed"),
         1,
         "the one case run over this tree"
     );
@@ -3813,7 +3871,14 @@ fn a_seed_that_keys_nothing_says_what_emptied_it() {
     let tree = schema::tree_ids_digest(&resources);
     let seed = || {
         let mut said = Vec::new();
-        let keyed = seed_step_passes(&state, &resources, &census, &mut said).unwrap();
+        let keyed = seed_step_passes(
+            &batten_facts::unit_store::OnDisk,
+            &state,
+            &resources,
+            &census,
+            &mut said,
+        )
+        .unwrap();
         (keyed, String::from_utf8(said).unwrap())
     };
     let (keyed, said) = seed();
@@ -3931,9 +3996,12 @@ fn a_seal_with_no_time_is_unknown_never_fast() {
     assert_eq!(red_of("0\n5"), None);
     let state = crate::scratch::scratch("test-run-untimed-pass");
     put_pass(&state, "old").unwrap();
-    put_pass_took(&state, "new", b"12").unwrap();
+    put_pass_took(&batten_facts::unit_store::OnDisk, &state, "new", b"12").unwrap();
     assert_eq!(
-        (held_took(&state, "old"), held_took(&state, "new")),
+        (
+            held_took(&batten_facts::unit_store::OnDisk, &state, "old"),
+            held_took(&batten_facts::unit_store::OnDisk, &state, "new")
+        ),
         (None, Some(12))
     );
 }
@@ -3988,11 +4056,15 @@ fn note_ran(package_dir: &Path, state: &Path, program: &str, test: &[String], to
 /// # Errors
 ///
 /// The tree cannot be read or a pass cannot be written.
-pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
+pub fn seed_passes(
+    stores: &dyn batten_facts::unit_store::Stores,
+    tree: &crate::git::WorktreeRoot,
+) -> Result<usize> {
     let root = tree.path();
     enable_shared_store();
     let resources = schema::resource_ids(tree)?;
     seed_passes_in(
+        stores,
         &step_states(root),
         &resources,
         &|env: &str| held_census(root, &resources, env),
@@ -4009,6 +4081,7 @@ pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
 ///
 /// The store cannot be read or a pass cannot be written.
 pub fn seed_passes_in(
+    stores: &dyn batten_facts::unit_store::Stores,
     states: &[PathBuf],
     resources: &std::collections::BTreeMap<String, String>,
     census: &dyn Fn(&str) -> Result<(HeldCases, Census)>,
@@ -4016,7 +4089,7 @@ pub fn seed_passes_in(
 ) -> Result<usize> {
     let mut keyed = 0;
     for state in states {
-        keyed += seed_step_passes(state, resources, census, say)?;
+        keyed += seed_step_passes(stores, state, resources, census, say)?;
     }
     Ok(keyed)
 }
@@ -4029,6 +4102,7 @@ pub fn seed_passes_in(
 ///
 /// The store cannot be read or a pass cannot be written.
 fn seed_step_passes(
+    stores: &dyn batten_facts::unit_store::Stores,
     state: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     census: &dyn Fn(&str) -> Result<(HeldCases, Census)>,
@@ -4047,7 +4121,7 @@ fn seed_step_passes(
     };
     let tree = schema::tree_ids_digest(resources);
     let (held, census) = census(env.trim())?;
-    let keyed = key_ran_passes(state, &tree, &held)?;
+    let keyed = key_ran_passes(stores, state, &tree, &held)?;
     if keyed == 0 {
         let noted = held
             .keys()
@@ -4070,6 +4144,7 @@ fn seed_step_passes(
 ///
 /// A pass cannot be written.
 fn key_ran_passes(
+    stores: &dyn batten_facts::unit_store::Stores,
     state: &Path,
     tree: &str,
     held: &std::collections::BTreeMap<(String, String), String>,
@@ -4093,6 +4168,7 @@ fn key_ran_passes(
             continue;
         }
         put_pass_took(
+            stores,
             state,
             &case_key(Key::Dep(expected), &[]),
             took.map_or_else(String::new, |took| took.to_string())
@@ -4277,9 +4353,22 @@ mod tests {
             .map(|(name, key)| ((name.to_owned(), String::from("bin")), key.to_owned()))
             .collect();
         let pass = |key: &str| super::case_key(super::Key::Dep(key), &[]);
-        super::put_pass_took(state.path(), &pass("k1"), b"10").unwrap();
-        super::put_pass_took(state.path(), &pass("k3"), b"10").unwrap();
-        let held = super::receipted(state.path(), &expected).unwrap();
+        super::put_pass_took(
+            &batten_facts::unit_store::OnDisk,
+            state.path(),
+            &pass("k1"),
+            b"10",
+        )
+        .unwrap();
+        super::put_pass_took(
+            &batten_facts::unit_store::OnDisk,
+            state.path(),
+            &pass("k3"),
+            b"10",
+        )
+        .unwrap();
+        let held =
+            super::receipted(&batten_facts::unit_store::OnDisk, state.path(), &expected).unwrap();
         let run = expected.len() - held.len();
         let hits = std::fs::read_dir(state.path().join(super::HIT))
             .unwrap()
@@ -4423,7 +4512,11 @@ mod tests {
                 "k-u1",
             )
             .unwrap();
-            super::Promoter::new(&dir, &state)
+            super::Promoter::new(
+                std::sync::Arc::new(batten_facts::unit_store::OnDisk),
+                &dir,
+                &state,
+            )
         });
         let [a, b] = &runs;
         let read = [
@@ -4751,7 +4844,10 @@ mod tests {
             .into_iter()
             .map(|name| ((name.to_owned(), "bin".to_owned()), format!("dep-{name}")))
             .collect();
-        assert_eq!(key_ran_passes(&state, "tree-1", &sealed).unwrap(), 3);
+        assert_eq!(
+            key_ran_passes(&batten_facts::unit_store::OnDisk, &state, "tree-1", &sealed).unwrap(),
+            3
+        );
         let failing = vec![String::new(), "--exact".to_owned(), "f".to_owned()];
         assert!(
             !has_pass(&state, &case_key(Key::Dep("dep-f"), &failing)),
@@ -5063,7 +5159,7 @@ mod tests {
         let mut args = vec![journal.to_string_lossy().into_owned()];
         args.extend(test.iter().cloned());
         assert_eq!(
-            case(&args).unwrap(),
+            case(&batten_facts::unit_store::OnDisk, &args).unwrap(),
             0,
             "the pass holds across an identical relink"
         );
@@ -5173,7 +5269,8 @@ mod tests {
         for (stood, kept) in [(false, false), (true, true)] {
             std::fs::create_dir_all(state.join(PENDING)).unwrap();
             std::fs::write(state.join(PENDING).join("k"), "").unwrap();
-            let promoted = promote_pending(&state, stood).unwrap();
+            let promoted =
+                promote_pending(&batten_facts::unit_store::OnDisk, &state, stood).unwrap();
             assert_eq!((promoted == 1, has_pass(&state, "k")), (kept, kept));
             assert!(!state.join(PENDING).exists(), "pending outlives its run");
         }
@@ -5258,7 +5355,10 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(key_ran_passes(&state, "tree-1", &held).unwrap(), 2);
+        assert_eq!(
+            key_ran_passes(&batten_facts::unit_store::OnDisk, &state, "tree-1", &held).unwrap(),
+            2
+        );
         let keyed = |name: &str, test: &[&str]| {
             let test: Vec<String> = test.iter().map(|word| (*word).to_owned()).collect();
             let dep = format!("dep-{name}");
@@ -6262,7 +6362,11 @@ mod tests {
         std::fs::write(red_marker(&marker), "101\n1000").unwrap();
         let mut args = vec![journal.to_string_lossy().into_owned()];
         args.extend(test.iter().cloned());
-        assert_eq!(case(&args).unwrap(), 101, "replayed red, not run");
+        assert_eq!(
+            case(&batten_facts::unit_store::OnDisk, &args).unwrap(),
+            101,
+            "replayed red, not run"
+        );
     }
 
     /// A FAILING SUITE NAMES ITS CASES AND A FOCUSED COMMAND, AND SAYS IT
@@ -6341,7 +6445,13 @@ mod tests {
             let mut args = vec![journal.to_string_lossy().into_owned()];
             args.extend([bin.to_string_lossy().as_ref(), "--exact", "tests::a"].map(String::from));
             (
-                case_with(&std::env::current_dir().unwrap(), &args, &counted).unwrap(),
+                case_with(
+                    &batten_facts::unit_store::OnDisk,
+                    &std::env::current_dir().unwrap(),
+                    &args,
+                    &counted,
+                )
+                .unwrap(),
                 ran.get(),
             )
         };

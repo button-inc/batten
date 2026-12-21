@@ -581,8 +581,14 @@ fn slot_key(check: &str, head: &str, base: &str) -> Vec<u8> {
 }
 
 /// The statement filed under one (head, base) slot of `check`, or `None`.
-fn load_slot(repo_root: &str, check: &str, head: &str, base: &str) -> Option<Statement> {
-    let units = crate::record::open_units(Path::new(repo_root))?;
+fn load_slot(
+    stores: &dyn batten_facts::unit_store::Stores,
+    repo_root: &str,
+    check: &str,
+    head: &str,
+    base: &str,
+) -> Option<Statement> {
+    let units = crate::record::open_units(stores, Path::new(repo_root))?;
     let bytes = units
         .get(
             batten_facts::unit_store::CHECK_SLOT,
@@ -651,6 +657,7 @@ fn head_bound(cache: &crate::config::ParseCache, root: &Path) -> Result<Bound> {
 /// The mediated path reads this half only: it computes no config epoch, so the
 /// published fallback below stays off the hot path.
 fn local_head_validity(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     facts: &RepoFacts,
     check: &str,
@@ -668,7 +675,7 @@ fn local_head_validity(
     if verdict == Validity::Valid {
         return verdict;
     }
-    let slot = load_slot(&facts.repo_root, check, &facts.head, &facts.main);
+    let slot = load_slot(stores, &facts.repo_root, check, &facts.head, &facts.main);
     match validity(
         slot.as_ref(),
         check,
@@ -693,7 +700,7 @@ fn head_validity(
     check: &str,
 ) -> Result<Validity> {
     let files = cache.files();
-    let local = local_head_validity(files, facts, check);
+    let local = local_head_validity(cache.stores(), files, facts, check);
     if local != Validity::Missing {
         return Ok(local);
     }
@@ -701,13 +708,18 @@ fn head_validity(
     // another container crosses as a `CHECK_SLOT` row, which the local arm
     // never accepts (its `recorded_git_dir` is that container's), so it is
     // judged here, under the bound, as the branch ref's statement file was.
-    let Some(published) =
-        load_slot(&facts.repo_root, check, &facts.head, &facts.main).or_else(|| {
-            published_path(&facts.repo_root, check)
-                .ok()
-                .and_then(|path| load_statement(files, &path))
-        })
-    else {
+    let Some(published) = load_slot(
+        cache.stores(),
+        &facts.repo_root,
+        check,
+        &facts.head,
+        &facts.main,
+    )
+    .or_else(|| {
+        published_path(&facts.repo_root, check)
+            .ok()
+            .and_then(|path| load_statement(files, &path))
+    }) else {
         return Ok(local);
     };
     Ok(published_validity(
@@ -721,12 +733,17 @@ fn head_validity(
 
 /// File `statement` under its (head, base) slot: one row, filed at the head it
 /// judged, so the landed prune retires it and no count ever evicts one.
-fn file_slot(repo_root: &str, check: &str, statement: &Statement) -> Result<()> {
+fn file_slot(
+    stores: &dyn batten_facts::unit_store::Stores,
+    repo_root: &str,
+    check: &str,
+    statement: &Statement,
+) -> Result<()> {
     let head = statement
         .subject
         .first()
         .map_or_default(|subject| subject.digest.git_commit.as_str());
-    let units = crate::record::open_units(Path::new(repo_root))
+    let units = crate::record::open_units(stores, Path::new(repo_root))
         .ok_or_else(|| anyhow::anyhow!("receipt slot: the unit store will not open"))?;
     let json = batten_facts::json::to_string_pretty(statement)?;
     units
@@ -1147,7 +1164,7 @@ pub(crate) fn verdicts(
                     None
                 };
                 let verdict = match key {
-                    ReceiptKey::Head => local_head_validity(files, &facts, check),
+                    ReceiptKey::Head => local_head_validity(cache.stores(), files, &facts, check),
                     // `None` above is could-not-look for this check: allow it.
                     ReceiptKey::Branch => {
                         branch.as_ref().map_or(Validity::Valid, |(branch, own)| {
@@ -1894,11 +1911,11 @@ pub fn run_record(
     // however many receipts were written since (CLOUD-2253 A3). A speculative
     // gate files the tracking ref's slot too: the bet is still pending while
     // the trunk stands, and the receipt it replaces answered that pair.
-    file_slot(&facts.repo_root, check, &statement)?;
+    file_slot(cache.stores(), &facts.repo_root, check, &statement)?;
     if statement.predicate.recorded_main != facts.main {
         let mut pending = statement.clone();
         pending.predicate.recorded_main.clone_from(&facts.main);
-        file_slot(&facts.repo_root, check, &pending)?;
+        file_slot(cache.stores(), &facts.repo_root, check, &pending)?;
     }
 
     let compat_dir = Path::new(&facts.git_dir).join("batten-receipts");
@@ -3241,7 +3258,7 @@ mod tests {
             created_at: None,
         }];
         let minted = crate::claim::mint(
-            (&files, &receipts),
+            (&batten_facts::unit_store::OnDisk, &files, &receipts),
             "user/cloud-444-slug",
             &issues,
             &crate::claim::Verdict::default(),
@@ -3612,7 +3629,7 @@ mod tests {
             created_at: None,
         }];
         let minted = crate::claim::mint(
-            (&files, &receipts),
+            (&batten_facts::unit_store::OnDisk, &files, &receipts),
             "feature",
             &issues,
             &crate::claim::Verdict::default(),

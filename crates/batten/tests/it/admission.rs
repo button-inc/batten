@@ -140,9 +140,15 @@ fn situation<'a>(subject: &'a str, anchor: &'a str, epoch: &'a str) -> Situation
 }
 
 fn refusal(root: &Path, admission: &str, expected: &Situation<'_>) -> Refused {
-    admission::consume(&batten::fsio::files::Disk, root, admission, expected)
-        .expect("the store answered")
-        .expect_err("the presentation was refused")
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        root,
+        admission,
+        expected,
+    )
+    .expect("the store answered")
+    .expect_err("the presentation was refused")
 }
 
 /// CLOUD-1997: the subject a reader copies off the refusal line binds exactly as
@@ -171,6 +177,7 @@ fn a_subject_copied_from_the_refusal_line_binds_as_the_refusal_does() {
     assert_eq!(admission::subject_as_bound("docs/a b.md"), "docs/a b.md");
     let root = fixture("copied-subject");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding(
@@ -182,6 +189,7 @@ fn a_subject_copied_from_the_refusal_line_binds_as_the_refusal_does() {
     )
     .expect("issued");
     let spent = admission::consume(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &issued,
@@ -200,6 +208,7 @@ fn an_admission_bound_to_another_subject_is_refused() {
     // than beside it: an override earned for one diff must not release another.
     let root = fixture("other-subject");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs,b.rs", "head1", "epoch1", "the notes wait"),
@@ -219,6 +228,7 @@ fn an_admission_bound_to_another_anchor_is_refused() {
     // longer name.
     let root = fixture("other-anchor");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait for a head"),
@@ -239,6 +249,7 @@ fn an_admission_does_not_survive_the_config_generation_it_was_taken_under() {
     // repaired, rather than outliving it.
     let root = fixture("other-epoch");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait for an epoch"),
@@ -260,15 +271,22 @@ fn a_spent_admission_is_refused_and_the_same_words_reproduce_it() {
     let root = fixture("spent");
     let situation = situation("a.rs", "call:head1", "epoch1");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait"),
     )
     .expect("issued");
 
-    let spent = admission::consume(&batten::fsio::files::Disk, &root, &issued, &situation)
-        .expect("the store answered")
-        .expect("the first consume wins");
+    let spent = admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+        &situation,
+    )
+    .expect("the store answered")
+    .expect("the first consume wins");
     assert_eq!(spent.state, State::Spent);
 
     assert_eq!(refusal(&root, &issued, &situation), Refused::Spent);
@@ -276,6 +294,7 @@ fn a_spent_admission_is_refused_and_the_same_words_reproduce_it() {
     // Re-issuing the identical articulation is idempotent on the address, and
     // does NOT reset the record — that would be the replay this exists to stop.
     let again = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait"),
@@ -296,17 +315,25 @@ fn a_spend_reads_spent_from_its_unit_row_when_the_file_is_gone() {
     let root = fixture("spent-row");
     let situation = situation("a.rs", "call:head1", "epoch1");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the row carries it"),
     )
     .expect("issued");
-    admission::consume(&batten::fsio::files::Disk, &root, &issued, &situation)
-        .expect("the store answered")
-        .expect("the first consume wins");
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+        &situation,
+    )
+    .expect("the store answered")
+    .expect("the first consume wins");
     std::fs::remove_file(admission::record_path(&root, &issued).expect("path")).expect("drop");
     assert_eq!(refusal(&root, &issued, &situation), Refused::Spent);
     let again = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the row carries it"),
@@ -323,25 +350,39 @@ fn genuinely_different_answers_are_a_different_address_and_are_issuable() {
     let root = fixture("re-articulated");
     let situation = situation("a.rs", "call:head1", "epoch1");
     let first = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait"),
     )
     .expect("issued");
-    admission::consume(&batten::fsio::files::Disk, &root, &first, &situation)
-        .expect("the store answered")
-        .expect("spent");
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &first,
+        &situation,
+    )
+    .expect("the store answered")
+    .expect("spent");
 
     let second = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the release window closes today"),
     )
     .expect("issued");
     assert_ne!(second, first, "different reasoning is a different address");
-    admission::consume(&batten::fsio::files::Disk, &root, &second, &situation)
-        .expect("the store answered")
-        .expect("the fresh articulation is consumable");
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &second,
+        &situation,
+    )
+    .expect("the store answered")
+    .expect("the fresh articulation is consumable");
 }
 
 #[test]
@@ -352,6 +393,7 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
     // depended on the record's contents.
     let root = fixture("tampered");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, edited later"),
@@ -446,7 +488,13 @@ fn a_prev_that_resolves_to_nothing_is_refused_rather_than_treated_as_a_terminus(
     let root = fixture("broken-link");
     let mut orphan = binding("a.rs", "head1", "epoch1", "first");
     orphan.prev = Some("0".repeat(64));
-    let issued = admission::issue(&batten::fsio::files::Disk, &root, orphan).expect("issued");
+    let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        orphan,
+    )
+    .expect("issued");
     assert_eq!(
         refusal(&root, &issued, &situation("a.rs", "call:head1", "epoch1")),
         Refused::ChainBroken
@@ -477,6 +525,7 @@ fn two_concurrent_consumes_resolve_to_exactly_one_winner() {
     // reporting a fault would send them looking for a broken store.
     let root = fixture("concurrent");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, raced"),
@@ -489,6 +538,7 @@ fn two_concurrent_consumes_resolve_to_exactly_one_winner() {
     let outcomes: Vec<Result<Record, Refused>> =
         batten_ambient::thread::fan_out(&racers, racers.len(), &|()| {
             admission::consume(
+                &batten_facts::unit_store::OnDisk,
                 &batten::fsio::files::Disk,
                 &root,
                 &issued,
@@ -526,6 +576,7 @@ fn a_crash_between_issuance_and_consumption_leaves_the_record_consumable() {
     // reopened from scratch is exactly what a crashed process leaves behind.
     let root = fixture("crash");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, interrupted"),
@@ -533,10 +584,16 @@ fn a_crash_between_issuance_and_consumption_leaves_the_record_consumable() {
     .expect("issued");
     // Nothing else happens — the "crash" is the absence of a consume — and a
     // fresh read of the store finds the record where it was.
-    let record =
-        admission::load(&batten::fsio::files::Disk, &root, &issued).expect("the record survived");
+    let record = admission::load(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+    )
+    .expect("the record survived");
     assert_eq!(record.state, State::Issued);
     admission::consume(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &issued,
@@ -596,6 +653,7 @@ fn an_unanswered_question_yields_no_admission_and_prints_what_to_answer() {
 fn the_chain_head_is_the_record_nothing_names_as_prev() {
     let root = fixture("chain-head");
     let first = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the first link"),
@@ -603,8 +661,15 @@ fn the_chain_head_is_the_record_nothing_names_as_prev() {
     .expect("issued");
     let mut later = binding("a.rs", "head1", "epoch1", "the second link");
     later.prev = Some(first.clone());
-    let second = admission::issue(&batten::fsio::files::Disk, &root, later).expect("issued");
+    let second = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        later,
+    )
+    .expect("issued");
     admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("b.rs", "head1", "epoch1", "another subject"),
@@ -628,12 +693,14 @@ fn the_chain_head_is_the_record_nothing_names_as_prev() {
 fn a_block_admits_only_the_situation_all_five_terms_name() {
     let root = fixture("block-terms");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "every term binds the block"),
     )
     .expect("issued");
     admission::consume(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         &issued,
@@ -642,7 +709,13 @@ fn a_block_admits_only_the_situation_all_five_terms_name() {
     .expect("the store answered")
     .expect("spent");
     let block = admission::block(
-        &admission::load(&batten::fsio::files::Disk, &root, &issued).expect("the spent record"),
+        &admission::load(
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &root,
+            &issued,
+        )
+        .expect("the spent record"),
     );
     let terms = [
         "diff ship early",
@@ -792,8 +865,13 @@ fn a_correctly_answered_override_completes_end_to_end() {
         "and nothing else: {issued:?}"
     );
 
-    let record =
-        admission::load(&batten::fsio::files::Disk, &root, &issued).expect("the store holds it");
+    let record = admission::load(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+    )
+    .expect("the store holds it");
     assert_eq!(record.state, State::Issued);
     assert!(record.recomputes(), "and it verifies against its own key");
     assert_eq!(record.binding.subject, "a.rs,b.rs");
@@ -816,6 +894,7 @@ fn an_admission_for_one_class_is_not_presentable_against_another() {
     // one of them must not release the other.
     let root = fixture("other-class");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "HEAD1", "E1", "the class term"),
@@ -1248,8 +1327,13 @@ fn spend_block_for(root: &Path, subject: &str, reason: &str) -> (String, String)
     let address = spend_for(root, subject, reason);
     // The block `spend` printed, rendered from the record it left rather than
     // scraped off stdout: same bytes, one renderer.
-    let record = admission::load(&batten::fsio::files::Disk, root, &address)
-        .expect("the spent record is in the store");
+    let record = admission::load(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        root,
+        &address,
+    )
+    .expect("the spent record is in the store");
     (address, admission::block(&record))
 }
 

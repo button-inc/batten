@@ -2568,8 +2568,13 @@ fn run(
     // liveness depend on a table it has nothing to do with.
     // `record_key`, not `current_branch`: the key the producers wrote under, which
     // on a detached HEAD (every CI checkout) is the commit rather than nothing.
-    let (records, records_blocked) =
-        crate::recorder::recorded_stores(cache.files(), root, recorders, vocabulary.records);
+    let (records, records_blocked) = crate::recorder::recorded_stores(
+        cache.stores(),
+        cache.files(),
+        root,
+        recorders,
+        vocabulary.records,
+    );
 
     // The union the engine DECIDES against, built once for the run (CLOUD-1220).
     // `registry_for` is the one authority on it, and a vendored class replaces a
@@ -17145,7 +17150,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             .replace(&path, b"one first\nhalf \n alone\nbare\none second\n")
             .expect("write");
         assert_eq!(
-            crate::recorder::recorder_blocked(&files, &git_dir, "feature/x"),
+            crate::recorder::recorder_blocked(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &git_dir,
+                "feature/x"
+            ),
             BTreeMap::from([(String::from("one"), String::from("second"))])
         );
     }
@@ -17175,6 +17185,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         }
         assert_eq!(
             crate::recorder::recorder_records(
+                &batten_facts::unit_store::OnDisk,
                 &files,
                 &git_dir,
                 "b",

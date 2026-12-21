@@ -362,7 +362,7 @@ pub fn run(
         Err(error) => match error.downcast::<CouldNotLook>() {
             Ok(CouldNotLook(why)) => {
                 if let Some(family) = stale_record(&mode, declared) {
-                    crate::record::clear_named(cache.files(), VERB, family)?;
+                    crate::record::clear_named(cache.stores(), cache.files(), VERB, family)?;
                 }
                 writeln!(err, "batten: {VERB}: could not look: {why}")?;
                 Ok(ExitCode::Internal)
@@ -430,6 +430,7 @@ fn answer(
             let version = manifest_version_for_binary(cache.files(), root, binary)?;
             let asset = binary_asset(binary_out, &declared.subject, &version, target);
             let count = derive_binary(
+                cache.stores(),
                 cache.files(),
                 declared,
                 root,
@@ -444,7 +445,7 @@ fn answer(
             Ok(Vec::new())
         }
         Mode::Conformance => {
-            record_conformance(cache.files(), declared, root)?;
+            record_conformance(cache.stores(), cache.files(), declared, root)?;
             Ok(Vec::new())
         }
     }
@@ -1304,6 +1305,7 @@ impl Drop for Scratch {
 /// Scan a built binary: write its asset, and record the asset's name and one
 /// `crate\t<name> <version>` line per recovered `rust-crate` artifact.
 fn derive_binary(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
     root: &Path,
@@ -1350,7 +1352,7 @@ fn derive_binary(
     for entry in &recovered {
         let _ = writeln!(body, "crate\t{entry}");
     }
-    crate::record::store_named(files, VERB, BINARY_FAMILY, &body)?;
+    crate::record::store_named(stores, files, VERB, BINARY_FAMILY, &body)?;
     Ok(recovered.len())
 }
 
@@ -1650,6 +1652,7 @@ fn report_counts(report: &Value) -> String {
 /// Derive the SPDX document into scratch and record the declared checker's exit
 /// code per standard (retiring `[tasks.ntia-record]`).
 fn record_conformance(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
     root: &Path,
@@ -1723,7 +1726,7 @@ fn record_conformance(
         };
         let _ = writeln!(body, "standard\t{standard}\t{code}\t{counts}");
     }
-    crate::record::store_named(files, VERB, &conformance.record, &body)
+    crate::record::store_named(stores, files, VERB, &conformance.record, &body)
 }
 
 /// A checker's exit code; a checker that cannot start or dies on a signal

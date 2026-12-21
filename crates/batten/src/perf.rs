@@ -456,7 +456,7 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
         }
     }
 
-    measure(repo, options, &base_sha)
+    measure(cache.stores(), repo, options, &base_sha)
 }
 
 /// The base to build the comparison arm from, or a could-not-look naming the
@@ -1595,7 +1595,12 @@ pub fn keep_head_as_base(
 }
 
 /// Take the measurement.
-fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
+fn measure(
+    stores: &dyn batten_facts::unit_store::Stores,
+    repo: &Path,
+    options: Options,
+    base_sha: &str,
+) -> Result<Outcome> {
     // THE INSTRUMENT IS REQUIRED HERE, NOT AT THE TOP, and the ordering is the
     // predicate's own logic rather than tidiness: a lap that is going to SKIP
     // needs no benchmark runner, so demanding one before the skip is decided
@@ -1744,7 +1749,7 @@ fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
         std::fs::copy(&head_bin, &base_bin).context("perf-pair: could not copy the null arm")?;
     }
 
-    arms(repo, &out, &base_bin, &head_bin, &base_tree).map(Outcome::Measured)
+    arms(stores, repo, &out, &base_bin, &head_bin, &base_tree).map(Outcome::Measured)
 }
 
 /// Every arm, measured in the pinned fixture.
@@ -2303,6 +2308,7 @@ pub fn record_series(repo: &Path, records: &str) -> Result<String> {
 }
 
 fn arms(
+    stores: &dyn batten_facts::unit_store::Stores,
     repo: &Path,
     out: &Path,
     base_bin: &Path,
@@ -2399,7 +2405,7 @@ fn arms(
         .zip(crate::artifact::artifact_digest(head_bin).ok());
     let mut records = Vec::new();
     for (id, input, base_cmd, head_cmd) in plan {
-        records.extend(measured(repo, binaries.as_ref(), id, || {
+        records.extend(measured(stores, repo, binaries.as_ref(), id, || {
             hyperfine(
                 &check_repo,
                 out,
@@ -2432,6 +2438,7 @@ fn arms(
 /// Each measured pair is stored as it completes. With no digests, or no store,
 /// every path is measured.
 fn measured(
+    stores: &dyn batten_facts::unit_store::Stores,
     repo: &Path,
     binaries: Option<&(String, String)>,
     id: &str,
@@ -2441,7 +2448,9 @@ fn measured(
     let key = binaries.map(|(base, head)| {
         crate::tools::digest(format!("perf1\n{base}\n{head}\n{id}").as_bytes())
     });
-    let units = key.as_ref().and_then(|_| crate::record::open_units(repo));
+    let units = key
+        .as_ref()
+        .and_then(|_| crate::record::open_units(stores, repo));
     if let (Some(units), Some(key)) = (&units, &key)
         && let Ok(Some(bytes)) = units.get(table, key.as_bytes())
         && let Some(records) = decode_records(&bytes)
@@ -4445,8 +4454,20 @@ mod tests {
             Ok(pair_of("check"))
         };
         let binaries = (String::from("base-1"), String::from("head-1"));
-        let first = measured(&repo, Some(&binaries), "check", measure)?;
-        let again = measured(&repo, Some(&binaries), "check", measure)?;
+        let first = measured(
+            &batten_facts::unit_store::OnDisk,
+            &repo,
+            Some(&binaries),
+            "check",
+            measure,
+        )?;
+        let again = measured(
+            &batten_facts::unit_store::OnDisk,
+            &repo,
+            Some(&binaries),
+            "check",
+            measure,
+        )?;
         assert_eq!(runs.get(), 1, "the second run read the stored pair");
         assert_eq!(
             encode_records(&first),
@@ -4454,9 +4475,21 @@ mod tests {
             "read back as stored"
         );
         let rebuilt = (String::from("base-1"), String::from("head-2"));
-        measured(&repo, Some(&rebuilt), "check", measure)?;
+        measured(
+            &batten_facts::unit_store::OnDisk,
+            &repo,
+            Some(&rebuilt),
+            "check",
+            measure,
+        )?;
         assert_eq!(runs.get(), 2, "a new head binary is measured");
-        measured(&repo, Some(&binaries), "stop", measure)?;
+        measured(
+            &batten_facts::unit_store::OnDisk,
+            &repo,
+            Some(&binaries),
+            "stop",
+            measure,
+        )?;
         assert_eq!(runs.get(), 3, "another path is its own unit");
         Ok(())
     }
@@ -4471,14 +4504,26 @@ mod tests {
         let binaries = (String::from("b"), String::from("h"));
         let paths = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"];
         for path in paths.iter().take(3) {
-            measured(&repo, Some(&binaries), path, || Ok(pair_of(path)))?;
+            measured(
+                &batten_facts::unit_store::OnDisk,
+                &repo,
+                Some(&binaries),
+                path,
+                || Ok(pair_of(path)),
+            )?;
         }
         let runs = std::cell::Cell::new(0);
         for path in &paths {
-            measured(&repo, Some(&binaries), path, || {
-                runs.set(runs.get() + 1);
-                Ok(pair_of(path))
-            })?;
+            measured(
+                &batten_facts::unit_store::OnDisk,
+                &repo,
+                Some(&binaries),
+                path,
+                || {
+                    runs.set(runs.get() + 1);
+                    Ok(pair_of(path))
+                },
+            )?;
         }
         assert_eq!(runs.get(), 5);
         Ok(())

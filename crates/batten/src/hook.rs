@@ -6622,6 +6622,10 @@ pub struct Facts<'a> {
     /// The run's filesystem, which the facts the projection reads lazily
     /// (the directive journal's owed count) are read through.
     pub files: &'a dyn crate::fsio::files::Files,
+    /// The run's unit stores, which the lazily read facts that keep a record
+    /// store (the directive journal's owed account) open through, beside
+    /// `files` because a redb store is not a file the `Files` seam can hold.
+    pub stores: &'a dyn batten_facts::unit_store::Stores,
     /// Each `[budget.*]` set this write would change, measured before and
     /// after (CLOUD-2661), read at the boundary.
     pub budgeted: &'a BudgetFacts,
@@ -6823,6 +6827,7 @@ impl<'a> Facts<'a> {
             prospective: &crate::facts::Look::CouldNotLook,
             // The disk, as a caller that holds no run of its own reads it.
             files: &crate::fsio::files::Disk,
+            stores: &batten_facts::unit_store::OnDisk,
             spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             // Could-not-look, never zero: a caller that resolved nothing has not
             // established that the projection names no artifact.
@@ -10767,7 +10772,7 @@ fn call_document_wanting(
             let home = crate::hook_session_home();
             call.insert(
                 "directives-owed".to_owned(),
-                crate::directive_journal::directives_owed(
+                crate::directive_journal::directives_owed(facts.stores,
                     facts.files,
                     root,
                     home,
@@ -16443,6 +16448,7 @@ mod tests {
                 discards: &crate::facts::Look::CouldNotLook,
                 prospective: &crate::facts::Look::CouldNotLook,
                 files: &crate::fsio::files::Memory::new(),
+                stores: &batten_facts::unit_store::InMemory::default(),
                 spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
                 manifest: None,
                 tasks: &crate::facts::Look::CouldNotLook,

@@ -830,7 +830,7 @@ fn held_slot(
     keep: impl Fn(&str, &[u8]) -> bool,
 ) -> Result<Held> {
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(cache.files(), repo, "read receipts");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), repo, "read receipts");
     let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     if advertised.head_of(name) == ZERO {
         return Ok(Held {
@@ -1152,7 +1152,7 @@ fn attempt(
             name: name.to_owned(),
         };
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-        crate::recorder::record_wait_entry(cache.files(), repo, "push receipts");
+        crate::recorder::record_wait_entry(cache.stores(), cache.files(), repo, "push receipts");
         match lease::swap(fixture, remote, &update, &pack)? {
             Outcome::Applied => {
                 // The pushed set is this clone's newest reading: kept, so the
@@ -1224,7 +1224,7 @@ fn publish_slot(
         _ => {}
     }
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(cache.files(), repo, "read receipts");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), repo, "read receipts");
     let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     publish_over(
         cache,
@@ -1321,7 +1321,7 @@ fn publish_over(
         name: name.to_owned(),
     };
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(cache.files(), repo, "push receipts");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), repo, "push receipts");
     // K15, THE PACK BUILT AND THE SWAP NOT SENT (conformance X1–X4).
     batten_ambient::stop::at("K15");
     batten_ambient::stop::fail("K15")?;
@@ -2124,8 +2124,8 @@ fn lapping(in_lap: bool, lap_running: bool) -> bool {
 
 /// Push every row the local store holds unexported, in one pass, and wait for
 /// it: the step graph's export after each group, inside a lap.
-pub fn export_now(root: &Path) {
-    export_soon(root);
+pub fn export_now(stores: &dyn batten_facts::unit_store::Stores, root: &Path) {
+    export_soon(stores, root);
     join();
 }
 
@@ -2134,7 +2134,7 @@ pub fn export_now(root: &Path) {
 /// passes (conformance A8), so a receipt reaches a second container laping
 /// the same head while its group still runs; wakes that land while a push is
 /// in flight coalesce into the drainer's next pass, never one push each.
-pub fn export_soon(root: &Path) {
+pub fn export_soon(stores: &dyn batten_facts::unit_store::Stores, root: &Path) {
     state()
         .exports
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2144,7 +2144,7 @@ pub fn export_soon(root: &Path) {
     // pushed nothing; a killed lap lost every pass it had (`published=0`,
     // 300 re-run). Installing the hook earlier would arm every wrapper outside
     // a lap too, one push each. `arm` is once per process.
-    if let Some(units) = crate::record::open_units(root) {
+    if let Some(units) = crate::record::open_units(stores, root) {
         arm(root, &units);
     }
     wake_leftovers();
@@ -2453,7 +2453,7 @@ pub fn pull_rows(
     units: &batten_facts::unit_store::Units,
 ) -> Result<usize> {
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(cache.files(), repo, "read receipts");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), repo, "read receipts");
     let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     let mut count = 0;
     let moved = moved_slots(&state(), (remote, repo, &units.store_id()), &advertised);
@@ -2749,7 +2749,7 @@ pub fn retain_shared(
     let mut removed = 0;
     for _ in 0..RETAIN_PASSES {
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-        crate::recorder::record_wait_entry(cache.files(), repo, "read receipts");
+        crate::recorder::record_wait_entry(cache.stores(), cache.files(), repo, "read receipts");
         let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
         let mut slots = Vec::new();
         for n in 0..SLOTS {
@@ -2842,7 +2842,7 @@ fn replace_slot(
         name: name.to_owned(),
     };
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
-    crate::recorder::record_wait_entry(cache.files(), repo, "push receipts");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), repo, "push receipts");
     let applied = matches!(
         lease::swap(fixture, remote, &update, &pack)?,
         Outcome::Applied

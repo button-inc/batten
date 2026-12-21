@@ -926,9 +926,10 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let (stores, files) = (cache.stores(), cache.files());
     match command {
         crate::cli::RecordCommand::Suites { write } => {
-            run_suites(cache.files(), Path::new("."), write, out, err)
+            run_suites(files, Path::new("."), write, out, err)
         }
         crate::cli::RecordCommand::Tool { id } => run_tool(cache, input, &id, overrides),
         crate::cli::RecordCommand::ToolPicked { id, pick } => {
@@ -955,10 +956,10 @@ pub fn run(
             )
         }
         crate::cli::RecordCommand::Plan { replace } => {
-            run_plan(cache.files(), Path::new("."), input, replace, out)
+            run_plan(stores, files, Path::new("."), input, replace, out)
         }
         crate::cli::RecordCommand::Closes => run_closes(cache, Path::new("."), input, overrides),
-        crate::cli::RecordCommand::Named { family } => run_named(cache.files(), input, &family),
+        crate::cli::RecordCommand::Named { family } => run_named(stores, files, input, &family),
         crate::cli::RecordCommand::Derive { family, inputs } => {
             run_derive(cache, input, &family, &inputs, overrides, out)
         }
@@ -994,7 +995,7 @@ pub fn run(
             since,
             max_pages,
         } => crate::ci_signal::run_divergence(
-            (cache.files(), fixture),
+            (cache.stores(), cache.files(), fixture),
             ci_workflow.as_deref(),
             land_workflow.as_deref(),
             since.as_deref(),
@@ -1008,7 +1009,7 @@ pub fn run(
             exclude_jobs,
             verdict_steps,
         } => crate::ci_signal::run_nonverdict(
-            (cache.files(), fixture),
+            (cache.stores(), cache.files(), fixture),
             window.as_deref(),
             &required_checks,
             &exclude_jobs,
@@ -1088,7 +1089,7 @@ pub fn run_closes(
     // would be the same staleness with an extra step — the reader would look
     // under the partitioned name, find nothing, and refuse where it used to
     // wrongly exempt.
-    let claim = claim_of(cache.files(), &git_dir, &branch);
+    let claim = claim_of(cache.stores(), cache.files(), &git_dir, &branch);
     store(
         cache.files(),
         root,
@@ -1108,8 +1109,13 @@ pub fn run_closes(
 /// `None` is could-not-look — no receipt, or one naming no key — and the caller
 /// keeps the unpartitioned path for it, so a branch with no claim writes exactly
 /// where it always did.
-fn claim_of(files: &dyn crate::fsio::files::Files, git_dir: &Path, branch: &str) -> Option<String> {
-    crate::claim::claimed_token(files, &git_dir.join("batten-receipts"), branch)
+fn claim_of(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    branch: &str,
+) -> Option<String> {
+    crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch)
 }
 
 /// The statuses a plan entry may carry.
@@ -1136,6 +1142,7 @@ const PLAN_STATUSES: [&str; 4] = ["pending", "in_progress", "completed", "delete
 /// has nothing to record against, exactly as the claim receipt has nothing to key
 /// on there. An internal error when the store cannot be written.
 pub fn run_plan(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     input: &mut crate::input::Input,
@@ -1155,7 +1162,7 @@ pub fn run_plan(
             "record plan: a detached HEAD has no branch to key the plan on".to_owned(),
         ));
     };
-    let claim = claim_of(files, &git_dir, &branch);
+    let claim = claim_of(stores, files, &git_dir, &branch);
     let path = crate::recorder::record_path(&git_dir, "plan", &branch, claim.as_deref());
     let held = if replace {
         String::new()
@@ -1235,12 +1242,13 @@ fn plan_merged(held: &str, incoming: &str) -> PlanMerge {
 /// different file than the verb wrote.
 #[must_use]
 pub fn family_path(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     branch: &str,
     family: &str,
 ) -> PathBuf {
-    let claim = claim_of(files, git_dir, branch);
+    let claim = claim_of(stores, files, git_dir, branch);
     crate::recorder::record_path(git_dir, family, branch, claim.as_deref())
 }
 
@@ -1284,8 +1292,11 @@ pub static ON_OPEN: std::sync::OnceLock<
 /// repository or the store will not open: every caller treats that as a miss
 /// and runs the work, so a missing store costs time, never a verdict.
 #[must_use]
-pub fn open_units(root: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
-    try_open_units(root).ok().flatten()
+pub fn open_units(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    try_open_units(stores, root).ok().flatten()
 }
 
 /// The unit store of the repository at `root`, keeping why it would not open
@@ -1296,12 +1307,13 @@ pub fn open_units(root: &Path) -> Option<std::sync::Arc<batten_facts::unit_store
 ///
 /// The store's own open error, for the caller to name in its pointer line.
 pub fn try_open_units(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
 ) -> Result<
     Option<std::sync::Arc<batten_facts::unit_store::Units>>,
     batten_facts::unit_store::OpenError,
 > {
-    let units = open_unarmed(root)?;
+    let units = open_unarmed(stores, root)?;
     if let (Some(units), Some(armed)) = (&units, ON_OPEN.get()) {
         armed(root, units);
     }
@@ -1310,6 +1322,7 @@ pub fn try_open_units(
 
 /// The store at `root`, opened and labelled, with no publisher armed.
 fn open_unarmed(
+    stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
 ) -> Result<
     Option<std::sync::Arc<batten_facts::unit_store::Units>>,
@@ -1323,13 +1336,13 @@ fn open_unarmed(
     // A TORN STORE IS DISCARDED, NEVER PARTLY READ (conformance X7): set
     // aside for a reader to inspect, never deleted, and a fresh store opened;
     // the next pull refetches the shared rows.
-    let units = match batten_facts::unit_store::open_shared(&path) {
+    let units = match stores.open(&path) {
         Err(batten_facts::unit_store::OpenError::Torn) => {
             let mut aside = path.as_os_str().to_owned();
             aside.push(".torn");
             let _ = std::fs::rename(&path, std::path::PathBuf::from(aside));
             let _ = std::fs::remove_file(batten_facts::unit_store::length_sidecar(&path));
-            batten_facts::unit_store::open_shared(&path)?
+            stores.open(&path)?
         }
         opened => opened?,
     };
@@ -1348,8 +1361,11 @@ fn open_unarmed(
 /// drainer under whatever scope was in force. After its run ended that was
 /// the process's, so it published to the host's own `BATTEN_STATE_REPO`.
 #[must_use]
-pub fn open_units_to_read(root: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
-    open_unarmed(root).ok().flatten()
+pub fn open_units_to_read(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    open_unarmed(stores, root).ok().flatten()
 }
 
 /// The minter a row of this process records (CLOUD-1544 V1):
@@ -1531,6 +1547,7 @@ pub fn mechanism_bullets(body: &str) -> usize {
 ///
 /// An internal error when the store cannot be written.
 pub fn plan_mechanisms(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     branch: &str,
@@ -1545,7 +1562,7 @@ pub fn plan_mechanisms(
     if incoming.is_empty() {
         return Ok(0);
     }
-    let claim = claim_of(files, git_dir, branch);
+    let claim = claim_of(stores, files, git_dir, branch);
     let path = crate::recorder::record_path(git_dir, "plan", branch, claim.as_deref());
     let held = files.source_text(&path).unwrap_or_default();
     let held_ids: std::collections::BTreeSet<&str> = held
@@ -1836,7 +1853,7 @@ pub fn run_derive(
             .iter()
             .chain(&[crate::released::FAMILY])
         {
-            clear_named(cache.files(), "record derive", sibling)?;
+            clear_named(cache.stores(), cache.files(), "record derive", sibling)?;
         }
     }
     let derived = derive_reading(
@@ -1849,7 +1866,13 @@ pub fn run_derive(
         None,
     )?;
     let family = safe_component("family", family)?;
-    store_derived(cache.files(), Path::new("."), &family, &derived)?;
+    store_derived(
+        cache.stores(),
+        cache.files(),
+        Path::new("."),
+        &family,
+        &derived,
+    )?;
     emit_derived(&derived, out)
 }
 
@@ -1916,7 +1939,13 @@ pub fn run_probe(
         overrides,
         Some(&ran.log),
     )?;
-    store_derived(cache.files(), Path::new("."), &family, &derived)?;
+    store_derived(
+        cache.stores(),
+        cache.files(),
+        Path::new("."),
+        &family,
+        &derived,
+    )?;
     emit_derived(&derived, out)
 }
 
@@ -1966,7 +1995,13 @@ pub fn decide_record(
     let family = safe_component("family", family)?;
     if family != TURN_FAMILY {
         let derived = derive_reading(cache, root, input, &family, &inputs, overrides, None)?;
-        store_named(cache.files(), "record decide", &family, &derived)?;
+        store_named(
+            cache.stores(),
+            cache.files(),
+            "record decide",
+            &family,
+            &derived,
+        )?;
         return Ok(Decision::Recorded);
     }
     // OUTSIDE A CHECKOUT THERE IS NO STORE TO DECIDE OVER, and a `stop` handler
@@ -1996,7 +2031,13 @@ pub fn decide_record(
             .meta(Path::new(crate::config_model::CONFIG_FILE))
             .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
     {
-        if let Ok(path) = named_path(cache.files(), root, "record decide", &family) {
+        if let Ok(path) = named_path(
+            cache.stores(),
+            cache.files(),
+            root,
+            "record decide",
+            &family,
+        ) {
             remove_stale(cache.files(), &path)?;
         }
         return Ok(Decision::Abstained(
@@ -2005,11 +2046,17 @@ pub fn decide_record(
     }
     match turn_reading(cache, root, input, &family, &inputs, overrides)? {
         None => {
-            clear_named(cache.files(), "record decide", &family)?;
+            clear_named(cache.stores(), cache.files(), "record decide", &family)?;
             Ok(Decision::Abstained("no readable transcript"))
         }
         Some((body, turns)) => {
-            store_named(cache.files(), "record decide", &family, &body)?;
+            store_named(
+                cache.stores(),
+                cache.files(),
+                "record decide",
+                &family,
+                &body,
+            )?;
             Ok(if turns == 0 {
                 Decision::Empty
             } else {
@@ -2426,13 +2473,14 @@ fn macos_link_reading(
 /// What a step row that `replays` the family carries in its receipt (CLOUD-2789).
 #[must_use]
 pub(crate) fn stored_derived(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     family: &str,
 ) -> Option<String> {
     let git_dir = crate::git::store_git_dir(root).ok()?;
     let branch = crate::lap_tree::record_key(root).ok()?;
-    let claim = claim_of(files, &git_dir, &branch);
+    let claim = claim_of(stores, files, &git_dir, &branch);
     files
         .source_text(&crate::recorder::record_path(
             &git_dir,
@@ -2450,12 +2498,13 @@ pub(crate) fn stored_derived(
 ///
 /// As [`store_derived`].
 pub(crate) fn restore_derived(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     family: &str,
     derived: &str,
 ) -> Result<()> {
     let family = safe_component("family", family)?;
-    store_derived(files, Path::new("."), &family, derived)
+    store_derived(stores, files, Path::new("."), &family, derived)
 }
 
 /// Write a derived reading into the policy-readable store for this branch.
@@ -2465,6 +2514,7 @@ pub(crate) fn restore_derived(
 /// A [`UsageError`] for a tree that is not a repository or a detached HEAD with
 /// no branch to key on; an internal error when the store cannot be written.
 fn store_derived(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     family: &str,
@@ -2481,7 +2531,7 @@ fn store_derived(
                 .to_owned(),
         ));
     };
-    let claim = claim_of(files, &git_dir, &branch);
+    let claim = claim_of(stores, files, &git_dir, &branch);
     store(
         files,
         root,
@@ -2542,13 +2592,14 @@ fn emit_derived(derived: &str, out: &mut dyn std::io::Write) -> Result<ExitCode>
 /// repository has no branch to key on, or when this is not a git repository; an
 /// internal error when the store cannot be written.
 pub fn run_named(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     input: &mut crate::input::Input,
     family: &str,
 ) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
     let raw = verdict_lines(input)?;
-    store_named(files, "record named", &family, &raw)?;
+    store_named(stores, files, "record named", &family, &raw)?;
     Ok(ExitCode::Success)
 }
 
@@ -2565,6 +2616,7 @@ pub fn run_named(
 /// A [`UsageError`] naming `verb` when this is not a git repository or HEAD
 /// resolves to no commit, so there is nothing to key on.
 fn named_path(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     verb: &str,
@@ -2580,7 +2632,7 @@ fn named_path(
             "{verb}: HEAD resolves to no commit, so there is nothing to key the record on"
         )));
     };
-    let claim = claim_of(files, &git_dir, &branch);
+    let claim = claim_of(stores, files, &git_dir, &branch);
     Ok(crate::recorder::record_path(
         &git_dir,
         family,
@@ -2598,6 +2650,7 @@ fn named_path(
 ///
 /// As [`named_path`], and an internal error when the store cannot be written.
 pub(crate) fn store_named(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     verb: &str,
     family: &str,
@@ -2606,7 +2659,7 @@ pub(crate) fn store_named(
     store(
         files,
         Path::new("."),
-        &named_path(files, Path::new("."), verb, family)?,
+        &named_path(stores, files, Path::new("."), verb, family)?,
         body,
     )
 }
@@ -2623,11 +2676,12 @@ pub(crate) fn store_named(
 /// As [`named_path`], and an internal error when a record exists and will not
 /// read — which is not the same answer as one that is absent.
 pub(crate) fn load_named(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     verb: &str,
     family: &str,
 ) -> Result<Option<String>> {
-    let path = named_path(files, Path::new("."), verb, family)?;
+    let path = named_path(stores, files, Path::new("."), verb, family)?;
     match files.source_text(&path) {
         Ok(body) => Ok(Some(body)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -2650,11 +2704,15 @@ pub(crate) fn load_named(
 /// As [`named_path`], and an internal error when an existing record cannot be
 /// removed.
 pub(crate) fn clear_named(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     verb: &str,
     family: &str,
 ) -> Result<()> {
-    remove_stale(files, &named_path(files, Path::new("."), verb, family)?)
+    remove_stale(
+        files,
+        &named_path(stores, files, Path::new("."), verb, family)?,
+    )
 }
 
 /// Remove this branch's record in each of `families` whose line is of `kind`
@@ -2671,6 +2729,7 @@ pub(crate) fn clear_named(
 /// As [`named_path`], and an internal error when a matching record cannot be
 /// removed.
 pub(crate) fn clear_kind<'a>(
+    stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     verb: &str,
     kind: &str,
@@ -2681,6 +2740,7 @@ pub(crate) fn clear_kind<'a>(
         // A FAMILY READ OFF THE RAW CONFIG is held to the grammar validation
         // holds it to, so it can never name a path outside the store.
         let path = named_path(
+            stores,
             files,
             Path::new("."),
             verb,
@@ -2755,7 +2815,7 @@ pub(crate) fn hold_decide(
         }
     };
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    crate::recorder::record_wait_entry(cache.files(), root, "decide-lock");
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "decide-lock");
     let taken = batten_ambient::lock_wait::acquire_announced(
         open()?,
         &path,
@@ -3109,7 +3169,7 @@ mod tests {
     fn retention_removes_the_least_recently_used_group_until_the_store_fits() {
         use batten_facts::unit_store::{STEP, STEP_AT_COMMIT};
         let repo = enter_repo("retain-recent", &[("a", "a")]);
-        let units = open_units(&repo).unwrap();
+        let units = open_units(&batten_facts::unit_store::OnDisk, &repo).unwrap();
         let fill = |step: &str, branch: &str, n: u8| {
             units.set_origin(step, branch);
             for i in 0..n {
@@ -3312,7 +3372,10 @@ mod tests {
         use crate::fsio::files::Files as _;
         let files = crate::fsio::files::Memory::default();
         let git_dir = Path::new("/repo/.git");
-        assert_eq!(claim_of(&files, git_dir, "work/a"), None);
+        assert_eq!(
+            claim_of(&batten_facts::unit_store::OnDisk, &files, git_dir, "work/a"),
+            None
+        );
         let receipts = git_dir.join("batten-receipts");
         files.create_dir_all(&receipts).unwrap();
         files
@@ -3322,7 +3385,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            claim_of(&files, git_dir, "work/a"),
+            claim_of(&batten_facts::unit_store::OnDisk, &files, git_dir, "work/a"),
             Some("CLOUD-1-CLOUD-2".to_owned())
         );
     }
@@ -3364,13 +3427,30 @@ mod tests {
         use crate::fsio::files::Files as _;
         enter_repo("record-named-store", &[("README", "x\n")]);
         let files = crate::fsio::files::Memory::default();
-        assert_eq!(load_named(&files, "v", "fam").unwrap(), None);
-        store_derived(&files, Path::new("."), "fam", "reading 1\n").unwrap();
         assert_eq!(
-            load_named(&files, "v", "fam").unwrap(),
+            load_named(&batten_facts::unit_store::OnDisk, &files, "v", "fam").unwrap(),
+            None
+        );
+        store_derived(
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            Path::new("."),
+            "fam",
+            "reading 1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_named(&batten_facts::unit_store::OnDisk, &files, "v", "fam").unwrap(),
             Some("reading 1\n".to_owned())
         );
-        let written = named_path(&files, Path::new("."), "v", "fam").unwrap();
+        let written = named_path(
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            Path::new("."),
+            "v",
+            "fam",
+        )
+        .unwrap();
         assert!(
             crate::fsio::files::Disk.source_text(&written).is_err(),
             "the record is the run's filesystem's alone"
@@ -3378,9 +3458,18 @@ mod tests {
         // A directory where the record should be will not read: that is an
         // error, never an absence.
         files
-            .create_dir_all(&named_path(&files, Path::new("."), "v", "hollow").unwrap())
+            .create_dir_all(
+                &named_path(
+                    &batten_facts::unit_store::OnDisk,
+                    &files,
+                    Path::new("."),
+                    "v",
+                    "hollow",
+                )
+                .unwrap(),
+            )
             .unwrap();
-        assert!(load_named(&files, "v", "hollow").is_err());
+        assert!(load_named(&batten_facts::unit_store::OnDisk, &files, "v", "hollow").is_err());
     }
 
     /// Fails by: a record of the kind judged off the disk, so the one in the
@@ -3390,12 +3479,28 @@ mod tests {
         use crate::fsio::files::Files as _;
         enter_repo("record-clear-kind", &[("README", "x\n")]);
         let files = crate::fsio::files::Memory::default();
-        let at = |family: &str| named_path(&files, Path::new("."), "v", family).unwrap();
+        let at = |family: &str| {
+            named_path(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                Path::new("."),
+                "v",
+                family,
+            )
+            .unwrap()
+        };
         for (family, body) in [("a", "stale\tx\n"), ("b", "fresh\ty\n")] {
             files.create_dir_all(at(family).parent().unwrap()).unwrap();
             files.replace(&at(family), body.as_bytes()).unwrap();
         }
-        clear_kind(&files, "v", "stale", ["a", "b"]).unwrap();
+        clear_kind(
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            "v",
+            "stale",
+            ["a", "b"],
+        )
+        .unwrap();
         assert!(
             files.source_text(&at("a")).is_err(),
             "the stale kind is cleared"
@@ -3430,8 +3535,21 @@ mod tests {
         let files = crate::fsio::files::Memory::default();
         let git_dir = Path::new("/repo/.git");
         let rows = [("CLOUD-1", "## Mechanism (decided)\n\n- one\n- two\n")];
-        let added = plan_mechanisms(&files, git_dir, "feature", &rows).unwrap();
-        let path = family_path(&files, git_dir, "feature", "plan");
+        let added = plan_mechanisms(
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            git_dir,
+            "feature",
+            &rows,
+        )
+        .unwrap();
+        let path = family_path(
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            git_dir,
+            "feature",
+            "plan",
+        );
         let held = files.source_text(&path).unwrap();
         assert_eq!(added, 2);
         assert!(held.contains("CLOUD-1-1 pending"), "{held}");
@@ -3440,7 +3558,14 @@ mod tests {
             "the plan is the run's filesystem's alone"
         );
         assert_eq!(
-            plan_mechanisms(&files, git_dir, "feature", &rows).unwrap(),
+            plan_mechanisms(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                git_dir,
+                "feature",
+                &rows
+            )
+            .unwrap(),
             0
         );
     }

@@ -1,0 +1,33 @@
+requires = "^1.16"
+summary = "the record store's callers whose names other modules reuse (`case`, `claim_of`) take where the run keeps its unit stores (AU31), each only in the one file it lives in"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/record.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "case",
+    "claim_of",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn claim_of(files: &dyn Files, root: &Path) -> Option<String> {
+    crate::claim::claimed_token(stores, files, root, "b")
+}
+fn derive(files: &dyn Files, root: &Path) -> Option<String> {
+    let note = "claim_of(files, root)"; // a decoy in a string
+    claim_of(files, root).or_else(|| policy::case(root))
+}
+"""
+after = """
+fn claim_of(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> Option<String> {
+    crate::claim::claimed_token(stores, files, root, "b")
+}
+fn derive(files: &dyn Files, root: &Path) -> Option<String> {
+    let note = "claim_of(files, root)"; // a decoy in a string
+    claim_of(stores, files, root).or_else(|| policy::case(root))
+}
+"""

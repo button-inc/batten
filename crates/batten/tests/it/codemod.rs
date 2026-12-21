@@ -513,6 +513,43 @@ fn a_whole_file_read_is_classed_by_its_consumer() {
     assert_eq!(kept, [Lines, Lines, Passed, Stored, Stored, Edit]);
 }
 
+/// A threaded parameter joins the tuple parameter after it, the definition
+/// and every call alike (AU31: the run's stores beside a function's
+/// `(files, fixture)` pair put it over clippy's limit).
+///
+/// Fails by: a method, another module's function or a call inside a string
+/// rewritten; a call passing a tuple held in a binding joined; the tuple's
+/// order changed; or a second run joining again.
+#[test]
+fn a_parameter_joins_the_tuple_after_it() {
+    const SOURCE: &str = "fn v(stores: &S, (files, fixture): (&F, &X), out: u8) -> R { g() }\n\
+                          fn w() { let note = \"v(s, (f, x), 1)\"; v(s, (f, x), 1); s.v(s, (f, x), 1); other::v(s, (f, x), 1); v(s, pair, 1); }\n";
+    const CALLER: &str =
+        "fn t() { m::v(&OnDisk, (&files, &fixture), 1); m::v((&OnDisk, &files, &fixture), 1); }\n";
+    let once =
+        codemod::join_tuple_argument(SOURCE, Edition::E2024, "v", "stores", None).expect("parses");
+    assert_eq!(
+        once,
+        "fn v((stores, files, fixture): (&S, &F, &X), out: u8) -> R { g() }\n\
+         fn w() { let note = \"v(s, (f, x), 1)\"; v((s, f, x), 1); s.v(s, (f, x), 1); other::v(s, (f, x), 1); v(s, pair, 1); }\n"
+    );
+    let twice =
+        codemod::join_tuple_argument(&once, Edition::E2024, "v", "stores", None).expect("parses");
+    assert_eq!(twice, once, "a second run rewrites nothing");
+    assert_eq!(
+        codemod::join_tuple_argument(CALLER, Edition::E2024, "m::v", "stores", Some(0))
+            .expect("parses"),
+        "fn t() { m::v((&OnDisk, &files, &fixture), 1); m::v((&OnDisk, &files, &fixture), 1); }\n",
+        "a file without the definition joins at the position it is told"
+    );
+    assert_eq!(
+        codemod::join_tuple_argument(CALLER, Edition::E2024, "m::v", "stores", None)
+            .expect("parses"),
+        CALLER,
+        "without a definition or a position, nothing is joined"
+    );
+}
+
 /// Two parameters fold into one tuple, the definition and every bare call
 /// alike (task 58: threading `root` puts a verb over clippy's limit).
 ///

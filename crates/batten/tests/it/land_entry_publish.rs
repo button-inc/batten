@@ -195,7 +195,15 @@ fn an_entry_push_raced_past_its_bound_stops_and_says_so() {
 fn a_head_the_remote_already_contains_is_never_pushed_over_it() {
     let (bare, work) = fixture("land-entry-publish-behind");
     let (forge, counts) = stand_up(bare.clone(), |_| {});
-    let landed = land::push(&batten::fsio::files::Disk, &forge, &work, REMOTE, BRANCH).unwrap();
+    let landed = land::push(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &forge,
+        &work,
+        REMOTE,
+        BRANCH,
+    )
+    .unwrap();
     let land::Pushed::Landed(c1) = landed else {
         panic!("the first push answered {landed:?}");
     };

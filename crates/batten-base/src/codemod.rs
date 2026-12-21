@@ -4310,6 +4310,128 @@ pub fn pair_arguments(
     Ok(edited)
 }
 
+/// Join the parameter `first` of the free function `function` into the
+/// tuple parameter right after it: `first: F, (a, b): (A, B)` becomes
+/// `(first, a, b): (F, A, B)`, and every call naming `function` whose
+/// argument in `first`'s place is no tuple while the next one is a tuple
+/// literal has the two joined, `f(x, (y, z))` becoming `f((x, y, z))`. A
+/// value threaded beside one a function already takes paired, past clippy's
+/// argument limit.
+///
+/// The position is the definition's; a file holding none joins its calls
+/// only when `at` names it. A definition whose next parameter is not a tuple
+/// pattern of a tuple type is left, and so are its calls. A second run
+/// rewrites nothing: the parameter is gone, and each joined call's argument
+/// in its place is now a tuple. A call inside a macro's tokens is left, and a
+/// call passing a tuple held in a binding (`f(x, pair)`) too: the compiler
+/// names each.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn join_tuple_argument(
+    source: &str,
+    edition: Edition,
+    function: &str,
+    first: &str,
+    at: Option<usize>,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let range = |node: &ra_ap_syntax::SyntaxNode| {
+        usize::from(node.text_range().start())..usize::from(node.text_range().end())
+    };
+    // The text inside a tuple's parentheses, its own trailing comma dropped.
+    let inside = |node: &ra_ap_syntax::SyntaxNode| -> Option<String> {
+        let text = node.to_string();
+        let inner = text.trim().strip_prefix('(')?.strip_suffix(')')?;
+        Some(inner.trim().trim_end_matches(',').trim().to_owned())
+    };
+    let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let definition = root
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .find(|one| ast::HasName::name(one).is_some_and(|name| name.text() == function))
+        .and_then(|one| one.param_list());
+    let position = match definition {
+        Some(params) => {
+            let listed: Vec<ast::Param> = params.params().collect();
+            let Some(place) = listed.iter().position(|one| {
+                one.pat()
+                    .is_some_and(|pat| spelled(&pat.syntax().to_string()) == first)
+            }) else {
+                return Ok(source.to_owned());
+            };
+            let Some(next) = listed.get(place + 1) else {
+                return Ok(source.to_owned());
+            };
+            let (Some(ast::Pat::TuplePat(pats)), Some(ast::Type::TupleType(types))) =
+                (next.pat(), next.ty())
+            else {
+                return Ok(source.to_owned());
+            };
+            let (Some(pats), Some(types)) = (inside(pats.syntax()), inside(types.syntax())) else {
+                return Ok(source.to_owned());
+            };
+            let leading = listed[place]
+                .ty()
+                .map_or_else(String::new, |ty| ty.syntax().to_string());
+            spans.push((
+                usize::from(listed[place].syntax().text_range().start())
+                    ..usize::from(next.syntax().text_range().end()),
+                format!("({first}, {pats}): ({leading}, {types})"),
+            ));
+            place
+        }
+        None => match at {
+            Some(place) => place,
+            None => return Ok(source.to_owned()),
+        },
+    };
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        if !callee
+            .path()
+            .is_some_and(|path| names_function(&path, function))
+        {
+            continue;
+        }
+        let Some(args) = call.arg_list() else {
+            continue;
+        };
+        let passed: Vec<ast::Expr> = args.args().collect();
+        let (Some(lead), Some(ast::Expr::TupleExpr(tuple))) =
+            (passed.get(position), passed.get(position + 1))
+        else {
+            continue;
+        };
+        if matches!(lead, ast::Expr::TupleExpr(_)) {
+            continue;
+        }
+        let Some(rest) = inside(tuple.syntax()) else {
+            continue;
+        };
+        spans.push((
+            usize::from(lead.syntax().text_range().start())..range(tuple.syntax()).end,
+            format!("({}, {rest})", lead.syntax()),
+        ));
+    }
+    spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in spans {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
 /// The folds for bare calls `function(..)` inside a macro's token tree
 /// (`vec![f(a, b)]`), which the parser leaves as tokens, the same as
 /// [`pair_arguments`] makes for a parsed call: the argument at `at` becomes

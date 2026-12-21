@@ -441,8 +441,12 @@ impl<'a> Store<'a> {
     pub fn for_checkout(cache: &'a crate::config::ParseCache, dir: &Path) -> Option<Self> {
         let branch = crate::git::current_branch(dir).ok().flatten()?;
         let git_dir = crate::git::git_dir(dir).ok()?;
-        let claim =
-            crate::claim::claimed_token(cache.files(), &git_dir.join("batten-receipts"), &branch)?;
+        let claim = crate::claim::claimed_token(
+            cache.stores(),
+            cache.files(),
+            &git_dir.join("batten-receipts"),
+            &branch,
+        )?;
         Some(Self {
             files: cache.files(),
             asked: crate::recorder::record_path(&git_dir, ASKED, &branch, Some(&claim)),
