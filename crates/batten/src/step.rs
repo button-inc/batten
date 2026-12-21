@@ -2194,7 +2194,7 @@ fn tool_said(
                 .map(|lines| lines.join("\n")),
         );
     }
-    if let Some(line) = toolchain_line(root, tool) {
+    if let Some(line) = toolchain_line(cache, root, tool) {
         if let Some(said) = batten_facts::cache::read(stores, &line.entry, &line.key) {
             return Some((0, String::from_utf8_lossy(&said).into_owned()));
         }
@@ -2224,12 +2224,20 @@ struct ToolchainLine {
 /// toolchain, a tool manager's own config, is the row's to key through its
 /// declared `inputs`, never named here (non-negotiable rule 1). `None`, and the line spawns as
 /// before, where the pin names no channel or no installed toolchain matches it.
-fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
-    let rustup = batten_ambient::host::var("RUSTUP_HOME")
+fn toolchain_line(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    tool: &[String],
+) -> Option<ToolchainLine> {
+    let rustup = cache
+        .env()
+        .var("RUSTUP_HOME")
         .map(std::ffi::OsString::from)
         .map_or_else(
             || {
-                batten_ambient::host::var("HOME")
+                cache
+                    .env()
+                    .var("HOME")
                     .map(std::ffi::OsString::from)
                     .map(|home| PathBuf::from(home).join(".rustup"))
             },
@@ -5250,7 +5258,7 @@ fn answer_red(
     let recorded = receipt_read(cache.step_memo(), cache.stores(), Path::new("."), step, key)
         .and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
-    red_to_supervisor(Path::new("."), step);
+    red_to_supervisor(cache, Path::new("."), step);
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
     // A REPLAYED RED FOLDS AS A FRESH ONE DOES (rule 5's one table): a code
     // outside 0/1/2/3 is `Violation`, its raw value said here and kept in the
@@ -5438,8 +5446,8 @@ pub const RED: &str = "step-red";
 
 /// File that `step` was answered red under the task exported in [`TASK_PID`].
 /// Best-effort, like every supervisor write: no supervisor is a no-op.
-fn red_to_supervisor(root: &Path, step: &str) {
-    let Some(pid) = batten_ambient::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
+fn red_to_supervisor(cache: &crate::config::ParseCache, root: &Path, step: &str) {
+    let Some(pid) = cache.env().var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
@@ -6036,8 +6044,10 @@ pub const DISK_WATCHED: &str = "BATTEN_DISK_WATCHED";
 /// sibling checkout — is never covered: its trees are not the ones that
 /// watcher collects.
 #[must_use]
-pub fn watched_by_an_outer_step(root: &Path) -> bool {
-    batten_ambient::host::var(DISK_WATCHED)
+pub fn watched_by_an_outer_step(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    cache
+        .env()
+        .var(DISK_WATCHED)
         .map(std::ffi::OsString::from)
         .is_some_and(|watched| {
             match (std::fs::canonicalize(&watched), std::fs::canonicalize(root)) {
@@ -6857,7 +6867,7 @@ fn run_graph_over(
     // A LAP ENDS WITH ITS STARTER (CLOUD-2955): armed once the table resolved,
     // before any row runs, so a SIGKILLed `mise run verify` or `land` takes
     // every node, gate and step under this graph with it.
-    crate::exec::end_with_starter();
+    crate::exec::end_with_starter(cache);
     let mut done: BTreeMap<String, i32> = unnamed.into_iter().map(|id| (id, 0)).collect();
     let mut because: BTreeMap<String, String> = BTreeMap::new();
     let mut worst = 0_i32;
@@ -7062,7 +7072,7 @@ fn graph_phase<'a>(
             // as the engine ran its whole suite per node.
             let engine = || {
                 crate::exec::published_var("BATTEN_BIN")
-                    .or_else(|| batten_ambient::host::var("BATTEN_BIN"))
+                    .or_else(|| cache.env().var("BATTEN_BIN"))
                     .or_else(|| {
                         crate::own_image::named_image()
                             .ok()

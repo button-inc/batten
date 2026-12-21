@@ -19211,7 +19211,7 @@ fn run_step_watched(
     // A STEP ENDS WITH ITS STARTER (CLOUD-2955), as a graph does: a lap stage
     // run outside `step graph` (`verify:gated`'s fan runs `dist:lap`, the suite
     // and the mutant tier that way) outlived a SIGKILLed `land`, with its build.
-    crate::exec::end_with_starter();
+    crate::exec::end_with_starter(cache);
     let root = git::worktree_root(root).ok();
     let prune_rules = root
         .as_deref()
@@ -19223,7 +19223,7 @@ fn run_step_watched(
     // already watches. A step over ANOTHER worktree arms its own.
     let covered = root
         .as_deref()
-        .is_some_and(crate::step::watched_by_an_outer_step);
+        .is_some_and(|root| crate::step::watched_by_an_outer_step(cache, root));
     let watch = root
         .as_deref()
         .filter(|_| !covered)
@@ -19260,9 +19260,9 @@ async fn run_step_watched_on(
 ) -> Result<ExitCode> {
     let covered = git::worktree_root(root)
         .ok()
-        .filter(|root| crate::step::watched_by_an_outer_step(root));
+        .filter(|root| crate::step::watched_by_an_outer_step(cache, root));
     if let Some(root) = covered {
-        crate::exec::end_with_starter();
+        crate::exec::end_with_starter(cache);
         return crate::step::run_step_on(cache, run_suite, step, args, command, Some(&root), err)
             .await;
     }
@@ -19619,7 +19619,9 @@ fn guard_compile(cache: &config::ParseCache, rustc_args: &[std::ffi::OsString]) 
     // Only for the worktree that watcher watches: a compile in another
     // repository is its own to collect for. Below the floor alone, so a
     // compile above it pays nothing for the read.
-    if git::worktree_root(&out_dir).is_ok_and(|root| crate::step::watched_by_an_outer_step(&root)) {
+    if git::worktree_root(&out_dir)
+        .is_ok_and(|root| crate::step::watched_by_an_outer_step(cache, &root))
+    {
         return;
     }
     let Ok(repo) = git::repo_root(&out_dir) else {
@@ -23542,7 +23544,7 @@ fn run_mutate(
         Err(code) => return Ok(code),
     };
     let table = declared.as_ref();
-    let names = match mutate::enforced_set(root, table)
+    let names = match mutate::enforced_set(cache, root, table)
         .and_then(|names| mutate::selected_gates(names, gates))
     {
         Ok(names) => names,
@@ -23632,7 +23634,7 @@ fn run_reach_seed(
     // A LAP THAT STARTED BETWEEN THE SPAWN AND THIS HOLD keeps the seed owed,
     // unless this seed IS the lap's own stage's (9 Dec, crash-only): that one
     // runs inline in the stage and is the lap's work, not a process beside it.
-    if !mutate::resume::lap_stage_here(&git_dir) && mutate::resume::lap_live(root) {
+    if !mutate::resume::lap_stage_here(cache, &git_dir) && mutate::resume::lap_live(root) {
         return Ok(ExitCode::Success);
     }
     task::register(
@@ -23871,7 +23873,7 @@ fn run_mutate_cargo(
     // A CHANGE OR THE WHOLE WORKSPACE, NEVER BOTH (CLOUD-2849): under the
     // schedule's `MUTANT_WHOLE_TREE` the lap's base is not read at all
     // (`mutate::changed_since`), so an inherited base cannot narrow the sweep.
-    let base = match (mutate::changed_since(cache), mutate::whole_tree()) {
+    let base = match (mutate::changed_since(cache), mutate::whole_tree(cache)) {
         (None, false) => {
             writeln!(
                 err,
@@ -23915,7 +23917,7 @@ fn run_mutate_cargo(
     // lap's baseline otherwise, always under CI, a shard or the whole tree.
     let store = mutate_store(root)?;
     let head = crate::git::head_commit(root)?;
-    let whole_range = shard.is_none() && !mutate::whole_tree();
+    let whole_range = shard.is_none() && !mutate::whole_tree(cache);
     let baseline = base.clone();
     let base = mutate_incremental(cache.files(), root, (&store, &head), base, whole_range, out)?;
     let Some((sources, listing)) = mutate_scope(root, &registry, base.as_deref(), &diff, out)?

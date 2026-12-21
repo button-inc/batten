@@ -1,0 +1,93 @@
+requires = "^1.18"
+summary = "Engine readers of the host environment whose every caller already holds the run's parse cache take it (CLOUD-2904 AU30): each named function gains a leading `cache` parameter, and its `batten_ambient::host::var`/`vars_os` reads go through `cache.env()`, so a case's stated scope reaches them as a value of its run"
+edition = "2024"
+roots = ["crates/batten/src"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "end_with_starter",
+    "crate::exec::end_with_starter",
+    "enforced_set",
+    "mutate::enforced_set",
+    "first_slot",
+    "receipts::first_slot",
+    "graph_phase",
+    "judged_base",
+    "keep_only_declared",
+    "lap_stage_here",
+    "mutate::resume::lap_stage_here",
+    "red_to_supervisor",
+    "toolchain_line",
+    "watched_by_an_outer_step",
+    "crate::step::watched_by_an_outer_step",
+    "whole_tree",
+    "mutate::whole_tree",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "end_with_starter",
+    "enforced_set",
+    "first_slot",
+    "graph_phase",
+    "judged_base",
+    "keep_only_declared",
+    "lap_stage_here",
+    "red_to_supervisor",
+    "toolchain_line",
+    "watched_by_an_outer_step",
+    "whole_tree",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::vars_os",
+  ], to = "cache.env().vars_os", within = [
+    "end_with_starter",
+    "enforced_set",
+    "first_slot",
+    "graph_phase",
+    "judged_base",
+    "keep_only_declared",
+    "lap_stage_here",
+    "red_to_supervisor",
+    "toolchain_line",
+    "watched_by_an_outer_step",
+    "whole_tree",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn judged_base(root: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    let other = elsewhere::batten_ambient::host::var("X");
+    batten_ambient::host::var("BATTEN_BASE")
+}
+
+fn caller(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "judged_base(root)";
+    other::judged_base(root);
+    judged_base(root)
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("BATTEN_BASE")
+}
+"""
+after = """
+fn judged_base(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
+    // batten_ambient::host::var("X") in a comment
+    let other = elsewhere::batten_ambient::host::var("X");
+    cache.env().var("BATTEN_BASE")
+}
+
+fn caller(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "judged_base(root)";
+    other::judged_base(root);
+    judged_base(cache, root)
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("BATTEN_BASE")
+}
+"""

@@ -2759,9 +2759,12 @@ pub enum Seeded {
 
 /// Whether this process runs a stage of the lap holding the land singleton in
 /// `git_dir`: [`seeds_inline`] over `BATTEN_LAND_LAP` and that holder.
-pub(crate) fn lap_stage_here(git_dir: &Path) -> bool {
+pub(crate) fn lap_stage_here(cache: &crate::config::ParseCache, git_dir: &Path) -> bool {
     seeds_inline(
-        batten_ambient::host::var(batten_facts::unit_store::LAP_PID_ENV).as_deref(),
+        cache
+            .env()
+            .var(batten_facts::unit_store::LAP_PID_ENV)
+            .as_deref(),
         batten_base::task::singleton_holder(git_dir, LAND_TASK).as_deref(),
     )
 }
@@ -2869,7 +2872,7 @@ fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
     // land loop, whose lap always holds it and whose crash never ends it, so
     // the reach store stood at 4 Dec and every engine change re-ran all 12,772
     // cases. A stage of the lap is the lap's work, not a process beside it.
-    if lap_stage_here(&git_dir) {
+    if lap_stage_here(cache, &git_dir) {
         let Ok(exe) = crate::own_image::running_image() else {
             return Seeded::Covered;
         };

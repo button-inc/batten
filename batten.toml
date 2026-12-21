@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "72549e87434dcfbe1fb98605b92404940e6cfd12868354d5b8aa5f41d00c44e8" }
+engine = { source = "bf61f2048990fd422c6e737ceddf7fa93245ff8d438fe326690fdc52b8fcda0b" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23174,3 +23174,7 @@ file = "crates/batten-codemods/recipes/lib-env-reads-on-the-run.toml"
 [[codemod]]
 name = "env-reads-on-the-run"
 file = "crates/batten-codemods/recipes/env-reads-on-the-run.toml"
+
+[[codemod]]
+name = "env-readers-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/env-readers-take-the-runs-cache.toml"

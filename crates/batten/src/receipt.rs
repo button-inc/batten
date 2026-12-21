@@ -604,8 +604,10 @@ fn load_slot(
 /// the speculation's base when a lap published one (`BATTEN_SPEC_BASE`), else
 /// the tracking ref. A published base that will not resolve is not a base, so
 /// the tracking ref answers.
-fn judged_base(root: &Path, facts: &RepoFacts) -> String {
-    batten_ambient::host::var(crate::speculation::PUBLISHED_AS)
+fn judged_base(cache: &crate::config::ParseCache, root: &Path, facts: &RepoFacts) -> String {
+    cache
+        .env()
+        .var(crate::speculation::PUBLISHED_AS)
         .filter(|base| !base.trim().is_empty())
         .and_then(|base| git::resolve_ref(root, base.trim()).ok().flatten())
         .unwrap_or_else(|| facts.main.clone())
@@ -1882,7 +1884,7 @@ pub fn run_record(
             // (CLOUD-2253 A3). Under a speculation the gate ran over the
             // holder's head; recording the tracking ref made a won bet read
             // StaleMain and re-run a gate over byte-identical inputs.
-            recorded_main: judged_base(root, &facts),
+            recorded_main: judged_base(cache, root, &facts),
             recorded_git_dir: facts.git_dir.clone(),
             policy_digest: PolicyDigest {
                 sha256: hex_sha256(&policy),

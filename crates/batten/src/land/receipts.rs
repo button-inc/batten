@@ -1441,8 +1441,10 @@ pub const SLOT_ENV: &str = "BATTEN_STORE_SLOT";
 /// a hash of its command line, so concurrent writers spread over the slots
 /// and one process takes the same slot on every run.
 #[must_use]
-pub fn first_slot() -> u8 {
-    batten_ambient::host::var(SLOT_ENV)
+pub fn first_slot(cache: &crate::config::ParseCache) -> u8 {
+    cache
+        .env()
+        .var(SLOT_ENV)
         .and_then(|value| value.parse::<u8>().ok())
         // BY WHAT THE PROCESS IS, NOT WHICH PID IT GOT (CLOUD-3078): two steps
         // whose pids shared their low bits took one slot, and which steps did
@@ -1751,7 +1753,7 @@ fn publish_entries(
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
 ) -> Result<std::result::Result<Moved, String>> {
-    let start = first_slot();
+    let start = first_slot(cache);
     let mut refused = None;
     let mut failed = None;
     for offset in 0..SLOTS {
@@ -3975,6 +3977,20 @@ pub fn pull_mutate(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A WRITER'S FIRST SLOT IS READ FROM ITS RUN'S ENVIRONMENT (AU30): two
+    /// runs stating different slots each start at their own, so neither reads
+    /// the process's environment nor the other's. Fails by: the read put back
+    /// on the process slot, where neither stated value is visible.
+    #[test]
+    fn a_writers_first_slot_is_its_runs_own() {
+        let run = |slot: &str| {
+            crate::config::ParseCache::off()
+                .with_host_env(batten_ambient::host::HostEnv::default().set(super::SLOT_ENV, slot))
+        };
+        assert_eq!(super::first_slot(&run("3")), 3);
+        assert_eq!(super::first_slot(&run("11")), 11);
+    }
+
     /// A PULLED STATEMENT FOR THIS HEAD IS FILED WHERE THE PUBLISHED ARM READS,
     /// and one for another head is filed nowhere (N1; moved from
     /// `lap_scenarios` by CLOUD-2904). Fails by: the head comparison dropped,

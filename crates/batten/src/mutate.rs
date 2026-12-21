@@ -226,7 +226,7 @@ fn declared_mutate() -> Option<&'static crate::config_model::Mutate> {
 /// scope is declared there. ONE BASE PER LAP: no variable of the sweep's own.
 #[must_use]
 pub fn changed_since(cache: &crate::config::ParseCache) -> Option<String> {
-    if whole_tree() {
+    if whole_tree(cache) {
         return None;
     }
     crate::step::env_var(cache, std::path::Path::new("."), crate::exec::LAP_BASE)
@@ -247,8 +247,11 @@ pub const WHOLE_TREE: &str = "MUTANT_WHOLE_TREE";
 /// listed a diff left code no change touches with no mutation judged against
 /// its suite at all. A whole-tree run lists `--workspace` and carries no base.
 #[must_use]
-pub fn whole_tree() -> bool {
-    batten_ambient::host::var(WHOLE_TREE).is_some_and(|value| !value.trim().is_empty())
+pub fn whole_tree(cache: &crate::config::ParseCache) -> bool {
+    cache
+        .env()
+        .var(WHOLE_TREE)
+        .is_some_and(|value| !value.trim().is_empty())
 }
 
 /// The lines of one inline task's table, header included, or `None` where the
@@ -1138,11 +1141,12 @@ fn gate_of(root: &Path, name: &str, sources: &[String]) -> Option<Gate> {
 /// whose tracked paths cannot be listed for a glob, is a usage error
 /// (→ exit `1`).
 pub fn enforced_set(
+    cache: &crate::config::ParseCache,
     root: &Path,
     table: Option<&crate::config_model::Mutate>,
 ) -> Result<Vec<String>> {
     let mut names = committed(root, table)?;
-    let raw = batten_ambient::host::var("MUTANT_GATES").unwrap_or_default();
+    let raw = cache.env().var("MUTANT_GATES").unwrap_or_default();
     for name in raw
         .split(',')
         .map(str::trim)

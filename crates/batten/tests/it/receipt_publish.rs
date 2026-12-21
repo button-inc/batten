@@ -1742,7 +1742,7 @@ fn slots_in(bare: &Path) -> Vec<String> {
 
 /// The slot a writer in this process starts at.
 fn own_slot() -> u8 {
-    receipts::first_slot()
+    receipts::first_slot(&batten::loader::config::ParseCache::off())
 }
 
 /// Fails by: a publish replacing the slot's tree with its own rows (no union),
