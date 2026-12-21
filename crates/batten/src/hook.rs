@@ -49,7 +49,6 @@ use crate::interpreter::{
 };
 use crate::rules::RuleExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use batten_facts::json::Value;
 use serde::Serialize;
@@ -3070,10 +3069,6 @@ impl EventExt for Event {
 /// pre-tool can only ever over-adjudicate, which is the safe direction.
 const ASSUMED_EVENT: &str = "PreToolUse";
 
-/// The event a registration named on argv (`adjudicate --event`, CLOUD-2700),
-/// read only when the payload names none. Set once per process, at dispatch.
-pub static NAMED_EVENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
 /// The command one registration runs: the harness's mediation command, plus
 /// `--event <spelling>` where the host's payload at that spelling names no
 /// event (CLOUD-2700).
@@ -3876,13 +3871,20 @@ pub fn decode(harness: Harness, raw: &str) -> Option<Envelope> {
 /// (CLOUD-2224), which never holds the payload as one string.
 #[must_use]
 pub fn decode_value(harness: Harness, value: &Value) -> Option<Envelope> {
-    // The payload's own name first; then the one the registration put on argv
-    // (`--event`, CLOUD-2700), for a dialect whose payload names none; then the
-    // conservative assumption.
+    decode_named(harness, None, value)
+}
+
+/// [`decode_value`] for a call whose registration named its event on argv
+/// (`adjudicate --event`, CLOUD-2700): `named` is that call's own, handed down
+/// from its parsed command, never a process slot (AU30).
+#[must_use]
+pub fn decode_named(harness: Harness, named: Option<&str>, value: &Value) -> Option<Envelope> {
+    // The payload's own name first; then the one the registration put on argv,
+    // for a dialect whose payload names none; then the conservative assumption.
     let raw_event = value
         .get("hook_event_name")
         .and_then(Value::as_str)
-        .or_else(|| NAMED_EVENT.get().map(String::as_str))
+        .or(named)
         .unwrap_or(ASSUMED_EVENT)
         .to_owned();
     // The call id and the mediated call are set here rather than in the field
@@ -6018,14 +6020,10 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
         Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
+    // The count is the case's to read, off the gate's own out-parameter; no
+    // production reader exists, so nothing publishes it past the call (AU30).
     let mut measured = 0;
-    let ceiling = ceiling_rules(policy, envelope, &mut measured);
-    // Published to the process counter here rather than inside the gate, so the
-    // gate stays a pure function of its inputs and a test can read the count it
-    // produced without touching a global at all. Unguarded: adding zero is the
-    // no-op a `> 0` test would only have spelled out.
-    CEILINGS_MEASURED.fetch_add(measured, Ordering::Relaxed);
-    match ceiling {
+    match ceiling_rules(policy, envelope, &mut measured) {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
         Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
@@ -9141,41 +9139,6 @@ pub fn count_named_artifacts(
     named.len()
 }
 
-/// How many per-call ceilings this process has actually measured (CLOUD-925).
-///
-/// **A counter, because a clock cannot discriminate here** — the same argument
-/// [`crate::rules::documents_acquired`] rests on, and the one
-/// `rules/rust.md` makes for concurrency one section over: *"assert it
-/// with a counter and a repeat-run comparison, never with wall clock."*
-///
-/// The claim it defends is CLOUD-925's cheap-when-irrelevant half: a repository
-/// declaring no ceiling **measures nothing**. Timing cannot say that — reading a
-/// decoded string and dividing by four is far inside the noise of a process
-/// start, so a wall-clock assertion passes on a build that measures every call.
-/// The row's §7 proposed the `passthrough`-below-`noop` reading as that test;
-/// measured on this container, that relation does not hold at either arm of
-/// `perf-pair`, so it could not have discriminated either.
-///
-/// Incremented at the point past which work is actually spent — after the row
-/// selected and the projection turned out to be present — so a row that declared
-/// a ceiling for a different tool, or a call whose projection the host did not
-/// send, is deliberately not counted.
-///
-/// Monotonic and process-global, and **published by the caller rather than by
-/// the gate** — `ceiling_rules` reports its count through an out-parameter and
-/// `adjudicated` adds it here. That is what keeps the gate a pure function of its
-/// inputs, and it is what the tests assert on: a process-global counter cannot be
-/// read as a delta from a test binary whose sibling cases also measure, which is
-/// the race `document_read_count.rs` needs its own binary to avoid. Measured
-/// here: two ceiling cases in one binary, and the delta was wrong.
-static CEILINGS_MEASURED: AtomicUsize = AtomicUsize::new(0);
-
-/// How many per-call ceilings this process has measured.
-#[must_use]
-pub fn ceilings_measured() -> usize {
-    CEILINGS_MEASURED.load(Ordering::Relaxed)
-}
-
 /// Judge a per-call ceiling over a named envelope projection (CLOUD-925).
 ///
 /// `[budget.<name>]` is a **file-set** budget evaluated over the tree, so the
@@ -9185,9 +9148,11 @@ pub fn ceilings_measured() -> usize {
 /// **Cheap when irrelevant, and the column test comes first** (§4, CLOUD-460's
 /// shape): a repository declaring no ceiling reads no projection and counts
 /// nothing. The `Iterator::any` below is over rows already loaded, so a call in
-/// such a repository pays one pass over a slice and no measurement — which is
-/// what `ceilings_measured` counts, and what the suite asserts rather than
-/// timing.
+/// such a repository pays one pass over a slice and no measurement. A counter
+/// says so, because a clock cannot (reading a decoded string and dividing by
+/// four is inside a process start's noise): `measured` counts each ceiling
+/// past the point work is spent — the row selected and its projection present —
+/// and the suite asserts it rather than timing.
 ///
 /// Only [`CeilingUnit::Tokens`] is decided here, because only it is pure.
 /// [`CeilingUnit::TrackedArtifacts`] needs the tracked set — a property of a
@@ -9645,16 +9610,6 @@ pub fn nonblocking_findings(
         found.extend(gate_nonblocking(policy, envelope, facts));
     }
     found
-}
-
-/// The harness this process adjudicates for, bound once by the hook entry
-/// (CLOUD-2709): the envelope is the normalized shape every harness decodes to,
-/// so the one fact that differs per harness — where it runs — is read here.
-static HARNESS: std::sync::OnceLock<Harness> = std::sync::OnceLock::new();
-
-/// Bind the harness this process answers for. The first binding stands.
-pub fn bind_harness(harness: Harness) {
-    let _ = HARNESS.set(harness);
 }
 
 /// The exact `input` document every policy row receives for this call
@@ -16954,12 +16909,9 @@ mod tests {
     /// discriminated anything; the counter is the clause §7 names first and is
     /// the sound one. Recorded on CLOUD-925.
     ///
-    /// **Asserted on the gate's own out-parameter, never on the process
-    /// counter.** The first draft of this case took deltas from
-    /// `ceilings_measured()` and failed: two ceiling cases in this binary run
-    /// concurrently, so each saw the other's increment. That is exactly the race
-    /// `document_read_count.rs` needs a separate binary to avoid, and reporting
-    /// the count out of the gate removes it instead of working around it.
+    /// **Asserted on the gate's own out-parameter**: a count shared across the
+    /// process cannot be read as a delta while sibling cases measure
+    /// concurrently, so the count is the call's.
     ///
     /// Fails by: hoisting the measurement above the row selection, or above the
     /// projection's presence test, in `ceiling_rules`.
@@ -25858,24 +25810,18 @@ deny contains "refused by themodule" if {
         assert_eq!(gate(conditioned, &in_session), Decision::Allow);
     }
 
-    /// Every measured ceiling reaches the process counter, and only a shape
-    /// row is measured.
+    /// Each call measures its shape ceiling once, and only a shape row is
+    /// measured — counted on the gate's out-parameter, the call's own.
     ///
-    /// Fails by: a constant counter, or measuring a row of another kind.
+    /// Fails by: a constant count, or measuring a row of another kind.
     #[test]
-    fn measured_ceilings_reach_the_process_counter() {
+    fn a_call_measures_only_its_shape_ceilings() {
         let capped = ceiling_policy(vec![ceiling_row("cap", "Task", 100_000)]);
-        let before = ceilings_measured();
         for _ in 0..2 {
-            let _ = adjudicate(
-                &capped,
-                &task_spawn("short"),
-                &crate::facts::Look::CouldNotLook,
-                &crate::facts::Look::CouldNotLook,
-                &crate::stop::StopFacts::default(),
-            );
+            let mut measured = 0;
+            let _ = ceiling_rules(&capped, &task_spawn("short"), &mut measured);
+            assert_eq!(measured, 1);
         }
-        assert!(ceilings_measured() >= before + 2);
         let receipt = ceiling_policy(vec![Rule {
             kind: RuleKind::Receipt,
             ..ceiling_row("cap", "Task", 100)

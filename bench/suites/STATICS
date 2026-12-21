@@ -10,7 +10,7 @@ crates/batten-core/src/selector.rs 1
 crates/batten-facts/src/source.rs 1
 crates/batten-fsio/src/durable.rs 2
 crates/batten/src/exec.rs 5
-crates/batten/src/hook.rs 4
+crates/batten/src/hook.rs 1
 crates/batten/src/land.rs 1
 crates/batten/src/land/receipts.rs 2
 crates/batten/src/lib.rs 7

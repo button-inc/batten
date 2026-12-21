@@ -1038,12 +1038,9 @@ pub fn run(
             event,
         }) => {
             SHOW_INPUT.store(show_input, std::sync::atomic::Ordering::Relaxed);
-            if let Some(event) = event {
-                let _ = hook::NAMED_EVENT.set(event);
-            }
             run_hook(
                 (cache, fixture),
-                (&mut input, harness),
+                (&mut input, harness, event.as_deref()),
                 supplied_instant(instant.as_deref())?,
                 mode,
                 &overrides,
@@ -26892,8 +26889,13 @@ fn hook_call_memos(harness: crate::config_model::Harness) -> (HookLoads, git::Op
 
 fn run_hook(
     (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
-    // What the call is read from: the entry's stdin, in the host's dialect.
-    (input, harness): (&mut input::Input, crate::config_model::Harness),
+    // What the call is read from: the entry's stdin, in the host's dialect, and
+    // the event its registration named on argv (`--event`, CLOUD-2700), if any.
+    (input, harness, named): (
+        &mut input::Input,
+        crate::config_model::Harness,
+        Option<&str>,
+    ),
     // Resolved by the dispatch (CLOUD-1170) — see `Recency::now`.
     instant: std::time::SystemTime,
     mode: Mode,
@@ -26905,8 +26907,6 @@ fn run_hook(
 ) -> Result<ExitCode> {
     let memos = hook_call_memos(harness);
     let loads = &memos.0;
-    // THE HARNESS, BOUND FOR THE FACTS THAT DIFFER PER HOST (CLOUD-2709).
-    hook::bind_harness(harness);
     let Some(payload) = read_payload(cache.shared_files(), input, mode, err)? else {
         return Ok(ExitCode::Success);
     };
@@ -26917,7 +26917,8 @@ fn run_hook(
     if let Some(code) = followed.answer {
         return Ok(code);
     }
-    let Some((raw, envelope, spilled, _spool)) = decode_payload(harness, payload, mode, err)?
+    let Some((raw, envelope, spilled, _spool)) =
+        decode_payload((harness, named), payload, mode, err)?
     else {
         return Ok(ExitCode::Success);
     };
@@ -26992,7 +26993,6 @@ pub fn adjudicate_payload_promoted(
 ) -> Result<ExitCode> {
     let memos = hook_call_memos(harness);
     let loads = &memos.0;
-    hook::bind_harness(harness);
     let mode = Mode::default();
     let spool = std::env::temp_dir().join(format!(
         "batten-hook-{}-{}",
@@ -27015,7 +27015,8 @@ pub fn adjudicate_payload_promoted(
             files: cache.shared_files(),
         },
     };
-    let Some((raw, envelope, spilled, _spool)) = decode_payload(harness, read, mode, err)? else {
+    let Some((raw, envelope, spilled, _spool)) = decode_payload((harness, None), read, mode, err)?
+    else {
         return Ok(ExitCode::Success);
     };
     let overrides = Overrides {
@@ -28115,13 +28116,14 @@ struct Payload {
 /// not an option — the stream is consumed — and re-serializing the envelope would
 /// hand a handler a document the host never sent.
 fn decode_payload(
-    harness: crate::config_model::Harness,
+    // The host's dialect, and the event the call's registration named on argv.
+    (harness, named): (crate::config_model::Harness, Option<&str>),
     payload: Payload,
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<Option<HookRead>> {
     let Payload { streamed, spool } = payload;
-    let Some(envelope) = hook::decode_value(harness, &streamed.value) else {
+    let Some(envelope) = hook::decode_named(harness, named, &streamed.value) else {
         output::message(mode, Verbosity::Normal, err, UNDECODABLE_PAYLOAD)?;
         return Ok(None);
     };

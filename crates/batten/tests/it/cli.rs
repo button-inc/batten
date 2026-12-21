@@ -2903,6 +2903,14 @@ fn a_named_event_decodes_a_payload_that_names_none() {
             common::stderr(&named)
         );
     }
+    // The name is the call's own (AU30): a later call in this process that
+    // names none is assumed pre-tool again, never handed an earlier call's.
+    let after = run(&["adjudicate", "--harness", "copilot-cli"], &nameless);
+    assert_eq!(
+        after.status.code(),
+        Some(2),
+        "a call naming no event reads no earlier call's"
+    );
     let own = run(
         &[
             "adjudicate",
