@@ -1367,9 +1367,12 @@ impl Verdict {
 /// UNKNOWN NEVER HITS ACROSS HEADS: a test with no dependency key keys on
 /// HEAD's whole tree id, and a build whose inputs cannot be read journals
 /// nothing at all, so every test reruns rather than one being read back wrong.
-struct Journal {
+struct Journal<'a> {
     /// `replay/journal` under the repository's state directory.
     dir: PathBuf,
+    /// Where the run keeps its unit stores: the journal's store opens
+    /// through them, never the process-wide `open_shared` (AU31).
+    stores: &'a dyn batten_facts::unit_store::Stores,
     /// The merge base's content the bodies were read at ([`base_lines`]).
     base: String,
     /// The build's inputs ([`crate::mutate::resume::build_digest`]), `None`
@@ -1389,11 +1392,11 @@ struct Journal {
     deps: BTreeMap<String, String>,
 }
 
-impl Journal {
+impl<'a> Journal<'a> {
     /// The journal under `state` for the base content `base` and HEAD's tree id
     /// `tree`, with each test of `splices` whose dependency key is known.
     fn open(
-        cache: &crate::config::ParseCache,
+        cache: &'a crate::config::ParseCache,
         worktree: &crate::git::WorktreeRoot,
         state: &Path,
         base: &str,
@@ -1411,6 +1414,7 @@ impl Journal {
         let deps = resources.map_or_default(|ids| dependency_keys(cache, root, &ids, splices));
         Self {
             dir: state.join("journal"),
+            stores: cache.stores(),
             base: base.to_owned(),
             build,
             case_build,
@@ -1469,10 +1473,10 @@ impl Journal {
             .dir
             .parent()?
             .join(batten_facts::unit_store::REACH_FILE);
-        if !create && !store.is_file() {
+        if !create && !self.stores.is_file(&store) {
             return None;
         }
-        batten_facts::unit_store::open_shared(&store).ok()
+        self.stores.open(&store).ok()
     }
 
     /// The verdict journaled for `test` in `path`, if any.
@@ -3209,9 +3213,10 @@ mod tests {
     }
 
     /// A journal at `name`'s scratch directory, its base, build and tree fixed.
-    fn journal(name: &str) -> Journal {
+    fn journal(name: &str) -> Journal<'static> {
         Journal {
             dir: crate::scratch::scratch(name).join("journal"),
+            stores: &batten_facts::unit_store::OnDisk,
             base: String::from("base"),
             build: Some(String::from("build")),
             case_build: Some(String::from("case-build")),
@@ -3356,6 +3361,7 @@ mod tests {
         ]);
         let journal = || Journal {
             dir: PathBuf::from("journal"),
+            stores: &batten_facts::unit_store::OnDisk,
             base: String::from("b"),
             build: Some(String::from("c")),
             case_build: Some(String::from("w")),
@@ -3391,6 +3397,7 @@ mod tests {
         let (path, (_, modified)) = splices.iter().next().unwrap();
         let with = |base: &str, build: Option<&str>, tree: &str, dep: bool| Journal {
             dir: PathBuf::from("journal"),
+            stores: &batten_facts::unit_store::OnDisk,
             base: base.to_owned(),
             build: build.map(str::to_owned),
             case_build: Some(String::from("w")),
@@ -3698,6 +3705,39 @@ mod tests {
             !structural.contains("union test run failed"),
             "{structural}"
         );
+    }
+
+    /// Fails by: the journal's store opened through the disk stores instead of
+    /// the run's. A verdict recorded through one run's in-memory stores reads
+    /// back from them, another run's read nothing, and the disk holds no store.
+    #[test]
+    fn a_journaled_verdict_lands_only_in_the_runs_stores() {
+        let (splices, _) = two_modified(UNCHANGED_BASE);
+        let held = batten_facts::unit_store::InMemory::default();
+        let state = Path::new("/memory/replay/state");
+        let ours = Journal {
+            dir: state.join("journal"),
+            stores: &held,
+            ..journal("replay-in-memory")
+        };
+        let other = batten_facts::unit_store::InMemory::default();
+        let elsewhere = Journal {
+            dir: state.join("journal"),
+            stores: &other,
+            ..journal("replay-in-memory")
+        };
+        for (path, (_, tests)) in &splices {
+            for test in tests {
+                ours.record(path, test, Verdict::Passed);
+                assert_eq!(ours.read(path, test), Some(Verdict::Passed), "read back");
+                assert_eq!(
+                    elsewhere.read(path, test),
+                    None,
+                    "another run's stores hold nothing"
+                );
+            }
+        }
+        assert!(!state.exists(), "nothing reached the disk");
     }
 
     /// Fails by: a refusal no body holds journaled against a test (it would

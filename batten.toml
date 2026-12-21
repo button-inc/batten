@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "5654a4a9ba6198a7641c0ce5b6afb0ba550355dc91c6c18be5e0deb4add9ec17" }
+engine = { source = "eb74775fee1e5fc07ec17a16ab50c4437c762df227b741742cc6071847e19f90" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22966,3 +22966,7 @@ file = "crates/batten-codemods/recipes/mutate-disk-cases-hand-the-disk-stores.to
 [[codemod]]
 name = "mutate-carry-takes-the-runs-stores"
 file = "crates/batten-codemods/recipes/mutate-carry-takes-the-runs-stores.toml"
+
+[[codemod]]
+name = "replay-journal-carries-the-runs-stores"
+file = "crates/batten-codemods/recipes/replay-journal-carries-the-runs-stores.toml"
