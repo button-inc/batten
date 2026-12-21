@@ -1015,8 +1015,11 @@ description = "Regenerate crates/batten/tests/fixtures/sed-oracle.tsv: real sed'
 # THE DUMP RUNS ALONE, THEN THE FILE IS REPLACED WHOLE: piped, a test build that
 # failed to compile exited through `awk`'s 0 and the `>` had already emptied the
 # committed oracle, so a red build "regenerated" it to zero rows, green.
+# ONLY THE LINES A ROW CHANGES ARE DIGESTED (old, then new, no line numbers): a
+# whole-output digest went stale on every unrelated edit to the file, the
+# engine pin in `batten.toml` above all, so the oracle was never current.
 run = [
-  '''rows="$(cargo test -q -p batten --lib -- --ignored --exact mutate::tests::dump_declared_rows --nocapture)" || exit 1; out=crates/batten/tests/fixtures/sed-oracle.tsv; printf '%s\n' "$rows" | awk -F'\t' '$1 == "ROW"' | while IFS="$(printf '\t')" read -r _ path slug script; do printf '%s\t%s\t%s\n' "$path" "$slug" "$(sed -e "$script" "$path" | sha256sum | cut -d' ' -f1)"; done > "$out.new" && test -s "$out.new" && mv "$out.new" "$out"''',
+  '''rows="$(cargo test -q -p batten --lib -- --ignored --exact mutate::tests::dump_declared_rows --nocapture)" || exit 1; out=crates/batten/tests/fixtures/sed-oracle.tsv; printf '%s\n' "$rows" | awk -F'\t' '$1 == "ROW"' | while IFS="$(printf '\t')" read -r _ path slug script; do printf '%s\t%s\t%s\n' "$path" "$slug" "$(sed -e "$script" "$path" | awk 'NR == FNR { line[FNR] = $0; next } line[FNR] "" != $0 "" { print line[FNR]; print $0 }' "$path" - | sha256sum | cut -d' ' -f1)"; done > "$out.new" && test -s "$out.new" && mv "$out.new" "$out"''',
 ]
 
 [tasks."fixtures:hk-plan"]

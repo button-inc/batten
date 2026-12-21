@@ -1009,6 +1009,7 @@ pub fn publish_mutate(
     producer: &str,
     seconds: i64,
 ) -> Result<Moved> {
+    let stores = cache.stores();
     publish_with(
         (cache, fixture),
         remote,
@@ -1017,7 +1018,7 @@ pub fn publish_mutate(
         || held_mutate(cache, fixture, remote, repo, name),
         (
             |theirs: &BTreeMap<String, Vec<u8>>| {
-                mutate_additions(mutate, theirs, producer, seconds)
+                mutate_additions(stores, mutate, theirs, producer, seconds)
             },
             |union: &mut BTreeMap<String, Vec<u8>>| mutate_prune(union, producer),
         ),
@@ -3326,7 +3327,10 @@ fn chunk_within(text: &str, limit: usize) -> Vec<(String, Vec<u8>)> {
 /// # Errors
 ///
 /// A record that will not archive.
-fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
+fn sealed_archive(
+    stores: &dyn batten_facts::unit_store::Stores,
+    mutate: &Path,
+) -> Result<Option<(String, Vec<u8>)>> {
     let dir = mutate.join(REACH_DIR);
     let Ok(sealed) = crate::fsio::stream::whole_text(dir.join(SEALED)) else {
         return Ok(None);
@@ -3335,7 +3339,7 @@ fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
     if !is_hex(&sealed, 64) {
         return Ok(None);
     }
-    let archive = tarred(&dir, std::slice::from_ref(&dir))?;
+    let archive = tarred(stores, &dir, std::slice::from_ref(&dir))?;
     // MOVED WHILE READ: a sweep that re-sealed under this read made a mixed
     // archive. Left for the next step end, which reads it whole.
     let after = crate::fsio::stream::whole_text(dir.join(SEALED)).unwrap_or_default();
@@ -3348,7 +3352,11 @@ fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
 /// # Errors
 ///
 /// A file that cannot be read, or a root outside `dir`.
-fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
+fn tarred(
+    stores: &dyn batten_facts::unit_store::Stores,
+    dir: &Path,
+    roots: &[std::path::PathBuf],
+) -> Result<Vec<u8>> {
     let store = dir.join(batten_facts::unit_store::REACH_FILE);
     let mut entries: BTreeMap<std::path::PathBuf, Vec<u8>> = BTreeMap::new();
     let mut pending = roots.to_vec();
@@ -3379,8 +3387,8 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
     }
     // EACH FINISHED CASE IS A ROW (CLOUD-2979), archived as the files it was,
     // so a pull unpacks the same record either way.
-    if store.is_file()
-        && let Ok(units) = batten_facts::unit_store::open_shared(&store)
+    if stores.is_file(&store)
+        && let Ok(units) = stores.open(&store)
     {
         for row in units
             .scan(batten_facts::unit_store::REACH)
@@ -3421,7 +3429,11 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
 /// # Errors
 ///
 /// A record that will not archive.
-fn partial_archive(reach: &Path, records: &[std::path::PathBuf]) -> Result<Vec<u8>> {
+fn partial_archive(
+    stores: &dyn batten_facts::unit_store::Stores,
+    reach: &Path,
+    records: &[std::path::PathBuf],
+) -> Result<Vec<u8>> {
     // THE FORMATS TRAVEL WITH THE RECORDS (CLOUD-2784): a record names the
     // format its digest was taken in by key, and a puller with no such
     // `format-<key>.json` drops it as unreadable. Measured on a pulling
@@ -3444,7 +3456,7 @@ fn partial_archive(reach: &Path, records: &[std::path::PathBuf]) -> Result<Vec<u
                 }),
         );
     }
-    tarred(reach, &roots)
+    tarred(stores, reach, &roots)
 }
 
 /// Write one archive's parts and `.at` stamp into `added`.
@@ -3476,6 +3488,7 @@ fn add_archive(
 ///
 /// No accountable producer, or a record that will not archive.
 fn in_flight_additions(
+    stores: &dyn batten_facts::unit_store::Stores,
     reach: &Path,
     theirs: &BTreeMap<String, Vec<u8>>,
     (tree, k, records): (&str, usize, &[std::path::PathBuf]),
@@ -3489,7 +3502,7 @@ fn in_flight_additions(
             .is_some_and(|(held, _, _, partial)| held == tree && partial.is_none())
     });
     if is_hex(tree, 64) && !whole && !records.is_empty() {
-        let archive = partial_archive(reach, records)?;
+        let archive = partial_archive(stores, reach, records)?;
         add_archive(&mut added, (tree, Some(k)), &archive, seconds);
     }
     produced_by(&added, producer)
@@ -3512,6 +3525,7 @@ pub fn publish_reach_in_flight(
     producer: &str,
     seconds: i64,
 ) -> Result<Moved> {
+    let stores = cache.stores();
     let tree = crate::fsio::stream::whole_text(reach.join("tree")).unwrap_or_default();
     let tree = tree.trim();
     publish_with(
@@ -3522,7 +3536,7 @@ pub fn publish_reach_in_flight(
         || held_mutate(cache, fixture, remote, repo, name),
         (
             |theirs: &BTreeMap<String, Vec<u8>>| {
-                in_flight_additions(reach, theirs, (tree, k, records), producer, seconds)
+                in_flight_additions(stores, reach, theirs, (tree, k, records), producer, seconds)
             },
             |union: &mut BTreeMap<String, Vec<u8>>| mutate_prune(union, producer),
         ),
@@ -3538,13 +3552,14 @@ pub fn publish_reach_in_flight(
 ///
 /// No accountable producer, or a reach record that will not archive.
 pub fn mutate_additions(
+    stores: &dyn batten_facts::unit_store::Stores,
     mutate: &Path,
     theirs: &BTreeMap<String, Vec<u8>>,
     producer: &str,
     seconds: i64,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut added = since_additions(mutate, theirs);
-    let journal = journal_rows(mutate);
+    let journal = journal_rows(stores, mutate);
     let held = held_lines(theirs);
     let mut seen = std::collections::BTreeSet::new();
     let fresh: String = lines(&journal)
@@ -3565,7 +3580,7 @@ pub fn mutate_additions(
     });
     if is_hex(sealed, 64)
         && !carried
-        && let Some((sealed, archive)) = sealed_archive(mutate)?
+        && let Some((sealed, archive)) = sealed_archive(stores, mutate)?
     {
         add_archive(&mut added, (&sealed, None), &archive, seconds);
     }
@@ -3836,12 +3851,13 @@ fn already_merged(held: Option<&str>, id: &str) -> bool {
 
 /// The verdict journal the schema state `mutate` holds, as the text its
 /// lines make: every row of its store's `verdict` table (CLOUD-2979).
-fn journal_rows(mutate: &Path) -> String {
+fn journal_rows(stores: &dyn batten_facts::unit_store::Stores, mutate: &Path) -> String {
     let store = mutate.join(batten_facts::unit_store::REACH_FILE);
-    if !store.is_file() {
+    if !stores.is_file(&store) {
         return String::new();
     }
-    batten_facts::unit_store::open_shared(&store)
+    stores
+        .open(&store)
         .ok()
         .and_then(|units| units.scan(batten_facts::unit_store::VERDICT).ok())
         .unwrap_or_default()
@@ -3910,8 +3926,9 @@ pub fn pull_mutate(
     name: &str,
     mutate: &Path,
 ) -> Result<Moved> {
+    let stores = cache.stores();
     let theirs = held_mutate(cache, fixture, remote, repo, name)?;
-    let local = journal_rows(mutate);
+    let local = journal_rows(stores, mutate);
     let text: String = theirs
         .set
         .iter()
@@ -3921,10 +3938,9 @@ pub fn pull_mutate(
     let fresh = newer_verdicts(&local, &text);
     let mut count = lines(&fresh).count();
     if !fresh.is_empty() {
-        let units = batten_facts::unit_store::open_shared(
-            &mutate.join(batten_facts::unit_store::REACH_FILE),
-        )
-        .map_err(|error| anyhow::anyhow!("mutate pull: {error:?}"))?;
+        let units = stores
+            .open(&mutate.join(batten_facts::unit_store::REACH_FILE))
+            .map_err(|error| anyhow::anyhow!("mutate pull: {error:?}"))?;
         // ONE TRANSACTION FOR THE WHOLE PULL (CLOUD-3050): a `put` per verdict
         // was a durable commit, so an fsync, per row.
         let keyed: Vec<(String, &str)> = lines(&fresh)
@@ -4223,7 +4239,12 @@ mod tests {
         std::fs::write(reach.join("case-a").join("tested"), "k1\tdigest\n").unwrap();
         std::fs::write(reach.join("format-k1.json"), "{}").unwrap();
         std::fs::write(reach.join("sealed"), "tree\n").unwrap();
-        let archive = super::partial_archive(&reach, &[reach.join("case-a")]).unwrap();
+        let archive = super::partial_archive(
+            &batten_facts::unit_store::OnDisk,
+            &reach,
+            &[reach.join("case-a")],
+        )
+        .unwrap();
         let mut names: Vec<String> =
             tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()))
                 .entries()
@@ -4780,6 +4801,7 @@ mod tests {
         union.insert(format!("reach/{}.{}.at", other.0, other.1), b"1\n".to_vec());
         for (k, seconds) in [(256, 2), (512, 3)] {
             let added = in_flight_additions(
+                &batten_facts::unit_store::OnDisk,
                 &reach,
                 &union,
                 (&tree, k, &records[..k / 256]),
@@ -4820,7 +4842,14 @@ mod tests {
             "the older partial and its producer entry go"
         );
         std::fs::write(reach.join(SEALED), &tree).unwrap();
-        let whole = mutate_additions(&mutate, &union, PRODUCER, 4).unwrap();
+        let whole = mutate_additions(
+            &batten_facts::unit_store::OnDisk,
+            &mutate,
+            &union,
+            PRODUCER,
+            4,
+        )
+        .unwrap();
         assert!(
             whole.keys().any(
                 |path| path.starts_with(&format!("reach/{tree}.")) && !path.contains("partial")
@@ -4864,6 +4893,7 @@ mod tests {
         tree: &str,
     ) -> BTreeMap<String, Vec<u8>> {
         in_flight_additions(
+            &batten_facts::unit_store::OnDisk,
             &from.join(REACH_DIR),
             &BTreeMap::new(),
             (tree, 2, records),

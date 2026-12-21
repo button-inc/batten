@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "d8fc572eafa06ef5a28d23f28e650a00d7314f1f18d1fb3a4071ff88e7df4d5d" }
+engine = { source = "5654a4a9ba6198a7641c0ce5b6afb0ba550355dc91c6c18be5e0deb4add9ec17" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22962,3 +22962,7 @@ file = "crates/batten-codemods/recipes/mutate-schema-cases-spell-the-disk-stores
 [[codemod]]
 name = "mutate-disk-cases-hand-the-disk-stores"
 file = "crates/batten-codemods/recipes/mutate-disk-cases-hand-the-disk-stores.toml"
+
+[[codemod]]
+name = "mutate-carry-takes-the-runs-stores"
+file = "crates/batten-codemods/recipes/mutate-carry-takes-the-runs-stores.toml"

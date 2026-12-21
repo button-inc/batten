@@ -1330,6 +1330,52 @@ fn mutate_state(case: &str, journal: &str, sealed: Option<&str>) -> PathBuf {
     dir
 }
 
+/// Fails by: the carry reading or writing the verdict journal through the disk
+/// stores instead of the run's. A's journal is held only in A's in-memory
+/// stores and reaches B's through the public publish and pull; the disk holds
+/// neither.
+#[test]
+fn a_mutate_carry_moves_verdicts_between_the_runs_stores_alone() {
+    let case = "mutate-carry-in-memory";
+    let bare = state_repo(case);
+    let forge = stand_up(bare.clone(), |_| {});
+    let name = receipts::mutate_reference(BRANCH).unwrap();
+    let one = first_clone(case);
+    let a = Path::new("/memory/carry-a/schema");
+    let held_a = std::sync::Arc::new(batten_facts::unit_store::InMemory::default());
+    batten::mutate::schema::journal(&*held_a, &a.join("verdicts"), "k1\tcaught\tm1\n")
+        .expect("A's journal is written");
+    let cache_a = batten::loader::config::ParseCache::off().with_stores(held_a.clone());
+    let first = receipts::publish_mutate(
+        (&cache_a, &forge),
+        REMOTE,
+        &one.join(".git"),
+        &name,
+        a,
+        PRODUCER,
+        10,
+    )
+    .expect("publish");
+    assert!(first.count > 0, "A's journal is carried: {first:?}");
+
+    let two = second_clone(case, &one);
+    let b = Path::new("/memory/carry-b/schema");
+    let held_b = std::sync::Arc::new(batten_facts::unit_store::InMemory::default());
+    let cache_b = batten::loader::config::ParseCache::off().with_stores(held_b.clone());
+    let pulled =
+        receipts::pull_mutate(&cache_b, &forge, REMOTE, &two.join(".git"), &name, b).expect("pull");
+    assert_eq!(pulled.count, 1, "A's one line reaches B: {pulled:?}");
+    assert_eq!(
+        batten::mutate::schema::journal_text(&*held_b, &b.join("verdicts")),
+        "k1\tcaught\tm1\n",
+        "B's run's stores hold A's verdict"
+    );
+    assert!(
+        !Path::new("/memory/carry-a").exists() && !Path::new("/memory/carry-b").exists(),
+        "nothing reached the disk"
+    );
+}
+
 /// Fails by: the journal or the reach record left out of the mutate carry, a
 /// pull that rewrites the journal rather than appending, or one that unpacks
 /// over a reach record already here. A's verdicts and its sealed reach record

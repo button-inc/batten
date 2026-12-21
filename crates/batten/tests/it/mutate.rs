@@ -427,6 +427,23 @@ fn every_declared_row_applies_in_process_and_changes_its_file() {
     assert!(broken.is_empty(), "{applied} applied; broken: {broken:#?}");
 }
 
+/// The lines a substitution changed, as the oracle task's `awk` prints them:
+/// each changed line's text before, then after, one per line, no line numbers.
+/// Only these are digested, so an edit elsewhere in the file (the engine pin
+/// in `batten.toml`) leaves every other row's oracle current.
+fn changed_lines(before: &str, after: &str) -> String {
+    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    (0..old.len().max(new.len()))
+        .filter_map(|at| {
+            let (was, now) = (
+                old.get(at).copied().unwrap_or(""),
+                new.get(at).copied().unwrap_or(""),
+            );
+            (was != now).then(|| format!("{was}\n{now}\n"))
+        })
+        .collect()
+}
+
 /// THE IN-PROCESS APPLIER IS SED, BYTE FOR BYTE, ON EVERY DECLARED ROW (CLOUD-2255).
 ///
 /// The differential that proves the conversion did not change what any row
@@ -464,8 +481,9 @@ fn the_in_process_applier_matches_sed_on_every_declared_row() {
                 unrecorded.push(format!("{path} {}", row.slug));
                 continue;
             };
-            let ours = batten::mutate::substitute(&text, &row.script)
-                .map(|applied| batten_facts::digest::sha256_hex(applied.as_bytes()));
+            let ours = batten::mutate::substitute(&text, &row.script).map(|applied| {
+                batten_facts::digest::sha256_hex(changed_lines(&text, &applied).as_bytes())
+            });
             if ours.as_deref() != Some(sed.as_str()) {
                 differ.push(format!("{path} {}", row.slug));
             }
