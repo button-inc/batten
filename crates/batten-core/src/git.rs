@@ -3434,6 +3434,7 @@ pub fn commits_in_range(dir: &Path, base: &str, head: &str) -> Result<Vec<String
     // F1's 59 s over 79 steps. Keyed by the resolved commit ids, which are
     // immutable, so a remembered range is never stale.
     type Key = (std::path::PathBuf, gix::ObjectId, gix::ObjectId);
+    // PROCESS-WIDE: a pure walk keyed by two content-hashed commit ids, which fix the history between them; any run asking with them is owed this range
     static RANGES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<Key, Vec<String>>>> =
         std::sync::OnceLock::new();
     let repo = open(dir)?;
@@ -6376,6 +6377,7 @@ pub fn merge_base_of(dir: &Path, one: &str, other: &str) -> Result<Option<String
 /// A merge base's identity in this process: the repository and its two ids.
 type BaseKey = (PathBuf, gix::ObjectId, gix::ObjectId);
 
+// PROCESS-WIDE: a pure answer keyed by two content-hashed commit ids, which fix the history between them; any run asking with them is owed this base
 /// [`merge_base_of`]'s answers in this process, by [`BaseKey`].
 static KEPT_BASES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<BaseKey, Option<String>>>> =
     std::sync::OnceLock::new();

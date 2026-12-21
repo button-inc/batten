@@ -283,6 +283,7 @@ pub struct LocalWrites {
     pub compare_and_swap_ref: fn(&std::path::Path, &str, &str, &str) -> Result<bool>,
 }
 
+// PROCESS-WIDE: a function table the caller supplies once, the same two writes for every run
 static LOCAL_WRITES: std::sync::OnceLock<LocalWrites> = std::sync::OnceLock::new();
 
 /// Supply the `file://` arm's writes; the first supply wins. Without one, a
