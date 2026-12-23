@@ -233,7 +233,7 @@ pub fn run(
             "ci step: --on maps a code to a value, and needs --verdict to name its key",
         ));
     }
-    if let Some(name) = missing(&request.require_env, batten_ambient::host::var) {
+    if let Some(name) = missing(&request.require_env, |name: &str| cache.env().var(name)) {
         writeln!(
             err,
             "::error:: ci step: {name} is unset or empty, and this step requires it"
@@ -423,6 +423,39 @@ mod tests {
         );
         assert!(String::from_utf8(out).unwrap().starts_with("cargo "));
         assert!(err.is_empty());
+    }
+
+    /// THE RUN'S ENVIRONMENT (CLOUD-2904 AU30): a required variable is judged
+    /// by what the run states, each way. Fails by: the process read, which
+    /// holds neither statement and refuses both. A satisfied requirement goes
+    /// on to read `--stdin` from the run's empty store, so nothing is spawned.
+    #[test]
+    fn a_required_variable_is_judged_by_the_runs_environment() {
+        let request = StepRequest {
+            require_env: vec!["AU30_REQUIRED".to_owned()],
+            stdin: Some("/absent".to_owned()),
+            command: passing(),
+            ..StepRequest::default()
+        };
+        let stated = |value: Option<&str>| {
+            let env = batten_ambient::host::HostEnv::default();
+            crate::config::ParseCache::off().with_host_env(match value {
+                Some(value) => env.set("AU30_REQUIRED", value),
+                None => env.unset("AU30_REQUIRED"),
+            })
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let unset = run(&stated(None), &Memory::new(), &request, &mut out, &mut err);
+        assert_eq!(unset.unwrap(), ExitCode::Violation);
+        let set = run(
+            &stated(Some("x")),
+            &Memory::new(),
+            &request,
+            &mut out,
+            &mut err,
+        );
+        let refusal = set.expect_err("a satisfied requirement reads --stdin next");
+        assert!(refusal.to_string().contains("--stdin /absent"), "{refusal}");
     }
 
     /// A row mapping a code the command did not exit with maps nothing.

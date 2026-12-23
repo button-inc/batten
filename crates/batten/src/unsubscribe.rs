@@ -315,7 +315,7 @@ pub fn drop_subscription(
     let Some(token_file) = host
         .token_env
         .as_deref()
-        .and_then(batten_ambient::host::var)
+        .and_then(|name| cache.env().var(name))
     else {
         return give_up(out, pr, "no credential file declared");
     };

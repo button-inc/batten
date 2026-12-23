@@ -1279,7 +1279,7 @@ pub fn run(
             repair: true,
             json: false,
             ..
-        }) if session_setup_owed(cache.files(), Path::new(".")) => {
+        }) if session_setup_owed(cache, Path::new(".")) => {
             run_session_setup(cache, fixture.answering(), Path::new("."), &overrides)
         }
         Some(Command::Startup { repair, json, .. }) => {
@@ -4762,17 +4762,18 @@ fn run_design_audit(
 /// checkout's parent left the dispatch, the one command the hold admits,
 /// failing `not a git repository`, and the session held for good. The session
 /// id the harness gives its tool shells names the home its hook recorded.
-fn session_setup_home(files: &dyn crate::fsio::files::Files, root: &Path) -> Option<PathBuf> {
+fn session_setup_home(cache: &config::ParseCache, root: &Path) -> Option<PathBuf> {
     let dot = root;
     (session_setup::git_dir_of(dot).is_none() && crate::git::store_git_dir(dot).is_err())
         .then(|| {
+            let env = cache.env();
             config_model::Harness::ALL
                 .iter()
                 .filter_map(|harness| harness.session_variable())
-                .filter_map(host::var)
+                .filter_map(|name| env.var(name))
                 .find_map(|session| {
                     state::recorded_session_authority(
-                        files,
+                        cache.files(),
                         &session,
                         crate::config_model::CONFIG_FILE,
                     )
@@ -4784,12 +4785,12 @@ fn session_setup_home(files: &dyn crate::fsio::files::Files, root: &Path) -> Opt
 /// Whether `startup --repair`, run here, is this session's setup task
 /// ([`session_setup::owes_task`]), resolved where [`run_session_setup`]
 /// resolves it.
-fn session_setup_owed(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
-    let recorded = session_setup_home(files, root);
+fn session_setup_owed(cache: &config::ParseCache, root: &Path) -> bool {
+    let recorded = session_setup_home(cache, root);
     let here = recorded.as_deref().unwrap_or(root);
     session_setup::git_dir_of(here)
         .or_else(|| crate::git::store_git_dir(here).ok())
-        .is_some_and(|git_dir| session_setup::owes_task(files, &git_dir))
+        .is_some_and(|git_dir| session_setup::owes_task(cache.files(), &git_dir))
 }
 
 /// The session's setup task (CLOUD-2840), which the agent dispatches as a
@@ -4804,7 +4805,7 @@ fn run_session_setup(
     overrides: &Overrides,
 ) -> Result<ExitCode> {
     let dot = root;
-    let recorded = session_setup_home(cache.files(), root);
+    let recorded = session_setup_home(cache, root);
     let here = recorded.as_deref().unwrap_or(dot);
     let resolved = resolve::resolve(cache, here, overrides)?;
     // THE HOOK'S OWN RESOLUTION, so the task and every reader of it name one
@@ -20741,7 +20742,7 @@ fn run_lease_guard_unleased(
         lease::Carries::Stale { .. } => None,
         lease::Carries::Current | lease::Carries::Unknown { .. } => {
             let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-            lease::terms_from_environment(host::var).map(|terms| {
+            lease::terms_from_environment(|name: &str| cache.env().var(name)).map(|terms| {
                 let observed = lease::observe(fixture, &terms).ok();
                 lease::authorises(observed.as_ref(), branch, now)
             })
