@@ -104,8 +104,8 @@ pub fn pr_number(raw: &str) -> Result<u64> {
 /// reads its absence as "nothing to do", never as a refusal. An id that is not
 /// one path component would put a receipt outside the store, so it reads as none.
 #[must_use]
-pub fn session(host: &Host) -> Option<String> {
-    safe_id(&batten_ambient::host::var(&host.session_env)?)
+pub fn session(cache: &crate::config::ParseCache, host: &Host) -> Option<String> {
+    safe_id(&cache.env().var(&host.session_env)?)
 }
 
 /// `value` as a session id, or `None` where it is not one path component —
@@ -180,7 +180,7 @@ pub fn mint(
 /// The reading a module decides over, as the record family's body.
 #[must_use]
 pub fn reading(cache: &crate::config::ParseCache, git_dir: &Path, host: &Host, pr: u64) -> String {
-    let session = session(host);
+    let session = session(cache, host);
     let receipt = match &session {
         Some(session)
             if cache
@@ -309,7 +309,7 @@ pub fn drop_subscription(
     pr: u64,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let Some(session) = session(host) else {
+    let Some(session) = session(cache, host) else {
         return give_up(out, pr, "no session on this host");
     };
     let Some(token_file) = host
@@ -449,7 +449,7 @@ pub fn record(
     // Off harness this is a caller doing the right thing where there was nothing
     // to do: silent success, because a gate that scolds the honest case teaches
     // its own bypass.
-    let Some(session) = session(host) else {
+    let Some(session) = session(cache, host) else {
         writeln!(
             out,
             "pr unsubscribed: no session on this host, so no subscription — nothing to record for #{pr}"
@@ -541,6 +541,32 @@ mod tests {
         assert!(pr_number("abc").is_err());
         assert!(pr_number("").is_err());
         assert!(Verb::parse("frob").is_err());
+    }
+
+    /// The session a receipt is keyed to is the RUN'S (CLOUD-2904 AU30): an id
+    /// stated only on the run's environment is this host's session, and a run
+    /// that unsets the variable has none whatever the host holds.
+    /// Fails by: the session read from the process's environment.
+    #[test]
+    fn the_session_is_read_from_the_runs_environment() {
+        let host = Host {
+            session_env: "BATTEN_UNSUBSCRIBE_AU30_SESSION".to_owned(),
+            family: "pr-unsubscribed".to_owned(),
+            ..Host::default()
+        };
+        let stated = held_cache().with_host_env(
+            batten_ambient::host::HostEnv::default()
+                .set("BATTEN_UNSUBSCRIBE_AU30_SESSION", "cse_au30"),
+        );
+        assert_eq!(session(&stated, &host).as_deref(), Some("cse_au30"));
+        let unset = held_cache().with_host_env(
+            batten_ambient::host::HostEnv::default().unset("BATTEN_UNSUBSCRIBE_AU30_SESSION"),
+        );
+        assert_eq!(
+            session(&unset, &host),
+            None,
+            "no session the run did not state"
+        );
     }
 
     #[test]

@@ -1,0 +1,42 @@
+requires = "^1.19"
+summary = "The session an unsubscribe receipt is keyed to is read from the run's environment (CLOUD-2904 AU30): `unsubscribe::session` takes the run's parse cache, which `reading`, `drop_subscription` and `record` already hold, and reads `cache.env().var`"
+edition = "2024"
+roots = ["crates/batten/src/unsubscribe.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "session",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "session",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn session(host: &Host) -> Option<String> {
+    let note = "batten_ambient::host::var(name)";
+    safe_id(&batten_ambient::host::var(&host.session_env)?)
+}
+
+pub fn record(cache: &crate::config::ParseCache, host: &Host) -> Option<String> {
+    let found = session(host)?;
+    let other = shape::session(host);
+    let kept = batten_ambient::host::var("HOME");
+    Some(found)
+}
+"""
+after = """
+pub fn session(cache: &crate::config::ParseCache, host: &Host) -> Option<String> {
+    let note = "batten_ambient::host::var(name)";
+    safe_id(&cache.env().var(&host.session_env)?)
+}
+
+pub fn record(cache: &crate::config::ParseCache, host: &Host) -> Option<String> {
+    let found = session(cache, host)?;
+    let other = shape::session(host);
+    let kept = batten_ambient::host::var("HOME");
+    Some(found)
+}
+"""
