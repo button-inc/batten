@@ -314,3 +314,46 @@ fn a_compaction_charges_only_the_compacted_session() {
     let other = pre_bash_as(&repo, "s2");
     assert!(!other.contains("directive read missing"), "{other}");
 }
+
+/// A read made while the host stands in a subdirectory pays for the lines it
+/// returned, as one made at the root does: the payload's `cwd` and the hook's
+/// own directory name where the host stood, never which file was read.
+/// Fails by: a read credited only from the repository root.
+#[test]
+fn a_read_from_a_subdirectory_pays_the_journal() {
+    let repo = common::Fixture::new("directives-read-below")
+        .config(
+            "version = 1\n\n[[rule]]\nid = \"directive read missing\"\nkind = \"policy\"\n\
+             scope = \"mediated_call\"\nmodule = \"policy/directive-read-whole.rego\"\n\
+             severity = \"deny\"\n",
+        )
+        .file(
+            "policy/directive-read-whole.rego",
+            include_str!("../../../../policy/directive-read-whole.rego"),
+        )
+        .file("crates/inner/src/lib.rs", "")
+        .git()
+        .base_commit()
+        .build();
+    prompt(&repo, "first");
+    let _ = start(&repo, "compact");
+    assert!(pre_bash(&repo).contains("1 unread"), "owed at compaction");
+    let below = repo.join("crates/inner/src");
+    let journal = journal_path(&repo);
+    let _ = said(
+        &below,
+        &batten_facts::json::json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": common::session_id("s1"),
+            "cwd": below.to_string_lossy(),
+            "tool_name": "Read",
+            "tool_input": {"file_path": journal.to_string_lossy()},
+            "tool_response": {"type": "text", "file": {
+                "filePath": journal.to_string_lossy(),
+                "startLine": 1, "numLines": 1, "totalLines": 1,
+            }},
+        }),
+    );
+    let after = pre_bash(&repo);
+    assert!(!after.contains("directive read missing"), "{after}");
+}

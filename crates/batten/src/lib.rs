@@ -34190,8 +34190,12 @@ fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &h
     {
         return;
     }
-    let base = envelope.cwd.as_deref().unwrap_or(root);
-    let absolute = base.join(asked);
+    // THE ROOT THE PATH WAS SPELLED AGAINST, never the host's `cwd`:
+    // `relativise_writes` names `reads` relative to the call's judging root,
+    // so a read made with the host standing in a subdirectory joined a
+    // repository-relative path onto that subdirectory, found no file, and
+    // credited nothing.
+    let absolute = hook_authority_root().join(asked);
     let files = cache.files();
     let Ok(digest) = files.open(&absolute).and_then(crate::digest::sha256_hex_of) else {
         return;
