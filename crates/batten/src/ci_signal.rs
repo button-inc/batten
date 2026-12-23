@@ -721,7 +721,12 @@ fn flag_or_env(
 /// classifies a verdict as a non-verdict without a word. `trim` is `false` for a
 /// list whose entries are PREFIXES: `Run mise run ` ends in the space that stops
 /// it matching `Run mise runner`, and trimming would drop exactly that.
-fn listed(flags: &[String], variable: &str, trim: bool) -> Vec<String> {
+fn listed(
+    env: &batten_ambient::host::HostEnv,
+    flags: &[String],
+    variable: &str,
+    trim: bool,
+) -> Vec<String> {
     let given: Vec<String> = flags
         .iter()
         .filter(|value| !value.is_empty())
@@ -730,7 +735,7 @@ fn listed(flags: &[String], variable: &str, trim: bool) -> Vec<String> {
     if !given.is_empty() {
         return given;
     }
-    batten_ambient::host::var(variable)
+    env.var(variable)
         .unwrap_or_default()
         .split(',')
         .map(|entry| if trim { entry.trim() } else { entry })
@@ -913,7 +918,7 @@ pub fn run_nonverdict(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let roster = listed(required, "CI_REQUIRED_CHECKS", true);
+    let roster = listed(&cache.env(), required, "CI_REQUIRED_CHECKS", true);
     if roster.is_empty() {
         return Err(UsageError::raise(format!(
             "{NONVERDICT}: neither `--required-check` nor `$CI_REQUIRED_CHECKS` names a \
@@ -921,8 +926,8 @@ pub fn run_nonverdict(
              one. Nothing was recorded."
         )));
     }
-    let verdict_steps = listed(verdict_steps, "CI_VERDICT_STEPS", false);
-    let excluded = listed(excluded, "CI_FANIN_CHECK", true);
+    let verdict_steps = listed(&cache.env(), verdict_steps, "CI_VERDICT_STEPS", false);
+    let excluded = listed(&cache.env(), excluded, "CI_FANIN_CHECK", true);
     if verdict_steps.is_empty() {
         return Err(UsageError::raise(format!(
             "{NONVERDICT}: neither `--verdict-step` nor `$CI_VERDICT_STEPS` names how a \
@@ -1156,10 +1161,39 @@ mod tests {
     fn a_flag_list_wins_over_the_environment_and_drops_blanks() {
         let flags = [String::new(), String::from("a"), String::from(" b ")];
         assert_eq!(
-            listed(&flags, "BATTEN_UNSET_LIST_FOR_A_UNIT_CASE", true),
+            listed(
+                &batten_ambient::host::HostEnv::default(),
+                &flags,
+                "BATTEN_UNSET_LIST_FOR_A_UNIT_CASE",
+                true
+            ),
             vec![String::from("a"), String::from(" b ")]
         );
-        assert!(listed(&[], "BATTEN_UNSET_LIST_FOR_A_UNIT_CASE", true).is_empty());
+        assert!(
+            listed(
+                &batten_ambient::host::HostEnv::default(),
+                &[],
+                "BATTEN_UNSET_LIST_FOR_A_UNIT_CASE",
+                true
+            )
+            .is_empty()
+        );
+    }
+
+    /// A list no flag gives is the RUN'S (CLOUD-2904 AU30): entries stated
+    /// only on the run's environment are the list, and a run that unsets the
+    /// variable lists nothing whatever the host holds.
+    /// Fails by: the list read from the process's environment.
+    #[test]
+    fn an_unflagged_list_is_read_from_the_runs_environment() {
+        let stated =
+            batten_ambient::host::HostEnv::default().set("CI_REQUIRED_CHECKS", "verify, lap");
+        assert_eq!(
+            listed(&stated, &[], "CI_REQUIRED_CHECKS", true),
+            vec![String::from("verify"), String::from("lap")]
+        );
+        let unset = batten_ambient::host::HostEnv::default().unset("CI_REQUIRED_CHECKS");
+        assert!(listed(&unset, &[], "CI_REQUIRED_CHECKS", true).is_empty());
     }
 
     #[test]

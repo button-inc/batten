@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "0c83abbf6a69010bec04b6910dee97c33ac452e8e9c50d4ee3fe49b6c9923c53" }
+engine = { source = "0f578ab97a895f0726e57d3f665bd31c1c51b352fb79d5d13fceaf9f80e7ee1a" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23330,3 +23330,7 @@ file = "crates/batten-codemods/recipes/capture-verbs-hand-the-runs-environment.t
 [[codemod]]
 name = "unsubscribe-session-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/unsubscribe-session-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "ci-lists-read-the-runs-environment"
+file = "crates/batten-codemods/recipes/ci-lists-read-the-runs-environment.toml"
