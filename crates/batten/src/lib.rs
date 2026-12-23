@@ -6952,7 +6952,7 @@ fn run_mcp_posture(
         env: &cache.env(),
     };
     let session = mcp_posture::Session {
-        logs: logs.map(PathBuf::from).or_else(mcp_log_root),
+        logs: logs.map(PathBuf::from).or_else(|| mcp_log_root(cache)),
         spawns: spawns
             .map(PathBuf::from)
             .or_else(|| mcp::spawn_ledger(&repo)),
@@ -6966,9 +6966,11 @@ fn run_mcp_posture(
 /// ([`crate::config_model::Harness::mcp_logs`]); the host keys it by the working directory with
 /// every separator written as `-`, which is the host's layout rather than a
 /// consumer's.
-fn mcp_log_root() -> Option<PathBuf> {
+fn mcp_log_root(cache: &config::ParseCache) -> Option<PathBuf> {
     let tree = crate::config_model::Harness::ClaudeCode.mcp_logs()?;
-    let home = host::var("HOME")
+    let home = cache
+        .env()
+        .var("HOME")
         .map(std::ffi::OsString::from)
         .filter(|home| !home.is_empty())?;
     let project = std::env::current_dir().ok()?;
@@ -44870,20 +44872,16 @@ mod tests {
     /// so `mcp posture` reads no logs where the host wrote them.
     #[test]
     fn the_mcp_log_root_is_keyed_by_the_working_directory() {
-        let home = host::var("HOME")
-            .map(std::ffi::OsString::from)
-            .filter(|home| !home.is_empty());
-        assert!(home.is_some(), "THE PREMISE: the suite runs with a HOME");
+        // THE RUN'S HOME (CLOUD-2904 AU30): one stated on the run alone is the
+        // tree the logs are read under. Fails by: `HOME` read from the process.
+        let cache = config::ParseCache::off()
+            .with_host_env(batten_ambient::host::HostEnv::default().set("HOME", "/au30-home"));
         let key = std::env::current_dir()
             .expect("a working directory")
             .to_string_lossy()
             .replace('/', "-");
-        let root = super::mcp_log_root().expect("a log root under HOME");
-        assert!(
-            root.starts_with(home.expect("checked above")),
-            "{}",
-            root.display()
-        );
+        let root = super::mcp_log_root(&cache).expect("a log root under HOME");
+        assert!(root.starts_with("/au30-home"), "{}", root.display());
         assert!(root.ends_with(&key), "{}", root.display());
     }
 
@@ -47835,7 +47833,8 @@ mod mcp_log_root_tests {
             .expect("the suite runs with a HOME");
         let project = std::env::current_dir().expect("a working directory");
         let key = project.to_string_lossy().replace('/', "-");
-        let root = super::mcp_log_root().expect("a home and a working directory");
+        let root = super::mcp_log_root(&crate::config::ParseCache::off())
+            .expect("a home and a working directory");
         assert!(root.starts_with(&home), "{}", root.display());
         assert!(root.ends_with(&key), "{}", root.display());
         assert_ne!(root.as_os_str(), home.as_os_str(), "{}", root.display());
