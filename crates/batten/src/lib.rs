@@ -595,7 +595,9 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
         .collect();
     let raw = words
         .as_deref()
-        .map_or_default(|args| raw_args(args, host::var));
+        // THE BINARY'S OWN ENVIRONMENT, by name: only `main` enters here,
+        // before any run exists to carry one (AU30).
+        .map_or_default(|args| raw_args(args, |name| host::HostEnv::open().var(name)));
     let hook_path = raw.verb.as_deref() == Some(HOOK_VERB);
     // The hook path's parse cache is on from the first read of the authority,
     // `run`'s forge read included (CLOUD-2315, `config::declared_forge`).

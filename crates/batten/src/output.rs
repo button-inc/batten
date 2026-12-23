@@ -234,7 +234,9 @@ pub fn resolve(flags: &Presentation) -> Result<Mode> {
         flags,
         batten_ambient::stdio::stdout().is_terminal(),
         batten_ambient::stdio::stderr().is_terminal(),
-        &|key| batten_ambient::host::var(key),
+        // THE BINARY'S OWN ENVIRONMENT, by name: only `main` resolves here; an
+        // in-process run resolves over its own with [`resolve_with`] (AU30).
+        &|key| batten_ambient::host::HostEnv::open().var(key),
     )
 }
 

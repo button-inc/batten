@@ -28,6 +28,27 @@ fn a_keyed_variable_is_read_from_the_runs_environment() {
     assert!(!unstated.out.contains("on-the-run"), "{}", unstated.out);
 }
 
+/// THE RUN'S OUTPUT MODE (CLOUD-2904 AU30): a `BATTEN_LOG_LEVEL` stated only on
+/// the run's environment is the one the run resolves — an unknown rung is a
+/// usage error there, and a run stating none answers its verb. Fails by: the
+/// mode resolved from the process's environment, where neither is set.
+#[test]
+fn the_log_level_is_read_from_the_runs_environment() {
+    let dir = crate::common::scratch_repo("log-level-run-env");
+    let run = |env: batten_ambient::host::HostEnv| {
+        let entry = batten::Entry::in_process().with_parse_cache(std::sync::Arc::new(
+            batten::loader::config::ParseCache::process()
+                .for_one_run()
+                .with_host_env(env),
+        ));
+        crate::common::run_in_entry(&dir, &["spec"], entry)
+    };
+    let stated = run(batten_ambient::host::HostEnv::default().set("BATTEN_LOG_LEVEL", "chatty"));
+    assert_eq!(stated.code, 1, "{}", stated.err);
+    let unstated = run(batten_ambient::host::HostEnv::default().unset("BATTEN_LOG_LEVEL"));
+    assert_eq!(unstated.code, 0, "{}", unstated.err);
+}
+
 /// A forge runner's `CI`, stated only on the run's environment, switches the
 /// step cache off for that run: `step check` answers that the cache is off,
 /// and a run stating `CI` and the bypass unset does not. Fails by: whether a

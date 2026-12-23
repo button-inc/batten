@@ -7167,7 +7167,16 @@ fn run_entered(
     let flags = batten::output::Presentation::from_argv(command_line.iter().skip(1).cloned());
     // A BAD `BATTEN_LOG_LEVEL` IS A USAGE ERROR, as `main` reports it under the
     // default mode; `unwrap_or_default` here answered the verb instead (exit 0).
-    let mode = match batten::output::resolve(&flags) {
+    // FROM THE RUN'S ENVIRONMENT (CLOUD-2904 AU30), never the process's: a
+    // case states `BATTEN_LOG_LEVEL` on its run. Its streams are buffers, so
+    // neither is a terminal.
+    let mode = match batten::output::resolve_with(&flags, false, false, &|key| {
+        tail_cache
+            .as_deref()
+            .unwrap_or_else(|| batten::loader::config::ParseCache::process())
+            .env()
+            .var(key)
+    }) {
         Ok(mode) => mode,
         Err(failure) => return Ran::of(Err(failure), &[], &[]),
     };
