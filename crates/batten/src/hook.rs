@@ -2260,7 +2260,7 @@ pub(crate) fn disposable_here_in(home: Option<&Path>, env: &EnvRead<'_>) -> bool
         let marker = home.zip(harness.host_marker()).map(|(home, marker)| {
             user_config_path_in(*harness, home, &format!("{CLAUDE_HOME}{marker}"), env)
         });
-        crate::environment::disposable_with(harness.host_signal(), marker.as_deref(), &read)
+        crate::environment::disposable(harness.host_signal(), marker.as_deref(), &read)
     })
 }
 
@@ -4419,6 +4419,15 @@ impl Policy {
     #[must_use]
     pub const fn forced_host(&self) -> Option<crate::environment::Host> {
         self.host
+    }
+
+    /// The host a call under this policy runs on: the one an in-force preset
+    /// forces, else `BATTEN_ENVIRONMENT` read from `env`, the RUN'S
+    /// environment (CLOUD-2904 AU30), never the process's.
+    #[must_use]
+    pub fn host_on(&self, env: &batten_ambient::host::HostEnv) -> crate::environment::Host {
+        self.host
+            .unwrap_or_else(|| crate::environment::host(None, &|key| env.var(key)))
     }
 
     /// This policy without the bundle that raises the rule `id` (CLOUD-2633):
@@ -6643,11 +6652,11 @@ pub struct Facts<'a> {
     /// config lets it proceed without, or no module on the call reads it
     /// (CLOUD-2939): [`crate::facts::Fact::StateRepo`].
     pub state_repo: &'a Option<Value>,
-    /// The host an in-force preset forces (18 Dec), or `None` where none
-    /// does and `input.call.host` follows `BATTEN_ENVIRONMENT` alone: a
-    /// detected Claude Code cloud session IS disposable, and says so through
-    /// its preset, never through the engine.
-    pub host: Option<crate::environment::Host>,
+    /// The host the call runs on: the one an in-force preset forces (18 Dec),
+    /// else `BATTEN_ENVIRONMENT` read from the RUN'S environment (CLOUD-2904
+    /// AU30). A detected Claude Code cloud session IS disposable, and says so
+    /// through its preset, never through the engine.
+    pub host: crate::environment::Host,
     /// Each of this call's writes that lands in the live lap's checkout
     /// ([`write_sites`] whose checkout root is [`Self::land_live`]), or `None`
     /// where no lap is live or the call's writes could not be placed
@@ -6883,7 +6892,9 @@ impl<'a> Facts<'a> {
             install_pending: &None,
             session_parent: &None,
             state_repo: &None,
-            host: None,
+            // A developer's machine: the conservative host, which licenses no
+            // repair. A caller that resolved the run's host states it.
+            host: crate::environment::Host::Machine,
             lap_held: &None,
             commit_stamp: &CommitStamp::NotJudged,
             // Could-not-look, never an empty list: "this reset discards nothing"
@@ -9916,12 +9927,23 @@ pub fn policy_rewrite(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -
 /// [`Facts::none`]. `None` at every other event, where no bundle is loaded, and
 /// where no module grants, which leaves the prompt to the host and the person.
 #[must_use]
-pub fn permission_grant(policy: &Policy, envelope: &Envelope) -> Option<String> {
+pub fn permission_grant(
+    policy: &Policy,
+    envelope: &Envelope,
+    host: crate::environment::Host,
+) -> Option<String> {
     if !is_permission_event(envelope.event) || policy.bundles.is_empty() {
         return None;
     }
     let stop = crate::stop::StopFacts::default();
-    let input = call_document(envelope, &Facts::none(&stop)).ok()?;
+    let input = call_document(
+        envelope,
+        &Facts {
+            host,
+            ..Facts::none(&stop)
+        },
+    )
+    .ok()?;
     policy
         .bundles
         .iter()
@@ -10791,12 +10813,7 @@ fn call_document_wanting(
         // else `BATTEN_ENVIRONMENT`'s declaration.
         call.insert(
             "host".to_owned(),
-            batten_facts::json::json!(
-                facts
-                    .host
-                    .unwrap_or_else(|| crate::environment::host(None))
-                    .as_str()
-            ),
+            batten_facts::json::json!(facts.host.as_str()),
         );
         // WHAT THE CALL'S TASKS RUN (step 14), from the task receipt's bodies.
         if wants.reads("task-programs") {
@@ -16468,7 +16485,7 @@ mod tests {
                 install_pending: &None,
                 session_parent: &None,
                 state_repo: &None,
-                host: None,
+                host: crate::environment::Host::Machine,
                 lap_held: &None,
                 commit_stamp: &CommitStamp::NotJudged,
                 unread_history: &crate::facts::Look::CouldNotLook,
@@ -27627,10 +27644,37 @@ deny contains "refused by themodule" if {
             rules contains \"module-gate\"\n\n\
             preapprove contains \"module-gate\" if { input.call.command != \"\" }\n";
         let policy = module_policy("permission-grant", GRANTS);
-        assert_eq!(permission_grant(&policy, &envelope("ls")), None);
+        let host = crate::environment::Host::Machine;
+        assert_eq!(permission_grant(&policy, &envelope("ls"), host), None);
         assert_eq!(
-            permission_grant(&policy, &envelope_at(Event::PermissionRequest, "ls")).as_deref(),
+            permission_grant(&policy, &envelope_at(Event::PermissionRequest, "ls"), host)
+                .as_deref(),
             Some("module-gate")
+        );
+    }
+
+    /// THE RUN'S HOST (CLOUD-2904 AU30): with no preset forcing one, a call's
+    /// host is `BATTEN_ENVIRONMENT` as the RUN states it, each way. Fails by:
+    /// the declaration read from the process, which answers one way for both.
+    #[test]
+    fn a_calls_host_is_declared_by_the_runs_environment() {
+        let policy = module_policy(
+            "host-on",
+            "package batten\n\nimport rego.v1\n\nrules contains \"host-on\"\n",
+        );
+        assert_eq!(policy.forced_host(), None, "THE PREMISE: nothing forces it");
+        let stated = |value: &str| {
+            batten_ambient::host::HostEnv::default()
+                .set("BATTEN_ENVIRONMENT", value)
+                .unset("CLAUDE_CODE_REMOTE")
+        };
+        assert_eq!(
+            policy.host_on(&stated("disposable")),
+            crate::environment::Host::Disposable
+        );
+        assert_eq!(
+            policy.host_on(&stated("machine")),
+            crate::environment::Host::Machine
         );
     }
 

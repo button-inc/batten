@@ -68,16 +68,11 @@ const DISPOSABLE: &str = "disposable";
 /// The read itself is judged over the compiled binary (CLOUD-2497, CLOUD-2953):
 /// the reclaim and registration suites run benches declared, detected and
 /// neither, and each repairs only as its environment licenses.
+///
+/// `read` is the RUN'S environment (CLOUD-2904 AU30), never the process's: an
+/// in-process case states it, since `set_var` is `unsafe`.
 #[must_use]
-pub fn disposable(signal: Option<HostSignal>, marker: Option<&std::path::Path>) -> bool {
-    let read = |key: &str| batten_ambient::host::var(key);
-    disposable_with(signal, marker, &read)
-}
-
-/// [`disposable`] over an injected environment reader: the seam an in-process
-/// case drives, since `set_var` is `unsafe` (CLOUD-2904).
-#[must_use]
-pub fn disposable_with(
+pub fn disposable(
     signal: Option<HostSignal>,
     marker: Option<&std::path::Path>,
     read: &dyn Fn(&str) -> Option<String>,
@@ -149,10 +144,11 @@ impl Host {
 /// operator stating what this machine is. (CLOUD-2953 retired the earlier ruling
 /// that a destructive repair needs the declaration at all: a hosted container is
 /// detected, on the owner's instruction.)
+///
+/// `read` is the RUN'S environment (CLOUD-2904 AU30), never the process's.
 #[must_use]
-pub fn host(signal: Option<HostSignal>) -> Host {
-    let read = |key: &str| batten_ambient::host::var(key);
-    host_of(signal, &read)
+pub fn host(signal: Option<HostSignal>, read: &dyn Fn(&str) -> Option<String>) -> Host {
+    host_of(signal, read)
 }
 
 /// A harness's own statement that it runs hosted: the variable it exports and
@@ -175,28 +171,18 @@ fn host_of(signal: Option<HostSignal>, read: &dyn Fn(&str) -> Option<String>) ->
 mod tests {
     use super::*;
 
-    /// THE HOST'S READ, END TO END IN THE CRATE (CLOUD-2904): `disposable` over
-    /// the host-environment seam, `disposable_with` over an injected reader,
-    /// and the token a policy compares. Fails by: either entry ignoring its
-    /// read, or a token a module would not match.
+    /// THE HOST'S READ, END TO END IN THE CRATE (CLOUD-2904): `disposable` and
+    /// `host` over the reader they are handed — the run's, never the
+    /// process's — and the token a policy compares. Fails by: either entry
+    /// ignoring its read, or a token a module would not match.
     #[test]
     fn the_host_read_answers_each_way_and_names_its_token() {
         let claude: Option<HostSignal> = Some(("CLAUDE_CODE_REMOTE", "true"));
-        let remote = batten_ambient::host::HostEnv::default()
-            .unset(KEY)
-            .set("CLAUDE_CODE_REMOTE", "true");
-        let local = batten_ambient::host::HostEnv::default()
-            .unset(KEY)
-            .unset("CLAUDE_CODE_REMOTE");
-        assert!(batten_ambient::host::with_env(remote, || disposable(
-            claude, None
-        )));
-        assert!(!batten_ambient::host::with_env(local, || disposable(
-            claude, None
-        )));
         let stated = |key: &str| (key == "CLAUDE_CODE_REMOTE").then(|| "true".to_owned());
-        assert!(disposable_with(claude, None, &stated));
-        assert!(!disposable_with(claude, None, &|_| None));
+        assert!(disposable(claude, None, &stated));
+        assert!(!disposable(claude, None, &|_| None));
+        assert_eq!(host(claude, &stated), Host::Disposable);
+        assert_eq!(host(claude, &|_| None), Host::Machine);
         assert_eq!(Host::Disposable.as_str(), "disposable");
         assert_eq!(Host::Machine.as_str(), "machine");
     }

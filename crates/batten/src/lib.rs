@@ -26765,6 +26765,8 @@ fn resolve_on_path(cache: &crate::config::ParseCache, program: &str) -> Option<P
 /// One call so `run_hook` stays under its line ceiling, and a named struct
 /// rather than a tuple, so no `type_complexity` escape is owed.
 struct CallFacts {
+    /// The host this call runs on, from the run's environment (AU30).
+    host: crate::environment::Host,
     discards: facts::Look<Vec<String>>,
     singleton: Option<(String, String)>,
     land_live: Option<String>,
@@ -26799,14 +26801,14 @@ impl CallFacts {
     /// [`hook::Facts::none`]: the base a dispatch overrides with the evidence
     /// it resolves itself (receipts, keys, tasks), so `dispatch_envelope`
     /// names only those.
-    fn facts<'a>(&'a self, policy: &'a hook::Policy, stop: &'a stop::StopFacts) -> hook::Facts<'a> {
+    fn facts<'a>(&'a self, stop: &'a stop::StopFacts) -> hook::Facts<'a> {
         hook::Facts {
             singleton: &self.singleton,
             land_live: &self.land_live,
             install_pending: &self.install_pending,
             session_parent: &self.session_parent,
             state_repo: &self.state_repo,
-            host: policy.forced_host(),
+            host: self.host,
             lap_held: &self.lap_held,
             commit_stamp: &self.commit_stamp,
             discards: &self.discards,
@@ -26848,6 +26850,7 @@ fn call_facts(
         .as_deref()
         .and_then(|root| lap_held_for(envelope, root));
     CallFacts {
+        host: policy.host_on(&cache.env()),
         discards,
         singleton,
         land_live,
@@ -27677,7 +27680,7 @@ fn dispatch_envelope(
         extracted: &extracted,
         files: cache.files(),
         stores: cache.stores(),
-        ..call.facts(policy, &stop)
+        ..call.facts(&stop)
     };
     // THE DOOR (CLOUD-898). Declared handlers run here, under the contract in
     // `crate::handler`: bounded by the parent, fail-open on anything they break,
@@ -28199,7 +28202,7 @@ fn answer_permission_event(
     err: &mut dyn Write,
 ) -> Result<HookDispatch> {
     let files = cache.files();
-    let granted = hook::permission_grant(policy, envelope).is_some();
+    let granted = hook::permission_grant(policy, envelope, policy.host_on(&cache.env())).is_some();
     if hook::permission_counted(envelope, granted) {
         doctor::record_permission_event(
             cache,

@@ -5477,7 +5477,9 @@ pub(crate) fn decided_with_config(config: fn() -> String, raw: &str) -> Option<(
 /// composed decision, so a case asserting "left to the host" asks this.
 pub(crate) fn permission_granted_with_config(config: fn() -> String, raw: &str) -> Option<String> {
     let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
-    batten::hook::permission_grant(policy_with_config(config), &envelope)
+    let policy = policy_with_config(config);
+    let host = policy.host_on(&batten_ambient::host::HostEnv::default());
+    batten::hook::permission_grant(policy, &envelope, host)
 }
 
 /// The policy `config` loads over the checkout's own modules, once per process.
