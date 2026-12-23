@@ -399,8 +399,10 @@ pub fn lap_scratch(owner: &Path) -> PathBuf {
 /// `CARGO_BUILD_BUILD_DIR` here, so the dependency graph is compiled once per
 /// container and the disk holds one copy of it.
 #[must_use]
-pub fn build_root(repo: &Path) -> PathBuf {
-    batten_ambient::host::var("CARGO_TARGET_DIR")
+pub fn build_root(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
+    cache
+        .env()
+        .var("CARGO_TARGET_DIR")
         .map(std::ffi::OsString::from)
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -507,6 +509,23 @@ impl Drop for Abandon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A build's shared root is the RUN'S target (CLOUD-2904 AU30): an
+    /// absolute `CARGO_TARGET_DIR` stated only on the run names it, and a
+    /// relative one stated on the run falls back to the checkout's own.
+    /// Fails by: the target read from the process's environment.
+    #[test]
+    fn the_build_root_is_the_target_the_run_names() {
+        let root = |target: &str| {
+            let env = batten_ambient::host::HostEnv::default().set("CARGO_TARGET_DIR", target);
+            build_root(
+                &crate::config::ParseCache::off().with_host_env(env),
+                Path::new("/au30-repo"),
+            )
+        };
+        assert_eq!(root("/au30/target"), Path::new("/au30/target"));
+        assert_eq!(root("relative"), cache_root(Path::new("/au30-repo")));
+    }
 
     /// Fails by: a lap worktree, detached by design, naming no branch, so
     /// `land` in it dies at "a detached HEAD has no branch to key" (CLOUD-3013).

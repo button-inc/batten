@@ -1119,7 +1119,7 @@ fn replay(
     let published = published(
         &tree,
         &target,
-        &crate::lap_tree::build_root(root),
+        &crate::lap_tree::build_root(cache, root),
         cache.env().var(MISE_TRUST).as_deref(),
     );
     // THE TOOL IS PROBED BEFORE ANY ANSWER IS READ. `cargo` exits 101 both for a

@@ -585,7 +585,10 @@ pub fn current_rustdoc(
             // lands in this side's own target. Measured 16 Dec in the shared
             // target: a crate-scoped `RUSTC_BOOTSTRAP` rebuilt 0 units, on and
             // back off. The baseline is main's source and keeps its own.
-            .env("CARGO_BUILD_BUILD_DIR", crate::lap_tree::build_root(root))
+            .env(
+                "CARGO_BUILD_BUILD_DIR",
+                crate::lap_tree::build_root(cache, root),
+            )
             .env("CARGO_TERM_COLOR", "never")
             .env_remove("CARGO")
             .env_remove("CARGO_MANIFEST_DIR")
