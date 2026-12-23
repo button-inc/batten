@@ -48,12 +48,13 @@
 use std::path::Path;
 
 fn main() -> std::process::ExitCode {
+    let cache = batten::loader::config::ParseCache::process();
     // `.` rather than a resolved toplevel: the task layer runs a task from the
     // repository root, and `acquire` canonicalises before it resolves anything
     // against it. A second repository-root resolver is the defect CLOUD-824
     // records one layer over, where a launcher asking git for `--show-toplevel`
     // disagreed with the engine asking for the common dir.
-    match batten::perf::acquire(Path::new(".")) {
+    match batten::perf::acquire(cache, Path::new(".")) {
         Ok(sweep) => {
             _ = write!(batten::exec::stdout(), "{sweep}");
             std::process::ExitCode::SUCCESS

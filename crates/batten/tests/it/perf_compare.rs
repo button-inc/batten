@@ -467,6 +467,33 @@ fn the_threshold_is_overridable_for_a_re_measurement() {
     );
 }
 
+/// The override is the RUN'S (CLOUD-2904 AU30): `BENCH_REGRESSION_RATIO`
+/// stated only on the run's environment, through the public entry, decides
+/// the same 1.1x pair a regression at 1.05x, and a run stating nothing judges
+/// it at the default and passes. Fails by: the ratio read from the process's
+/// environment, where neither run states it.
+#[test]
+fn the_threshold_override_is_read_from_the_runs_environment() {
+    let repo = plain("perf-compare-run-env");
+    let records = pair("noop", 3.0, 3.3);
+    let run = |env: batten_ambient::host::HostEnv| {
+        let entry = batten::Entry::in_process()
+            .with_stdin(&records)
+            .with_parse_cache(std::sync::Arc::new(
+                batten::loader::config::ParseCache::process()
+                    .for_one_run()
+                    .with_host_env(env),
+            ));
+        common::run_in_entry(&repo, &["perf", "compare"], entry)
+    };
+    let stated =
+        run(batten_ambient::host::HostEnv::default().set("BENCH_REGRESSION_RATIO", "1.05"));
+    assert_eq!(stated.code, 2, "{}", stated.err);
+    assert!(stated.err.contains("threshold 1.05x"), "{}", stated.err);
+    let unstated = run(batten_ambient::host::HostEnv::default().unset("BENCH_REGRESSION_RATIO"));
+    assert_eq!(unstated.code, 0, "{}", unstated.err);
+}
+
 // --- the composition -------------------------------------------------------------
 
 #[test]

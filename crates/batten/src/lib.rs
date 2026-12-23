@@ -14771,7 +14771,7 @@ fn run_perf(
         // table or an error, so a broken path cannot reach `record tool` as a
         // fast number — which is what it would look like, since a binary that
         // has started failing outright is still perfectly timeable.
-        cli::PerfCommand::Measure => match perf::invocation(root) {
+        cli::PerfCommand::Measure => match perf::invocation(cache, root) {
             Ok(records) => {
                 for record in records {
                     writeln!(out, "{}", record.measurement())?;
@@ -14810,7 +14810,7 @@ fn run_perf(
         cli::PerfCommand::Compare => {
             let mut text = String::new();
             input.read_into(&mut text)?;
-            report_comparison(perf::compare(&text), out, err)
+            report_comparison(perf::compare(cache, &text), out, err)
         }
         cli::PerfCommand::Gate { null } => {
             match perf::gate(cache, root, perf::Options { null }) {

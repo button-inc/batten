@@ -506,13 +506,13 @@ fn trunk(
         .ok_or_else(|| UsageError::raise(format!("{verb}: {}", crate::worktree::NO_TRUNK)))
 }
 
-fn env_or(var: &str, fallback: &str) -> String {
-    batten_ambient::host::var(var).unwrap_or_else(|| fallback.to_owned())
+fn env_or(cache: &crate::config::ParseCache, var: &str, fallback: &str) -> String {
+    cache.env().var(var).unwrap_or_else(|| fallback.to_owned())
 }
 
 /// Whether a program resolves on PATH.
-fn which(program: &str) -> Option<PathBuf> {
-    let path = batten_ambient::host::var("PATH").map(std::ffi::OsString::from)?;
+fn which(cache: &crate::config::ParseCache, program: &str) -> Option<PathBuf> {
+    let path = cache.env().var("PATH").map(std::ffi::OsString::from)?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
@@ -578,8 +578,8 @@ fn run(
 /// deleted at the start of the next; the keyed base build below is a fact about a
 /// COMMIT and outlives every run that reads it.
 #[must_use]
-pub fn perf_dir(repo: &Path) -> PathBuf {
-    repo.join(env_or(OUT_DIR_VAR, DEFAULT_OUT_DIR))
+pub fn perf_dir(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
+    repo.join(env_or(cache, OUT_DIR_VAR, DEFAULT_OUT_DIR))
 }
 
 /// The base arm's target directory, NAMED FOR THE COMMIT IT IS A BUILD OF.
@@ -1062,8 +1062,8 @@ fn build_args(profile: &str, dir: &Path) -> Vec<String> {
 
 /// The out directory this run owns, emptied first so a previous run's records
 /// can never be read as this one's.
-fn out_dir(repo: &Path) -> Result<PathBuf> {
-    let dir = perf_dir(repo).join("pair");
+fn out_dir(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
+    let dir = perf_dir(cache, repo).join("pair");
     if dir.exists() {
         std::fs::remove_dir_all(&dir)
             .with_context(|| format!("perf-pair: could not clear {}", dir.display()))?;
@@ -1576,6 +1576,7 @@ fn counts_the_binary(cmd: &str, invocation: &Invocation) -> bool {
 ///
 /// HEAD's or the base's key cannot be read, or the binary cannot be filed.
 pub fn keep_head_as_base(
+    cache: &crate::config::ParseCache,
     repo: &Path,
     base_sha: &str,
     head_bin: &Path,
@@ -1584,7 +1585,7 @@ pub fn keep_head_as_base(
     if !clean {
         return Ok(false);
     }
-    let perf = perf_dir(repo);
+    let perf = perf_dir(cache, repo);
     let head_key = base_key(repo, "HEAD")?;
     if base_arm_is_built(&perf, &head_key) {
         return Ok(false);
@@ -1613,7 +1614,7 @@ fn measure(
     // without the tool.
     {
         let tool = "hyperfine";
-        if which(tool).is_none() {
+        if which(cache, tool).is_none() {
             bail!(
                 "perf-pair: {tool} is not installed — run `mise install`; it is pinned in the manifest."
             );
@@ -1622,13 +1623,13 @@ fn measure(
     // THE INSTRUMENT THE PAIR IS DECIDED ON (CLOUD-2975), the host's own: there
     // is no wall-time fallback, because wall time is what a shared container
     // cannot hold still.
-    if which("valgrind").is_none() {
+    if which(cache, "valgrind").is_none() {
         bail!(
             "perf-pair: valgrind is not on PATH, so no instruction count can be taken. No measurement."
         );
     }
 
-    let out = out_dir(repo)?;
+    let out = out_dir(cache, repo)?;
     // THE SHARED TARGET, BOTH ARMS (CLOUD-2907): every dependency unit the lap's
     // other builds compiled is reused, and only the workspace crates differ
     // between the arms, which `build` drops on every switch (`LAST_ARM`). Safe
@@ -1671,7 +1672,7 @@ fn measure(
         // the reuse path: `wired_command` reads the BASE tree's own settings file
         // to derive that arm's invocation, so skipping it would measure the head
         // wiring against the base binary.
-        let perf = perf_dir(repo);
+        let perf = perf_dir(cache, repo);
         let key = base_key(repo, base_sha)?;
         let base_bin = base_binary(&perf, &key);
         // Unguarded: a built arm has its target directory, and the seed does
@@ -1708,7 +1709,7 @@ fn measure(
     // nothing between them writes the tree.
     let clean = crate::git::uncommitted(repo).is_ok_and(|changed| changed == 0);
     if !options.null {
-        let _ = keep_head_as_base(repo, base_sha, &head_bin, clean);
+        let _ = keep_head_as_base(cache, repo, base_sha, &head_bin, clean);
     }
     // THE GUARD THE MEASURED DEFECT LACKED (CLOUD-2060): a pair whose arms are
     // the same bytes measures nothing, and its ratio of ~1 reads as a pass. The
@@ -1751,7 +1752,7 @@ fn measure(
         std::fs::copy(&head_bin, &base_bin).context("perf-pair: could not copy the null arm")?;
     }
 
-    arms(stores, repo, &out, &base_bin, &head_bin, &base_tree).map(Outcome::Measured)
+    arms(cache, stores, repo, &out, &base_bin, &head_bin, &base_tree).map(Outcome::Measured)
 }
 
 /// Every arm, measured in the pinned fixture.
@@ -2002,16 +2003,22 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
 /// The data directory mise reads its installs from before [`bench`] relocates
 /// the data home: `MISE_DATA_DIR`, else the XDG (or Windows) data home's
 /// `mise`, else `~/.local/share/mise`.
-fn mise_data_dir() -> Option<String> {
-    if let Some(dir) = batten_ambient::host::var("MISE_DATA_DIR").map(std::ffi::OsString::from) {
+fn mise_data_dir(cache: &crate::config::ParseCache) -> Option<String> {
+    if let Some(dir) = cache
+        .env()
+        .var("MISE_DATA_DIR")
+        .map(std::ffi::OsString::from)
+    {
         return Some(dir.to_string_lossy().into_owned());
     }
     let home = ["XDG_DATA_HOME", "LOCALAPPDATA"]
         .into_iter()
-        .find_map(batten_ambient::host::var)
+        .find_map(|name| cache.env().var(name))
         .map(PathBuf::from)
         .or_else(|| {
-            batten_ambient::host::var("HOME")
+            cache
+                .env()
+                .var("HOME")
                 .map(std::ffi::OsString::from)
                 .map(|home| PathBuf::from(home).join(".local/share"))
         })?;
@@ -2097,13 +2104,13 @@ fn release_head(repo: &Path) -> Result<PathBuf> {
 /// arm that will not run. **A failed arm writes no records at all** — a number
 /// computed from a broken run is a misleading measurement rather than a missing
 /// one.
-pub fn invocation(repo: &Path) -> Result<Vec<Record>> {
+pub fn invocation(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<Record>> {
     let repo = &repo
         .canonicalize()
         .with_context(|| format!("perf: could not resolve {}", repo.display()))?;
     let head_bin = release_head(repo)?;
 
-    let out = perf_dir(repo);
+    let out = perf_dir(cache, repo);
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).context("perf: could not create the output directory")?;
     let (check_repo, hooks) = stage(repo, &out)?;
@@ -2205,6 +2212,7 @@ pub fn invocation(repo: &Path) -> Result<Vec<Record>> {
     let mut records = Vec::new();
     for (id, input, cmd, dir) in plan {
         records.push(measure_arm(
+            cache,
             dir,
             &out,
             id,
@@ -2298,7 +2306,7 @@ pub fn record_series(
     }
 
     let commit = crate::git::head_commit(repo)?;
-    let metric = env_or(METRIC_VAR, "wall-clock");
+    let metric = env_or(cache, METRIC_VAR, "wall-clock");
     let runner = cache
         .env()
         .var(RUNNER_VAR)
@@ -2316,6 +2324,7 @@ pub fn record_series(
 }
 
 fn arms(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     repo: &Path,
     out: &Path,
@@ -2415,8 +2424,8 @@ fn arms(
     for (id, input, base_cmd, head_cmd) in plan {
         records.extend(measured(stores, repo, binaries.as_ref(), id, || {
             hyperfine(
-                &check_repo,
-                out,
+                cache,
+                (&check_repo, out),
                 id,
                 input.as_deref(),
                 &base_cmd,
@@ -2430,8 +2439,8 @@ fn arms(
     // the setup task, and the pair is that difference.
     let session_repo = stage_session(out)?;
     records.extend(hyperfine(
-        &session_repo,
-        out,
+        cache,
+        (&session_repo, out),
         "session-start",
         Some(&hooks.join("claude-code-session-start.json")),
         &hook_argv(&base, &base_verb),
@@ -2540,8 +2549,8 @@ fn decode_records(bytes: &[u8]) -> Option<Vec<Record>> {
 /// nothing and would publish a binary that had started failing outright as a fast
 /// number rather than a broken one.
 fn hyperfine(
-    dir: &Path,
-    out: &Path,
+    cache: &crate::config::ParseCache,
+    (dir, out): (&Path, &Path),
     id: &'static str,
     input: Option<&Path>,
     base_cmd: &[String],
@@ -2549,8 +2558,8 @@ fn hyperfine(
     state: &str,
 ) -> Result<Vec<Record>> {
     bench(
-        dir,
-        out,
+        cache,
+        (dir, out),
         id,
         input,
         &[("base", base_cmd.to_vec()), ("head", head_cmd.to_vec())],
@@ -2567,6 +2576,7 @@ fn hyperfine(
 /// the same percentile reduction. Arity is the only difference, so arity is the
 /// parameter.
 fn measure_arm(
+    cache: &crate::config::ParseCache,
     dir: &Path,
     out: &Path,
     id: &str,
@@ -2574,7 +2584,15 @@ fn measure_arm(
     cmd: &[String],
     state: &str,
 ) -> Result<Record> {
-    let mut records = bench(dir, out, id, input, &[("head", cmd.to_vec())], state, false)?;
+    let mut records = bench(
+        cache,
+        (dir, out),
+        id,
+        input,
+        &[("head", cmd.to_vec())],
+        state,
+        false,
+    )?;
     records
         .pop()
         .ok_or_else(|| anyhow::anyhow!("perf: the {id} arm produced no record."))
@@ -2588,12 +2606,16 @@ fn measure_arm(
 /// The pair's fixed hyperfine arguments: warmup and runs (each overridable
 /// by its variable), argv run directly (`--shell=none`), the JSON export to
 /// `json`, no progress style, and `input` as every run's stdin when named.
-fn hyperfine_args(json: &Path, input: Option<&Path>) -> Vec<String> {
+fn hyperfine_args(
+    cache: &crate::config::ParseCache,
+    json: &Path,
+    input: Option<&Path>,
+) -> Vec<String> {
     let mut args: Vec<String> = vec![
         String::from("--warmup"),
-        env_or(WARMUP_VAR, DEFAULT_WARMUP),
+        env_or(cache, WARMUP_VAR, DEFAULT_WARMUP),
         String::from("--runs"),
-        env_or(RUNS_VAR, DEFAULT_RUNS),
+        env_or(cache, RUNS_VAR, DEFAULT_RUNS),
         String::from("--shell=none"),
         String::from("--export-json"),
         json.to_string_lossy().into_owned(),
@@ -2608,8 +2630,8 @@ fn hyperfine_args(json: &Path, input: Option<&Path>) -> Vec<String> {
 }
 
 fn bench(
-    dir: &Path,
-    out: &Path,
+    cache: &crate::config::ParseCache,
+    (dir, out): (&Path, &Path),
     id: &str,
     input: Option<&Path>,
     arms: &[(&'static str, Vec<String>)],
@@ -2617,7 +2639,7 @@ fn bench(
     count: bool,
 ) -> Result<Vec<Record>> {
     let json = out.join(format!("{id}.json"));
-    let mut args = hyperfine_args(&json, input);
+    let mut args = hyperfine_args(cache, &json, input);
 
     let single = arms.len() == 1;
     let mut arm_env: Vec<(String, String)> = Vec::new();
@@ -2689,7 +2711,7 @@ fn bench(
     // the data home relocated above, so a commit arm running `mise run` would
     // find none and install the whole toolchain into the scratch root inside its
     // first timed run — measured: it began downloading every pinned tool.
-    if let Some(data) = mise_data_dir() {
+    if let Some(data) = mise_data_dir(cache) {
         env.push((String::from("MISE_DATA_DIR"), data));
     }
     let shared = env.clone();
@@ -3078,9 +3100,9 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
 /// never a pass** — it means the base build failed to measure that path, and
 /// reporting green over a comparison that did not happen is the partial-coverage
 /// false green this repository keeps re-meeting.
-pub fn compare(input: &str) -> Result<Comparison> {
+pub fn compare(cache: &crate::config::ParseCache, input: &str) -> Result<Comparison> {
     let records = parse_pairs(input)?;
-    let threshold = threshold_from(batten_ambient::host::var(REGRESSION_RATIO_VAR).as_deref());
+    let threshold = threshold_from(cache.env().var(REGRESSION_RATIO_VAR).as_deref());
 
     let heads: Vec<&Paired> = records.iter().filter(|row| row.arm == "head").collect();
     if heads.is_empty() {
@@ -3189,7 +3211,7 @@ pub fn gate(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\n");
-            Ok(Gate::Judged(compare(&rendered)?))
+            Ok(Gate::Judged(compare(cache, &rendered)?))
         }
     }
 }
@@ -3380,7 +3402,7 @@ impl std::fmt::Display for Sweep {
 /// acquisition — a missing instrument, a binary nobody built, a fixture that
 /// would not initialise — and each is an error rather than an empty measurement,
 /// for [`pair`]'s reason.
-pub fn acquire(repo: &Path) -> Result<Sweep> {
+pub fn acquire(cache: &crate::config::ParseCache, repo: &Path) -> Result<Sweep> {
     // ABSOLUTE FROM HERE DOWN, for `pair`'s measured reason: every arm runs
     // hyperfine with the FIXTURE tree as its working directory, so a relative
     // binary path resolves against the fixture and hyperfine dies before it times
@@ -3389,11 +3411,11 @@ pub fn acquire(repo: &Path) -> Result<Sweep> {
         .canonicalize()
         .with_context(|| format!("perf-acquire: could not resolve {}", repo.display()))?;
 
-    let binary = release_binary(repo)?;
+    let binary = release_binary(cache, repo)?;
 
-    let ns = declared_ns()?;
-    let out = acquire_out_dir(repo)?;
-    let null_pairs: usize = env_or(NULL_PAIRS_VAR, DEFAULT_NULL_PAIRS)
+    let ns = declared_ns(cache)?;
+    let out = acquire_out_dir(cache, repo)?;
+    let null_pairs: usize = env_or(cache, NULL_PAIRS_VAR, DEFAULT_NULL_PAIRS)
         .parse()
         .with_context(|| format!("perf-acquire: {NULL_PAIRS_VAR} is not a count"))?;
 
@@ -3404,7 +3426,14 @@ pub fn acquire(repo: &Path) -> Result<Sweep> {
     for n in &ns {
         let tree = out.join(format!("tree-{n}"));
         sweep_fixture(&tree, *n)?;
-        let record = measure_one("acquire", &format!("acquire-{n}"), &tree, &out, &binary)?;
+        let record = measure_one(
+            cache,
+            "acquire",
+            &format!("acquire-{n}"),
+            &tree,
+            &out,
+            &binary,
+        )?;
         p50s.push(record.p50);
         arms.push(record);
     }
@@ -3422,7 +3451,7 @@ pub fn acquire(repo: &Path) -> Result<Sweep> {
             let id = format!("null{pair}-{side}");
             let tree = out.join(&id);
             sweep_fixture(&tree, largest)?;
-            let record = measure_one("null", &id, &tree, &out, &binary)?;
+            let record = measure_one(cache, "null", &id, &tree, &out, &binary)?;
             sides.push(record.p50);
             arms.push(record);
         }
@@ -3542,7 +3571,7 @@ const LOAD_SAMPLES_VAR: &str = "BENCH_LOAD_SAMPLES";
 /// rather than verdicts about the cost — and a sample count that is zero or
 /// unparseable. Never an empty measurement reported as a reading.
 pub fn config_load(cache: &crate::config::ParseCache, path: &Path) -> Result<Sweep> {
-    let samples: usize = env_or(LOAD_SAMPLES_VAR, DEFAULT_LOAD_SAMPLES)
+    let samples: usize = env_or(cache, LOAD_SAMPLES_VAR, DEFAULT_LOAD_SAMPLES)
         .parse()
         .with_context(|| format!("perf-config-load: {LOAD_SAMPLES_VAR} is not a count"))?;
     if samples == 0 {
@@ -3639,15 +3668,15 @@ fn parse_ns(declared: &str) -> Result<Vec<usize>> {
 }
 
 /// [`parse_ns`] over what the environment declares.
-fn declared_ns() -> Result<Vec<usize>> {
-    parse_ns(&env_or(NS_VAR, DEFAULT_NS))
+fn declared_ns(cache: &crate::config::ParseCache) -> Result<Vec<usize>> {
+    parse_ns(&env_or(cache, NS_VAR, DEFAULT_NS))
 }
 
 /// The out directory this sweep owns, emptied first so a previous run's fixtures
 /// and JSON can never be read as this one's.
-fn acquire_out_dir(repo: &Path) -> Result<PathBuf> {
+fn acquire_out_dir(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
     let dir = repo
-        .join(env_or(OUT_DIR_VAR, DEFAULT_OUT_DIR))
+        .join(env_or(cache, OUT_DIR_VAR, DEFAULT_OUT_DIR))
         .join("acquire");
     if dir.exists() {
         std::fs::remove_dir_all(&dir)
@@ -3664,7 +3693,7 @@ fn acquire_out_dir(repo: &Path) -> Result<PathBuf> {
 /// THE BINARY FIRST, THE INSTRUMENT SECOND: a missing build is this checkout's
 /// own fact and answers the same on every host, where a missing hyperfine is
 /// the host's (the `windows` job installs none).
-fn release_binary(repo: &Path) -> Result<PathBuf> {
+fn release_binary(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
     // THE SAME NAMER `invocation` OBEYS (CLOUD-2376), and the last place in the
     // crate that did not. `acquire` does not build — it tells the operator to
     // run `mise run build:release`, and that build honours `CARGO_TARGET_DIR`
@@ -3674,11 +3703,16 @@ fn release_binary(repo: &Path) -> Result<PathBuf> {
     // between `install_source` and the follow's own lookup. An operator-supplied
     // override still wins, and stays repo-relative as it always was.
     release_binary_in(
+        cache,
         repo,
-        batten_ambient::host::var(BIN_VAR)
+        cache
+            .env()
+            .var(BIN_VAR)
             .map(std::ffi::OsString::from)
             .as_deref(),
-        batten_ambient::host::var("CARGO_TARGET_DIR")
+        cache
+            .env()
+            .var("CARGO_TARGET_DIR")
             .map(std::ffi::OsString::from)
             .as_deref(),
     )
@@ -3691,26 +3725,30 @@ fn release_binary(repo: &Path) -> Result<PathBuf> {
 /// names the checkout's real build, so a case asking "is a missing build
 /// refused" measured the real one and failed every `test:cargo`.
 fn release_binary_in(
+    cache: &crate::config::ParseCache,
     repo: &Path,
     named: Option<&std::ffi::OsStr>,
     target: Option<&std::ffi::OsStr>,
 ) -> Result<PathBuf> {
-    release_binary_at(named.map_or_else(
-        || crate::engine::release_build_in(repo, target),
-        |named| repo.join(named),
-    ))
+    release_binary_at(
+        cache,
+        named.map_or_else(
+            || crate::engine::release_build_in(repo, target),
+            |named| repo.join(named),
+        ),
+    )
 }
 
 /// [`release_binary`] over the path it resolved, so a case can name its own
 /// scratch path rather than whatever `BENCH_BIN` points at.
-fn release_binary_at(binary: PathBuf) -> Result<PathBuf> {
+fn release_binary_at(cache: &crate::config::ParseCache, binary: PathBuf) -> Result<PathBuf> {
     if !binary.is_file() {
         bail!(
             "perf-acquire: {} is missing — run `mise run build:release`. Nothing measured.",
             binary.display()
         );
     }
-    if which("hyperfine").is_none() {
+    if which(cache, "hyperfine").is_none() {
         bail!(
             "perf-acquire: hyperfine is not installed — run `mise install`; it is pinned in the manifest. Nothing measured."
         );
@@ -3796,6 +3834,7 @@ pub fn sweep_fixture(root: &Path, n: usize) -> Result<()> {
 /// path is still perfectly timeable, which is how it would otherwise be published
 /// as a fast number.
 fn measure_one(
+    cache: &crate::config::ParseCache,
     arm: &'static str,
     id: &str,
     tree: &Path,
@@ -3812,8 +3851,8 @@ fn measure_one(
     // The arm's own label is kept rather than `bench`'s default, because a
     // sweep's records are read by arm name.
     let mut records = bench(
-        tree,
-        out,
+        cache,
+        (tree, out),
         id,
         None,
         &[(arm, vec![format!("{} check", binary.display())])],
@@ -4559,8 +4598,9 @@ mod tests {
     /// read as present.
     #[test]
     fn the_sweep_refuses_only_a_missing_build() -> Result<()> {
+        let cache = crate::config::ParseCache::off();
         let repo = crate::scratch::scratch("perf-acquire");
-        let refused = release_binary_in(&repo, None, None)
+        let refused = release_binary_in(&cache, &repo, None, None)
             .err()
             .map_or_default(|err| err.to_string());
         assert!(refused.contains("is missing"), "{refused}");
@@ -4568,14 +4608,14 @@ mod tests {
         // `BENCH_BIN` named could be a real build this case must never write.
         let binary = repo.join(DEFAULT_BIN);
         assert!(
-            release_binary_at(binary.clone())
+            release_binary_at(&cache, binary.clone())
                 .err()
                 .is_some_and(|err| err.to_string().contains("is missing")),
             "an absent build is missing"
         );
         std::fs::create_dir_all(binary.parent().unwrap_or(&repo))?;
         std::fs::write(&binary, b"a release build")?;
-        let past = release_binary_at(binary.clone()).map_err(|err| err.to_string());
+        let past = release_binary_at(&cache, binary.clone()).map_err(|err| err.to_string());
         assert!(
             past.as_ref().is_ok_and(|found| *found == binary)
                 || past.as_ref().is_err_and(|why| !why.contains("is missing")),
@@ -5473,14 +5513,18 @@ mod tests {
     /// answering a constant.
     #[test]
     fn the_environment_and_path_are_read_as_declared() {
-        assert_eq!(env_or("BATTEN_PERF_CASE_NEVER_SET", "fallback"), "fallback");
+        let cache = crate::config::ParseCache::off();
         assert_eq!(
-            Some(env_or("PATH", "fallback")),
+            env_or(&cache, "BATTEN_PERF_CASE_NEVER_SET", "fallback"),
+            "fallback"
+        );
+        assert_eq!(
+            Some(env_or(&cache, "PATH", "fallback")),
             batten_ambient::host::var("PATH")
         );
-        assert_eq!(which("batten-perf-case-no-such-program"), None);
+        assert_eq!(which(&cache, "batten-perf-case-no-such-program"), None);
         if cfg!(unix) {
-            assert!(which("sh").is_some_and(|found| found.is_file()));
+            assert!(which(&cache, "sh").is_some_and(|found| found.is_file()));
         }
     }
 
@@ -5488,8 +5532,9 @@ mod tests {
     /// path, or either out directory keeping a previous run's bytes.
     #[test]
     fn each_out_directory_is_under_the_checkout_and_starts_empty() -> Result<()> {
+        let cache = crate::config::ParseCache::off();
         let repo = perf_scratch("out-dirs");
-        let perf = perf_dir(&repo);
+        let perf = perf_dir(&cache, &repo);
         assert!(
             perf.starts_with(&repo) && perf != repo,
             "{}",
@@ -5497,13 +5542,13 @@ mod tests {
         );
         let stale = perf.join("pair").join("stale");
         std::fs::create_dir_all(&stale)?;
-        let pair = out_dir(&repo)?;
+        let pair = out_dir(&cache, &repo)?;
         assert_eq!(
             crate::git::canonical(&pair),
             crate::git::canonical(&perf.join("pair"))
         );
         assert!(!stale.exists(), "a previous run's records are cleared");
-        let acquire = acquire_out_dir(&repo)?;
+        let acquire = acquire_out_dir(&cache, &repo)?;
         assert!(crate::git::canonical(&acquire).starts_with(crate::git::canonical(&repo)));
         assert!(acquire.ends_with("acquire") && acquire.is_dir());
         Ok(())
@@ -5512,8 +5557,12 @@ mod tests {
     /// Fails by: `declared_ns` answering a constant rather than the declaration.
     #[test]
     fn the_declared_sweep_is_the_parsed_declaration() -> Result<()> {
-        assert_eq!(declared_ns()?, parse_ns(&env_or(NS_VAR, DEFAULT_NS))?);
-        assert!(declared_ns()?.len() > 1);
+        let cache = crate::config::ParseCache::off();
+        assert_eq!(
+            declared_ns(&cache)?,
+            parse_ns(&env_or(&cache, NS_VAR, DEFAULT_NS))?
+        );
+        assert!(declared_ns(&cache)?.len() > 1);
         Ok(())
     }
 
@@ -5927,7 +5976,7 @@ mod tests {
             said,
             format!(
                 "perf record: appended a {} measurement to refs/notes/perf for {}",
-                env_or(METRIC_VAR, "wall-clock"),
+                env_or(&cache, METRIC_VAR, "wall-clock"),
                 short(&head)
             )
         );
@@ -5961,6 +6010,7 @@ mod tests {
     /// `compare` passing a head that has none.
     #[test]
     fn a_head_that_crashes_has_no_count_and_the_gate_exits_3() {
+        let cache = crate::config::ParseCache::off();
         // A signal has no exit code: `ExitStatus::code` answers `None`.
         let ok = Some(0);
         let signalled = None;
@@ -5970,7 +6020,7 @@ mod tests {
         assert_eq!(counted(signalled, Some(7)), None);
         assert_eq!(counted(exit3, Some(7)), None);
         let input = "arm=base path=hook p50=3 ir=7\narm=head path=hook p50=3 ir=none\n";
-        assert!(compare(input).is_err());
+        assert!(compare(&cache, input).is_err());
     }
 
     /// Fails by: the counted argv carrying `env`, the binary moved off the
@@ -6193,13 +6243,14 @@ mod tests {
     /// (CLOUD-2973): `c` at 1.5x regresses beside `b`.
     #[test]
     fn a_comparison_decides_each_path_at_its_boundary() -> Result<()> {
+        let cache = crate::config::ParseCache::off();
         let input = "arm=base path=a p50=10 ir=10000\narm=base path=b p50=20 ir=20000\n\
                      arm=base path=c p50=10 ir=10000\n\
                      arm=base path=e p50=10 ir=10000\narm=base path=f p50=10 ir=10000\n\
                      arm=head path=a p50=13 ir=13000\narm=head path=b p50=26.2 ir=26200\n\
                      arm=head path=c p50=15 ir=15000\n\
                      arm=head path=e p50=11 ir=11000\narm=head path=f p50=13 ir=13000\n";
-        let decided = compare(input)?;
+        let decided = compare(&cache, input)?;
         assert_eq!(
             decided,
             Comparison {
@@ -6497,7 +6548,8 @@ mod tests {
     /// directory under a data home.
     #[test]
     fn mise_s_data_directory_is_the_one_its_environment_names() {
-        let found = mise_data_dir();
+        let cache = crate::config::ParseCache::off();
+        let found = mise_data_dir(&cache);
         match batten_ambient::host::var("MISE_DATA_DIR") {
             Some(dir) => assert_eq!(found, Some(dir)),
             None => assert!(
@@ -6515,11 +6567,12 @@ mod tests {
     /// directory, and the suite always runs with at least `HOME`.
     #[test]
     fn a_named_data_home_always_yields_mise_s_directory() {
+        let cache = crate::config::ParseCache::off();
         let named = ["MISE_DATA_DIR", "XDG_DATA_HOME", "LOCALAPPDATA", "HOME"]
             .into_iter()
             .any(|name| batten_ambient::host::var(name).is_some());
         assert!(named, "the suite runs with HOME set");
-        let found = mise_data_dir();
+        let found = mise_data_dir(&cache);
         assert!(
             found.as_deref().is_some_and(|dir| !dir.is_empty()),
             "a named data home yields a directory: {found:?}"

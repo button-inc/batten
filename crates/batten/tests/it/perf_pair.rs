@@ -250,7 +250,8 @@ fn perf_is_a_noun_that_performs_no_default_action() {
 /// whether the engine will REACH for this path, which is decided before anything
 /// runs it.
 fn stage_base_arm(repo: &std::path::Path, sha: &str) -> std::path::PathBuf {
-    let bin = base_binary(&perf_dir(repo), sha);
+    let cache = &batten::loader::config::ParseCache::off();
+    let bin = base_binary(&perf_dir(cache, repo), sha);
     std::fs::create_dir_all(
         bin.parent()
             .expect("the binary sits under the pair profile's directory"),
@@ -259,7 +260,7 @@ fn stage_base_arm(repo: &std::path::Path, sha: &str) -> std::path::PathBuf {
     std::fs::write(&bin, b"a previously built base arm").expect("stage the base arm's binary");
     // A base build names the key it was built for (CLOUD-2068); a staged arm that
     // stands for one does the same.
-    std::fs::write(built_for(&perf_dir(repo), sha), sha).expect("mark the base arm built");
+    std::fs::write(built_for(&perf_dir(cache, repo), sha), sha).expect("mark the base arm built");
     bin
 }
 
@@ -277,21 +278,22 @@ fn stage_base_arm(repo: &std::path::Path, sha: &str) -> std::path::PathBuf {
 /// file stays green.
 #[test]
 fn a_base_arm_from_another_merge_base_is_not_reused() {
+    let cache = batten::loader::config::ParseCache::off();
     let repo = repo("perf-pair-base-key");
     let built = "1111111111111111111111111111111111111111";
     let wanted = "2222222222222222222222222222222222222222";
     let stale = stage_base_arm(&repo, built);
 
     assert!(
-        base_arm_is_built(&perf_dir(&repo), built),
+        base_arm_is_built(&perf_dir(&cache, &repo), built),
         "the fixture must actually stage an arm, or this case asserts nothing"
     );
     assert!(
-        !base_arm_is_built(&perf_dir(&repo), wanted),
+        !base_arm_is_built(&perf_dir(&cache, &repo), wanted),
         "an arm built from {built} is not an arm built from {wanted}"
     );
     assert_ne!(
-        base_binary(&perf_dir(&repo), wanted),
+        base_binary(&perf_dir(&cache, &repo), wanted),
         stale,
         "the two bases must not resolve to one path — that is the whole refusal"
     );
@@ -305,13 +307,14 @@ fn a_base_arm_from_another_merge_base_is_not_reused() {
 /// merge base matches its predecessor's.
 #[test]
 fn a_base_arm_from_this_merge_base_is_reused() {
+    let cache = batten::loader::config::ParseCache::off();
     let repo = repo("perf-pair-base-reuse");
     let sha = "3333333333333333333333333333333333333333";
     let staged = stage_base_arm(&repo, sha);
 
-    assert!(base_arm_is_built(&perf_dir(&repo), sha));
+    assert!(base_arm_is_built(&perf_dir(&cache, &repo), sha));
     assert_eq!(
-        base_binary(&perf_dir(&repo), sha),
+        base_binary(&perf_dir(&cache, &repo), sha),
         staged,
         "the reused binary is the one the keyed directory holds"
     );
@@ -326,12 +329,13 @@ fn a_base_arm_from_this_merge_base_is_reused() {
 /// cannot execute and report the could-not-look as a measurement.
 #[test]
 fn a_base_directory_with_no_binary_is_not_a_built_arm() {
+    let cache = batten::loader::config::ParseCache::off();
     let repo = repo("perf-pair-base-partial");
     let sha = "4444444444444444444444444444444444444444";
-    std::fs::create_dir_all(base_target_dir(&perf_dir(&repo), sha).join(PAIR_PROFILE_DIR))
+    std::fs::create_dir_all(base_target_dir(&perf_dir(&cache, &repo), sha).join(PAIR_PROFILE_DIR))
         .expect("stage a killed build's leftovers");
     assert!(
-        !base_arm_is_built(&perf_dir(&repo), sha),
+        !base_arm_is_built(&perf_dir(&cache, &repo), sha),
         "an empty directory is not a build"
     );
 }
@@ -344,14 +348,15 @@ fn a_base_directory_with_no_binary_is_not_a_built_arm() {
 /// the guard in `measure` falls through to the build it always did.
 #[test]
 fn a_first_run_with_nothing_cached_builds_the_base_arm() {
+    let cache = batten::loader::config::ParseCache::off();
     let repo = repo("perf-pair-base-cold");
     let sha = "5555555555555555555555555555555555555555";
     assert!(
-        !perf_dir(&repo).join("pair").exists(),
+        !perf_dir(&cache, &repo).join("pair").exists(),
         "the fixture must be cold, or this case asserts nothing"
     );
     assert!(
-        !base_arm_is_built(&perf_dir(&repo), sha),
+        !base_arm_is_built(&perf_dir(&cache, &repo), sha),
         "a checkout that has never measured has no arm to reuse"
     );
 }
@@ -366,10 +371,11 @@ fn a_first_run_with_nothing_cached_builds_the_base_arm() {
 /// tidy-up from moving it back under the wipe.
 #[test]
 fn the_keyed_base_directory_survives_the_per_run_wipe() {
+    let cache = batten::loader::config::ParseCache::off();
     let repo = repo("perf-pair-base-lifetime");
     let sha = "6666666666666666666666666666666666666666";
-    let keyed = base_target_dir(&perf_dir(&repo), sha);
-    let wiped = perf_dir(&repo).join("pair");
+    let keyed = base_target_dir(&perf_dir(&cache, &repo), sha);
+    let wiped = perf_dir(&cache, &repo).join("pair");
     assert!(
         !keyed.starts_with(&wiped),
         "{} is inside {}, which every run deletes",
@@ -820,19 +826,20 @@ fn a_pair_over_a_changed_head_measures_both_arms() {
 /// longer filed.
 #[test]
 fn only_a_clean_head_is_kept_as_a_base() {
+    let cache = batten::loader::config::ParseCache::off();
     let repo = measurable("perf-pair-keep");
     let (base, head) = committed_head(&repo);
     let head_bin = repo.join("batten-head");
     common::write(&repo, "batten-head", "a head build\n");
     let head_key = batten::perf::base_key(&repo, &head).unwrap();
-    let perf = perf_dir(&repo);
+    let perf = perf_dir(&cache, &repo);
     assert!(
-        !batten::perf::keep_head_as_base(&repo, &base, &head_bin, false).unwrap(),
+        !batten::perf::keep_head_as_base(&cache, &repo, &base, &head_bin, false).unwrap(),
         "a dirty head is not kept"
     );
     assert!(!base_arm_is_built(&perf, &head_key), "nothing was filed");
     assert!(
-        batten::perf::keep_head_as_base(&repo, &base, &head_bin, true).unwrap(),
+        batten::perf::keep_head_as_base(&cache, &repo, &base, &head_bin, true).unwrap(),
         "a clean head is kept"
     );
     assert!(
