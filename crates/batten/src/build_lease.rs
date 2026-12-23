@@ -32,10 +32,10 @@ pub enum Side {
 }
 
 impl Side {
-    /// This process's side.
+    /// The run's side, read from the environment it states (CLOUD-2904 AU30).
     #[must_use]
-    pub fn current() -> Self {
-        if batten_ambient::host::var(crate::lap_tree::TREE_VAR).is_some() {
+    pub fn current(env: &batten_ambient::host::HostEnv) -> Self {
+        if env.var(crate::lap_tree::TREE_VAR).is_some() {
             Self::Lap
         } else {
             Self::Checkout
@@ -239,6 +239,19 @@ fn package_name(head: &str) -> Option<String> {
 #[allow(clippy::expect_used, reason = "a test's setup panics on failure")]
 mod tests {
     use super::*;
+
+    /// A run's side is the RUN'S (CLOUD-2904 AU30): a lap tree stated only on
+    /// the run's environment is the lap side, and a run that unsets it is the
+    /// checkout whatever the host holds.
+    /// Fails by: the side read from the process's environment.
+    #[test]
+    fn a_runs_side_is_read_from_its_own_environment() {
+        let lap = batten_ambient::host::HostEnv::default()
+            .set(crate::lap_tree::TREE_VAR, "/au30/lap-tree");
+        assert_eq!(Side::current(&lap), Side::Lap);
+        let checkout = batten_ambient::host::HostEnv::default().unset(crate::lap_tree::TREE_VAR);
+        assert_eq!(Side::current(&checkout), Side::Checkout);
+    }
 
     fn target(case: &str) -> PathBuf {
         let owner = crate::scratch::scratch(&format!("build-lease-{case}"));

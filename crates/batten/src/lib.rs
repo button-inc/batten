@@ -1457,7 +1457,7 @@ pub fn run(
                             return Ok(crate::step::answer_no_files(cache.stores(), &step, err));
                         }
                     };
-                    let ran = leased(|| {
+                    let ran = leased(cache, || {
                         crate::step::run_selected(
                             cache, run_suite, &step, &filterset, &command, err,
                         )
@@ -1501,7 +1501,7 @@ pub fn run(
                 // step writes is published by the drainer as it is written,
                 // and a step that wrote waits for its rows before it exits,
                 // so its receipt and its record leave together (A6b).
-                let ran = leased(|| {
+                let ran = leased(cache, || {
                     run_step_watched(
                         cache,
                         run_suite,
@@ -19422,7 +19422,7 @@ pub fn rustc_wrapped(
             .and_then(|pid| u32::try_from(pid.as_raw_nonzero().get()).ok())
             .unwrap_or(0);
         if let Ok(build_lease::Taken::HandedOver) =
-            build_lease::take(&target, build_lease::Side::current(), cargo)
+            build_lease::take(&target, build_lease::Side::current(&cache.env()), cargo)
         {
             let _ = writeln!(
                 crate::exec::stderr(),
@@ -19530,12 +19530,12 @@ fn step_run_as_lap(
     })
 }
 
-fn leased<T>(run: impl FnOnce() -> T) -> T {
+fn leased<T>(cache: &config::ParseCache, run: impl FnOnce() -> T) -> T {
     let target = std::env::current_dir()
         .ok()
         .map(|here| crate::lap_tree::cache_root(&here))
         .filter(|target| target.join("CACHEDIR.TAG").is_file());
-    let side = build_lease::Side::current();
+    let side = build_lease::Side::current(&cache.env());
     let held = target.as_ref().filter(|target| {
         !matches!(
             build_lease::take(target, side, std::process::id()),
