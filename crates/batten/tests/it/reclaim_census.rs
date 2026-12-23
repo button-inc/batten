@@ -124,7 +124,11 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
         .map(OsString::from)
         .collect();
     // A refused parse is the binary's usage error, exit 1, as `real_main` maps it.
-    let parsed = match batten::cli::try_parse(&batten::cli::Followed::decided(), &argv) {
+    let parsed = match batten::cli::try_parse(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &batten::cli::Followed::decided(),
+        &argv,
+    ) {
         Ok(parsed) => parsed,
         Err(refused) => {
             return common::Ran {

@@ -530,21 +530,10 @@ fn arg_of(decl: &FlagDecl) -> Arg {
         // A global arg may not also be required; the declarations honour that
         // and `tests::a_global_flag_is_never_required` holds it shut.
         arg = arg.global(decl.global).required(decl.required);
-        // Only a `Clap` env is applied here; a `Layered` one must reach the
-        // resolver as its own layer instead.
-        if let EnvDecl::Clap(name) = decl.env {
-            arg = arg.env(name);
-            // THROUGH THE HOST SEAM TOO (CLOUD-3135): clap reads the process
-            // environment, which a stated scope (`host::with_env`) never
-            // reaches, so an in-process caller's `BATTEN_*` went unread. Empty
-            // is unset, as clap reads it.
-            if let Some(value) = batten_ambient::host::var(name).filter(|value| !value.is_empty()) {
-                // `&'static` because clap's `OsStr` takes no owned `String`
-                // without its `string` feature; one parse per process, so the
-                // leak is one value, bounded.
-                arg = arg.default_value(&*Box::leak(value.into_boxed_str()));
-            }
-        }
+        // A `Clap` env is never read by clap, which reads the process's: the
+        // parse fills it from the environment it is handed
+        // (`cli::try_parse`, CLOUD-2904 AU30). A `Layered` one reaches the
+        // resolver as its own layer.
         // Hidden is a `--help` property only: the flag still parses, still
         // appears in `batten spec`, and still reaches the completions.
         arg = arg.hide(decl.hidden);

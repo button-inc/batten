@@ -7077,7 +7077,17 @@ pub(crate) fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> R
         .chain(args.iter().copied())
         .map(std::ffi::OsString::from)
         .collect();
-    let cli = match batten::cli::try_parse(entry.followed(), &command_line) {
+    // THE RUN'S ENVIRONMENT fills the environment-backed flags (AU30): the
+    // one the case handed, else the process's, as `main` hands its own.
+    let parse_env = entry.parse_cache().map_or_else(
+        || {
+            batten::loader::config::ParseCache::process()
+                .env()
+                .into_owned()
+        },
+        |cache| cache.env().into_owned(),
+    );
+    let cli = match batten::cli::try_parse(&parse_env, entry.followed(), &command_line) {
         Ok(cli) => cli,
         // `--help` AND `--version` ARE AN ANSWER ON STDOUT, as `main` maps them.
         Err(refused) if !refused.use_stderr() => {

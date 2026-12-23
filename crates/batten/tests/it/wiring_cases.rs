@@ -103,7 +103,11 @@ mod reclaim {
             .chain(args.iter().copied())
             .map(OsString::from)
             .collect();
-        let parsed = match cli::try_parse(&cli::Followed::decided(), &words) {
+        let parsed = match cli::try_parse(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &cli::Followed::decided(),
+            &words,
+        ) {
             Ok(parsed) => parsed,
             Err(refused) => {
                 return Ran {

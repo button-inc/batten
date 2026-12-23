@@ -2802,7 +2802,11 @@ impl Followed {
 /// only [`crate::enter`] makes one, carried in the entry it returns, so no
 /// caller outside this crate can parse argv under a stale pin without having
 /// followed it.
-pub fn try_parse(_followed: &Followed, args: &[std::ffi::OsString]) -> Result<Cli, clap::Error> {
+pub fn try_parse(
+    env: &batten_ambient::host::HostEnv,
+    _followed: &Followed,
+    args: &[std::ffi::OsString],
+) -> Result<Cli, clap::Error> {
     // NARROWED TO THE VERB NAMED, when argv[1] is exactly one (CLOUD-2315); see
     // `surface::command_for` for why every other first argument builds it whole.
     // OS strings, never `String`s: a first argument that is not UTF-8 names no
@@ -2817,7 +2821,14 @@ pub fn try_parse(_followed: &Followed, args: &[std::ffi::OsString]) -> Result<Cl
     // process, which returns the memory at exit; `ManuallyDrop` leaves it there.
     let mut command =
         std::mem::ManuallyDrop::new(surface::command_for(verb.and_then(|verb| verb.to_str())));
-    Ok(from_matches(&command.try_get_matches_from_mut(args)?))
+    let mut cli = from_matches(&command.try_get_matches_from_mut(args)?);
+    // AN ENVIRONMENT-BACKED FLAG IS FILLED FROM THE ENVIRONMENT HANDED, never
+    // the process's (CLOUD-2904 AU30): argv first, then `env`, empty as unset —
+    // the order `raw_args` scans in.
+    let set = |name: &str| env.var(name).filter(|value| !value.is_empty());
+    cli.config_from = cli.config_from.or_else(|| set("BATTEN_CONFIG_FROM"));
+    cli.config_in = cli.config_in.or_else(|| set("BATTEN_CONFIG_IN"));
+    Ok(cli)
 }
 
 /// Give the parsed matches their typed shape.
@@ -4471,6 +4482,44 @@ mod tests {
             .try_get_matches_from(std::iter::once("batten").chain(argv.iter().copied()))
             .expect("argv parses");
         from_matches(&matches)
+    }
+
+    /// THE PARSE'S ENVIRONMENT (CLOUD-2904 AU30): an environment-backed flag is
+    /// filled from the environment the parse is handed — argv first, an empty
+    /// value unset. Fails by: the process read (clap's own, or the slot's),
+    /// where neither ref is set.
+    #[test]
+    fn an_environment_backed_flag_is_filled_from_the_environment_handed() {
+        let argv = |words: &[&str]| -> Vec<std::ffi::OsString> {
+            std::iter::once("batten")
+                .chain(words.iter().copied())
+                .map(std::ffi::OsString::from)
+                .collect()
+        };
+        let env = |value: &str| {
+            batten_ambient::host::HostEnv::default()
+                .sealed()
+                .set("BATTEN_CONFIG_FROM", value)
+        };
+        let parsed = |env: &batten_ambient::host::HostEnv, words: &[&str]| {
+            try_parse(env, &Followed::decided(), &argv(words)).expect("argv parses")
+        };
+        assert_eq!(
+            parsed(&env("origin/au30"), &["spec"])
+                .config_from
+                .as_deref(),
+            Some("origin/au30")
+        );
+        assert_eq!(
+            parsed(
+                &env("origin/au30"),
+                &["--config-from", "origin/argv", "spec"]
+            )
+            .config_from
+            .as_deref(),
+            Some("origin/argv")
+        );
+        assert_eq!(parsed(&env(""), &["spec"]).config_from, None);
     }
 
     /// The smallest argv that satisfies a declared command's required arguments.

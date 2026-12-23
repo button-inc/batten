@@ -44073,7 +44073,11 @@ mod tests {
         let argv = ["batten", "--version"].map(std::ffi::OsString::from);
         // The door every in-process caller takes: the parse decides, and only
         // a parsed verb runs.
-        if let Ok(cli) = crate::cli::try_parse(entry.followed(), &argv) {
+        if let Ok(cli) = crate::cli::try_parse(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            entry.followed(),
+            &argv,
+        ) {
             let _ = super::run(
                 cli,
                 entry,

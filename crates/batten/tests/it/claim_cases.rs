@@ -283,7 +283,11 @@ mod claim {
                     .chain(flags)
                     .map(std::ffi::OsString::from)
                     .collect();
-                let parsed = match cli::try_parse(&cli::Followed::decided(), &argv) {
+                let parsed = match cli::try_parse(
+                    &batten_ambient::host::HostEnv::default().sealed(),
+                    &cli::Followed::decided(),
+                    &argv,
+                ) {
                     Ok(parsed) => parsed,
                     Err(refused) => {
                         return Ran {
