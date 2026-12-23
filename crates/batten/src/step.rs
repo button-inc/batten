@@ -709,7 +709,8 @@ fn material_with(
                 .ok()
                 .flatten()
         };
-        let keyed = keyed_command(command, tools, &running_engine, &pinned, &var);
+        let engine = |first: &Path| running_engine(&cache.env(), first);
+        let keyed = keyed_command(command, tools, &engine, &pinned, &var);
         lines.push(format!(
             "command {}",
             batten_facts::json::to_string(&keyed).ok()?
@@ -2495,13 +2496,15 @@ fn keyed_command(
 
 /// Whether `first` is the running engine: this process's own binary, or the
 /// `${BATTEN_BIN}` a row expands its first word to (`expand_run`). Either is
-/// keyed as `batten`, so one engine at two paths gives one key.
-fn running_engine(first: &Path) -> bool {
+/// keyed as `batten`, so one engine at two paths gives one key. The
+/// `BATTEN_BIN` is the run's (CLOUD-2904 AU30).
+fn running_engine(env: &batten_ambient::host::HostEnv, first: &Path) -> bool {
     let same = |other: &Path| {
         first == other || batten_core::git::canonical(first) == batten_core::git::canonical(other)
     };
     std::env::current_exe().is_ok_and(|exe| same(&exe))
-        || batten_ambient::host::var("BATTEN_BIN")
+        || env
+            .var("BATTEN_BIN")
             .map(std::ffi::OsString::from)
             .is_some_and(|bin| same(Path::new(&bin)))
 }
@@ -10222,6 +10225,19 @@ mod keyed_command_tests {
 
     /// CLOUD-3033: the running engine at two paths gives one key, the word
     /// `batten`. Fails by: the path, or anything read off the binary, kept.
+    /// The engine a row's first word names is the RUN'S `BATTEN_BIN`
+    /// (CLOUD-2904 AU30): a path stated only on the run's environment is the
+    /// running engine, and a run that unsets it names no such engine.
+    /// Fails by: `BATTEN_BIN` read from the process's environment.
+    #[test]
+    fn the_running_engine_is_the_one_the_run_names() {
+        let named =
+            batten_ambient::host::HostEnv::default().set("BATTEN_BIN", "/au30/engine/batten");
+        assert!(running_engine(&named, Path::new("/au30/engine/batten")));
+        let unnamed = batten_ambient::host::HostEnv::default().unset("BATTEN_BIN");
+        assert!(!running_engine(&unnamed, Path::new("/au30/engine/batten")));
+    }
+
     #[test]
     fn the_running_engine_at_two_paths_gives_one_key() {
         let at = |path: &'static str| {
