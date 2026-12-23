@@ -1,0 +1,50 @@
+requires = "^1.19"
+summary = "`lib.rs` readers every caller of which holds the run's parse cache take it and read its environment (CLOUD-2904 AU30): the caller's PATH, cargo's home, the land roster, the declared phase and the state repository"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "path_dirs",
+    "cargo_home",
+    "land_roster",
+    "declared_phase_answer",
+    "state_repo_for",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "redirect-calls", from = [
+    "host::var",
+  ], to = "cache.env().var", within = [
+    "path_dirs",
+    "cargo_home",
+    "land_roster",
+    "declared_phase_answer",
+    "state_repo_for",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn path_dirs() -> Vec<PathBuf> {
+    let note = "host::var(\\"PATH\\")";
+    host::var("PATH").map_or_default(|path| split(&path))
+}
+
+fn provision_site(cache: &config::ParseCache) -> Vec<PathBuf> {
+    let on_path = path_dirs();
+    let other = shape::path_dirs();
+    let kept = host::var("HOME");
+    on_path
+}
+"""
+after = """
+fn path_dirs(cache: &crate::config::ParseCache) -> Vec<PathBuf> {
+    let note = "host::var(\\"PATH\\")";
+    cache.env().var("PATH").map_or_default(|path| split(&path))
+}
+
+fn provision_site(cache: &config::ParseCache) -> Vec<PathBuf> {
+    let on_path = path_dirs(cache);
+    let other = shape::path_dirs();
+    let kept = host::var("HOME");
+    on_path
+}
+"""

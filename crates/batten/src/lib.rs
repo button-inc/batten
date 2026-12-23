@@ -3359,7 +3359,7 @@ fn place_download(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let var = |name: &str| cache.env().var(name).filter(|value| !value.is_empty());
-    let on_path = path_dirs();
+    let on_path = path_dirs(cache);
     let user = var("XDG_BIN_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| var("HOME").map(|home| Path::new(&home).join(".local").join("bin")))
@@ -4948,8 +4948,10 @@ impl ProvisionSite {
 }
 
 /// The directories on this process's `PATH`, in order; empty when it is unset.
-fn path_dirs() -> Vec<PathBuf> {
-    host::var("PATH")
+fn path_dirs(cache: &crate::config::ParseCache) -> Vec<PathBuf> {
+    cache
+        .env()
+        .var("PATH")
         .map(std::ffi::OsString::from)
         .map_or_default(|path| std::env::split_paths(&path).collect())
 }
@@ -4966,6 +4968,7 @@ fn provision_site(
     overrides: &Overrides,
 ) -> Result<ProvisionSite> {
     let config = resolve::resolve(cache, root, overrides)?;
+    let on_path = path_dirs(cache);
     let repo = git::repo_root(root)?;
     let cache = provision::cache_root(&repo)?;
     // ONLY AN INSTALLED ENGINE PROVISIONS THE HOST (CLOUD-2124): a build of
@@ -4977,7 +4980,7 @@ fn provision_site(
         repo,
         cache,
         links_host,
-        on_path: path_dirs(),
+        on_path,
     })
 }
 
@@ -19451,7 +19454,7 @@ pub fn rustc_wrapped(
     let capped = capped_args(
         &args,
         manifest_dir.as_deref().map(Path::new),
-        cargo_home().as_deref(),
+        cargo_home(cache).as_deref(),
         cache.env().var(CAP_LINTS).as_deref(),
     );
     let args = capped.as_ref().unwrap_or(&args);
@@ -19459,7 +19462,7 @@ pub fn rustc_wrapped(
     if let Some(next) = chained_wrapper(
         stem,
         manifest_dir.as_deref().map(Path::new),
-        cargo_home().as_deref(),
+        cargo_home(cache).as_deref(),
         next.as_deref(),
     ) {
         let chained: Vec<&std::ffi::OsStr> = std::iter::once(next)
@@ -19623,13 +19626,17 @@ pub fn capped_args(
 }
 
 /// Cargo's home as cargo resolves it: `CARGO_HOME`, else `~/.cargo`.
-fn cargo_home() -> Option<PathBuf> {
-    host::var("CARGO_HOME")
+fn cargo_home(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+    cache
+        .env()
+        .var("CARGO_HOME")
         .map(std::ffi::OsString::from)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            host::var("HOME")
+            cache
+                .env()
+                .var("HOME")
                 .map(std::ffi::OsString::from)
                 .map(|home| PathBuf::from(home).join(".cargo"))
         })
@@ -21097,7 +21104,7 @@ fn spend_the_matrix(
     // **THE FORGE'S HEAD, NEVER THIS CLONE'S**: `Readiness::head` says why. A
     // ready pull request's push that bought a run is asked its receipts by the
     // Push row's precheck (CLOUD-2436), since this may then buy `Nothing`.
-    let read = verdict_reading(fixture, &repo, &head, &land_roster());
+    let read = verdict_reading(fixture, &repo, &head, &land_roster(cache));
     let reading = read.as_ref().map(|(verdict, _)| verdict.clone());
     let spend = land::buys_a_matrix(Some(is_draft), reading.as_ref());
     // KEPT FOR THE WAIT ONLY WHEN THIS READY BUYS NOTHING (CLOUD-2253 A7): a
@@ -21463,15 +21470,17 @@ fn verdict_reading(
 /// ready". The step that buys CI then did nothing, `Push` updated a branch nobody
 /// had readied, and every later line said "no answer yet". Two inline copies are
 /// how that drifted; one reader cannot.
-fn land_roster() -> checks_green::Roster {
+fn land_roster(cache: &crate::config::ParseCache) -> checks_green::Roster {
     checks_green::Roster {
-        required: roster_field(host::var("CI_REQUIRED_CHECKS").as_deref()),
-        absent_ok: roster_field(host::var("CI_ABSENT_OK_CHECKS").as_deref()),
+        required: roster_field(cache.env().var("CI_REQUIRED_CHECKS").as_deref()),
+        absent_ok: roster_field(cache.env().var("CI_ABSENT_OK_CHECKS").as_deref()),
         answered: roster_field(Some(
-            &host::var("CI_ANSWERED_CONCLUSIONS")
+            &cache
+                .env()
+                .var("CI_ANSWERED_CONCLUSIONS")
                 .unwrap_or_else(|| String::from("success,failure,timed_out,action_required")),
         )),
-        fanin: fanin_field(host::var("CI_FANIN_CHECK")),
+        fanin: fanin_field(cache.env().var("CI_FANIN_CHECK")),
     }
 }
 
@@ -21514,7 +21523,7 @@ fn run_land_wait(
         return Ok((ExitCode::Internal, None, None));
     };
     crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, &format!("ci {sha}"));
-    let roster = land_roster();
+    let roster = land_roster(cache);
     // BEFORE THE LOOP, exactly as `pr_watch::watch` does it: a roster that can
     // decide nothing is a statement about the invocation, and one polled forever
     // would be a hang whose cause is a typo.
@@ -24337,8 +24346,12 @@ fn said_after_the_sweep(keyed: usize, out: &mut dyn Write) -> Result<usize> {
 /// A DECLARED ROW HAS NO BUILD OR REACH TO SHARE (CLOUD-2789): under the reach
 /// phase every row is left to the shards, which judge it as before; a phase
 /// that does not parse is a usage error. `None` under the judge phase.
-fn declared_phase_answer(out: &mut dyn Write, err: &mut dyn Write) -> Result<Option<ExitCode>> {
-    match mutate::schema::phase_parsed(host::var(mutate::schema::PHASE).as_deref()) {
+fn declared_phase_answer(
+    cache: &crate::config::ParseCache,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Option<ExitCode>> {
+    match mutate::schema::phase_parsed(cache.env().var(mutate::schema::PHASE).as_deref()) {
         Ok(mutate::schema::Phase::Judge) => Ok(None),
         Ok(mutate::schema::Phase::Reach) => {
             writeln!(
@@ -24366,7 +24379,7 @@ fn run_mutate_sweep(
 ) -> Result<ExitCode> {
     // AN ORPHANED SWEEP ENDS ITSELF (CLOUD-2854), its suites and its lock too.
     mutate::watch_parent();
-    if let Some(answered) = declared_phase_answer(out, err)? {
+    if let Some(answered) = declared_phase_answer(cache, out, err)? {
         return Ok(answered);
     }
     let registry = match mutate::Registry::from_env(cache)
@@ -26534,6 +26547,7 @@ fn install_pending_for(
 /// (`[receipt] state_repo_optional`), no module on the call, or
 /// [`session::STATE_REPO_ENV`] unset, and nothing is probed.
 fn state_repo_for(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     policy: &hook::Policy,
@@ -26545,7 +26559,7 @@ fn state_repo_for(
     {
         return None;
     }
-    let value = host::var(session::STATE_REPO_ENV)?;
+    let value = cache.env().var(session::STATE_REPO_ENV)?;
     let root = hook_authority_root();
     let git_dir = session_setup::git_dir_of(root)?;
     let origin = git::remotes(root)
@@ -26750,7 +26764,7 @@ fn call_facts(
         land_live,
         install_pending: install_pending_for(cache.files(), policy, envelope, harness),
         session_parent: session_parent_for(cache.files(), policy, envelope),
-        state_repo: state_repo_for(cache.files(), fixture, policy, envelope),
+        state_repo: state_repo_for(cache, cache.files(), fixture, policy, envelope),
         lap_held,
         commit_stamp: commit_stamp_for(cache, policy, envelope),
         unread_history: unread_history(cache.files(), envelope),
@@ -47082,6 +47096,21 @@ mod tests {
             read.is_some_and(|(shard, _, _)| shard.is_none()),
             "unsharded"
         );
+    }
+
+    /// The land roster is the RUN'S (CLOUD-2904 AU30): checks named only on
+    /// the run's environment are the required set, and a run that unsets the
+    /// fan-in names none whatever the host holds.
+    /// Fails by: the roster read from the process's environment.
+    #[test]
+    fn the_land_roster_is_read_from_the_runs_environment() {
+        let env = batten_ambient::host::HostEnv::default()
+            .set("CI_REQUIRED_CHECKS", "au30-verify,au30-lap")
+            .unset("CI_FANIN_CHECK");
+        let cache = crate::config::ParseCache::off().with_host_env(env);
+        let roster = super::land_roster(&cache);
+        assert_eq!(roster.required, ["au30-verify", "au30-lap"]);
+        assert_eq!(roster.fanin, None);
     }
 
     /// Fails by: a server answered as declared where no MCP source is.
