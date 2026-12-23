@@ -1,0 +1,53 @@
+requires = "^1.19"
+summary = "More `lib.rs` readers every production caller of which holds the run's parse cache take it and read its environment (CLOUD-2904 AU30): the update notice's switches, the drain marker at the write lock, the land lock remote, the lap gate at `land placed`, and the lap's engine at start"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "notice_enabled",
+    "take_write_lock",
+    "land_remote",
+    "run_land_placed",
+    "lap_engine_at_start",
+    "super::lap_engine_at_start",
+    "has_land_remote",
+    "in_a_lap",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "redirect-calls", from = [
+    "host::var",
+  ], to = "cache.env().var", within = [
+    "notice_enabled",
+    "take_write_lock",
+    "land_remote",
+    "run_land_placed",
+    "lap_engine_at_start",
+    "has_land_remote",
+    "in_a_lap",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn land_remote(root: &Path) -> Option<String> {
+    let note = "host::var(\\"LAND_LOCK_REMOTE\\")";
+    host::var("LAND_LOCK_REMOTE")
+}
+
+fn run_land_lock(cache: &config::ParseCache, root: &Path) -> Option<String> {
+    let other = shape::land_remote(root);
+    let kept = host::var("HOME");
+    land_remote(root)
+}
+"""
+after = """
+fn land_remote(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "host::var(\\"LAND_LOCK_REMOTE\\")";
+    cache.env().var("LAND_LOCK_REMOTE")
+}
+
+fn run_land_lock(cache: &config::ParseCache, root: &Path) -> Option<String> {
+    let other = shape::land_remote(root);
+    let kept = host::var("HOME");
+    land_remote(cache, root)
+}
+"""

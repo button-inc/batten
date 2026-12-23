@@ -1440,8 +1440,8 @@ pub fn run(
                     && shards.is_none()
                     && args.is_empty()
                     && command.is_empty()
-                    && !in_a_lap(Path::new("."))
-                    && has_land_remote(Path::new("."))
+                    && !in_a_lap(cache, Path::new("."))
+                    && has_land_remote(cache, Path::new("."))
                 {
                     return step_run_as_lap(cache, fixture, run_suite, &step, out, err);
                 }
@@ -2708,8 +2708,13 @@ fn distance_bounded(repository: &str, tag: &str) -> Option<Distance> {
 /// THE KEY IS READ RAW, by [`engine::top_level`], never through a load: a
 /// notice exists for a pin that is behind, and a config this engine cannot
 /// load must not silence it.
-fn notice_enabled(files: &dyn crate::fsio::files::Files, root: &Path, text: &str) -> bool {
-    let var = |name: &str| host::var(name).filter(|value| !value.is_empty());
+fn notice_enabled(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    text: &str,
+) -> bool {
+    let var = |name: &str| cache.env().var(name).filter(|value| !value.is_empty());
     if var("CI").is_some() {
         return false;
     }
@@ -2849,7 +2854,7 @@ fn notice_once(
     if !notice_due(files, &stamp, now, &tag) {
         return Ok(());
     }
-    let speak = notice_enabled(files, &root, &text);
+    let speak = notice_enabled(cache, files, &root, &text);
     if !speak && ask.record.is_none() {
         return Ok(());
     }
@@ -5735,11 +5740,13 @@ fn open_drain_lock(path: &Path) -> std::io::Result<std::fs::File> {
 /// a blocking `flock` (CLOUD-2789); a lock this thread already holds is an
 /// error rather than a wait on itself.
 fn take_write_lock(
+    cache: &crate::config::ParseCache,
     path: &Path,
     surface: facts::Surface,
 ) -> Result<Option<batten_ambient::lock_wait::Held>> {
     let lock = open_drain_lock(path)?;
-    let may_block = !matches!(surface, facts::Surface::Hook) && host::var(DRAIN_MARKER).is_none();
+    let may_block =
+        !matches!(surface, facts::Surface::Hook) && cache.env().var(DRAIN_MARKER).is_none();
     if may_block {
         return match batten_ambient::lock_wait::acquire(
             lock,
@@ -5983,7 +5990,7 @@ fn run_state_record(
     // per identity by atomic rename and appends no journal entry, and the drain
     // holding the lock is deriving the same value from the same transcript — so
     // the two agree by construction rather than by exclusion.
-    let write_lock = take_write_lock(&git_dir.join(DRAIN_LOCK), surface)?;
+    let write_lock = take_write_lock(cache, &git_dir.join(DRAIN_LOCK), surface)?;
     let holds_lock = write_lock.is_some();
 
     let bound = store::commit(cache.files(), store::resolve(cache.files(), &repo)?)?;
@@ -15516,13 +15523,13 @@ fn run_land_on(
             &cache.env().var("PR_NUMBER").unwrap_or_default(),
             out,
         ),
-        cli::LandCommand::Placed => run_land_placed(root, err),
+        cli::LandCommand::Placed => run_land_placed(cache, root, err),
         cli::LandCommand::Replay {
             reference,
             resolve,
             propose,
         } => {
-            let Some(url) = land_remote(root, err)? else {
+            let Some(url) = land_remote(cache, root, err)? else {
                 return Ok(ExitCode::Internal);
             };
             let Some(reference) = land_reference(cache, root, reference.as_deref(), err)? else {
@@ -15558,13 +15565,13 @@ fn run_land_on(
             if let Some(refused) = refuse_unread_red_head(cache, root, &branch, err)? {
                 return Ok(refused);
             }
-            let Some(url) = land_remote(root, err)? else {
+            let Some(url) = land_remote(cache, root, err)? else {
                 return Ok(ExitCode::Internal);
             };
             run_land_push(cache, fixture, root, &url, &branch, out)
         }
         cli::LandCommand::Lap { reference, hold } => {
-            let Some(url) = land_remote(root, err)? else {
+            let Some(url) = land_remote(cache, root, err)? else {
                 return Ok(ExitCode::Internal);
             };
             let Some(reference) = land_reference(cache, root, reference.as_deref(), err)? else {
@@ -15581,7 +15588,7 @@ fn run_land_on(
             )
         }
         cli::LandCommand::Linear { reference } => {
-            let Some(url) = land_remote(root, err)? else {
+            let Some(url) = land_remote(cache, root, err)? else {
                 return Ok(ExitCode::Internal);
             };
             let Some(reference) = land_reference(cache, root, reference.as_deref(), err)? else {
@@ -16156,8 +16163,16 @@ const SINGLETON_RECHECK: std::time::Duration = std::time::Duration::from_millis(
 /// built this binary from `root`: cargo sets `CARGO_MANIFEST_DIR` for a binary
 /// it runs, and the lap's tree is clean at its start, so the binary is that
 /// tree's engine. `None` for an installed or hand-started binary.
-fn lap_engine_at_start(root: &Path) -> Option<(PathBuf, String)> {
-    let manifest = PathBuf::from(host::var("CARGO_MANIFEST_DIR").map(std::ffi::OsString::from)?);
+fn lap_engine_at_start(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> Option<(PathBuf, String)> {
+    let manifest = PathBuf::from(
+        cache
+            .env()
+            .var("CARGO_MANIFEST_DIR")
+            .map(std::ffi::OsString::from)?,
+    );
     if !built_under(&manifest, root) {
         return None;
     }
@@ -16475,7 +16490,7 @@ fn run_land_lap(
     // a pin is frozen; only a hand `batten engine install` builds, and moving
     // the pin is how newer code runs (`03ea9b5d6`'s follow removed).
     if let Ok(mut cell) = cache.lap_memo().engine().lock() {
-        *cell = lap_engine_at_start(root);
+        *cell = lap_engine_at_start(cache, root);
     }
     // THE COMPOSITION, VALIDATED BEFORE A LAP SPENDS ANYTHING. A pipeline that
     // would ready and then abandon fails to LOAD rather than in production,
@@ -18721,14 +18736,24 @@ fn short(sha: &str) -> &str {
 /// keeps the arms above from having to hold it alive across the call.
 /// Whether `root` has the remote [`land_remote`] lands against: a lap can run
 /// in it at all.
-fn has_land_remote(root: &Path) -> bool {
-    let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+fn has_land_remote(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let name = cache
+        .env()
+        .var("LAND_LOCK_REMOTE")
+        .unwrap_or_else(|| String::from("origin"));
     git::remotes(root)
         .is_ok_and(|remotes| remotes.iter().any(|(configured, _)| *configured == name))
 }
 
-fn land_remote(root: &Path, err: &mut dyn Write) -> Result<Option<String>> {
-    let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+fn land_remote(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    err: &mut dyn Write,
+) -> Result<Option<String>> {
+    let name = cache
+        .env()
+        .var("LAND_LOCK_REMOTE")
+        .unwrap_or_else(|| String::from("origin"));
     let Ok(remotes) = git::remotes(root) else {
         writeln!(err, "::error:: land: cannot read this repository's remotes")?;
         return Ok(None);
@@ -19512,8 +19537,8 @@ pub fn rustc_wrapped(
 /// Whether this call already runs inside a lap or a graph: one published its
 /// pid over this store, a graph spawned it as a node ([`step::GRAPH_NODE`]),
 /// or the working tree is the lap's own linked worktree.
-fn in_a_lap(root: &Path) -> bool {
-    if land::in_this_lap() || host::var(step::GRAPH_NODE).is_some() {
+fn in_a_lap(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    if land::in_this_lap() || cache.env().var(step::GRAPH_NODE).is_some() {
         return true;
     }
     let here = root;
@@ -19760,8 +19785,12 @@ fn run_land_verify(
 /// outside the lap it says the one thing the run does not show — that the lap
 /// answers this head from the receipt this run writes (CLOUD-1891), so `land`
 /// is the next step and costs no second gate unless the trunk moves.
-fn run_land_placed(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
-    let under_lap = host::var(land::LAP_GATE).is_some();
+fn run_land_placed(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let under_lap = cache.env().var(land::LAP_GATE).is_some();
     let uncommitted = git::uncommitted(root).unwrap_or(1);
     let placed = land::placement(under_lap, uncommitted, git::head_on_a_remote(root));
     if placed == land::Placement::BeforeLand {
@@ -45372,8 +45401,8 @@ mod tests {
     fn a_lap_started_by_cargo_is_its_trees_engine() {
         // The repository root, two above the crate: the engine digest reads it.
         let root = &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let (exe, digest) =
-            super::lap_engine_at_start(root).expect("nextest runs this binary as cargo built it");
+        let (exe, digest) = super::lap_engine_at_start(&crate::config::ParseCache::off(), root)
+            .expect("nextest runs this binary as cargo built it");
         assert_eq!(exe, std::env::current_exe().expect("this process's path"));
         assert_eq!(
             digest,
@@ -45381,7 +45410,10 @@ mod tests {
         );
         assert!(!digest.is_empty());
         assert_eq!(
-            super::lap_engine_at_start(std::path::Path::new("/nonexistent-batten-root")),
+            super::lap_engine_at_start(
+                &crate::config::ParseCache::off(),
+                std::path::Path::new("/nonexistent-batten-root")
+            ),
             None
         );
     }
@@ -47124,6 +47156,28 @@ mod tests {
             read.is_some_and(|(shard, _, _)| shard.is_none()),
             "unsharded"
         );
+    }
+
+    /// The landing remote is the RUN'S (CLOUD-2904 AU30): a clone whose only
+    /// remote is the one named on the run alone can run a lap, and a run that
+    /// unsets the name falls back to `origin`, which it lacks.
+    /// Fails by: the remote's name read from the process's environment.
+    #[test]
+    fn the_landing_remote_is_named_by_the_runs_environment() {
+        let dir = crate::scratch::scratch("lib-land-remote");
+        gix::init(&dir).expect("a scratch repository");
+        let config = dir.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("[remote \"au30\"]\n\turl = https://example.invalid/au30.git\n");
+        std::fs::write(&config, text).unwrap();
+        let cache_with = |env: batten_ambient::host::HostEnv| {
+            crate::config::ParseCache::off().with_host_env(env)
+        };
+        let named =
+            cache_with(batten_ambient::host::HostEnv::default().set("LAND_LOCK_REMOTE", "au30"));
+        assert!(super::has_land_remote(&named, &dir));
+        let unset = cache_with(batten_ambient::host::HostEnv::default().unset("LAND_LOCK_REMOTE"));
+        assert!(!super::has_land_remote(&unset, &dir));
     }
 
     /// The releases repository is the RUN'S (CLOUD-2904 AU30): one named only
