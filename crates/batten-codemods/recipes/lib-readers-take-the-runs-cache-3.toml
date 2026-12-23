@@ -1,0 +1,68 @@
+requires = "^1.19"
+summary = "`lib.rs` readers one caller further out take the run's parse cache (CLOUD-2904 AU30): the task wake, the install roots and on-path lookup, the lease wait's pause and `land lease`; a lap's `Asked` hands its own cache, bound at the entry of `announce_the_lap` and `run_the_step`"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_task",
+    "task_wake",
+    "install_pending_for",
+    "install_roots",
+    "super::install_roots",
+    "resolve_on_path",
+    "wait_out_the_lease",
+    "lease_wait_pause",
+    "run_land_lease",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "bind-at-entry", within = [
+    "announce_the_lap",
+  ], statement = "let cache = this_lap.cache;" },
+  { primitive = "bind-at-entry", within = [
+    "run_the_step",
+  ], statement = "let cache = asked.cache;" },
+  { primitive = "redirect-calls", from = [
+    "host::var",
+  ], to = "cache.env().var", within = [
+    "task_wake",
+    "install_roots",
+    "resolve_on_path",
+    "lease_wait_pause",
+    "run_land_lease",
+    "read",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn lease_wait_pause(root: &Path) -> u32 {
+    let note = "host::var(\\"LAND_LOCK_WAIT\\")";
+    host::var("LAND_LOCK_WAIT").map_or(1, |_| 2)
+}
+
+fn wait_out_the_lease(root: &Path) -> u32 {
+    lease_wait_pause(root)
+}
+
+fn announce_the_lap(step: Step, this_lap: Asked<'_>) -> u32 {
+    let other = shape::wait_out_the_lease(this_lap.root);
+    let kept = host::var("HOME");
+    wait_out_the_lease(this_lap.root)
+}
+"""
+after = """
+fn lease_wait_pause(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+    let note = "host::var(\\"LAND_LOCK_WAIT\\")";
+    cache.env().var("LAND_LOCK_WAIT").map_or(1, |_| 2)
+}
+
+fn wait_out_the_lease(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+    lease_wait_pause(cache, root)
+}
+
+fn announce_the_lap(step: Step, this_lap: Asked<'_>) -> u32 {
+    let cache = this_lap.cache;
+    let other = shape::wait_out_the_lease(this_lap.root);
+    let kept = host::var("HOME");
+    wait_out_the_lease(cache, this_lap.root)
+}
+"""

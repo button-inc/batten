@@ -1233,7 +1233,7 @@ pub fn run(
         // The task registry (CLOUD-425). No config chain: the store is the git
         // dir's, and no key could layer over "what is running right now".
         Some(Command::Task { command }) => {
-            run_task(cache.files(), Path::new("."), command, out, err)
+            run_task(cache, cache.files(), Path::new("."), command, out, err)
         }
         // One task per clone (CLOUD-428), on the same store and for the same
         // reason: the lock is the git dir's, and no config key could layer over
@@ -9287,7 +9287,10 @@ const WAKE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 /// current-thread runtime and exit. Backgrounded as a turn's last call, its
 /// exit notice starts the next turn, and the call's description names the
 /// plan's next step.
-fn task_wake(files: &dyn crate::fsio::files::Files) -> Result<ExitCode> {
+fn task_wake(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+) -> Result<ExitCode> {
     let runtime =
         anyhow::Context::context(batten_ambient::runtime::shared(), "task wake: no runtime")?;
     // THE DELAY IS THE VERB (operator ruling, 8 Dec): `WAKE_AFTER` bounds it,
@@ -9297,7 +9300,7 @@ fn task_wake(files: &dyn crate::fsio::files::Files) -> Result<ExitCode> {
     // THE REMINDER IS THE PLAN'S, NOT THE CALLER'S (operator, 8 Dec: "remind
     // you of the next step in your plan"): the first `[open]` step of the plan
     // `BATTEN_PLAN` names, printed where the woken turn reads it.
-    let step = wake_step(files, host::var(WAKE_PLAN).as_deref());
+    let step = wake_step(files, cache.env().var(WAKE_PLAN).as_deref());
     let _ = writeln!(
         crate::exec::stdout(),
         "next plan step: {}",
@@ -9372,6 +9375,7 @@ fn wake_state(
 /// policy verdict everywhere, and a caller branching on the code alone must not
 /// read "I could not tell" as an answer about what is running.
 fn run_task(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     command: TaskCommand,
@@ -9379,7 +9383,7 @@ fn run_task(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     if matches!(command, TaskCommand::Wake) {
-        return task_wake(files);
+        return task_wake(cache, files);
     }
     // Could-not-look, and never "nothing runs": those are different answers and
     // conflating them is the defect CLOUD-425 exists to fix.
@@ -9455,7 +9459,7 @@ fn run_task(
         // registrant recorded, so there is no program root to resolve and no
         // could-not-look for its absence. `--program-root` stays accepted and
         // unread until CLOUD-2463 retires it.
-        TaskCommand::Wake => task_wake(files),
+        TaskCommand::Wake => task_wake(cache, files),
         TaskCommand::Alive { instant, .. } => {
             let reading = task::alive(
                 &git_dir,
@@ -15842,9 +15846,13 @@ fn base_moved(
 /// # Errors
 ///
 /// Only for a stream that will not accept output.
-fn wait_out_the_lease(root: &Path, out: &mut dyn Write) -> Result<()> {
+fn wait_out_the_lease(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<()> {
     let clock = &batten_ambient::clock::Clock::host();
-    let pause = lease_wait_pause(root);
+    let pause = lease_wait_pause(cache, root);
     writeln!(
         out,
         "land: another branch holds the landing lease; waiting {pause}s before asking again"
@@ -15867,9 +15875,11 @@ fn wait_out_the_lease(root: &Path, out: &mut dyn Write) -> Result<()> {
 /// for a caller that paces itself. A clone with no lease terms falls back to the
 /// shipped TTL: the lease step that just answered could read them, so this is the
 /// unreachable arm, and a guessed pause beats a spin.
-fn lease_wait_pause(root: &Path) -> u32 {
-    if let Some(declared) =
-        host::var("LAND_LEASE_WAIT_SECONDS").and_then(|raw| raw.trim().parse::<u32>().ok())
+fn lease_wait_pause(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+    if let Some(declared) = cache
+        .env()
+        .var("LAND_LEASE_WAIT_SECONDS")
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
     {
         return declared;
     }
@@ -17315,13 +17325,14 @@ fn settle_the_step(
 /// A lap the step asked for: say so, and wait out a lease another branch holds
 /// before the next one (the lease serialises landings; nothing is counted).
 fn announce_the_lap(step: pipeline::Step, this_lap: Asked<'_>, out: &mut dyn Write) -> Result<()> {
+    let cache = this_lap.cache;
     writeln!(
         out,
         "land: lap {} — {step:?} says lap; rebasing and retrying",
         this_lap.lap
     )?;
     if step == pipeline::Step::Lease {
-        wait_out_the_lease(this_lap.root, out)?;
+        wait_out_the_lease(cache, this_lap.root, out)?;
     }
     Ok(())
 }
@@ -18019,7 +18030,7 @@ fn run_the_step(
             return Ok((code, None, None, stalled));
         }
         pipeline::Step::Lease => {
-            run_land_lease(asked.cache.files(), fixture, root, branch, out, err)?
+            run_land_lease(cache, asked.cache.files(), fixture, root, branch, out, err)?
         }
         pipeline::Step::Ready => {
             run_land_ready((cache, fixture), root, branch, bet, ledger, out, err)?
@@ -18593,6 +18604,7 @@ fn drop_the_bet(root: &Path, bet: &mut speculation::Bet) {
 /// Only for a stream that will not accept output; a lease that cannot be
 /// resolved is a code rather than an error, for the reason above.
 fn run_land_lease(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -18606,7 +18618,10 @@ fn run_land_lease(
             // `say` rather than `Display`, which this type deliberately does not
             // implement: the diagnostic needs the remote's NAME to be readable
             // and the enum does not carry it.
-            let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+            let name = cache
+                .env()
+                .var("LAND_LOCK_REMOTE")
+                .unwrap_or_else(|| String::from("origin"));
             writeln!(
                 err,
                 "::error:: land: the landing lease has no terms in this clone ({}), so nothing serialises which branch spends a matrix",
@@ -22913,15 +22928,20 @@ struct LeaseHoldEnv {
 }
 
 impl LeaseHoldEnv {
-    fn read() -> Self {
+    fn read(cache: &crate::config::ParseCache) -> Self {
         Self {
             stall_beats: lease_stall_beats(),
             hang_beats: lease::env_secs("LAND_LOCK_HANG_BEATS").unwrap_or(3),
-            served: host::var("LAND_LOCK_HOLDER_PID").and_then(|pid| pid.parse::<u32>().ok()),
-            marker: host::var("LAND_LOCK_HOLDER_MARKER")
+            served: cache
+                .env()
+                .var("LAND_LOCK_HOLDER_PID")
+                .and_then(|pid| pid.parse::<u32>().ok()),
+            marker: cache
+                .env()
+                .var("LAND_LOCK_HOLDER_MARKER")
                 .unwrap_or_else(|| String::from("batten land")),
-            beat_note: host::var("LEASE_BEAT_NOTE").unwrap_or_default(),
-            stop_note: host::var("LEASE_STOP_NOTE").unwrap_or_default(),
+            beat_note: cache.env().var("LEASE_BEAT_NOTE").unwrap_or_default(),
+            stop_note: cache.env().var("LEASE_STOP_NOTE").unwrap_or_default(),
         }
     }
 }
@@ -22943,7 +22963,7 @@ fn run_lease_hold(
         }
     };
     let git_dir = crate::git::store_git_dir(root).unwrap_or_else(|_| root.join(".git"));
-    let env = LeaseHoldEnv::read();
+    let env = LeaseHoldEnv::read(cache);
     let bail = |now, end| {
         lease_hold_bail(
             (cache, files, fixture),
@@ -26537,6 +26557,7 @@ fn session_parent_for(
 /// NO MODULE, NO READ, and NO RECORD, NO WALK: the common call opens nothing,
 /// and once the task said `ok` no program is resolved at all.
 fn install_pending_for(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     rules: &hook::Policy,
     envelope: &hook::Envelope,
@@ -26562,7 +26583,7 @@ fn install_pending_for(
     let pending: Vec<String> = if ended {
         Vec::new()
     } else {
-        let roots = install_roots();
+        let roots = install_roots(cache);
         hook::command_programs(&envelope.reach, files, &envelope.command)
             .into_iter()
             .filter(|program| !SHELL_BUILTINS.contains(&program.as_str()))
@@ -26573,7 +26594,7 @@ fn install_pending_for(
                 // THE MANAGER ITSELF, wherever it resolves: its auto-install
                 // resolves versions unlocked, which is CLOUD-2881's 403.
                 program.rsplit('/').next() == Some("mise")
-                    || match resolve_on_path(program) {
+                    || match resolve_on_path(cache, program) {
                         None => true,
                         Some(found) => roots.iter().any(|root| found.starts_with(root)),
                     }
@@ -26695,8 +26716,10 @@ const SHELL_BUILTINS: &[&str] = &[
 
 /// Every vendored environment manager's data directory (CLOUD-2840), as its
 /// preset declares it: the variable where set, else the default under `$HOME`.
-fn install_roots() -> Vec<PathBuf> {
-    let home = host::var("HOME")
+fn install_roots(cache: &crate::config::ParseCache) -> Vec<PathBuf> {
+    let home = cache
+        .env()
+        .var("HOME")
         .map(std::ffi::OsString::from)
         .map(PathBuf::from);
     preset_catalog::MANIFESTS
@@ -26704,7 +26727,9 @@ fn install_roots() -> Vec<PathBuf> {
         .filter_map(|manifest| manifest.install.as_ref())
         .filter_map(|install| {
             let (variable, default) = install.data_dir;
-            host::var(variable)
+            cache
+                .env()
+                .var(variable)
                 .map(std::ffi::OsString::from)
                 .map(PathBuf::from)
                 .or_else(|| home.as_ref().map(|home| home.join(default)))
@@ -26714,12 +26739,12 @@ fn install_roots() -> Vec<PathBuf> {
 
 /// Where `program` resolves as a command word: itself where it names a path,
 /// else the first file of that name on `PATH`, or `None`.
-fn resolve_on_path(program: &str) -> Option<PathBuf> {
+fn resolve_on_path(cache: &crate::config::ParseCache, program: &str) -> Option<PathBuf> {
     if program.contains('/') {
         let path = PathBuf::from(program);
         return path.is_file().then_some(path);
     }
-    std::env::split_paths(&host::var("PATH").map(std::ffi::OsString::from)?)
+    std::env::split_paths(&cache.env().var("PATH").map(std::ffi::OsString::from)?)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
 }
@@ -26816,7 +26841,7 @@ fn call_facts(
         discards,
         singleton,
         land_live,
-        install_pending: install_pending_for(cache.files(), policy, envelope, harness),
+        install_pending: install_pending_for(cache, cache.files(), policy, envelope, harness),
         session_parent: session_parent_for(cache.files(), policy, envelope),
         state_repo: state_repo_for(cache, cache.files(), fixture, policy, envelope),
         lap_held,
@@ -47158,6 +47183,24 @@ mod tests {
         );
     }
 
+    /// A lease heartbeat's settings are the RUN'S (CLOUD-2904 AU30): a holder
+    /// marker stated on the run alone is the one it serves, and a run that
+    /// unsets it serves the default whatever the host holds.
+    /// Fails by: the settings read from the process's environment.
+    #[test]
+    fn a_lease_heartbeats_settings_are_the_runs() {
+        let cache_with = |env: batten_ambient::host::HostEnv| {
+            crate::config::ParseCache::off().with_host_env(env)
+        };
+        let stated = cache_with(
+            batten_ambient::host::HostEnv::default().set("LAND_LOCK_HOLDER_MARKER", "au30 lap"),
+        );
+        assert_eq!(super::LeaseHoldEnv::read(&stated).marker, "au30 lap");
+        let unset =
+            cache_with(batten_ambient::host::HostEnv::default().unset("LAND_LOCK_HOLDER_MARKER"));
+        assert_eq!(super::LeaseHoldEnv::read(&unset).marker, "batten land");
+    }
+
     /// The landing remote is the RUN'S (CLOUD-2904 AU30): a clone whose only
     /// remote is the one named on the run alone can run a lap, and a run that
     /// unsets the name falls back to `origin`, which it lacks.
@@ -47436,7 +47479,10 @@ mod tests {
             !expected.is_empty(),
             "premise: a preset declares an install root and the environment resolves it"
         );
-        assert_eq!(super::install_roots(), expected);
+        assert_eq!(
+            super::install_roots(&crate::config::ParseCache::off()),
+            expected
+        );
     }
 
     /// The pathspec fact's fallback base is the process's own directory.
