@@ -35090,7 +35090,10 @@ fn watchdog_stop(
     }
     // Newest first, so the predicate's first match per task is its latest crash.
     unspoken.sort_by_key(|entry| std::cmp::Reverse(entry.started()));
-    let Some(boot) = reclaim::boot_time().ok().and_then(|boot| boot.parse().ok()) else {
+    let Some(boot) = reclaim::boot_time(cache)
+        .ok()
+        .and_then(|boot| boot.parse().ok())
+    else {
         return (None, None);
     };
     let mut live: Vec<String> = running.into_iter().map(|entry| entry.task).collect();

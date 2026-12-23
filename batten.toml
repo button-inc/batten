@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "86319672e888ec66889a918e9054a87bfb179dd28c7a9f06d2cb60ab2e0b296b" }
+engine = { source = "255e2221449bf52b01310db934311751d6a0ab1a9cf2ce108a9857accc3cdb80" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23362,3 +23362,7 @@ file = "crates/batten-codemods/recipes/build-flags-read-the-runs-environment.tom
 [[codemod]]
 name = "build-flags-cases-hand-a-fresh-cache"
 file = "crates/batten-codemods/recipes/build-flags-cases-hand-a-fresh-cache.toml"
+
+[[codemod]]
+name = "boot-time-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/boot-time-reads-the-runs-environment.toml"

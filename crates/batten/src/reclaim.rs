@@ -102,8 +102,8 @@ fn btime_of(line: &str) -> Option<String> {
 /// # Errors
 ///
 /// [`BootUnreadable`] as above.
-pub fn boot_time() -> std::result::Result<String, BootUnreadable> {
-    boot_time_in(None)
+pub fn boot_time(cache: &crate::config::ParseCache) -> std::result::Result<String, BootUnreadable> {
+    boot_time_in(cache, None)
 }
 
 /// [`boot_time`], or `scoped` where a caller names the boot it runs under
@@ -112,11 +112,14 @@ pub fn boot_time() -> std::result::Result<String, BootUnreadable> {
 /// # Errors
 ///
 /// As [`boot_time`].
-pub fn boot_time_in(scoped: Option<&str>) -> std::result::Result<String, BootUnreadable> {
+pub fn boot_time_in(
+    cache: &crate::config::ParseCache,
+    scoped: Option<&str>,
+) -> std::result::Result<String, BootUnreadable> {
     if let Some(value) = scoped {
         return parse_override(value).ok_or(BootUnreadable::Malformed);
     }
-    if let Some(value) = batten_ambient::host::var(BOOT_TIME_ENV).map(std::ffi::OsString::from) {
+    if let Some(value) = cache.env().var(BOOT_TIME_ENV).map(std::ffi::OsString::from) {
         let value = value.to_str().and_then(parse_override);
         return value.ok_or(BootUnreadable::Malformed);
     }
@@ -296,7 +299,7 @@ pub fn run_note_in(
             "record census note: the reason is one word",
         )));
     }
-    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time_in(boot)) else {
+    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time_in(cache, boot)) else {
         return Ok(ExitCode::Success);
     };
     let epoch = now();
@@ -331,7 +334,7 @@ pub fn run_record_boot(
     boot: Option<&str>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let Ok(boot) = boot_time_in(boot) else {
+    let Ok(boot) = boot_time_in(cache, boot) else {
         writeln!(
             err,
             "batten: record census: cannot read this container's boot time — not recording it"
@@ -358,7 +361,7 @@ enum Reading {
 }
 
 fn read_boundary(cache: &crate::config::ParseCache, boot: Option<&str>) -> Reading {
-    let Ok(boot) = boot_time_in(boot) else {
+    let Ok(boot) = boot_time_in(cache, boot) else {
         return Reading::CannotLook(String::from(
             "cannot read this container's boot time — cannot say what the last replacement \
              interrupted",
@@ -468,7 +471,7 @@ fn run_report_once(
     boot: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    if let (Ok(boot), Some(git_dir)) = (boot_time_in(boot), git_dir()) {
+    if let (Ok(boot), Some(git_dir)) = (boot_time_in(cache, boot), git_dir()) {
         let _ = record_boot(cache, &git_dir, &boot);
     }
     let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary(cache, boot) else {
@@ -667,13 +670,23 @@ mod tests {
         );
     }
 
+    /// The boot-time override is the RUN'S (CLOUD-2904 AU30): one stated on the
+    /// run alone is the boot its stores key on.
+    /// Fails by: the override read from the process's environment.
+    #[test]
+    fn a_boot_time_stated_on_the_run_is_its_boot() {
+        let cache = crate::config::ParseCache::off()
+            .with_host_env(batten_ambient::host::HostEnv::default().set(BOOT_TIME_ENV, "4242"));
+        assert_eq!(boot_time(&cache).ok().as_deref(), Some("4242"));
+    }
+
     /// Fails by: this host's boot time read as nothing, or as anything but
     /// the digits the stores key on — whichever source answers here.
     #[test]
     fn this_hosts_boot_time_is_digits() {
         // Off Linux there is no `/proc/stat`, and the honest answer is
         // could-not-look rather than a guess.
-        let boot = boot_time();
+        let boot = boot_time(&crate::config::ParseCache::off());
         if cfg!(target_os = "linux") {
             let boot = boot.expect("a linux host reads its boot time");
             assert!(

@@ -1,0 +1,50 @@
+requires = "^1.19"
+summary = "The boot-time override is read from the run's environment (CLOUD-2904 AU30): `reclaim::boot_time` and `boot_time_in` take the run's parse cache, every caller of which holds it"
+edition = "2024"
+roots = ["crates/batten/src/reclaim.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "boot_time",
+    "reclaim::boot_time",
+    "boot_time_in",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "boot_time_in",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn boot_time_in(scoped: Option<&str>) -> Option<String> {
+    let note = "batten_ambient::host::var(BOOT_TIME_ENV)";
+    batten_ambient::host::var(BOOT_TIME_ENV)
+}
+
+pub fn boot_time() -> Option<String> {
+    boot_time_in(None)
+}
+
+fn watchdog_stop(cache: &config::ParseCache) -> Option<String> {
+    let kept = batten_ambient::host::var("HOME");
+    let other = shape::boot_time();
+    reclaim::boot_time()
+}
+"""
+after = """
+pub fn boot_time_in(cache: &crate::config::ParseCache, scoped: Option<&str>) -> Option<String> {
+    let note = "batten_ambient::host::var(BOOT_TIME_ENV)";
+    cache.env().var(BOOT_TIME_ENV)
+}
+
+pub fn boot_time(cache: &crate::config::ParseCache) -> Option<String> {
+    boot_time_in(cache, None)
+}
+
+fn watchdog_stop(cache: &config::ParseCache) -> Option<String> {
+    let kept = batten_ambient::host::var("HOME");
+    let other = shape::boot_time();
+    reclaim::boot_time(cache)
+}
+"""
