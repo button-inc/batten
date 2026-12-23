@@ -15004,7 +15004,7 @@ pub fn sweep(
     let classic = schema.classic(handed);
     let built = (mutants.len(), unviable.len(), classic.len());
     announce_built(cache, out, built, started.elapsed().as_secs())?;
-    let format = sweep_format(live, mutants, &schema, unprobed, &resource_ids);
+    let format = sweep_format(cache, live, mutants, &schema, unprobed, &resource_ids);
     let skipped = unswitched(&classic, &unviable);
     let (reach, digests, seconds, red) = reached(
         (cache, stores, run_suite, root),
@@ -16241,6 +16241,7 @@ const fn unviable_total(schema: usize, handed: usize) -> usize {
 /// arguments, features and flags the reach run builds its suite with
 /// ([`record_reach`]).
 fn sweep_format(
+    cache: &crate::config::ParseCache,
     live: &std::path::Path,
     mutants: &[Listed],
     schema: &Schema,
@@ -16258,7 +16259,7 @@ fn sweep_format(
         unprobed,
         features: super::overlay_features(live),
         cargo_args,
-        flags: build_flags(),
+        flags: build_flags(cache),
         built: resources
             .iter()
             .filter(|(target, _)| target.starts_with(BUILT))
@@ -16586,8 +16587,10 @@ impl Format {
 /// the compiler, its flags and every profile override. A record made under
 /// other values ran other code.
 #[must_use]
-pub fn build_flags() -> std::collections::BTreeMap<String, String> {
-    build_flags_in(batten_ambient::host::vars_os())
+pub fn build_flags(
+    cache: &crate::config::ParseCache,
+) -> std::collections::BTreeMap<String, String> {
+    build_flags_in(cache.env().vars_os())
 }
 
 /// The `CARGO_BUILD_*` variables that say WHERE a build lands, never what it
@@ -33794,6 +33797,32 @@ pub fn repo() -> u8 {{ scratch() }}
         assert_eq!(unviable_total(3, 2), 5);
     }
 
+    /// A record's build variables are the RUN'S (CLOUD-2904 AU30): flags stated
+    /// on the run alone key it, and a run that unsets them keys none.
+    /// Fails by: the variables read from the process's environment.
+    #[test]
+    fn a_records_build_flags_are_the_runs() {
+        let cache_with = |env: batten_ambient::host::HostEnv| {
+            crate::config::ParseCache::off().with_host_env(env)
+        };
+        let stated = cache_with(
+            batten_ambient::host::HostEnv::default().set("CARGO_PROFILE_AU30_OPT_LEVEL", "s"),
+        );
+        assert_eq!(
+            build_flags(&stated)
+                .get("CARGO_PROFILE_AU30_OPT_LEVEL")
+                .map(String::as_str),
+            Some("s")
+        );
+        let unset = cache_with(
+            batten_ambient::host::HostEnv::default().unset("CARGO_PROFILE_AU30_OPT_LEVEL"),
+        );
+        assert_eq!(
+            build_flags(&unset).get("CARGO_PROFILE_AU30_OPT_LEVEL"),
+            None
+        );
+    }
+
     /// Fails by: the reach suite built for no package, under another profile,
     /// or reading its records in a format that names none of the schema's
     /// probed files.
@@ -33807,6 +33836,7 @@ pub fn repo() -> u8 {{ scratch() }}
             ..Schema::default()
         };
         let format = sweep_format(
+            &crate::config::ParseCache::off(),
             &live,
             &[mutant],
             &schema,
@@ -33823,7 +33853,7 @@ pub fn repo() -> u8 {{ scratch() }}
         );
         assert_eq!(format.probed, schema.probed);
         assert_eq!(format.unprobed, [String::from("u.rs")].into());
-        assert_eq!(format.flags, build_flags());
+        assert_eq!(format.flags, build_flags(&crate::config::ParseCache::off()));
     }
 
     /// Fails by: a hand-back's journaled verdict reported as another.

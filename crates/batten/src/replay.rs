@@ -1170,7 +1170,7 @@ fn replay(
     // running. Keyed over every spliced body rather than the ones still
     // standing, so a resumed run filtered to the rest reads its passes back.
     let wrapped = journal
-        .union(splices)
+        .union(cache, splices)
         .map(|key| (state.join("test-run"), key));
     // A BUILD THAT FAILED KEEPS ITS COMPILER OUTPUT (#1276). The charging loop
     // reads rustc's locations and dropped the rest, so 375 bodies were charged
@@ -1516,10 +1516,15 @@ impl<'a> Journal<'a> {
 
     /// The key the union run's per-case journal is kept under for `splices`
     /// ([`union_key`]), under this process's build variables; `None` where the
-    /// build cannot be read, which runs the union unwrapped.
-    fn union(&self, splices: &BTreeMap<String, (String, Vec<Modified>)>) -> Option<String> {
+    /// build cannot be read, which runs the union unwrapped. The build
+    /// variables are the run's (CLOUD-2904 AU30).
+    fn union(
+        &self,
+        cache: &crate::config::ParseCache,
+        splices: &BTreeMap<String, (String, Vec<Modified>)>,
+    ) -> Option<String> {
         let build = self.build.as_deref()?;
-        let flags = crate::mutate::resume::flags_digest(&crate::mutate::schema::build_flags());
+        let flags = crate::mutate::resume::flags_digest(&crate::mutate::schema::build_flags(cache));
         Some(union_key(&self.base, &self.tree, build, &flags, splices))
     }
 }
@@ -3469,14 +3474,20 @@ mod tests {
             assert_ne!(one, other);
         }
         assert!(
-            journal("replay-union-key").union(&splices).is_some(),
+            journal("replay-union-key")
+                .union(&crate::config::ParseCache::off(), &splices)
+                .is_some(),
             "a readable build keys the union"
         );
         let unbuilt = Journal {
             build: None,
             ..journal("replay-union-unbuilt")
         };
-        assert_eq!(unbuilt.union(&splices), None, "no build, no journal");
+        assert_eq!(
+            unbuilt.union(&crate::config::ParseCache::off(), &splices),
+            None,
+            "no build, no journal"
+        );
     }
 
     /// Fails by: a base body that names something its head body does not read
@@ -3962,7 +3973,7 @@ mod dependency_key_tests {
         let format = schema::Format {
             dirs: [(String::from("fix"), String::new())].into(),
             probed: [String::from("src/lib.rs")].into(),
-            flags: schema::build_flags(),
+            flags: schema::build_flags(&crate::config::ParseCache::off()),
             ..schema::Format::default()
         };
         let base = crate::state::repo_state_dir(&root)

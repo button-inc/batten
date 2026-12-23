@@ -60,7 +60,10 @@ fn selected_repo_in(
     selected_repo_sealed(
         name,
         source,
-        (digest, batten::mutate::schema::build_flags()),
+        (
+            digest,
+            batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()),
+        ),
         extra,
     )
 }
@@ -134,7 +137,7 @@ fn selected_tree_indexed(
             SELECTED,
             (
                 batten::mutate::schema::DIGEST_VERSION,
-                batten::mutate::schema::build_flags(),
+                batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()),
             ),
             &[],
         ),
@@ -150,7 +153,7 @@ fn selected_tree_with(name: &str, source: &str) -> std::path::PathBuf {
         source,
         (
             batten::mutate::schema::DIGEST_VERSION,
-            batten::mutate::schema::build_flags(),
+            batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()),
         ),
         &[],
     )
@@ -432,7 +435,10 @@ fn a_record_moved_under_another_digest_version_is_counted_as_that() {
     let repo = selected_tree_sealed(
         "step-select-version",
         SELECTED,
-        ("tc1", batten::mutate::schema::build_flags()),
+        (
+            "tc1",
+            batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()),
+        ),
         &[],
     );
     common::write(&repo, "data.txt", "the fixture moved\n");
@@ -456,7 +462,10 @@ fn an_unstamped_format_is_judged_by_its_digests() {
     let repo = selected_tree_sealed(
         "step-select-unstamped",
         SELECTED,
-        ("", batten::mutate::schema::build_flags()),
+        (
+            "",
+            batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()),
+        ),
         &[],
     );
     let census = judged(&repo, "").census;
@@ -480,6 +489,7 @@ fn judged(repo: &std::path::Path, env: &str) -> batten::mutate::resume::Judged {
     batten::durable::unsynced_in_this_process();
     let resources = tree_ids(repo);
     resume::held_census_in(
+        &batten::loader::config::ParseCache::off(),
         &batten_facts::unit_store::OnDisk,
         repo,
         &reach_beside(repo),
@@ -606,7 +616,10 @@ fn key_another_label_over_the_same_digests_moves_nothing() {
     let repo = selected_tree_sealed(
         "step-key-label",
         SELECTED,
-        ("tc9", batten::mutate::schema::build_flags()),
+        (
+            "tc9",
+            batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()),
+        ),
         &[],
     );
     let judged = judged(&repo, "");
@@ -694,7 +707,8 @@ const TOOLCHAIN: &str = "1.100.1";
 /// Fails by: a flag change read as held.
 #[test]
 fn key_a_build_flag_drops_every_record_as_other_flags() {
-    let mut sealed_under = batten::mutate::schema::build_flags();
+    let mut sealed_under =
+        batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off());
     sealed_under.insert(
         String::from("RUSTFLAGS"),
         String::from("-Cdebug-assertions=on"),
@@ -747,7 +761,7 @@ fn reseal_tree(root: &std::path::Path) {
     let format = schema::Format {
         dirs: [(String::from("fix"), String::new())].into(),
         probed: [String::from("src/lib.rs")].into(),
-        flags: schema::build_flags(),
+        flags: schema::build_flags(&batten::loader::config::ParseCache::off()),
         digest: schema::DIGEST_VERSION.to_owned(),
         ..schema::Format::default()
     };
@@ -799,7 +813,7 @@ fn key_a_listed_directory_moves_its_reader_on_a_file_added() {
             SELECTED,
             (
                 batten::mutate::schema::DIGEST_VERSION,
-                batten::mutate::schema::build_flags(),
+                batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()),
             ),
             &[("fixtures/a.txt", "a fixture\n")],
         ),
@@ -869,7 +883,7 @@ fn key_an_include_in_a_same_named_function_never_run_moves_nothing() {
         &source,
         (
             batten::mutate::schema::DIGEST_VERSION,
-            batten::mutate::schema::build_flags(),
+            batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()),
         ),
         &[("store.txt", "what store::at holds\n")],
     );
@@ -1044,6 +1058,7 @@ fn the_census_reaches_the_lap_record() {
         schema::resource_ids(&batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree"))
             .expect("the fixture's content ids");
     let judged = resume::held_census_with(
+        &batten::loader::config::ParseCache::off(),
         &batten_facts::unit_store::OnDisk,
         &repo,
         &resources,
@@ -1336,6 +1351,7 @@ fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
     }
     let mut out = Vec::new();
     let keyed = batten::after_the_sweep_in(
+        &batten::loader::config::ParseCache::off(),
         &batten_facts::unit_store::OnDisk,
         (&repo, &reach_beside(&repo)),
         &[state],

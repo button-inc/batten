@@ -1,0 +1,29 @@
+requires = "^1.19"
+summary = "The integration cases that key a record by its build variables hand a fresh parse cache to `build_flags` and the census readers above it (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/tests/it/step_journal.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::mutate::schema::build_flags",
+    "schema::build_flags",
+    "resume::held_census_in",
+    "resume::held_census_with",
+    "batten::after_the_sweep_in",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn judged(repo: &Path) -> Census {
+    let note = "resume::held_census_in(repo)";
+    let other = shape::resume::held_census_in(repo);
+    resume::held_census_in(repo, batten::mutate::schema::build_flags())
+}
+"""
+after = """
+fn judged(repo: &Path) -> Census {
+    let note = "resume::held_census_in(repo)";
+    let other = shape::resume::held_census_in(repo);
+    resume::held_census_in(&batten::loader::config::ParseCache::off(), repo, batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()))
+}
+"""

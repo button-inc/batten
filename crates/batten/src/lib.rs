@@ -24377,6 +24377,7 @@ pub fn after_the_sweep(
 ///
 /// The store cannot be read, a pass cannot be written, or `out` cannot be.
 pub fn after_the_sweep_in(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     (root, base): (&Path, &Path),
     states: &[std::path::PathBuf],
@@ -24392,8 +24393,15 @@ pub fn after_the_sweep_in(
         states,
         resources,
         &|env: &str| {
-            let judged =
-                mutate::resume::held_census_over(stores, root, base, resources, env, build, index)?;
+            let judged = mutate::resume::held_census_over(
+                (cache, stores),
+                root,
+                base,
+                resources,
+                env,
+                build,
+                index,
+            )?;
             Ok((judged.held, judged.census))
         },
         out,

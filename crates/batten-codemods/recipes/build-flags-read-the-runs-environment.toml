@@ -1,0 +1,68 @@
+requires = "^1.19"
+summary = "A record's build variables are the run's (CLOUD-2904 AU30): `schema::build_flags` reads `cache.env().vars_os()`, and the functions between it and a holder of the run's parse cache (`held_census_over`, `held_census_in`, `held_census_with`, `after_the_sweep_in`, `sweep_format`) take it; the cases bind a fresh cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/replay.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "build_flags",
+    "schema::build_flags",
+    "crate::mutate::schema::build_flags",
+    "held_census_over",
+    "mutate::resume::held_census_over",
+    "held_census_in",
+    "held_census_with",
+    "after_the_sweep_in",
+    "sweep_format",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "pair-arguments", functions = [
+    "held_census_over",
+    "mutate::resume::held_census_over",
+  ], pair = [
+    "cache",
+    "stores",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::vars_os",
+  ], to = "cache.env().vars_os", within = [
+    "build_flags",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn build_flags() -> BTreeMap<String, String> {
+    let note = "batten_ambient::host::vars_os()";
+    build_flags_in(batten_ambient::host::vars_os())
+}
+
+fn held_census_in(root: &Path) -> String {
+    let kept = batten_ambient::host::vars_os();
+    let other = shape::build_flags();
+    digest(&build_flags())
+}
+
+fn select(cache: &crate::config::ParseCache, root: &Path) -> String {
+    held_census_in(root)
+}
+"""
+after = """
+pub fn build_flags(cache: &crate::config::ParseCache) -> BTreeMap<String, String> {
+    let note = "batten_ambient::host::vars_os()";
+    build_flags_in(cache.env().vars_os())
+}
+
+fn held_census_in(cache: &crate::config::ParseCache, root: &Path) -> String {
+    let kept = batten_ambient::host::vars_os();
+    let other = shape::build_flags();
+    digest(&build_flags(cache))
+}
+
+fn select(cache: &crate::config::ParseCache, root: &Path) -> String {
+    held_census_in(cache, root)
+}
+"""

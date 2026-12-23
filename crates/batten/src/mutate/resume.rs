@@ -1079,7 +1079,7 @@ pub fn build_inputs(
 fn run_variables(cache: &crate::config::ParseCache, root: &Path) -> String {
     format!(
         "{}\x1f{}",
-        flags_digest(&schema::build_flags()),
+        flags_digest(&schema::build_flags(cache)),
         env_digest(cache.env().vars_os(), &journal_env(cache, root))
     )
 }
@@ -1349,7 +1349,7 @@ pub fn held_census(
     let dump = cache.env().var(CENSUS_DUMP).map(std::ffi::OsString::from);
     // THE COMPILER IS ASKED ONLY WHERE A RECORD IS SEALED: an empty store
     // decides nothing a build could key.
-    let judged = held_census_with(stores, root, resources, env, || {
+    let judged = held_census_with(cache, stores, root, resources, env, || {
         case_build_digest(cache, root, resources).context("the compiler cannot be asked")
     })?;
     if let Some(dump) = dump {
@@ -1379,6 +1379,7 @@ pub struct Judged {
 /// The state directory cannot be named, a format's index cannot be read, or
 /// `build` fails.
 pub fn held_census_with(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1389,7 +1390,7 @@ pub fn held_census_with(
         .join("mutate")
         .join("schema")
         .join("reach");
-    held_census_in(stores, root, &base, resources, env, build)
+    held_census_in(cache, stores, root, &base, resources, env, build)
 }
 
 /// [`held_census_with`] over the reach store at `base`, named rather than
@@ -1400,6 +1401,7 @@ pub fn held_census_with(
 ///
 /// As [`held_census_with`].
 pub fn held_census_in(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     base: &Path,
@@ -1407,7 +1409,7 @@ pub fn held_census_in(
     env: &str,
     build: impl FnOnce() -> Result<String>,
 ) -> Result<Judged> {
-    held_census_over(stores, root, base, resources, env, build, None)
+    held_census_over((cache, stores), root, base, resources, env, build, None)
 }
 
 /// [`held_census_in`] over `index`, the tree's [`schema::dependency_index`]
@@ -1419,7 +1421,10 @@ pub fn held_census_in(
 ///
 /// As [`held_census_in`].
 pub fn held_census_over(
-    stores: &dyn batten_facts::unit_store::Stores,
+    (cache, stores): (
+        &crate::config::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+    ),
     root: &Path,
     base: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1449,7 +1454,7 @@ pub fn held_census_over(
     // [`format_build`]'s fold; the build half here is only what every build
     // shares. Whole, one lockfile bump re-keyed all 12,732 cases (lap 21).
     let build = build()?;
-    let flags = schema::build_flags();
+    let flags = schema::build_flags(cache);
     let mut formats: std::collections::BTreeMap<&str, Vec<&schema::Sealed>> =
         std::collections::BTreeMap::new();
     for record in &sealed {
