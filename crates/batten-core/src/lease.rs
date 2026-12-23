@@ -2269,10 +2269,8 @@ fn remote_name_from(lookup: &impl Fn(&str) -> Option<String>) -> String {
 /// a duration, and a zero TTL or beat would turn a lease into a spin rather than
 /// into a tighter test.
 #[must_use]
-pub fn env_secs(name: &str) -> Option<i64> {
-    batten_ambient::host::var(name)
-        .as_deref()
-        .and_then(positive_secs)
+pub fn env_secs(env: &batten_ambient::host::HostEnv, name: &str) -> Option<i64> {
+    env.var(name).as_deref().and_then(positive_secs)
 }
 
 /// [`env_secs`]'s reading of one value: a positive whole number of seconds.
@@ -2300,8 +2298,11 @@ fn positive_secs(raw: &str) -> Option<i64> {
 ///
 /// [`TermsMissing`], whose two variants are a fact about the clone and a
 /// could-not-look respectively. The distinction is the whole point; see its docs.
-pub fn terms(root: &Path) -> std::result::Result<Terms, TermsMissing> {
-    let name = remote_name();
+pub fn terms(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> std::result::Result<Terms, TermsMissing> {
+    let name = remote_name_from(&|name| env.var(name));
     let remotes = crate::git::remotes(root)
         .map_err(|err| TermsMissing::Unreadable(format!("cannot read this repository: {err}")))?;
     let url = remotes
@@ -2337,10 +2338,10 @@ pub fn terms(root: &Path) -> std::result::Result<Terms, TermsMissing> {
     // Each falls back to the shipped default rather than to zero: a TTL of zero
     // is a lease that has already lapsed, which would report as a fleet with no
     // lease at all rather than as a misconfiguration.
-    if let Some(ttl) = env_secs("LAND_LOCK_TTL") {
+    if let Some(ttl) = env_secs(env, "LAND_LOCK_TTL") {
         resolved.ttl = ttl;
     }
-    if let Some(beat) = env_secs("LAND_LOCK_HEARTBEAT") {
+    if let Some(beat) = env_secs(env, "LAND_LOCK_HEARTBEAT") {
         resolved.beat = beat;
     }
     // **THE RELATION IS THE SAFETY PROPERTY, AND IT WAS PROSE.** `Terms`' own
@@ -2369,7 +2370,7 @@ pub fn terms(root: &Path) -> std::result::Result<Terms, TermsMissing> {
     // holder is alive. That is the same two-landers outcome the measurement above
     // describes, reached by an env var rather than by two.
     bound_the_relation(&mut resolved);
-    if let Some(reference) = batten_ambient::host::var("LAND_LOCK_BRANCH") {
+    if let Some(reference) = env.var("LAND_LOCK_BRANCH") {
         resolved.reference = format!("refs/heads/{reference}");
     }
     Ok(resolved)
@@ -2458,6 +2459,7 @@ pub struct Paired(std::sync::Mutex<Option<(std::path::PathBuf, Terms, Observed)>
 /// succeeded is worth pairing, because only that one has something for the
 /// second column to agree with.
 fn paired_reading(
+    env: &batten_ambient::host::HostEnv,
     paired: &Paired,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -2468,7 +2470,7 @@ fn paired_reading(
     if let Some((_, resolved, observed)) = held.as_ref().filter(|(at, ..)| at == root) {
         return Some((resolved.clone(), observed.clone()));
     }
-    let resolved = terms(root).ok()?;
+    let resolved = terms(env, root).ok()?;
     let observed = observe(fixture, &resolved).ok()?;
     *held = Some((root.to_path_buf(), resolved.clone(), observed.clone()));
     Some((resolved, observed))
@@ -2526,6 +2528,7 @@ pub enum Asked {
 /// is never "is this current", it is "do these two answers describe one lease".
 #[must_use]
 pub fn adjudicate(
+    env: &batten_ambient::host::HostEnv,
     paired: &Paired,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
@@ -2534,7 +2537,7 @@ pub fn adjudicate(
     now: i64,
 ) -> Option<(i32, String)> {
     let unknown = Some((crate::exit::ExitCode::Internal.code(), String::new()));
-    let Some((_resolved, observed)) = paired_reading(paired, fixture, root) else {
+    let Some((_resolved, observed)) = paired_reading(env, paired, fixture, root) else {
         return unknown;
     };
     match asked {
@@ -5106,6 +5109,7 @@ mod tests {
         let stand = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
             adjudicate(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
@@ -5117,6 +5121,7 @@ mod tests {
         );
         assert_eq!(
             adjudicate(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
@@ -5132,6 +5137,7 @@ mod tests {
         let stand = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
             adjudicate(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
@@ -5147,6 +5153,7 @@ mod tests {
         let stand = standing(&[(&reference, &junk.id)], vec![junk.clone()]);
         assert_eq!(
             adjudicate(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
@@ -5173,6 +5180,7 @@ mod tests {
         let stand = standing(&[], Vec::new());
         assert_eq!(
             adjudicate(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
                 &crate::fsio::files::Disk,
                 stand.forge(),
@@ -5186,6 +5194,7 @@ mod tests {
         let restood = standing(&[(&reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
             adjudicate(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
                 &crate::fsio::files::Disk,
                 restood.forge(),
@@ -5200,6 +5209,7 @@ mod tests {
         assert_eq!(stand.borrow().asked.len(), 1, "one discovery, no lease ref");
         assert_eq!(
             adjudicate(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &super::Paired::default(),
                 &crate::fsio::files::Disk,
                 restood.forge(),
@@ -5212,6 +5222,7 @@ mod tests {
         );
         assert_eq!(
             adjudicate(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
                 &crate::fsio::files::Disk,
                 restood.forge(),
@@ -5230,7 +5241,7 @@ mod tests {
     fn a_beat_renews_the_lease_this_clone_holds() {
         let dir = leased_clone("beat");
         let holder = own_holder(&dir);
-        let terms = terms(&dir).expect("terms");
+        let terms = terms(&batten_ambient::host::HostEnv::default().sealed(), &dir).expect("terms");
         let lease = lease_of(&held_by(&holder, ""));
         let stand = standing(&[(&terms.reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
@@ -5343,30 +5354,43 @@ mod tests {
         assert_eq!(positive_secs("soon"), None);
     }
 
-    /// The process variable is read: the test runner exports the package's
-    /// version components for every case it runs, so each is a variable whose
-    /// value the case knows without setting it, and some component of a
-    /// released version is positive.
+    /// The variable is read from the environment handed in (CLOUD-2904
+    /// AU30), never the process's: a sealed environment stating it is read,
+    /// one leaving it unset answers nothing.
     ///
-    /// Fails by: any constant answer in place of the read.
+    /// Fails by: any constant answer in place of the read, or a process read.
     #[test]
     fn a_variable_in_the_environment_is_read_as_seconds() {
-        let components = [
-            ("CARGO_PKG_VERSION_PATCH", env!("CARGO_PKG_VERSION_PATCH")),
-            ("CARGO_PKG_VERSION_MINOR", env!("CARGO_PKG_VERSION_MINOR")),
-            ("CARGO_PKG_VERSION_MAJOR", env!("CARGO_PKG_VERSION_MAJOR")),
-        ];
-        let (name, value) = components
-            .iter()
-            .find(|(_, value)| positive_secs(value).is_some())
-            .expect("the premise: a released version has a positive component");
-        assert_eq!(
-            batten_ambient::host::var(name).as_deref(),
-            Some(*value),
-            "the premise: the runner exports the package version"
-        );
-        assert_eq!(env_secs(name), positive_secs(value));
-        assert_eq!(env_secs("BATTEN_NO_SUCH_VARIABLE_ANYWHERE"), None);
+        let stated = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("AU30_LEASE_SECS", "45");
+        assert_eq!(env_secs(&stated, "AU30_LEASE_SECS"), Some(45));
+        let sealed = batten_ambient::host::HostEnv::default().sealed();
+        assert_eq!(env_secs(&sealed, "AU30_LEASE_SECS"), None);
+    }
+
+    /// A clone's lease terms are read from the environment handed in
+    /// (CLOUD-2904 AU30): the branch, TTL and beat it states, and the remote
+    /// it names, are the terms' own.
+    ///
+    /// Fails by: a process read, where none of them is set.
+    #[test]
+    fn the_terms_are_the_ones_the_environment_states() {
+        let dir = scratch("terms-env");
+        crate::gitwrite::init_on_main(&dir).expect("init");
+        crate::git::set_config_local(&dir, "remote.au30.url", "https://example.invalid/au30.git")
+            .expect("a remote");
+        let env = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("LAND_LOCK_REMOTE", "au30")
+            .set("LAND_LOCK_BRANCH", "au30-lock")
+            .set("LAND_LOCK_TTL", "400");
+        let resolved = terms(&env, &dir)
+            .map_err(|missing| missing.say("au30"))
+            .expect("terms");
+        assert_eq!(resolved.remote, "https://example.invalid/au30.git");
+        assert_eq!(resolved.reference, "refs/heads/au30-lock");
+        assert_eq!(resolved.ttl, 400);
     }
 
     /// GIT-OVER-HTTP TAKES `Basic`, AND THIS SENT `Bearer` — so a configured
@@ -6504,7 +6528,7 @@ mod tests {
             "https://example.invalid/r.git",
         )
         .expect("a remote");
-        let resolved = terms(&dir)
+        let resolved = terms(&batten_ambient::host::HostEnv::default().sealed(), &dir)
             .map_err(|missing| missing.say("origin"))
             .expect("terms");
         assert_eq!(resolved.remote, "https://example.invalid/r.git");

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "279c5f1e6dab480f23228287d74e0198b0f476abe39499f4aa5acbe8359398a2" }
+engine = { source = "eeeb83b632d11bf36360091c0f062b784cc9fa05c1d0224284bfaf62c33f9bfb" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23374,3 +23374,11 @@ file = "crates/batten-codemods/recipes/parse-reads-the-runs-environment.toml"
 [[codemod]]
 name = "parse-cases-hand-a-sealed-environment"
 file = "crates/batten-codemods/recipes/parse-cases-hand-a-sealed-environment.toml"
+
+[[codemod]]
+name = "lease-terms-read-the-environment-handed"
+file = "crates/batten-codemods/recipes/lease-terms-read-the-environment-handed.toml"
+
+[[codemod]]
+name = "lease-terms-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/lease-terms-take-the-runs-cache.toml"

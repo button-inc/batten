@@ -1,0 +1,52 @@
+requires = "^1.19"
+summary = "A clone's lease terms and timing knobs are read from the environment handed in, never the process's (CLOUD-2904 AU30): `lease::terms`, `env_secs`, `paired_reading` and `adjudicate` take it; cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten-core/src/lease.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "terms",
+    "env_secs",
+    "paired_reading",
+    "adjudicate",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "terms",
+    "env_secs",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn env_secs(name: &str) -> Option<i64> {
+    let note = "batten_ambient::host::var(name)";
+    batten_ambient::host::var(name).as_deref().and_then(positive_secs)
+}
+
+pub fn terms(root: &Path) -> Result<Terms, TermsMissing> {
+    let ttl = env_secs("LAND_LOCK_TTL");
+    let other = shape::terms(root);
+    Ok(Terms::default())
+}
+
+fn holder() -> String {
+    batten_ambient::host::var("HOSTNAME").unwrap_or_default()
+}
+"""
+after = """
+pub fn env_secs(env: &batten_ambient::host::HostEnv, name: &str) -> Option<i64> {
+    let note = "batten_ambient::host::var(name)";
+    env.var(name).as_deref().and_then(positive_secs)
+}
+
+pub fn terms(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Terms, TermsMissing> {
+    let ttl = env_secs(env, "LAND_LOCK_TTL");
+    let other = shape::terms(root);
+    Ok(Terms::default())
+}
+
+fn holder() -> String {
+    batten_ambient::host::var("HOSTNAME").unwrap_or_default()
+}
+"""

@@ -15057,7 +15057,7 @@ fn run_lease(
     if let cli::LeaseCommand::Carries { head } = &command {
         return run_lease_carries(cache, fixture, root, overrides, head, out, err);
     }
-    let terms = match lease::terms(root) {
+    let terms = match lease::terms(&cache.env(), root) {
         Ok(terms) => terms,
         // A CLONE WITH NO REMOTE IS AN ANSWER FOR THE READ ARMS, and the type
         // above says why. The five arms that reach `swap` still refuse below,
@@ -15119,14 +15119,14 @@ fn run_lease(
         }
         cli::LeaseCommand::Check => run_lease_check(fixture, &terms, now, out, err),
         cli::LeaseCommand::Status { json } => {
-            run_lease_status((cache.files(), root), fixture, &terms, json, now, out, err)
+            run_lease_status((cache, root), fixture, &terms, json, now, out, err)
         }
         cli::LeaseCommand::Peek { field } => run_lease_peek(fixture, &terms, &field, now, out, err),
         cli::LeaseCommand::Held => {
             run_lease_held(cache.files(), fixture, root, &terms, now, out, err)
         }
         cli::LeaseCommand::Acquire { branch } => run_lease_acquire(
-            (cache.files(), fixture),
+            (cache, cache.files(), fixture),
             root,
             &terms,
             &branch,
@@ -15895,7 +15895,8 @@ fn lease_wait_pause(cache: &crate::config::ParseCache, root: &Path) -> u32 {
     {
         return declared;
     }
-    let ttl = lease::terms(root).map_or_else(|_| lease::Terms::default().ttl, |terms| terms.ttl);
+    let ttl = lease::terms(&cache.env(), root)
+        .map_or_else(|_| lease::Terms::default().ttl, |terms| terms.ttl);
     u32::try_from(ttl.max(0)).unwrap_or(u32::MAX)
 }
 
@@ -16854,7 +16855,7 @@ fn record_a_landing_at_entry(
         "land: entry — the trunk already holds {}; recording the landing a lap did not",
         short(&head)
     )?;
-    hand_back_the_lease(files, fixture, root, branch, out);
+    hand_back_the_lease(cache, files, fixture, root, branch, out);
     retire_the_branch(files, fixture, root, url, reference, branch, out)?;
     Ok(Some(ExitCode::Success))
 }
@@ -16902,7 +16903,7 @@ fn publish_at_landing_entry(
     let local = git::head_commit(root).ok();
     let read = push_read(fixture, &repo, branch);
     let rival = || {
-        let reading = lease_reading(cache.files(), fixture, root);
+        let reading = lease_reading(cache, cache.files(), fixture, root);
         lease_rival(
             reading
                 .as_ref()
@@ -16999,7 +17000,7 @@ fn reconcile_at_entry(
     };
     // ASKED LAST, only once there is something to undo: the lease read is a
     // round trip to the remote, and most entries have nothing to reconcile.
-    if !no_rival_holds_lease(files, fixture, root) {
+    if !no_rival_holds_lease(cache, files, fixture, root) {
         return Ok(());
     }
     abandon_runs(
@@ -17635,7 +17636,7 @@ fn run_on_stop(
         .ok()
         .map(|(_, holder)| holder);
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    let mine = match (&holder, lease::terms(root)) {
+    let mine = match (&holder, lease::terms(&cache.env(), root)) {
         // THROUGH `lease::holds_now`, the one reading of "is it still mine": a
         // released or expired lease is not held (review of #848).
         (Some(holder), Ok(terms)) => lease::observe(fixture, &terms)
@@ -17703,7 +17704,7 @@ fn run_on_stop(
                     )?;
                 }
             }
-            land::StopAct::HandBackLease => match (&holder, lease::terms(root)) {
+            land::StopAct::HandBackLease => match (&holder, lease::terms(&cache.env(), root)) {
                 (Some(holder), Ok(terms)) => {
                     lease_hand_back(cache.files(), fixture, root, &terms, holder, now);
                     writeln!(out, "land: the landing lease is handed back")?;
@@ -17844,7 +17845,7 @@ fn settle_the_bet(
     // trunk, and on a stale ref `base_on_main` reads FALSE for a base that has in
     // fact landed — which sends `speculation::settle` toward `Lost` and unwinds a
     // bet that actually won. See `advance_trunk`.
-    advance_trunk(cache.lap_memo(), fixture, root, reference);
+    advance_trunk(cache, cache.lap_memo(), fixture, root, reference);
     // `land::tracking_ref`, not a second spelling of it — and the second
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
@@ -17861,7 +17862,7 @@ fn settle_the_bet(
     // of the trunk is true whoever placed the bet, and both arms below would
     // misread it.
     let base_on_main = speculation::carries(root, &base, &tracking);
-    let live = bet_liveness(cache.files(), fixture, root, branch, &base);
+    let live = bet_liveness(cache, cache.files(), fixture, root, branch, &base);
 
     match speculation::settle(bet, main_now.as_deref(), base_on_main, live) {
         speculation::Settle::Landed => {
@@ -17904,13 +17905,14 @@ fn settle_the_bet(
 /// whether the base is still on that branch. Failing open here would make a
 /// network blip the thing that lands somebody else's work.
 fn bet_liveness(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     base: &str,
 ) -> speculation::Live {
-    let Ok(terms) = lease::terms(root) else {
+    let Ok(terms) = lease::terms(&cache.env(), root) else {
         return speculation::Live::Unreadable;
     };
     let Ok(observed) = lease::observe(fixture, &terms) else {
@@ -18271,6 +18273,7 @@ fn note_the_cooldown(
 /// row fetched it a fourth time; the first fetch answers all of them, and
 /// [`land::LapMemo::take_advanced`] hands it to that Replay.
 fn advance_trunk(
+    cache: &crate::config::ParseCache,
     memo: &land::LapMemo,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -18278,7 +18281,7 @@ fn advance_trunk(
 ) {
     let tracking = crate::lease::tracking_ref(reference);
     memo.advance_with(&tracking, || {
-        lease::terms(root).ok().and_then(|terms| {
+        lease::terms(&cache.env(), root).ok().and_then(|terms| {
             land::advance(fixture, root, &terms.remote, reference, &tracking).ok()
         })
     });
@@ -18295,7 +18298,7 @@ fn unwind_the_bet(
 ) -> Result<Option<ExitCode>> {
     // BEFORE THE TRACKING REF IS READ, because the arm below rebases onto it and
     // the drop set is computed from it. See `advance_trunk`.
-    advance_trunk(cache.lap_memo(), fixture, root, reference);
+    advance_trunk(cache, cache.lap_memo(), fixture, root, reference);
     // DERIVED HERE rather than handed in, which is one argument and one
     // duplicated derivation fewer: both are functions of what this already
     // holds, and the caller's copies are the same two calls.
@@ -18423,7 +18426,7 @@ fn place_the_bet(
     if bet.live() {
         return Ok(());
     }
-    let Some(candidate) = holder_head(cache.files(), fixture, root, branch) else {
+    let Some(candidate) = holder_head(cache, cache.files(), fixture, root, branch) else {
         return Ok(());
     };
     if !bet.would_rebet(&candidate) {
@@ -18433,7 +18436,7 @@ fn place_the_bet(
     // trunk and were being asked of the previous lap's. See `advance_trunk`: the
     // second guard's own comment reasons that "`run_land_replay` immediately
     // fetches a fresh trunk", which it does — one step AFTER this runs.
-    advance_trunk(cache.lap_memo(), fixture, root, reference);
+    advance_trunk(cache, cache.lap_memo(), fixture, root, reference);
     // THIS LANDING ALREADY DECLINED TO PUBLISH ONE (CLOUD-1681). The `Push`
     // precheck unwound a bet that reached the publish, so betting again buys
     // nothing before this branch lands and costs another unwind at the same row.
@@ -18535,12 +18538,13 @@ fn place_the_bet(
 /// lease this branch holds itself. [`place_the_bet`]'s header says why they all
 /// take the same exit.
 fn holder_head(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
 ) -> Option<String> {
-    let terms = lease::terms(root).ok()?;
+    let terms = lease::terms(&cache.env(), root).ok()?;
     let observed = lease::observe(fixture, &terms).ok()?;
     // A LIVE HOLD ONLY (CLOUD-2242). Every lap of #1132 speculated on a branch
     // whose lease had lapsed hours before, because a parsed body was read as a
@@ -18624,7 +18628,7 @@ fn run_land_lease(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let terms = match lease::terms(root) {
+    let terms = match lease::terms(&cache.env(), root) {
         Ok(terms) => terms,
         Err(missing) => {
             // `say` rather than `Display`, which this type deliberately does not
@@ -18643,7 +18647,7 @@ fn run_land_lease(
         }
     };
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    run_lease_acquire((files, fixture), root, &terms, branch, now, out, err)
+    run_lease_acquire((cache, files, fixture), root, &terms, branch, now, out, err)
 }
 
 /// What the merge confirmation decided, and the third arm is why it is a type.
@@ -18716,7 +18720,7 @@ fn landed_for_real(
             // Before the retirement rather than after: a hand-back that fails is
             // best-effort either way, and doing it first means a slow remote
             // delete cannot widen the window another branch waits through.
-            hand_back_the_lease(files, fixture, root, branch, out);
+            hand_back_the_lease(cache, files, fixture, root, branch, out);
             // THE BRANCH HAS DONE ITS WHOLE JOB (CLOUD-349, CLOUD-1471). Only
             // here, never on a stop: an abandoned branch is evidence and has to
             // survive, while a landed one left behind is how a short-lived branch
@@ -19870,10 +19874,10 @@ fn verify_stall(
             .var(step::TASK_PID)
             .and_then(|raw| raw.trim().parse::<u32>().ok())
     })?;
-    let beat = lease::terms(root)
+    let beat = lease::terms(&cache.env(), root)
         .ok()
         .map(|terms| terms.beat)
-        .or_else(|| lease::env_secs("LAND_LOCK_HEARTBEAT"))
+        .or_else(|| lease::env_secs(&cache.env(), "LAND_LOCK_HEARTBEAT"))
         .filter(|secs| *secs > 0)
         .unwrap_or_else(|| lease::Terms::default().beat);
     let git_dir = crate::git::found_store_git_dir(root)?;
@@ -21421,13 +21425,14 @@ fn run_land_entry_gates(
 /// makes a good outcome look broken. A lease this clone does not hold is not an
 /// error either — `lease_hand_back` already decides that.
 fn hand_back_the_lease(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
     out: &mut dyn Write,
 ) {
-    let Ok(terms) = lease::terms(root) else {
+    let Ok(terms) = lease::terms(&cache.env(), root) else {
         return;
     };
     let Ok((_, holder)) = lease_identity(files, root) else {
@@ -21658,7 +21663,7 @@ fn run_land_wait(
     // or on a forge fault; a budget of asks was a deadline in other units, and a
     // CI path longer than it was abandoned on every lap.
     let trunk = trunk_watch(reference, &base, &config.repo, config.interval);
-    let holding = Heartbeat::for_clone(cache.files(), fixture, root);
+    let holding = Heartbeat::for_clone(cache, cache.files(), fixture, root);
     let primed = wait_primer(
         cache.lap_memo().take_reading(&config.repo, &sha),
         fresh_ready,
@@ -21905,6 +21910,7 @@ struct Heartbeat<'clone> {
 
 impl<'clone> Heartbeat<'clone> {
     fn for_clone(
+        cache: &crate::config::ParseCache,
         files: &'clone dyn crate::fsio::files::Files,
         fixture: &'clone crate::rest::Fixture,
         root: &'clone Path,
@@ -21913,7 +21919,7 @@ impl<'clone> Heartbeat<'clone> {
             files,
             root,
             fixture,
-            terms: lease::terms(root).ok(),
+            terms: lease::terms(&cache.env(), root).ok(),
             git_dir: crate::git::found_store_git_dir(root),
             pid: std::process::id(),
             last: std::sync::atomic::AtomicI64::new(0),
@@ -22137,7 +22143,9 @@ fn asks_before_the_step(
         {
             Ok(Answered::Lap)
         }
-        Some(pipeline::Precheck::LeaseHeld) if !still_holds_lease(cache.files(), fixture, root) => {
+        Some(pipeline::Precheck::LeaseHeld)
+            if !still_holds_lease(cache, cache.files(), fixture, root) =>
+        {
             // The refusal is written HERE rather than by the caller, because the
             // lap's arms are then one shape: unwind, then lap or stop. Pointer
             // only (rule 4) — the branch and the reason, never the lease body.
@@ -22225,11 +22233,12 @@ fn asks_before_the_step(
 /// open on these because the cost is a wasted matrix, but the cost here is two
 /// landers writing one trunk (`pipeline::Precheck::LeaseHeld`).
 fn still_holds_lease(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> bool {
-    lease_reading(files, fixture, root)
+    lease_reading(cache, files, fixture, root)
         .is_some_and(|(observed, holder, now)| lease::holds_now(&observed, &holder, now))
 }
 
@@ -22238,11 +22247,12 @@ fn still_holds_lease(
 /// complementary questions of. `None` is could-not-look, which both read as
 /// `false`.
 fn lease_reading(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> Option<(lease::Observed, String, i64)> {
-    let terms = lease::terms(root).ok()?;
+    let terms = lease::terms(&cache.env(), root).ok()?;
     let (_, holder) = lease_identity(files, root).ok()?;
     let observed = lease::observe(fixture, &terms).ok()?;
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
@@ -22258,11 +22268,12 @@ fn lease_reading(
 /// is: the cost of acting wrongly is another lander's matrix, of not acting a
 /// matrix this landing's own push makes moot.
 fn no_rival_holds_lease(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> bool {
-    lease_reading(files, fixture, root).is_some_and(|(observed, holder, now)| {
+    lease_reading(cache, files, fixture, root).is_some_and(|(observed, holder, now)| {
         lease::authorises_this_clone(&observed, &holder, now)
     })
 }
@@ -22279,8 +22290,8 @@ fn no_rival_holds_lease(
 /// between consecutive check-run completions over the six most recently merged
 /// PRs when it was set. Deliberately generous: this exists to catch NEVER, not
 /// slow, and the cost of catching slow is a landing killed for being healthy.
-fn lease_stall_beats() -> i64 {
-    lease::env_secs("LAND_LOCK_STALL_BEATS").unwrap_or(60)
+fn lease_stall_beats(cache: &crate::config::ParseCache) -> i64 {
+    lease::env_secs(&cache.env(), "LAND_LOCK_STALL_BEATS").unwrap_or(60)
 }
 
 /// `lease check`: the lease ref is free, or a live and well-formed hold.
@@ -22371,7 +22382,7 @@ fn report_health(
 /// question about THIS clone costs every branch in it.
 /// `clone` is this clone's filesystem and root: where its holder id is kept.
 fn run_lease_status(
-    clone: (&dyn crate::fsio::files::Files, &Path),
+    (cache, root): (&crate::config::ParseCache, &Path),
     fixture: &crate::rest::Fixture,
     terms: &lease::Terms,
     json: bool,
@@ -22470,7 +22481,7 @@ fn run_lease_status(
         .filter(|advance| *advance > 0)
     {
         let stalled = now - advance;
-        if stalled >= lease_stall_beats() * terms.beat {
+        if stalled >= lease_stall_beats(cache) * terms.beat {
             fields.push(("stalled", stalled.to_string()));
         }
     }
@@ -22484,7 +22495,7 @@ fn run_lease_status(
     // the reason its own header gives: the `lease-status` recorder column asks
     // the identical question, and two spellings of it are how the shell and the
     // engine came to disagree about one lease.
-    let (files, root) = clone;
+    let files = cache.files();
     let holder = match lease_identity(files, root) {
         Ok((_, holder)) => holder,
         Err(reason) => {
@@ -22646,7 +22657,11 @@ fn run_lease_held(
 /// part a rival can get wrong; what is dropped is a sleep, which is the part the
 /// caller owns.
 fn run_lease_acquire(
-    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
+    (cache, files, fixture): (
+        &crate::config::ParseCache,
+        &dyn crate::fsio::files::Files,
+        &crate::rest::Fixture,
+    ),
     root: &Path,
     terms: &lease::Terms,
     branch: &str,
@@ -22693,7 +22708,7 @@ fn run_lease_acquire(
         &holder,
         held_for,
         progress_for,
-        lease_stall_beats(),
+        lease_stall_beats(cache),
         now,
     ) {
         lease::Turn::Mine => {
@@ -22942,8 +22957,8 @@ struct LeaseHoldEnv {
 impl LeaseHoldEnv {
     fn read(cache: &crate::config::ParseCache) -> Self {
         Self {
-            stall_beats: lease_stall_beats(),
-            hang_beats: lease::env_secs("LAND_LOCK_HANG_BEATS").unwrap_or(3),
+            stall_beats: lease_stall_beats(cache),
+            hang_beats: lease::env_secs(&cache.env(), "LAND_LOCK_HANG_BEATS").unwrap_or(3),
             served: cache
                 .env()
                 .var("LAND_LOCK_HOLDER_PID")
@@ -45752,6 +45767,7 @@ mod tests {
         );
         let cache = crate::config::ParseCache::off();
         super::advance_trunk(
+            &crate::config::ParseCache::off(),
             cache.lap_memo(),
             &crate::rest::Fixture::live().with_answering(answering),
             &repo,

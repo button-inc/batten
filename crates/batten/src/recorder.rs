@@ -556,6 +556,7 @@ pub fn evaluate(
                 // column whose expression could not resolve must record
                 // could-not-look rather than quietly answering about the lease.
                 Ask::LeaseStatus => crate::lease::adjudicate(
+                    &context.cache.env(),
                     &context.lease,
                     context.cache.files(),
                     fixture,
@@ -564,6 +565,7 @@ pub fn evaluate(
                     context.now,
                 )?,
                 Ask::LeaseSuccessor => crate::lease::adjudicate(
+                    &context.cache.env(),
                     &context.lease,
                     context.cache.files(),
                     fixture,
