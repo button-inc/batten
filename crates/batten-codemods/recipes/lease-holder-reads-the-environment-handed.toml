@@ -1,0 +1,50 @@
+requires = "^1.20"
+summary = "A clone's lease holder id is minted with the host the environment handed in names (CLOUD-2904 AU30): `Local::holder` takes the environment after `self`, `lease::identity` and `lease::beat` take it first; cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten-core/src/lease.rs"]
+steps = [
+  { primitive = "add-method-argument", method = "holder", param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "add-leading-argument", functions = [
+    "identity",
+    "beat",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "holder",
+  ] },
+]
+
+[[fixtures]]
+before = """
+impl Local {
+    pub fn holder(&self) -> String {
+        let note = "batten_ambient::host::var(name)";
+        batten_ambient::host::var("HOSTNAME").unwrap_or_default()
+    }
+}
+
+pub fn identity(files: &dyn Files, root: &Path) -> String {
+    Local::under(files, root).holder()
+}
+
+pub fn beat(files: &dyn Files, root: &Path) -> String {
+    identity(files, root)
+}
+"""
+after = """
+impl Local {
+    pub fn holder(&self, env: &batten_ambient::host::HostEnv) -> String {
+        let note = "batten_ambient::host::var(name)";
+        env.var("HOSTNAME").unwrap_or_default()
+    }
+}
+
+pub fn identity(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path) -> String {
+    Local::under(files, root).holder(env)
+}
+
+pub fn beat(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path) -> String {
+    identity(env, files, root)
+}
+"""

@@ -391,6 +391,40 @@
           ]
         },
         {
+          "description": "The method `method` takes `param` right after its `self`, and every\nmethod call of that name passes `arg` first, `test_arg` in test code\n(schema 1.20): a run's value threaded into a method.",
+          "type": "object",
+          "properties": {
+            "arg": {
+              "description": "What a call passes.",
+              "type": "string"
+            },
+            "method": {
+              "description": "The method, by name.",
+              "type": "string"
+            },
+            "param": {
+              "description": "The parameter, as written (`env: &HostEnv`).",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "add-method-argument"
+            },
+            "test_arg": {
+              "description": "What a call in test code passes.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "method",
+            "param",
+            "arg",
+            "test_arg"
+          ]
+        },
+        {
           "description": "Each argument-less method call `recv.m()`, `m` one of `methods`,\nbecomes `{to}m(&recv)` (schema 1.17): `path.exists()` asked of the seam\na function holds as `files.exists(&path)`.",
           "type": "object",
           "properties": {

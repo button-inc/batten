@@ -1,0 +1,42 @@
+requires = "^1.20"
+summary = "The engine's lease identity and beat calls hand the run's environment (CLOUD-2904 AU30): a holder of the run's parse cache passes `&cache.env()`, the heartbeat its own kept environment"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "lease_identity",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "add-leading-argument", functions = [
+    "lease::beat",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&self.env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn bet_liveness(cache: &ParseCache, files: &dyn Files, root: &Path) {
+    let note = "lease_identity(files, root)";
+    let Ok((_, ours)) = lease_identity(files, root) else {
+        return;
+    };
+}
+
+impl Heartbeat<'_> {
+    fn tick(&self) {
+        let _ = lease::beat(self.files, self.root);
+    }
+}
+"""
+after = """
+fn bet_liveness(cache: &ParseCache, files: &dyn Files, root: &Path) {
+    let note = "lease_identity(files, root)";
+    let Ok((_, ours)) = lease_identity(&cache.env(), files, root) else {
+        return;
+    };
+}
+
+impl Heartbeat<'_> {
+    fn tick(&self) {
+        let _ = lease::beat(&self.env, self.files, self.root);
+    }
+}
+"""

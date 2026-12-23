@@ -952,8 +952,9 @@ fn a_clones_holder_id_is_minted_and_read_back_in_the_run_filesystem() {
     gix::init(&dir).expect("init");
     let files = batten::fsio::files::Memory::new();
 
-    let (local, first) = batten::lease::identity(&files, &dir).expect("an identity");
-    let (_, second) = batten::lease::identity(&files, &dir).expect("an identity");
+    let env = batten_ambient::host::HostEnv::default().sealed();
+    let (local, first) = batten::lease::identity(&env, &files, &dir).expect("an identity");
+    let (_, second) = batten::lease::identity(&env, &files, &dir).expect("an identity");
 
     assert_eq!(first, second, "the second ask reads the minted id back");
     assert!(

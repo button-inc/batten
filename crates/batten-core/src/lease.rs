@@ -2556,7 +2556,7 @@ pub fn adjudicate(
             let Ok(git_dir) = crate::git::store_git_dir(root) else {
                 return unknown;
             };
-            let Ok(holder) = Local::under(files, &git_dir).holder() else {
+            let Ok(holder) = Local::under(files, &git_dir).holder(env) else {
                 return unknown;
             };
             // A REF THAT WILL NOT PARSE IS COULD-NOT-LOOK ON THIS COLUMN, never
@@ -2834,6 +2834,7 @@ pub enum Beat {
 
 #[must_use]
 pub fn beat(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -2841,7 +2842,7 @@ pub fn beat(
     progress: Option<&str>,
     now: i64,
 ) -> Beat {
-    let Ok((_, holder)) = identity(files, root) else {
+    let Ok((_, holder)) = identity(env, files, root) else {
         return Beat::Quiet;
     };
     let Ok(observed) = observe(fixture, terms) else {
@@ -3068,7 +3069,7 @@ impl<'files> Local<'files> {
     /// holder id that fell back to a constant would let two clones that both
     /// failed to write one recognise each other's leases as their own, which is
     /// the two-holders bug arriving through the identity rather than the CAS.
-    pub fn holder(&self) -> Result<String> {
+    pub fn holder(&self, env: &batten_ambient::host::HostEnv) -> Result<String> {
         let path = self.dir.join("holder");
         if let Ok(existing) = self.files.source_text(&path) {
             let existing = existing.trim();
@@ -3078,7 +3079,7 @@ impl<'files> Local<'files> {
         }
         let minted = format!(
             "{}-{}-{}",
-            batten_ambient::host::var("HOSTNAME").unwrap_or_else(|| String::from("host")),
+            env.var("HOSTNAME").unwrap_or_else(|| String::from("host")),
             std::process::id(),
             nonce()
         );
@@ -4743,6 +4744,7 @@ pub fn carries(
 ///
 /// The repository cannot be read, or no holder id can be minted.
 pub fn identity<'files>(
+    env: &batten_ambient::host::HostEnv,
     files: &'files dyn crate::fsio::files::Files,
     root: &Path,
 ) -> std::result::Result<(Local<'files>, String), String> {
@@ -4750,7 +4752,7 @@ pub fn identity<'files>(
         .map_err(|err| format!("cannot read this repository: {err}"))?;
     let local = Local::under(files, &git_dir);
     let holder = local
-        .holder()
+        .holder(env)
         .map_err(|err| format!("cannot mint a holder id: {err}"))?;
     Ok((local, holder))
 }
@@ -4936,7 +4938,7 @@ mod tests {
             &crate::fsio::files::Disk,
             &crate::git::git_dir(root).expect("git dir"),
         )
-        .holder()
+        .holder(&batten_ambient::host::HostEnv::default().sealed())
         .expect("holder")
     }
 
@@ -5246,6 +5248,7 @@ mod tests {
         let stand = standing(&[(&terms.reference, &lease.id)], vec![lease.clone()]);
         assert_eq!(
             beat(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &crate::fsio::files::Disk,
                 stand.forge(),
                 &dir,
@@ -5267,6 +5270,7 @@ mod tests {
         let stand = standing(&[(&terms.reference, &theirs.id)], vec![theirs.clone()]);
         assert_eq!(
             beat(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &crate::fsio::files::Disk,
                 stand.forge(),
                 &dir,
@@ -6391,6 +6395,26 @@ mod tests {
         assert_eq!(local.held_for("seen", "def", 200), 0);
     }
 
+    /// A minted holder id names the host the environment handed in states
+    /// (CLOUD-2904 AU30), and `host` where it states none.
+    ///
+    /// Fails by: a process read, where the host's own `HOSTNAME` is named.
+    #[test]
+    fn a_holder_id_names_the_host_the_environment_states() {
+        let files = crate::fsio::files::Memory::new();
+        let named = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("HOSTNAME", "au30-host");
+        let minted = Local::under(&files, Path::new("/memory/named/.git"))
+            .holder(&named)
+            .expect("mint");
+        assert!(minted.starts_with("au30-host-"), "{minted}");
+        let unnamed = Local::under(&files, Path::new("/memory/unnamed/.git"))
+            .holder(&batten_ambient::host::HostEnv::default().sealed())
+            .expect("mint");
+        assert!(unnamed.starts_with("host-"), "{unnamed}");
+    }
+
     #[test]
     fn a_holder_id_is_minted_once_and_reused() {
         // `hold`, `held` and `release` are separate processes from the `acquire`
@@ -6399,8 +6423,15 @@ mod tests {
         use crate::fsio::files::Files as _;
         let files = crate::fsio::files::Memory::new();
         let local = Local::under(&files, Path::new("/memory/holder/.git"));
-        let first = local.holder().expect("mint");
-        assert_eq!(local.holder().expect("read"), first);
+        let first = local
+            .holder(&batten_ambient::host::HostEnv::default().sealed())
+            .expect("mint");
+        assert_eq!(
+            local
+                .holder(&batten_ambient::host::HostEnv::default().sealed())
+                .expect("read"),
+            first
+        );
         assert!(!first.is_empty());
         assert!(
             files.is_file(&local.dir.join("holder")),
@@ -6408,7 +6439,7 @@ mod tests {
         );
         // Two clones never share an id, and each names the process that minted it.
         let other = Local::under(&files, Path::new("/memory/holder-other/.git"))
-            .holder()
+            .holder(&batten_ambient::host::HostEnv::default().sealed())
             .expect("mint");
         assert_ne!(other, first);
         assert!(

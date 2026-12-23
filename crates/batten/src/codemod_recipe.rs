@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 19, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 20, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -291,6 +291,19 @@ pub enum Step {
         /// such a file is left.
         #[serde(default)]
         at: Option<usize>,
+    },
+    /// The method `method` takes `param` right after its `self`, and every
+    /// method call of that name passes `arg` first, `test_arg` in test code
+    /// (schema 1.20): a run's value threaded into a method.
+    AddMethodArgument {
+        /// The method, by name.
+        method: String,
+        /// The parameter, as written (`env: &HostEnv`).
+        param: String,
+        /// What a call passes.
+        arg: String,
+        /// What a call in test code passes.
+        test_arg: String,
     },
     /// Each argument-less method call `recv.m()`, `m` one of `methods`,
     /// becomes `{to}m(&recv)` (schema 1.17): `path.exists()` asked of the seam
@@ -766,17 +779,11 @@ fn door_step(
             crate::codemod::bind_at_entry(text, edition, &strs(within), statement)
         }
         Step::DropLintWaivers { lint } => crate::codemod::drop_lint_waivers(text, edition, lint),
-        Step::MethodToCall {
-            methods,
-            to,
-            within,
-        } => crate::codemod::method_to_call(text, edition, (&strs(methods), to), &strs(within)),
-        Step::AddStructField {
-            ty,
-            after,
-            field,
-            value,
-        } => crate::codemod::add_struct_field(text, edition, (ty, after), (field, value)),
+        item @ (Step::MethodToCall { .. }
+        | Step::AddMethodArgument { .. }
+        | Step::AddStructField { .. }
+        | Step::RemoveStructField { .. }
+        | Step::AddPatternAlternative { .. }) => item_step(item, text, edition),
         Step::RedirectChainRoot {
             root,
             methods,
@@ -823,6 +830,41 @@ fn door_step(
         Step::HereToParam { param, here } => {
             let here: Vec<&str> = here.iter().map(String::as_str).collect();
             crate::codemod::here_to_param(text, edition, param, &here)
+        }
+        _ => Ok(text.to_owned()),
+    }
+}
+
+/// The steps that change one item's shape — a struct's fields, a method's
+/// parameters and calls, a pattern's alternatives — split from [`door_step`].
+fn item_step(
+    step: &Step,
+    text: &str,
+    edition: crate::codemod::Edition,
+) -> Result<String, crate::codemod::CouldNotLook> {
+    match step {
+        Step::MethodToCall {
+            methods,
+            to,
+            within,
+        } => crate::codemod::method_to_call(text, edition, (&strs(methods), to), &strs(within)),
+        Step::AddMethodArgument {
+            method,
+            param,
+            arg,
+            test_arg,
+        } => crate::codemod::add_method_argument(text, edition, method, (param, arg, test_arg)),
+        Step::AddStructField {
+            ty,
+            after,
+            field,
+            value,
+        } => crate::codemod::add_struct_field(text, edition, (ty, after), (field, value)),
+        Step::RemoveStructField { ty, field } => {
+            crate::codemod::remove_struct_field(text, edition, ty, field)
+        }
+        Step::AddPatternAlternative { after, add } => {
+            crate::codemod::add_pattern_alternative(text, edition, after, add)
         }
         _ => Ok(text.to_owned()),
     }
@@ -883,12 +925,6 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             Step::ChainFlags { method, flags, to } => {
                 chain_flags(&text, edition, method, (flags, to))?
             }
-            Step::RemoveStructField { ty, field } => {
-                crate::codemod::remove_struct_field(&text, edition, ty, field)?
-            }
-            Step::AddPatternAlternative { after, add } => {
-                crate::codemod::add_pattern_alternative(&text, edition, after, add)?
-            }
             Step::CollapseChain {
                 root,
                 methods,
@@ -930,6 +966,9 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::DropCallStatements { .. }
             | Step::BindAtEntry { .. }
             | Step::AddStructField { .. }
+            | Step::AddMethodArgument { .. }
+            | Step::RemoveStructField { .. }
+            | Step::AddPatternAlternative { .. }
             | Step::MethodToCall { .. }) => door_step(door, &text, edition)?,
         };
     }
@@ -1038,6 +1077,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
                 vec![from.clone()]
             }
             Step::MethodToCall { methods, .. } => methods.clone(),
+            Step::AddMethodArgument { method, .. } => vec![method.clone()],
             Step::RedirectSpawns { program, .. } => vec![program.clone()],
             Step::RespellConstructors { .. } => vec![String::from("Command")],
             Step::DropExpects { lint }
@@ -1218,6 +1258,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::RespellLeadingArgument { .. }
         | Step::RenameMethodCalls { .. }
         | Step::MethodToCall { .. }
+        | Step::AddMethodArgument { .. }
         | Step::RemoveConstItems { .. }
         | Step::BindCalls { .. }
         | Step::DropCallStatements { .. }

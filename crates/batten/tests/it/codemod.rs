@@ -271,6 +271,74 @@ fn a_path_question_moves_onto_the_seam_inside_named_functions() {
     );
 }
 
+/// A METHOD TAKES A RUN'S VALUE (schema 1.20): its definition takes the
+/// parameter after `self`, every method call of that name passes the argument
+/// first — a test's call the test argument, a call inside a macro's tokens
+/// too — and a free function, a path call, a string and a comment of the same
+/// name are kept.
+///
+/// Fails by: the free function given the parameter, the path call or the
+/// string rewritten, the macro's call missed, the test call passing `env`, or
+/// a second run adding a second argument.
+#[test]
+fn a_method_takes_the_runs_value_after_self() {
+    const SOURCE: &str = "impl Local {\n\
+                          \x20   fn holder(&self) -> String { self.mint(\"x\") }\n\
+                          \x20   fn mint(&self, at: &str) -> String { at.into() }\n\
+                          }\n\
+                          fn holder() {}\n\
+                          fn uses(local: &Local, env: &Env) {\n\
+                          \x20   let a = local.holder();\n\
+                          \x20   let b = Local::holder(local);\n\
+                          \x20   let c = holder();\n\
+                          \x20   let s = \"local.holder()\"; // local.holder()\n\
+                          \x20   assert!(!local.holder().is_empty());\n\
+                          }\n\
+                          #[cfg(test)]\n\
+                          mod tests {\n\
+                          \x20   #[test]\n\
+                          \x20   fn t() { let l = Local; assert_eq!(l.holder(), l.holder()); }\n\
+                          }\n";
+    let edited = codemod::add_method_argument(
+        SOURCE,
+        Edition::E2021,
+        "holder",
+        ("env: &Env", "env", "&Env::sealed()"),
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        "impl Local {\n\
+         \x20   fn holder(&self, env: &Env) -> String { self.mint(\"x\") }\n\
+         \x20   fn mint(&self, at: &str) -> String { at.into() }\n\
+         }\n\
+         fn holder() {}\n\
+         fn uses(local: &Local, env: &Env) {\n\
+         \x20   let a = local.holder(env);\n\
+         \x20   let b = Local::holder(local);\n\
+         \x20   let c = holder();\n\
+         \x20   let s = \"local.holder()\"; // local.holder()\n\
+         \x20   assert!(!local.holder(env).is_empty());\n\
+         }\n\
+         #[cfg(test)]\n\
+         mod tests {\n\
+         \x20   #[test]\n\
+         \x20   fn t() { let l = Local; assert_eq!(l.holder(&Env::sealed()), l.holder(&Env::sealed())); }\n\
+         }\n"
+    );
+    assert_eq!(
+        codemod::add_method_argument(
+            &edited,
+            Edition::E2021,
+            "holder",
+            ("env: &Env", "env", "&Env::sealed()"),
+        )
+        .unwrap(),
+        edited,
+        "a second run rewrites nothing"
+    );
+}
+
 /// A LEADING ARGUMENT THREADED THROUGH ONE FUNCTION: its definition takes the
 /// parameter first, every call passes the argument first, an empty list takes
 /// it alone, and a method or another function of the same last name is kept.

@@ -532,6 +532,193 @@ pub fn add_leading_argument_beside(
     Ok(edited)
 }
 
+/// Give the method `method` a new parameter `param` right after its `self`,
+/// and pass `arg` first at every call of it in `source` (schema 1.20): a run's
+/// value threaded into a method, as [`add_leading_argument`] threads it into a
+/// free function. Only a definition inside an `impl` or a `trait` taking
+/// `self` is changed; every method call of that name (`recv.m(..)`, also
+/// inside a macro's token tree, `assert!(x.m())`) gets the argument. A free
+/// function of the same name and a path call `T::m(x)` are left alone.
+///
+/// A call in test code passes `test_arg` instead. A definition already
+/// binding `param`'s name, and a call whose arguments already lead with either
+/// spelling or the parameter's own name, are left, so a second run rewrites
+/// nothing.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn add_method_argument(
+    source: &str,
+    edition: Edition,
+    method: &str,
+    (param, arg, test_arg): (&str, &str, &str),
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let named = param.split(':').next().unwrap_or(param).trim();
+    let mut inserts: Vec<(usize, String)> = method_definitions(&root, method, param);
+    let threaded = |inside: &str, passed: &str, other: &str| {
+        let inside = spelled(inside);
+        [
+            spelled(passed),
+            spelled(other),
+            named.to_owned(),
+            format!("&{named}"),
+        ]
+        .iter()
+        .any(|wanted| inside == *wanted || inside.starts_with(&format!("{wanted},")))
+    };
+    for call in root.descendants().filter_map(ast::MethodCallExpr::cast) {
+        if call.name_ref().is_none_or(|name| name.text() != method) {
+            continue;
+        }
+        let Some(args) = call.arg_list() else {
+            continue;
+        };
+        let (passed, other) = if in_test_code(call.syntax()) {
+            (test_arg, arg)
+        } else {
+            (arg, test_arg)
+        };
+        let listed: Vec<String> = args.args().map(|one| one.syntax().to_string()).collect();
+        if threaded(&listed.join(","), passed, other) {
+            continue;
+        }
+        let Some(open) = args.syntax().first_token() else {
+            continue;
+        };
+        let text = if listed.is_empty() {
+            passed.to_owned()
+        } else {
+            format!("{passed}, ")
+        };
+        inserts.push((usize::from(open.text_range().end()), text));
+    }
+    for (open, inside, in_test) in macro_method_calls(&root, method) {
+        let (passed, other) = if in_test {
+            (test_arg, arg)
+        } else {
+            (arg, test_arg)
+        };
+        if threaded(&inside, passed, other) {
+            continue;
+        }
+        let text = if spelled(&inside).is_empty() {
+            passed.to_owned()
+        } else {
+            format!("{passed}, ")
+        };
+        inserts.push((open, text));
+    }
+    inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    inserts.dedup();
+    let mut edited = source.to_owned();
+    for (at, text) in inserts {
+        edited.insert_str(at, &text);
+    }
+    Ok(edited)
+}
+
+/// The inserts giving each `method` of an `impl` or a `trait` that takes
+/// `self` the parameter `param` after its receiver, unless it binds the
+/// parameter's name already.
+fn method_definitions(
+    root: &ra_ap_syntax::SyntaxNode,
+    method: &str,
+    param: &str,
+) -> Vec<(usize, String)> {
+    let named = param.split(':').next().unwrap_or(param).trim();
+    let mut inserts = Vec::new();
+    for definition in root.descendants().filter_map(ast::Fn::cast) {
+        let associated = definition
+            .syntax()
+            .parent()
+            .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()));
+        let is_named = ast::HasName::name(&definition).is_some_and(|name| name.text() == method);
+        let Some(params) = definition.param_list() else {
+            continue;
+        };
+        let Some(receiver) = params.self_param() else {
+            continue;
+        };
+        if !associated || !is_named {
+            continue;
+        }
+        let binds = params.params().any(|one| {
+            one.pat().is_some_and(|pat| {
+                pat.syntax()
+                    .descendants()
+                    .filter_map(ast::IdentPat::cast)
+                    .any(|bound| bound.name().is_some_and(|got| got.text() == named))
+            })
+        });
+        if !binds {
+            inserts.push((
+                usize::from(receiver.syntax().text_range().end()),
+                format!(", {param}"),
+            ));
+        }
+    }
+    inserts
+}
+
+/// Each method call `.method(..)` inside a macro's token tree
+/// (`assert_eq!(x.m(), y)`), which the parser leaves as tokens: a `.`, the
+/// method's name, then a parenthesised tree. Each is (offset just past the
+/// `(`, the text between the parentheses, whether it sits in test code).
+fn macro_method_calls(root: &ra_ap_syntax::SyntaxNode, method: &str) -> Vec<(usize, String, bool)> {
+    use ra_ap_syntax::SyntaxKind;
+    let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+    let mut found = Vec::new();
+    for tree in root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::TOKEN_TREE)
+    {
+        let items: Vec<_> = tree
+            .children_with_tokens()
+            .filter(|item| !trivia(item.kind()))
+            .collect();
+        for window in items.windows(3) {
+            let [dot, name, args] = window else {
+                continue;
+            };
+            let is_method = dot.kind() == SyntaxKind::DOT
+                && name.as_token().is_some_and(|token| {
+                    token.kind() == SyntaxKind::IDENT && token.text() == method
+                });
+            let Some(args) = args.as_node() else {
+                continue;
+            };
+            let Some(open) = args.first_token() else {
+                continue;
+            };
+            if !is_method || open.kind() != SyntaxKind::L_PAREN {
+                continue;
+            }
+            let text = args.text().to_string();
+            let inside = text
+                .strip_prefix('(')
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or(&text)
+                .to_owned();
+            found.push((
+                usize::from(open.text_range().end()),
+                inside,
+                in_test_code(args),
+            ));
+        }
+    }
+    found
+}
+
 /// The inserts for bare calls `function(..)` inside a macro's token tree
 /// (`assert!(f(x))`), which the parser leaves as tokens: an identifier
 /// followed by a parenthesised tree, whose previous token is not `.`, `::` or
