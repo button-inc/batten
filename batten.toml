@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "5a04a224ea3487a794f4b460f6a1ecf8b5a58e7d4d992c069c6ba4330150e106" }
+engine = { source = "68d8bddb6dd21b6064851b03968a185dc398bbcf18d801e93ca8d7a1d2c56078" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23298,3 +23298,19 @@ file = "crates/batten-codemods/recipes/collector-cases-hand-default-settings.tom
 [[codemod]]
 name = "disk-watches-carry-the-runs-settings"
 file = "crates/batten-codemods/recipes/disk-watches-carry-the-runs-settings.toml"
+
+[[codemod]]
+name = "mcp-paths-read-the-runs-environment"
+file = "crates/batten-codemods/recipes/mcp-paths-read-the-runs-environment.toml"
+
+[[codemod]]
+name = "mcp-inputs-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/mcp-inputs-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "mcp-answers-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/mcp-answers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "mcp-cases-state-an-environment"
+file = "crates/batten-codemods/recipes/mcp-cases-state-an-environment.toml"

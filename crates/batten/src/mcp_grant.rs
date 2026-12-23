@@ -94,6 +94,9 @@ pub struct Inputs<'a> {
     pub wiring: Option<&'a Path>,
     /// The run's filesystem, which the settings file is read through.
     pub files: &'a dyn crate::fsio::files::Files,
+    /// The run's environment, which a source path's placeholders are read
+    /// from (CLOUD-2904 AU30).
+    pub env: &'a batten_ambient::host::HostEnv,
 }
 
 impl Inputs<'_> {
@@ -191,9 +194,13 @@ fn governed_maps<'a>(inputs: &Inputs<'a>) -> Vec<Governed<'a>> {
         if selectors.is_empty() {
             continue;
         }
-        if let Ok(Some(map)) =
-            mcp::server_map(inputs.files, source, inputs.repo_root, inputs.wiring)
-        {
+        if let Ok(Some(map)) = mcp::server_map(
+            inputs.env,
+            inputs.files,
+            source,
+            inputs.repo_root,
+            inputs.wiring,
+        ) {
             maps.push((map, selectors));
         }
     }
@@ -417,6 +424,7 @@ mod tests {
             settings: Path::new("/repo/.host/settings.json"),
             wiring: None,
             files: &crate::fsio::files::Memory::new(),
+            env: &batten_ambient::host::HostEnv::default(),
         };
         assert_eq!(inputs.settings_label(), ".host/settings.json");
     }

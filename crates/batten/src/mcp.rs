@@ -333,17 +333,15 @@ fn credential(
 /// A malformed placeholder — an unclosed `${`, or a name that is not
 /// `[A-Za-z_][A-Za-z0-9_]*` — is a [`UsageError`] (→ exit `1`). It is the
 /// caller's typo, and reading it as a literal would resolve a path nobody wrote.
-fn expand(path: &str) -> Result<Option<String>> {
+fn expand(env: &batten_ambient::host::HostEnv, path: &str) -> Result<Option<String>> {
     let mut out = String::with_capacity(path.len());
     for part in parts(path)? {
         match part {
             Part::Literal(text) => out.push_str(text),
-            Part::Variable(name) => {
-                match batten_ambient::host::var(name).filter(|value| !value.is_empty()) {
-                    Some(value) => out.push_str(&value),
-                    None => return Ok(None),
-                }
-            }
+            Part::Variable(name) => match env.var(name).filter(|value| !value.is_empty()) {
+                Some(value) => out.push_str(&value),
+                None => return Ok(None),
+            },
         }
     }
     Ok(Some(out))
@@ -671,7 +669,8 @@ pub fn wiring(
     repo_root: &Path,
     server: &str,
 ) -> std::result::Result<Wiring, Unresolved> {
-    let (source, entry, endpoint) = located(files, config, repo_root, server)?;
+    let env = &cache.env();
+    let (source, entry, endpoint) = located(env, files, config, repo_root, server)?;
     Ok(Wiring {
         source: source.id.clone(),
         endpoint,
@@ -705,13 +704,14 @@ pub fn wiring(
 /// [`wiring`] too (`CredentialUnusable` is not `NotFound`), so the two agree.
 #[must_use]
 pub fn answers(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     config: &McpConfig,
     repo_root: &Path,
     server: &str,
 ) -> bool {
     !matches!(
-        located(files, config, repo_root, server),
+        located(env, files, config, repo_root, server),
         Err(Unresolved::NotFound { .. } | Unresolved::Undeclared)
     )
 }
@@ -720,6 +720,7 @@ pub fn answers(
 /// entry and the endpoint. Shared by [`wiring`] and [`answers`] so declaration
 /// order is decided in one place.
 fn located<'a>(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     config: &'a McpConfig,
     repo_root: &Path,
@@ -731,7 +732,7 @@ fn located<'a>(
     let mut tried = Vec::new();
     for source in &config.sources {
         tried.push(source.id.clone());
-        let Some(entry) = entry_in(files, source, repo_root, server, None)? else {
+        let Some(entry) = entry_in(env, files, source, repo_root, server, None)? else {
             continue;
         };
         let Some(endpoint) = endpoint_of(&entry) else {
@@ -757,13 +758,14 @@ fn located<'a>(
 /// threading a lifetime through both callers to save a small copy on a path that
 /// has already read a file.
 fn entry_in(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     source: &Source,
     repo_root: &Path,
     server: &str,
     file: Option<&Path>,
 ) -> std::result::Result<Option<Node>, Unresolved> {
-    let Some(map) = server_map(files, source, repo_root, file)? else {
+    let Some(map) = server_map(env, files, source, repo_root, file)? else {
         return Ok(None);
     };
     Ok(entry_of(source, &map, server)?.cloned())
@@ -780,6 +782,7 @@ fn entry_in(
 /// well as look one up, through the same path resolution, escape checks and
 /// could-not-look arms, rather than a second copy of the walk.
 pub(crate) fn server_map(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     source: &Source,
     repo_root: &Path,
@@ -788,7 +791,7 @@ pub(crate) fn server_map(
     let path = if let Some(file) = file {
         file.to_path_buf()
     } else {
-        let Some(path) = resolved_path(source, repo_root)? else {
+        let Some(path) = resolved_path(env, source, repo_root)? else {
             return Ok(None);
         };
         path
@@ -853,6 +856,7 @@ fn entry_of<'a>(
 /// The file a source row names on this host, or `None` where the host does not
 /// have the row's subject (an unset root or placeholder).
 fn resolved_path(
+    env: &batten_ambient::host::HostEnv,
     source: &Source,
     repo_root: &Path,
 ) -> std::result::Result<Option<std::path::PathBuf>, Unresolved> {
@@ -866,7 +870,8 @@ fn resolved_path(
         // counts as unset: an empty variable resolves the row against the
         // process's working directory, which is a different file on every
         // invocation.
-        (None, Some(name)) => match batten_ambient::host::var(name)
+        (None, Some(name)) => match env
+            .var(name)
             .map(std::ffi::OsString::from)
             .filter(|value| !value.is_empty())
         {
@@ -878,7 +883,7 @@ fn resolved_path(
     // AN UNSET PLACEHOLDER IS THIS HOST NOT HAVING THE ROW'S SUBJECT, which is
     // the `root` arm's answer one level down: skip to the next source rather
     // than resolving a path nobody wrote.
-    let Some(path) = expand(&source.path).map_err(|_| Unresolved::PathUnusable {
+    let Some(path) = expand(env, &source.path).map_err(|_| Unresolved::PathUnusable {
         source: source.id.clone(),
     })?
     else {
@@ -994,13 +999,14 @@ pub fn is_bare_server_rule(rule: &str, server: &str) -> bool {
 /// Never in the ordinary sense — every could-not-look is an [`Unresolved`]
 /// value, for [`wiring`]'s reason exactly.
 pub fn bound(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     config: &McpConfig,
     repo_root: &Path,
     server: &str,
     settings: &[std::path::PathBuf],
 ) -> std::result::Result<Bound, Unresolved> {
-    bound_in(files, config, repo_root, server, settings, None)
+    bound_in(env, files, config, repo_root, server, settings, None)
 }
 
 /// [`bound`], with `file` read in place of each source's own path — the
@@ -1010,6 +1016,7 @@ pub fn bound(
 ///
 /// As [`bound`]: every could-not-look is an [`Unresolved`] value.
 pub fn bound_in(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     config: &McpConfig,
     repo_root: &Path,
@@ -1023,7 +1030,7 @@ pub fn bound_in(
     let mut tried = Vec::new();
     for source in &config.sources {
         tried.push(source.id.clone());
-        let Some(entry) = entry_in(files, source, repo_root, server, file)? else {
+        let Some(entry) = entry_in(env, files, source, repo_root, server, file)? else {
             continue;
         };
         // A SERVER DECLARING NO `tools` ARRAY IS NOT A SERVER WITH NO TOOLS. The
@@ -2323,11 +2330,11 @@ mod tests {
         // The allow half, and the compatibility one: every landed row is this
         // shape, so expansion must be a no-op over all of them.
         assert_eq!(
-            expand("wiring.json").unwrap(),
+            expand(&batten_ambient::host::HostEnv::default(), "wiring.json").unwrap(),
             Some("wiring.json".to_owned())
         );
         assert_eq!(
-            expand(".hidden/w.json").unwrap(),
+            expand(&batten_ambient::host::HostEnv::default(), ".hidden/w.json").unwrap(),
             Some(".hidden/w.json".to_owned())
         );
     }
@@ -2336,7 +2343,10 @@ mod tests {
     fn a_bare_dollar_is_a_literal_rather_than_a_placeholder() {
         // Only `${NAME}` is a placeholder. A path may contain a `$`, and guessing
         // where a bare `$NAME` ends is how one spelling becomes two.
-        assert_eq!(expand("a$B.json").unwrap(), Some("a$B.json".to_owned()));
+        assert_eq!(
+            expand(&batten_ambient::host::HostEnv::default(), "a$B.json").unwrap(),
+            Some("a$B.json".to_owned())
+        );
     }
 
     #[test]
@@ -2368,7 +2378,11 @@ mod tests {
             "this case needs {name} unset to mean anything"
         );
         assert_eq!(
-            expand(&format!("mcp-config-${{{name}}}.json")).unwrap(),
+            expand(
+                &batten_ambient::host::HostEnv::default(),
+                &format!("mcp-config-${{{name}}}.json")
+            )
+            .unwrap(),
             None
         );
     }
@@ -2999,13 +3013,36 @@ mod tests {
         let cache = crate::config::ParseCache::off();
         let path = path_var(&cache);
         assert_eq!(
-            expand("a${PATH}b").unwrap(),
+            expand(&batten_ambient::host::HostEnv::default(), "a${PATH}b").unwrap(),
             Some(format!("a{path}b")),
             "the literals on both sides survive"
         );
-        assert_eq!(expand("${PATH}").unwrap(), Some(path));
+        assert_eq!(
+            expand(&batten_ambient::host::HostEnv::default(), "${PATH}").unwrap(),
+            Some(path)
+        );
         assert_eq!(parts("${A}").unwrap().len(), 1, "no empty leading literal");
         assert_eq!(parts("a${A}b").unwrap().len(), 3);
+    }
+
+    /// A source path's placeholder is the RUN'S (CLOUD-2904 AU30): a name
+    /// stated only on the run's environment expands, and one the run unsets
+    /// is could-not-look whatever the host holds.
+    /// Fails by: the placeholder read from the process's environment.
+    #[test]
+    fn a_placeholder_is_read_from_the_runs_environment() {
+        let stated = batten_ambient::host::HostEnv::default()
+            .set("AU30_MCP_ROOT", "/au30/wiring")
+            .unset("HOME");
+        assert_eq!(
+            expand(&stated, "${AU30_MCP_ROOT}/servers.json").unwrap(),
+            Some("/au30/wiring/servers.json".to_owned())
+        );
+        assert_eq!(
+            expand(&stated, "${HOME}/x").unwrap(),
+            None,
+            "unset on the run"
+        );
     }
 
     /// Fails by: a hex digit of any class decoded to the wrong value, or a
@@ -3091,6 +3128,7 @@ mod tests {
     #[test]
     fn a_server_answers_without_its_helper_being_run() {
         assert!(!answers(
+            &batten_ambient::host::HostEnv::default(),
             &crate::fsio::files::Disk,
             &McpConfig::default(),
             &crate::fixture_root::fixture_root("a_server_answers_without_its_helper_being_run"),
@@ -3112,11 +3150,23 @@ mod tests {
             .sources
             .push(source_with(Some(helper_row("Authorization"))));
         assert!(
-            answers(&crate::fsio::files::Disk, &config, &dir, "srv"),
+            answers(
+                &batten_ambient::host::HostEnv::default(),
+                &crate::fsio::files::Disk,
+                &config,
+                &dir,
+                "srv"
+            ),
             "a found row answers"
         );
         assert!(
-            !answers(&crate::fsio::files::Disk, &config, &dir, "elsewhere"),
+            !answers(
+                &batten_ambient::host::HostEnv::default(),
+                &crate::fsio::files::Disk,
+                &config,
+                &dir,
+                "elsewhere"
+            ),
             "an absent server does not"
         );
         assert!(!ran.exists(), "answering never runs the helper");
@@ -3144,6 +3194,7 @@ mod tests {
         source.root = Some("PATH".to_owned());
         assert_eq!(
             resolved_path(
+                &batten_ambient::host::HostEnv::default(),
                 &source,
                 &crate::fixture_root::fixture_root("a_set_root_resolves_the_path_beneath_it")
             ),
@@ -3192,7 +3243,15 @@ mod tests {
         let mut config = McpConfig::default();
         config.sources.push(source_with(None));
         assert_eq!(
-            bound(&files, &config, &dir, "srv", &[allow]).unwrap(),
+            bound(
+                &batten_ambient::host::HostEnv::default(),
+                &files,
+                &config,
+                &dir,
+                "srv",
+                &[allow]
+            )
+            .unwrap(),
             Bound {
                 declared: 1,
                 asks: 1,

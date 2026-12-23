@@ -6869,6 +6869,7 @@ fn run_mcp_grant(
         settings: &settings,
         wiring: request.wiring.map(Path::new),
         files: cache.files(),
+        env: &cache.env(),
     };
     let mut stdin = String::new();
     let ask = if request.guard {
@@ -6911,6 +6912,7 @@ fn run_mcp_posture(
         settings: &settings,
         wiring: wiring.map(Path::new),
         files: cache.files(),
+        env: &cache.env(),
     };
     let session = mcp_posture::Session {
         logs: logs.map(PathBuf::from).or_else(mcp_log_root),
@@ -27150,6 +27152,7 @@ impl HookDispatch {
 /// Whether a declared MCP source in `resolved` answers `server`, for
 /// [`hook::Policy::from_resolved`], which may not reach `mcp` itself.
 fn mcp_answers(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     resolved: &resolve::Resolved,
     root: &Path,
@@ -27158,7 +27161,7 @@ fn mcp_answers(
     resolved
         .mcp
         .as_ref()
-        .is_some_and(|mcp| mcp::answers(files, mcp, root, server))
+        .is_some_and(|mcp| mcp::answers(env, files, mcp, root, server))
 }
 
 /// [`dispatch_envelope`]'s cheap prologue: an event the host does not declare
@@ -28627,7 +28630,7 @@ fn config_write_breaks(
             moved.config_in = Some(scratch.to_string_lossy().into_owned());
             resolve::resolve(cache, root, &moved).and_then(|resolved| {
                 hook::Policy::from_resolved(cache, &resolved, harness, root, None, &|server| {
-                    mcp_answers(cache.files(), &resolved, root, server)
+                    mcp_answers(&cache.env(), cache.files(), &resolved, root, server)
                 })
             })
         });
@@ -37765,7 +37768,7 @@ fn load_hook_config(
         harness,
         here,
         overrides.config_from.as_deref(),
-        &|server| mcp_answers(cache.files(), &resolved, here, server),
+        &|server| mcp_answers(&cache.env(), cache.files(), &resolved, here, server),
     )?;
     let loaded = std::sync::Arc::new((policy, resolved.prune.clone()));
     HookLoads::keep(loads, here, overrides, harness, &loaded);
@@ -43740,7 +43743,7 @@ pub fn land_ready_owes(
     }
     resolved.rules = kept.into();
     let built = hook::Policy::from_resolved(cache, &resolved, harness, root, None, &|server| {
-        mcp_answers(cache.files(), &resolved, root, server)
+        mcp_answers(&cache.env(), cache.files(), &resolved, root, server)
     })?;
     let policy = &built;
     // BARE, so no branch name is ever spliced into a command line to be parsed.
@@ -47042,7 +47045,13 @@ mod tests {
         )
         .expect("the authority resolves");
         assert!(resolved.mcp.is_none(), "the premise: no MCP source");
-        assert!(!super::mcp_answers(&files, &resolved, &dir, "linear"));
+        assert!(!super::mcp_answers(
+            &batten_ambient::host::HostEnv::default(),
+            &files,
+            &resolved,
+            &dir,
+            "linear"
+        ));
     }
 
     /// Fails by: the writer's host judging links whatever this engine is, so a

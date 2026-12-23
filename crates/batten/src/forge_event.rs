@@ -432,7 +432,13 @@ pub fn read_round(
 fn available(source: &crate::rest::Source, input: &RoundInput<'_>) -> bool {
     use crate::rest::SourceKind::{Command, Mcp};
     let answers = |mcp: &crate::config_model::McpConfig| {
-        crate::mcp::answers(input.files, mcp, input.root, &source.server)
+        crate::mcp::answers(
+            &input.cache.env(),
+            input.files,
+            mcp,
+            input.root,
+            &source.server,
+        )
     };
     match source.kind {
         Mcp => input.mcp.is_some_and(answers),

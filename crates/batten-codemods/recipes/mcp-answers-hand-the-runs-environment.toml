@@ -1,0 +1,37 @@
+requires = "^1.19"
+summary = "The hook's and verbs' question 'does this server answer' is asked of the run's environment (CLOUD-2904 AU30): `mcp_answers` takes it first, every caller handing `&cache.env()`, and hands it to `mcp::answers`"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mcp::answers",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "add-leading-argument", functions = [
+    "mcp_answers",
+    "super::mcp_answers",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn mcp_answers(files: &dyn Files, root: &Path, server: &str) -> bool {
+    let note = "mcp::answers(files)";
+    mcp::answers(files, root, server)
+}
+
+fn land_ready_owes(cache: &config::ParseCache, root: &Path) -> bool {
+    let other = shape::mcp_answers(root);
+    mcp_answers(cache.files(), root, "linear")
+}
+"""
+after = """
+fn mcp_answers(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path, server: &str) -> bool {
+    let note = "mcp::answers(files)";
+    mcp::answers(env, files, root, server)
+}
+
+fn land_ready_owes(cache: &config::ParseCache, root: &Path) -> bool {
+    let other = shape::mcp_answers(root);
+    mcp_answers(&cache.env(), cache.files(), root, "linear")
+}
+"""

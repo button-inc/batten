@@ -81,7 +81,13 @@ fn module_policy(dir: &Path) -> Policy {
         None,
         &|server| {
             resolved.mcp.as_ref().is_some_and(|mcp| {
-                batten::mcp::answers(&batten::fsio::files::Disk, mcp, dir, server)
+                batten::mcp::answers(
+                    &batten_ambient::host::HostEnv::default(),
+                    &batten::fsio::files::Disk,
+                    mcp,
+                    dir,
+                    server,
+                )
             })
         },
     )
