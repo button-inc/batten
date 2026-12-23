@@ -19,7 +19,13 @@ fn a_landed_branch_leaves_the_tracking_ref_at_the_landed_head() {
     common::write(&root, "a.txt", "two\n");
     common::git_in(&root, &["commit", "-qam", "the landed change"]);
 
-    let recorded = batten::land::record_landed_trunk(&root, "main", "feature").unwrap();
+    let recorded = batten::land::record_landed_trunk(
+        &batten::loader::config::ParseCache::off(),
+        &root,
+        "main",
+        "feature",
+    )
+    .unwrap();
     assert!(recorded, "the branch resolves, so its tip is recorded");
 
     let tip = batten::git::resolve_ref(&root, "refs/heads/feature").unwrap();

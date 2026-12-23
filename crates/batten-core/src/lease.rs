@@ -2253,8 +2253,8 @@ fn bound_the_relation(resolved: &mut Terms) {
 /// Named here rather than at each reader because [`terms`] and every diagnostic
 /// that reports a missing remote must agree on which name went missing.
 #[must_use]
-pub fn remote_name() -> String {
-    remote_name_from(&|name| batten_ambient::host::var(name))
+pub fn remote_name(env: &batten_ambient::host::HostEnv) -> String {
+    remote_name_from(&|name| env.var(name))
 }
 
 /// [`remote_name`] through a caller's lookup, so the one default has one home
@@ -5369,6 +5369,23 @@ mod tests {
         assert_eq!(env_secs(&sealed, "AU30_LEASE_SECS"), None);
     }
 
+    /// A remote-tracking ref is spelled from the remote the environment handed
+    /// in names (CLOUD-2904 AU30), and `origin` where it names none.
+    ///
+    /// Fails by: a process read, where `LAND_LOCK_REMOTE` is unset.
+    #[test]
+    fn a_tracking_ref_is_spelled_from_the_remote_the_environment_names() {
+        let named = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("LAND_LOCK_REMOTE", "au30");
+        assert_eq!(
+            tracking_ref(&named, "refs/heads/main"),
+            "refs/remotes/au30/main"
+        );
+        let sealed = batten_ambient::host::HostEnv::default().sealed();
+        assert_eq!(tracking_ref(&sealed, "main"), "refs/remotes/origin/main");
+    }
+
     /// A clone's lease terms are read from the environment handed in
     /// (CLOUD-2904 AU30): the branch, TTL and beat it states, and the remote
     /// it names, are the terms' own.
@@ -6524,7 +6541,10 @@ mod tests {
         crate::gitwrite::init_on_main(&dir).expect("init");
         crate::git::set_config_local(
             &dir,
-            &format!("remote.{}.url", remote_name()),
+            &format!(
+                "remote.{}.url",
+                remote_name(&batten_ambient::host::HostEnv::default().sealed())
+            ),
             "https://example.invalid/r.git",
         )
         .expect("a remote");
@@ -8134,8 +8154,8 @@ mod file_remote {
 /// forgiving direction. [`crate::lease::remote_name`] is the one authority on
 /// which remote that is, and every sibling already reads it.
 #[must_use]
-pub fn tracking_prefix() -> String {
-    format!("refs/remotes/{}/", remote_name())
+pub fn tracking_prefix(env: &batten_ambient::host::HostEnv) -> String {
+    format!("refs/remotes/{}/", remote_name(env))
 }
 
 /// Where a remote reference is tracked locally.
@@ -8155,8 +8175,8 @@ pub fn tracking_prefix() -> String {
 /// PREFIX, NEVER EVERY LEADING ONE" — and uses `strip_prefix` for it. A short
 /// name passes through unchanged, which is what the driver hands in.
 #[must_use]
-pub fn tracking_ref(reference: &str) -> String {
-    format!("{}{}", tracking_prefix(), short_ref(reference))
+pub fn tracking_ref(env: &batten_ambient::host::HostEnv, reference: &str) -> String {
+    format!("{}{}", tracking_prefix(env), short_ref(reference))
 }
 
 /// A branch's SHORT name — the whole of it, slashes included.

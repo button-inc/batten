@@ -1062,8 +1062,11 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         || {
             batten::land::verify_raced(
                 (
-                    &batten_facts::unit_store::OnDisk,
-                    &batten::fsio::files::Disk,
+                    &batten::loader::config::ParseCache::off(),
+                    (
+                        &batten_facts::unit_store::OnDisk,
+                        &batten::fsio::files::Disk,
+                    ),
                 ),
                 (
                     &batten::mutate::schema::RunSuite::default(),

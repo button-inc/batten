@@ -165,6 +165,7 @@ fn columnar(value: &str) -> String {
 /// A transport failure, a reference the remote does not advertise, or an odb that
 /// will not take the objects.
 pub(crate) fn advance(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -181,7 +182,7 @@ pub(crate) fn advance(
         .with_context(|| format!("land: write the objects {reference} brought"))?;
     gitwrite::set_ref(root, tracking, &fetched.head)
         .with_context(|| format!("land: move {tracking} to the fetched head"))?;
-    prune(root, &fetched.advertised);
+    prune(cache, root, &fetched.advertised);
     Ok(fetched.head)
 }
 
@@ -272,11 +273,20 @@ pub fn requires_line(cache: &crate::config::ParseCache, root: &Path) -> Result<b
 /// # Errors
 ///
 /// When the repository cannot be read or the ref cannot be written.
-pub fn record_landed_trunk(root: &Path, reference: &str, branch: &str) -> Result<bool> {
+pub fn record_landed_trunk(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    reference: &str,
+    branch: &str,
+) -> Result<bool> {
     let Some(head) = crate::git::resolve_ref(root, &format!("refs/heads/{branch}"))? else {
         return Ok(false);
     };
-    gitwrite::set_ref(root, &crate::lease::tracking_ref(reference), &head)?;
+    gitwrite::set_ref(
+        root,
+        &crate::lease::tracking_ref(&cache.env(), reference),
+        &head,
+    )?;
     Ok(true)
 }
 
@@ -297,11 +307,15 @@ pub fn record_landed_trunk(root: &Path, reference: &str, branch: &str) -> Result
 /// The caller is mid-replay with a moved base; a tracking ref that would not
 /// list or would not delete must not replace that with an error. The next lap
 /// takes another advertisement and tries again.
-fn prune(root: &Path, advertised: &[String]) {
+fn prune(cache: &crate::config::ParseCache, root: &Path, advertised: &[String]) {
     let Ok(local) = crate::git::refs(root) else {
         return;
     };
-    for reference in stale_tracking(&local, advertised, &crate::lease::tracking_prefix()) {
+    for reference in stale_tracking(
+        &local,
+        advertised,
+        &crate::lease::tracking_prefix(&cache.env()),
+    ) {
         let _ = gitwrite::delete_ref(root, &reference);
     }
 }
@@ -368,8 +382,8 @@ pub fn replay(
     branch: &str,
     resolutions: &[String],
 ) -> Result<Replay> {
-    let tracking = crate::lease::tracking_ref(reference);
-    advance(fixture, root, remote, reference, &tracking)?;
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
+    advance(cache, fixture, root, remote, reference, &tracking)?;
     replay_onto(cache, root, &tracking, branch, resolutions)
 }
 
@@ -540,7 +554,8 @@ pub fn regenerate(
 /// As [`replay`], plus a git dir that will not resolve or a candidate that will
 /// not write.
 pub fn replay_proposing(
-    (stores, files): (
+    (cache, stores, files): (
+        &crate::config::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
     ),
@@ -551,8 +566,8 @@ pub fn replay_proposing(
     branch: &str,
     resolutions: &[String],
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
-    let tracking = crate::lease::tracking_ref(reference);
-    advance(fixture, root, remote, reference, &tracking)?;
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
+    advance(cache, fixture, root, remote, reference, &tracking)?;
     replay_onto_proposing(stores, files, root, &tracking, branch, resolutions)
 }
 
@@ -2165,7 +2180,7 @@ pub fn publish_at_entry(
     remote: &str,
     branch: &str,
 ) -> Result<EntryPublish> {
-    let tracking = crate::lease::tracking_ref(branch);
+    let tracking = crate::lease::tracking_ref(&cache.env(), branch);
     let reference = format!("refs/heads/{branch}");
     let mut attempts: u32 = 0;
     let mut last_tip: Option<String> = None;
@@ -2179,7 +2194,7 @@ pub fn publish_at_entry(
         if attempts >= ENTRY_PUSH_ATTEMPTS {
             return Ok(EntryPublish::Raced(attempts));
         }
-        let tip = match advance(fixture, root, remote, &reference, &tracking) {
+        let tip = match advance(cache, fixture, root, remote, &reference, &tracking) {
             Ok(tip) => tip,
             Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
         };
@@ -3419,14 +3434,16 @@ fn branch_moved_since(
 /// tracking ref's commit, or the trunk's recorded base where it does not
 /// resolve. `None` where no trunk is watched.
 fn trunk_watched<'a>(
+    cache: &crate::config::ParseCache,
     root: &Path,
     trunk: Option<(&'a crate::main_watch::Config, &str)>,
 ) -> Option<(&'a crate::main_watch::Config, String)> {
     trunk.map(|(trunk, reference)| {
-        let replayed_onto = crate::git::resolve_ref(root, &crate::lease::tracking_ref(reference))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| trunk.base.clone());
+        let replayed_onto =
+            crate::git::resolve_ref(root, &crate::lease::tracking_ref(&cache.env(), reference))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| trunk.base.clone());
         (trunk, replayed_onto)
     })
 }
@@ -3487,7 +3504,7 @@ fn trunk_watched<'a>(
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
 pub fn verify_raced(
-    seams: Seams<'_>,
+    (cache, seams): (&crate::config::ParseCache, Seams<'_>),
     (run_suite, fixture, root): (&RunSuite, &crate::rest::Fixture, &Path),
     branch: &str,
     gate: Gate<'_>,
@@ -3496,7 +3513,7 @@ pub fn verify_raced(
     boundary: &crate::exec::Boundary,
 ) -> Result<Verified> {
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
-    let watched = trunk_watched(root, trunk);
+    let watched = trunk_watched(cache, root, trunk);
     let started = std::time::Instant::now();
     // THE ROOT THE GATE'S GROUP NOTE IS WRITTEN UNDER, resolved once for both
     // arms' cancel: `verify` hands `exec` the resolved repository root, and the
@@ -4477,13 +4494,14 @@ fn ticks_per_beat(beat: std::time::Duration, tick: std::time::Duration) -> u32 {
 /// at no rate-limit cost, which is the entire reason the interval is affordable.
 #[must_use]
 pub fn stale(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     poll: &mut crate::main_watch::Poll,
     trunk: &crate::main_watch::Config,
     reference: &str,
 ) -> Option<String> {
-    let tracking = crate::lease::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     // The base this lap actually replayed onto, read from the ref `advance` set
     // rather than passed down through five signatures. Local, so it costs nothing
     // and cannot itself fail to reach anybody.
@@ -5188,6 +5206,7 @@ pub struct Retired {
 /// tracking ref manufactures exactly that state.
 #[must_use]
 pub fn retire_branch(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -5205,7 +5224,7 @@ pub fn retire_branch(
     // this site was left on the literal, so the retirement either deleted
     // nothing and reported `Retired.tracking` false, or deleted a ref under
     // another remote entirely.
-    let tracking = crate::lease::tracking_ref(&reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), &reference);
     let tracking_gone = crate::gitwrite::delete_ref(root, &tracking).is_ok();
 
     // THE SLUG IS THE STORE'S OWN SPELLING, not a second one. Every writer under
@@ -6937,7 +6956,11 @@ mod forge_tests {
     #[test]
     fn a_prune_deletes_only_the_tracking_refs_the_remote_stopped_advertising() {
         let (dir, _) = tracked("land-prune", &["main", "gone"]);
-        prune(&dir, &[String::from("refs/heads/main")]);
+        prune(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &[String::from("refs/heads/main")],
+        );
         let refs = crate::git::refs(&dir).unwrap();
         assert!(
             refs.iter().any(|name| name == "refs/remotes/origin/main"),
@@ -6970,7 +6993,14 @@ mod forge_tests {
         let mut poll = crate::main_watch::Poll::default();
         let found = {
             let fixture = crate::rest::Fixture::at(&fixture);
-            stale(&fixture, &dir, &mut poll, &trunk, "main")
+            stale(
+                &crate::config::ParseCache::off(),
+                &fixture,
+                &dir,
+                &mut poll,
+                &trunk,
+                "main",
+            )
         };
         assert_eq!(found.as_deref(), Some(moved));
         let unmoved = crate::rest::routed(
@@ -6984,6 +7014,7 @@ mod forge_tests {
         let mut poll = crate::main_watch::Poll::default();
         assert_eq!(
             stale(
+                &crate::config::ParseCache::off(),
                 &crate::rest::Fixture::at(&unmoved),
                 &dir,
                 &mut poll,
@@ -7354,6 +7385,7 @@ mod lap_tests {
 
         assert_eq!(
             super::stale(
+                &crate::config::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &dir,
                 &mut crate::main_watch::Poll::default(),
@@ -7806,11 +7838,14 @@ mod tests {
     #[test]
     fn a_remote_reference_resolves_to_its_tracking_ref() {
         assert_eq!(
-            crate::lease::tracking_ref("refs/heads/main"),
+            crate::lease::tracking_ref(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                "refs/heads/main"
+            ),
             "refs/remotes/origin/main"
         );
         assert_eq!(
-            crate::lease::tracking_ref("main"),
+            crate::lease::tracking_ref(&batten_ambient::host::HostEnv::default().sealed(), "main"),
             "refs/remotes/origin/main"
         );
     }
@@ -8781,6 +8816,7 @@ mod tests {
         };
         super::record_red_head(&files, &root, "work/gone", "abc", &reading).unwrap();
         let retired = super::retire_branch(
+            &crate::config::ParseCache::off(),
             &files,
             &crate::rest::Fixture::live(),
             &root,

@@ -15722,7 +15722,7 @@ fn run_land_linear(
     if shallow_refused(root, "linear", reference, err)? {
         return Ok(ExitCode::Internal);
     }
-    let tracking = crate::lease::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     // UNDER THE LAP'S OWN GATE, THE TIP REPLAY JUST FETCHED (CLOUD-1991,
     // CLOUD-2253 B5). The lap's Replay set `tracking` moments before this gate
     // started, and the gate's watcher arm reads the trunk for the whole run and
@@ -15736,10 +15736,10 @@ fn run_land_linear(
     let fetched = if lapped {
         match git::resolve_ref(root, &tracking) {
             Ok(Some(tip)) => Ok(tip),
-            _ => land::advance(fixture, root, url, reference, &tracking),
+            _ => land::advance(cache, fixture, root, url, reference, &tracking),
         }
     } else {
-        land::advance(fixture, root, url, reference, &tracking)
+        land::advance(cache, fixture, root, url, reference, &tracking)
     };
     let tip = match fetched {
         Ok(tip) => tip,
@@ -15838,7 +15838,7 @@ fn base_moved(
         return Ok(false);
     };
     let trunk = trunk_watch(reference, "", &slug, 1);
-    if let Some(moved) = land::stale(fixture, root, trunk_poll, &trunk, reference) {
+    if let Some(moved) = land::stale(cache, fixture, root, trunk_poll, &trunk, reference) {
         writeln!(
             out,
             "land: lap {lap} — {reference} moved to {moved} before {step:?}; lapping before a matrix is spent"
@@ -16856,7 +16856,7 @@ fn record_a_landing_at_entry(
         short(&head)
     )?;
     hand_back_the_lease(cache, files, fixture, root, branch, out);
-    retire_the_branch(files, fixture, root, url, reference, branch, out)?;
+    retire_the_branch((cache, files), fixture, root, url, reference, branch, out)?;
     Ok(Some(ExitCode::Success))
 }
 
@@ -17049,7 +17049,14 @@ fn after_the_step(
     let basis = land::Basis::of(bet.live());
     note_the_poison(step, code, basis, bet);
     if land::poisons_this_clone(step, code, seen, basis) {
-        note_the_cooldown(lap.cache.files(), lap.root, lap.reference, out, err)?;
+        note_the_cooldown(
+            lap.cache,
+            lap.cache.files(),
+            lap.root,
+            lap.reference,
+            out,
+            err,
+        )?;
     }
     Ok(basis)
 }
@@ -17850,7 +17857,7 @@ fn settle_the_bet(
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
     // settled a bet against an unrelated branch's tracking ref.
-    let tracking = crate::lease::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     // `None`, never `""`. A ref that would not read is a could-not-look, and
     // flattening it into an empty string made it compare unequal to every
     // `main_at_bet` — which is `speculation::settle`'s "the trunk moved and took
@@ -17951,6 +17958,7 @@ fn bet_liveness(
     // reusing it would overwrite the base while asking a question about it.
     let reference = format!("refs/heads/{}", body.branch);
     match land::advance(
+        cache,
         fixture,
         root,
         &terms.remote,
@@ -18213,13 +18221,14 @@ fn note_the_poison(
 /// only through a git resolution and a filesystem write is a decision nothing
 /// tests.
 fn note_the_cooldown(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     reference: &str,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<()> {
-    let tracking = crate::lease::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     let Ok(Some(trunk)) = git::resolve_ref(root, &tracking) else {
         writeln!(
             err,
@@ -18279,10 +18288,10 @@ fn advance_trunk(
     root: &Path,
     reference: &str,
 ) {
-    let tracking = crate::lease::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     memo.advance_with(&tracking, || {
         lease::terms(&cache.env(), root).ok().and_then(|terms| {
-            land::advance(fixture, root, &terms.remote, reference, &tracking).ok()
+            land::advance(cache, fixture, root, &terms.remote, reference, &tracking).ok()
         })
     });
 }
@@ -18303,7 +18312,7 @@ fn unwind_the_bet(
     // duplicated derivation fewer: both are functions of what this already
     // holds, and the caller's copies are the same two calls.
     let base = bet.published().unwrap_or_default().to_owned();
-    let tracking = crate::lease::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     // FULLY QUALIFIED, because both writers end in `gitwrite::set_ref` and its
     // `FullName::try_from` does not reject a SHORT name — it rejects a slashless
     // lowercase one and takes a slashed one VERBATIM as a full name. `branch`
@@ -18445,7 +18454,7 @@ fn place_the_bet(
     if bet.declined {
         return Ok(());
     }
-    let tracking = crate::lease::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     // THE HOLDER ALREADY LANDED. Their head is on the trunk, so an ordinary replay
     // reaches it and a bet would borrow a range that is not borrowed.
     if speculation::carries(root, &candidate, &tracking) {
@@ -18567,6 +18576,7 @@ fn holder_head(
     let hold = speculation::bettable(&body.branch, &body.holder, branch, &ours)?;
     let reference = format!("refs/heads/{hold}");
     land::advance(
+        cache,
         fixture,
         root,
         &terms.remote,
@@ -18726,7 +18736,7 @@ fn landed_for_real(
             // survive, while a landed one left behind is how a short-lived branch
             // becomes a long-lived one — and reusing the name afterwards is the
             // stale-tracking-ref deadlock `land::stale_tracking` records.
-            retire_the_branch(files, fixture, root, url, reference, branch, out)?;
+            retire_the_branch((cache, files), fixture, root, url, reference, branch, out)?;
             Ok(Landing::Retired(ExitCode::Success))
         }
         fast_forward::Merged::No => {
@@ -19220,7 +19230,7 @@ fn run_land_replay(
     }
     let (replayed, candidates) = if propose {
         land::replay_proposing(
-            (cache.stores(), cache.files()),
+            (cache, cache.stores(), cache.files()),
             fixture,
             root,
             url,
@@ -19231,7 +19241,7 @@ fn run_land_replay(
     } else {
         // THE TIP THIS LAP'S BET PRECHECK FETCHED A MOMENT AGO IS THE TIP
         // (CLOUD-2253 A8): fetched again here it bought a round trip and no fact.
-        let tracking = crate::lease::tracking_ref(reference);
+        let tracking = crate::lease::tracking_ref(&cache.env(), reference);
         let replayed = if cache.lap_memo().take_advanced(&tracking) {
             land::replay_onto(cache, root, &tracking, branch, resolve)?
         } else {
@@ -20299,7 +20309,7 @@ fn run_land_verify_gate(
         environment: &environment,
     };
     let verified = land::verify_raced(
-        (cache.stores(), cache.files()),
+        (cache, (cache.stores(), cache.files())),
         (run_suite, fixture, root),
         branch,
         gate,
@@ -21449,7 +21459,7 @@ fn hand_back_the_lease(
 /// [`land::retire_branch`]'s posture and its reason: the landing already
 /// succeeded, so reporting cleanup as failure would make it look broken.
 fn retire_the_branch(
-    files: &dyn crate::fsio::files::Files,
+    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -21461,8 +21471,8 @@ fn retire_the_branch(
     // retirement because that deletes the branch whose tip it records. Fail-open:
     // a ref that cannot be written leaves the reading as stale as it was, and the
     // landing already succeeded.
-    let _ = land::record_landed_trunk(root, reference, branch);
-    let retired = land::retire_branch(files, fixture, root, url, branch);
+    let _ = land::record_landed_trunk(cache, root, reference, branch);
+    let retired = land::retire_branch(cache, files, fixture, root, url, branch);
     // COUNTS AND BOOLEANS. `Retired` has nowhere to put a finding's text, which
     // is non-negotiable rule 4 held in the TYPE rather than in this call site.
     writeln!(
@@ -21622,7 +21632,7 @@ fn run_land_wait(
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
     // settled a bet against an unrelated branch's tracking ref.
-    let tracking = crate::lease::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     // NO BASE IS A REFUSAL, NOT A SILENT BLOCK, and this is `main-watch.bats`'s
     // last case conserved. `Poll::moved` reads an empty base as *nothing to
     // compare against* and answers `None` for every reading — correct there, and
@@ -45735,7 +45745,7 @@ mod tests {
         let mut text = crate::fsio::stream::source_text(&config).expect("read the config");
         for part in [
             "[remote \"",
-            &crate::lease::remote_name(),
+            &crate::lease::remote_name(&batten_ambient::host::HostEnv::default().sealed()),
             "\"]\n\turl = https://stand-in.invalid/repo\n",
             // THE REFLOG NAMES WHO MOVED THE REF, so the fixture says who.
             "[user]\n\tname = fixture\n\temail = fixture@example.invalid\n",
@@ -45763,7 +45773,8 @@ mod tests {
                     })
                     .collect())
             }));
-        let tracking = crate::lease::tracking_ref("main");
+        let tracking =
+            crate::lease::tracking_ref(&batten_ambient::host::HostEnv::default().sealed(), "main");
         assert_eq!(
             crate::git::resolve_ref(&repo, &tracking).expect("read the tracking ref"),
             None,
