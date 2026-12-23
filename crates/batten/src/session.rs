@@ -174,10 +174,10 @@ pub fn declared_with_env(env: &dyn Fn(&str) -> Option<String>) -> Option<Declare
     Some(Declared { key, parent })
 }
 
-/// The declared session, read from the process environment.
+/// The declared session, read from the run's environment (CLOUD-2904 AU30).
 #[must_use]
-pub fn declared() -> Option<Declared> {
-    declared_with_env(&|name| batten_ambient::host::var(name))
+pub fn declared(env: &batten_ambient::host::HostEnv) -> Option<Declared> {
+    declared_with_env(&|name| env.var(name))
 }
 
 /// One session's durable record: its ancestry and where its readers have got to.
@@ -929,13 +929,24 @@ mod tests {
         );
     }
 
-    /// Fails by: the process environment not read at all.
+    /// The declared session is the RUN'S (CLOUD-2904 AU30): a key and parent
+    /// stated only on the run's environment are what it declares, and a run
+    /// that unsets the key declares none whatever the host holds.
+    /// Fails by: either read from the process's environment.
     #[test]
-    fn declared_reads_this_processes_own_environment() {
+    fn the_declared_session_is_the_runs_own() {
+        let stated = batten_ambient::host::HostEnv::default()
+            .set(SESSION_ENV, "au30-session")
+            .set(PARENT_ENV, "au30-parent");
         assert_eq!(
-            declared(),
-            declared_with_env(&|name| batten_ambient::host::var(name))
+            declared(&stated),
+            Some(Declared {
+                key: "au30-session".to_owned(),
+                parent: Some("au30-parent".to_owned()),
+            })
         );
+        let unset = batten_ambient::host::HostEnv::default().unset(SESSION_ENV);
+        assert_eq!(declared(&unset), None, "no session the run did not declare");
     }
 
     /// Fails by: a watermark not written, not read back, or its result not

@@ -1,0 +1,28 @@
+requires = "^1.19"
+summary = "A raw escape's call-log row is stamped with the session the run declares (CLOUD-2904 AU30): `capture::record_escape` takes the run's environment and hands it to `session::declared`"
+edition = "2024"
+roots = ["crates/batten/src/capture.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_escape",
+    "crate::session::declared",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+pub fn record_escape(files: &dyn Files, handle: &Handle) -> Result<()> {
+    let note = "crate::session::declared()";
+    let session = crate::session::declared().map_or_default(|declared| declared.key);
+    let other = shape::declared();
+    Ok(())
+}
+"""
+after = """
+pub fn record_escape(env: &batten_ambient::host::HostEnv, files: &dyn Files, handle: &Handle) -> Result<()> {
+    let note = "crate::session::declared()";
+    let session = crate::session::declared(env).map_or_default(|declared| declared.key);
+    let other = shape::declared();
+    Ok(())
+}
+"""

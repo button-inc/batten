@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "68d8bddb6dd21b6064851b03968a185dc398bbcf18d801e93ca8d7a1d2c56078" }
+engine = { source = "e0b231240f424601aabf7a0ae3cf5aa5d446f4fac5111f61d598d0848757fab5" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23314,3 +23314,15 @@ file = "crates/batten-codemods/recipes/mcp-answers-hand-the-runs-environment.tom
 [[codemod]]
 name = "mcp-cases-state-an-environment"
 file = "crates/batten-codemods/recipes/mcp-cases-state-an-environment.toml"
+
+[[codemod]]
+name = "declared-session-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/declared-session-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "escape-record-takes-the-runs-environment"
+file = "crates/batten-codemods/recipes/escape-record-takes-the-runs-environment.toml"
+
+[[codemod]]
+name = "capture-verbs-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/capture-verbs-hand-the-runs-environment.toml"

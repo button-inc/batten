@@ -3615,6 +3615,7 @@ pub const RAW_ESCAPE: &str = "raw-escape";
 ///
 /// As [`record_call`] — the caller is expected to report rather than raise.
 pub fn record_escape(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     handle: &Handle,
@@ -3625,7 +3626,7 @@ pub fn record_escape(
         repo_root,
         &CallRow {
             order: 0,
-            session: crate::session::declared().map_or_default(|declared| declared.key),
+            session: crate::session::declared(env).map_or_default(|declared| declared.key),
             source: RAW_ESCAPE.to_owned(),
             host: "batten".to_owned(),
             // The SELECTION is what was spent, and it is a count rather than a
@@ -5721,7 +5722,14 @@ mod tests {
             stream: Stream::Response,
             digest: "d2".to_owned(),
         };
-        record_escape(&crate::fsio::files::Disk, &repo, &handle, 7).unwrap();
+        record_escape(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::fsio::files::Disk,
+            &repo,
+            &handle,
+            7,
+        )
+        .unwrap();
         let rows = calls(&crate::fsio::files::Disk, &repo).unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().any(|it| it.source == RAW_ESCAPE

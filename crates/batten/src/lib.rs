@@ -1014,9 +1014,15 @@ pub fn run(
         // unreadable authority is still a usage error here: a pattern table nobody
         // could read is a gate that silently did not run.
         Some(Command::Exec(request)) => run_exec(cache, &request, &overrides, err),
-        Some(Command::Capture { command }) => {
-            run_capture(cache.files(), Path::new("."), &command, mode, out, err)
-        }
+        Some(Command::Capture { command }) => run_capture(
+            &cache.env(),
+            cache.files(),
+            Path::new("."),
+            &command,
+            mode,
+            out,
+            err,
+        ),
         // The one verb whose reach leaves this machine (CLOUD-1260). Declared
         // unclassified in `SURFACE` for that reason, so it is excluded from §5's
         // derived read-only allowlist by construction rather than by good
@@ -6090,7 +6096,7 @@ fn record_session_position(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<()> {
-    let Some(declared) = session::declared() else {
+    let Some(declared) = session::declared(&cache.env()) else {
         return Ok(());
     };
     let observed = session::observe(cache, store_dir, &declared)?;
@@ -6283,6 +6289,7 @@ fn run_state_settle(
 /// resolves a selection, `list` filters a directory, and `prune` removes, which
 /// are three jobs sharing nothing but a repository root.
 fn run_capture(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     command: &cli::CaptureCommand,
@@ -6301,6 +6308,7 @@ fn run_capture(
             bytes,
             json,
         } => run_capture_show(
+            env,
             files,
             &repo,
             handle,
@@ -6322,6 +6330,7 @@ fn run_capture(
             raw,
             json,
         } => run_capture_find(
+            env,
             files,
             &repo,
             FindRequest {
@@ -7083,7 +7092,7 @@ fn file_and_report(
         repo,
         &capture::CallRow {
             order: 0,
-            session: session::declared().map_or_default(|it| it.key),
+            session: session::declared(&cache.env()).map_or_default(|it| it.key),
             source: "mcp-dispatch".to_owned(),
             host: "batten".to_owned(),
             tool: method.to_owned(),
@@ -7425,6 +7434,7 @@ fn refuse_show_combinations(asked: &ShowRequest<'_>) -> Result<()> {
 /// wants both greps first and then widens around what it found, which is the
 /// navigation loop this verb exists to make possible.
 fn run_capture_show(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     handle: &str,
@@ -7451,6 +7461,7 @@ fn run_capture_show(
             None => (None, None),
         };
         return run_capture_raw(
+            env,
             files,
             repo,
             &parsed,
@@ -7559,6 +7570,7 @@ struct RawRequest {
 /// the workspace lints forbid. So the verbatim guarantee is a guarantee about a
 /// REDIRECTED stdout, which is the only way a program consumes these bytes.
 fn run_capture_raw(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     parsed: &capture::Handle,
@@ -7593,7 +7605,7 @@ fn run_capture_raw(
         //
         // Reported and never raised: the retrieval is legitimate and a storage
         // failure must not turn it into an error.
-        if let Err(failure) = capture::record_escape(files, repo, parsed, answer.data.len()) {
+        if let Err(failure) = capture::record_escape(env, files, repo, parsed, answer.data.len()) {
             writeln!(
                 err,
                 "batten: capture show: the escape was not recorded: {failure}"
@@ -7672,6 +7684,7 @@ const DEFAULT_KEY_AT: &str = "id";
 /// harness that read "no capture here" as a deny would be reading a fact about a
 /// local store as a fact about the repository.
 fn run_capture_find(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     asked: FindRequest<'_>,
@@ -7721,6 +7734,7 @@ fn run_capture_find(
         let len = capture::stored_len(files, repo, &found.capture)?;
         let handle = capture::Handle::parse(&found.capture.handle())?;
         if let Err(failure) = capture::record_escape(
+            env,
             files,
             repo,
             &handle,
