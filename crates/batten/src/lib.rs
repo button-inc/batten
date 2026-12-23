@@ -4914,6 +4914,8 @@ struct ProvisionSite {
     cache: PathBuf,
     links_host: bool,
     on_path: Vec<PathBuf>,
+    /// The run's `HOME`, which a `~/` link expands against (CLOUD-2904 AU30).
+    home: Option<PathBuf>,
 }
 
 impl ProvisionSite {
@@ -4942,6 +4944,7 @@ impl ProvisionSite {
         provision::Host {
             links: true,
             on_path: &self.on_path,
+            home: self.home.as_deref(),
             writable: writable_dir,
         }
     }
@@ -4969,6 +4972,7 @@ fn provision_site(
 ) -> Result<ProvisionSite> {
     let config = resolve::resolve(cache, root, overrides)?;
     let on_path = path_dirs(cache);
+    let home = cache.env().var("HOME").map(PathBuf::from);
     let repo = git::repo_root(root)?;
     let cache = provision::cache_root(&repo)?;
     // ONLY AN INSTALLED ENGINE PROVISIONS THE HOST (CLOUD-2124): a build of
@@ -4981,6 +4985,7 @@ fn provision_site(
         cache,
         links_host,
         on_path,
+        home,
     })
 }
 
@@ -47137,6 +47142,35 @@ mod tests {
         ));
     }
 
+    /// A provision site's home is the RUN'S (CLOUD-2904 AU30): a `~/` link
+    /// expands against the home stated on the run alone, and a run that unsets
+    /// it refuses one whatever the host holds.
+    /// Fails by: the home read from the process's environment.
+    #[test]
+    fn a_provision_sites_home_is_the_runs() {
+        let dir = crate::scratch::scratch("lib-provision-home");
+        gix::init(&dir).expect("a scratch repository");
+        std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
+        let site_with = |env: batten_ambient::host::HostEnv| {
+            let cache = crate::config::ParseCache::off().with_host_env(env);
+            super::provision_site(&cache, &dir, &crate::resolve::Overrides::default())
+                .expect("the site resolves")
+        };
+        let home = dir.join("au30-home");
+        let declared = home.join(".local/bin");
+        let stated = site_with(
+            batten_ambient::host::HostEnv::default()
+                .set("HOME", home.to_str().unwrap())
+                .set("PATH", declared.to_str().unwrap()),
+        );
+        assert_eq!(
+            provision::link_dir("~/.local/bin", stated.judge_host()).unwrap(),
+            declared
+        );
+        let unset = site_with(batten_ambient::host::HostEnv::default().unset("HOME"));
+        assert!(provision::link_dir("~/.local/bin", unset.judge_host()).is_err());
+    }
+
     /// Fails by: the writer's host judging links whatever this engine is, so a
     /// build of the checkout rewrites the host's links (CLOUD-2124), or the
     /// reader inheriting the writer's gate and reading an unwritten link as
@@ -47158,10 +47192,12 @@ mod tests {
                 cache: dir.join("cache"),
                 links_host,
                 on_path: vec![dir.join("bin")],
+                home: Some(dir.join("home")),
             };
             assert_eq!(site.write_host().links, links_host, "the writer's gate");
             assert!(site.judge_host().links, "the reader judges every link");
             assert_eq!(site.write_host().on_path, site.judge_host().on_path);
+            assert_eq!(site.write_host().home, site.judge_host().home);
         }
     }
 

@@ -377,14 +377,18 @@ pub struct Host<'a> {
     pub links: bool,
     /// The caller's `PATH`, in order.
     pub on_path: &'a [PathBuf],
+    /// The caller's home, which a `~/` destination expands against; `None`
+    /// refuses one (CLOUD-2904 AU30: the run's, never the process's).
+    pub home: Option<&'a Path>,
     /// Whether a directory may be written.
     pub writable: fn(&Path) -> bool,
 }
 
 impl Host<'static> {
-    /// A host with no `PATH` and nothing writable, so every declared link
-    /// resolves to the directory it names. What a case wants: a suite run as
-    /// root must never reach a real system directory.
+    /// A host with no `PATH`, no home and nothing writable, so every declared
+    /// link resolves to the directory it names and a `~/` one is refused.
+    /// What a case wants: a suite run as root must never reach a real system
+    /// directory, nor the real home.
     #[must_use]
     pub const fn isolated(links: bool) -> Self {
         const fn never(_: &Path) -> bool {
@@ -393,6 +397,7 @@ impl Host<'static> {
         Self {
             links,
             on_path: &[],
+            home: None,
             writable: never,
         }
     }
@@ -418,7 +423,7 @@ impl Host<'static> {
 ///
 /// [`expand_home`]'s: a `~` with no `HOME`, or a relative destination.
 pub fn link_dir(dest: &str, host: Host<'_>) -> Result<PathBuf> {
-    Ok(placed(dest, expand_home(dest)?, host))
+    Ok(placed(dest, expand_home(dest, host.home)?, host))
 }
 
 /// [`link_dir`] over `dest` already expanded to `declared`.
@@ -467,7 +472,7 @@ fn link_of(entry: &Provision, host: Host<'_>) -> Result<Option<Link>> {
     let Some(dest) = entry.link.as_deref().filter(|_| host.links) else {
         return Ok(None);
     };
-    let declared = expand_home(dest)?;
+    let declared = expand_home(dest, host.home)?;
     let dir = placed(dest, declared.clone(), host);
     Ok(Some(Link {
         shared: dir != declared,
@@ -1102,7 +1107,7 @@ fn link_onto_path(
     binary: &[u8],
     subtree: Option<&Subtree>,
 ) -> Result<()> {
-    link_into(entry, &expand_home(dest)?, cached, binary, subtree)
+    link_into(entry, &expand_home(dest, None)?, cached, binary, subtree)
 }
 
 /// The bytes of the launcher that stands in for a tool needing an environment.
@@ -2109,18 +2114,16 @@ impl SplitOnceNewline for [u8] {
 /// destination would resolve against whatever directory the process was launched
 /// from, so the same manifest would install to different places depending on the
 /// caller — and a `PATH` entry nobody can predict is worse than none.
-fn expand_home(dest: &str) -> Result<PathBuf> {
+fn expand_home(dest: &str, home: Option<&Path>) -> Result<PathBuf> {
     let expanded = match dest.strip_prefix("~/") {
         Some(rest) => {
-            let home = batten_ambient::host::var("HOME")
-                .map(std::ffi::OsString::from)
-                .ok_or_else(|| {
-                    UsageError::raise(format!(
-                        "the link destination {dest} begins with `~` and HOME is unset, \
+            let home = home.ok_or_else(|| {
+                UsageError::raise(format!(
+                    "the link destination {dest} begins with `~` and HOME is unset, \
                      so there is nothing to expand it against"
-                    ))
-                })?;
-            PathBuf::from(home).join(rest)
+                ))
+            })?;
+            home.join(rest)
         }
         None => PathBuf::from(dest),
     };
@@ -2579,19 +2582,17 @@ mod tests {
     /// Fails by: the fallback dropped, so the runner is linked off `PATH`, every
     /// `[[startup]]` row naming it is could-not-look, and `status` reads fresh.
     ///
-    /// Compiled and run on every target. The one host fact it needs is `HOME`,
-    /// and where that is unset a `~/` link is a usage error rather than a
-    /// fallback, which is the contract this case asserts there.
+    /// Compiled and run on every target. The home is the HOST'S, stated on it
+    /// (CLOUD-2904 AU30), never the process's: both arms assert on every run,
+    /// a stated home expanding and a host with none refusing.
     #[test]
     fn a_declared_link_off_path_follows_engine_installs_fallback() {
-        // BOTH ARMS ASSERT, so no host passes this case without a verdict.
-        match expand_home(LINK_PER_USER) {
-            Ok(declared) => assert_the_fallback(&declared),
-            Err(_) => assert!(
-                link_dir(LINK_PER_USER, Host::isolated(true)).is_err(),
-                "a `~/` link with no HOME to expand is refused, never resolved"
-            ),
-        }
+        let home = std::env::temp_dir().join("batten-au30-home");
+        assert_the_fallback(&home);
+        assert!(
+            link_dir(LINK_PER_USER, Host::isolated(true)).is_err(),
+            "a `~/` link with no home to expand is refused, never resolved"
+        );
     }
 
     /// CLOUD-2617 review: the fallback writes into a directory package managers
@@ -2729,16 +2730,21 @@ mod tests {
     const LINK_PER_USER: &str = "~/.local/bin";
 
     /// The fallback's six readings, for a host where `~/` expands to `declared`.
-    fn assert_the_fallback(declared: &Path) {
-        let declared = declared.to_path_buf();
+    fn assert_the_fallback(home: &Path) {
+        let declared = home.join(".local/bin");
         let system = PathBuf::from(crate::install::SYSTEM_BIN_DIRS[0]);
         let resolve = |dest: &str, on_path: &[PathBuf], writable: fn(&Path) -> bool| {
             let host = Host {
                 links: true,
                 on_path,
+                home: Some(home),
                 writable,
             };
             link_dir(dest, host).unwrap()
+        };
+        let isolated = Host {
+            home: Some(home),
+            ..Host::isolated(true)
         };
 
         let root_setup = [system.clone(), PathBuf::from("/usr/bin")];
@@ -2766,13 +2772,13 @@ mod tests {
             "an absolute link is named, and stands off PATH"
         );
         assert_eq!(
-            link_dir(LINK_PER_USER, Host::isolated(true)).unwrap(),
+            link_dir(LINK_PER_USER, isolated).unwrap(),
             declared,
             "an isolated host never reaches a system directory"
         );
         let spliced = Host {
             on_path: &root_setup,
-            ..Host::isolated(true)
+            ..isolated
         };
         assert_eq!(
             link_dir(LINK_PER_USER, spliced).unwrap(),
