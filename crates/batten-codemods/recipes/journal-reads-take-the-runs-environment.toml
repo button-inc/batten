@@ -1,0 +1,96 @@
+requires = "^1.19"
+summary = "A journaled run's profile and report directory are the run's (CLOUD-2904 AU30): `journal_profile` reads `NEXTEST_PROFILE` and `report_path` `CARGO_TARGET_DIR` from `cache.env()`, and every function between them and a holder of the run's parse cache takes it from its caller — the config the journal writes, its report's name and path, the wrapper, the failed and pending counts, the promotion and the time restore in `mutate::resume`, the miss and the failure lines in `step`, and the replay union's wrapper. Each case calling one binds a fresh cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/replay.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "journal_profile",
+    "report_name",
+    "report_path",
+    "config_text",
+    "wrap",
+    "clear_report",
+    "report_text",
+    "restore_times",
+    "failed",
+    "pending_from_report",
+    "promote",
+    "after_miss",
+    "failed_cases_said",
+    "crate::mutate::resume::promote",
+    "crate::mutate::resume::wrap",
+    "crate::mutate::resume::report_path",
+    "crate::mutate::resume::clear_report",
+    "crate::mutate::resume::failed",
+    "super::journal_profile",
+    "super::config_text",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "journal_profile",
+    "report_path",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "the_journal_profile_is_the_running_profile",
+    "a_report_name_is_the_default_profiles_non_empty_path",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_declared_junit_report_name_is_read",
+  ], statement = "let cache = crate::config::ParseCache::off();" },
+]
+
+[[fixtures]]
+before = """
+fn journal_profile() -> String {
+    profile_or_default(batten_ambient::host::var("NEXTEST_PROFILE"))
+}
+
+pub fn failed(root: &Path) -> Option<Vec<(String, String)>> {
+    let other = batten_ambient::host::var("KEPT");
+    let note = "journal_profile()";
+    Some(vec![(journal_profile(), wrapped.wrap(root))])
+}
+
+fn after_failure(cache: &crate::config::ParseCache, root: &Path) {
+    let said = crate::mutate::resume::failed(root);
+    let rank = severity::promote(root);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_journal_profile_is_the_running_profile() {
+        assert_eq!(super::journal_profile(), "default");
+    }
+}
+"""
+after = """
+fn journal_profile(cache: &crate::config::ParseCache) -> String {
+    profile_or_default(cache.env().var("NEXTEST_PROFILE"))
+}
+
+pub fn failed(cache: &crate::config::ParseCache, root: &Path) -> Option<Vec<(String, String)>> {
+    let other = batten_ambient::host::var("KEPT");
+    let note = "journal_profile()";
+    Some(vec![(journal_profile(cache), wrapped.wrap(root))])
+}
+
+fn after_failure(cache: &crate::config::ParseCache, root: &Path) {
+    let said = crate::mutate::resume::failed(cache, root);
+    let rank = severity::promote(root);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_journal_profile_is_the_running_profile() {
+        let cache = crate::config::ParseCache::off();
+        assert_eq!(super::journal_profile(&cache), "default");
+    }
+}
+"""

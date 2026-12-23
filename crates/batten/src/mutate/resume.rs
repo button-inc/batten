@@ -369,10 +369,10 @@ pub fn journaled(
     // A CASE THE LAST RUN FAILED RUNS UNDER THE WRAPPER (CLOUD-2904), read
     // off that run's report before it is cleared: the wrapper replays its red
     // (operator ruling, 8 Dec), which a case run bare as expected never could.
-    let last_red = report_text(root)
+    let last_red = report_text(cache, root)
         .and_then(|xml| failed_cases(&xml))
         .unwrap_or_default();
-    clear_report(root);
+    clear_report(cache, root);
     // THE SELECTION IS AN ECONOMY: a store that cannot be read or a digest
     // that cannot be taken leaves every case on the build key, never a skip.
     // WHAT IT HELD is its [`EXPECT`], which the seed weighs against what passed.
@@ -401,6 +401,7 @@ pub fn journaled(
         Err(_) => (Vec::new(), Vec::new()),
     };
     wrap(
+        cache,
         cache.shared_stores(),
         root,
         &state,
@@ -750,7 +751,7 @@ pub fn settle(
     }
     // BEFORE ANY OTHER READER: a held case's report time is its sealed duration.
     if let Ok(state) = step_state(root, step) {
-        restore_times(root, &state);
+        restore_times(cache, root, &state);
     }
     let _ = seed(cache, root);
     let (held, ran) = closing(root, step);
@@ -820,6 +821,7 @@ pub fn closing_line(step: &str, held: usize, ran: usize) -> String {
 ///
 /// The journal or the config cannot be written, or the config does not parse.
 pub fn wrap(
+    cache: &crate::config::ParseCache,
     stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
     config_root: &Path,
     state: &Path,
@@ -837,7 +839,7 @@ pub fn wrap(
     let wrapper = pinned_wrapper(state, &exe, &image)?;
     crate::durable::replace(
         &config,
-        config_text(config_root, &wrapper, &journal, (skip, unwrapped))?,
+        config_text(cache, config_root, &wrapper, &journal, (skip, unwrapped))?,
     )?;
     // WHAT IT CONFIGURED IS RETURNED WITH THE ARGV (CLOUD-2904, AU24): a
     // process-wide "last wrap" let a second journaled step in one process hand
@@ -849,7 +851,7 @@ pub fn wrap(
             journal,
             skip: skip.to_vec(),
             unwrapped: unwrapped.to_vec(),
-            report: report_path(config_root),
+            report: report_path(cache, config_root),
         },
     })
 }
@@ -2378,6 +2380,7 @@ fn retire_legacy(state: &Path) -> Result<()> {
 ///
 /// The state cannot be read or written.
 pub fn promote(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     tree: &crate::git::WorktreeRoot,
 ) -> Result<usize> {
@@ -2388,7 +2391,7 @@ pub fn promote(
         .ok();
     let mut promoted = 0;
     for state in step_states(root) {
-        pending_from_report(&state, root);
+        pending_from_report(cache, &state, root);
         let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
         promoted += promote_pending(stores, &state, stood(started.as_deref(), now.as_deref()))?;
     }
@@ -3022,6 +3025,7 @@ fn prune_others(state: &Path, keep: &Path) -> Result<()> {
 ///
 /// The repository's nextest config does not parse.
 pub fn config_text(
+    cache: &crate::config::ParseCache,
     root: &Path,
     wrapper: &Path,
     journal: &Path,
@@ -3036,9 +3040,9 @@ pub fn config_text(
     // A STANZA APPENDED AS TEXT where the profile has no `junit` table: an
     // index into a missing table makes an inline one, which the
     // `[[profile.default.scripts]]` appended below may not extend.
-    let profile = journal_profile();
+    let profile = journal_profile(cache);
     let mut stanza = String::new();
-    if report_name(&doc).is_none() {
+    if report_name(cache, &doc).is_none() {
         let report = owned_report(root);
         let has_junit = doc
             .get("profile")
@@ -3176,8 +3180,8 @@ fn owned_report(root: &Path) -> String {
 }
 
 /// The nextest profile a journaled run uses: `NEXTEST_PROFILE`, or `default`.
-fn journal_profile() -> String {
-    profile_or_default(batten_ambient::host::var("NEXTEST_PROFILE"))
+fn journal_profile(cache: &crate::config::ParseCache) -> String {
+    profile_or_default(cache.env().var("NEXTEST_PROFILE"))
 }
 
 /// `named`, or `default` where it is unset or empty: [`journal_profile`]'s
@@ -3190,9 +3194,9 @@ fn profile_or_default(named: Option<String>) -> String {
 
 /// The `JUnit` report name `doc` gives the journal's profile, or `default`'s,
 /// which every profile inherits.
-fn report_name(doc: &toml_edit::DocumentMut) -> Option<String> {
+fn report_name(cache: &crate::config::ParseCache, doc: &toml_edit::DocumentMut) -> Option<String> {
     let profiles = doc.get("profile")?;
-    [journal_profile(), String::from("default")]
+    [journal_profile(cache), String::from("default")]
         .iter()
         .find_map(|profile| {
             profiles
@@ -3208,7 +3212,7 @@ fn report_name(doc: &toml_edit::DocumentMut) -> Option<String> {
 /// Where a journaled run in the checkout at `root` leaves its `JUnit` report:
 /// nextest's store (the config's `store.dir`, else `<target>/nextest`), the
 /// profile, then the report's name ([`config_text`]).
-pub(crate) fn report_path(root: &Path) -> Option<PathBuf> {
+pub(crate) fn report_path(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
     let text = super::cover::wrapper_experimental(root).ok()?;
     let doc: toml_edit::DocumentMut = text.parse().ok()?;
     let store = doc
@@ -3219,15 +3223,18 @@ pub(crate) fn report_path(root: &Path) -> Option<PathBuf> {
             || {
                 default_store(
                     root,
-                    batten_ambient::host::var("CARGO_TARGET_DIR").map(std::ffi::OsString::from),
+                    cache
+                        .env()
+                        .var("CARGO_TARGET_DIR")
+                        .map(std::ffi::OsString::from),
                 )
             },
             |dir| root.join(dir),
         );
     // THE JOURNAL'S OWN REPORT is absolute ([`owned_report`]); a join keeps
     // it as it is, and a name the repository's profile gives stays relative.
-    let name = report_name(&doc).unwrap_or_else(|| owned_report(root));
-    Some(store.join(journal_profile()).join(name))
+    let name = report_name(cache, &doc).unwrap_or_else(|| owned_report(root));
+    Some(store.join(journal_profile(cache)).join(name))
 }
 
 /// Nextest's store where the config names none: `<target>/nextest`, where
@@ -3242,8 +3249,8 @@ fn default_store(root: &Path, target: Option<std::ffi::OsString>) -> PathBuf {
 
 /// Remove the last journaled run's report, so a run that writes none (a build
 /// that failed) is never read as the last run's verdicts.
-pub fn clear_report(root: &Path) {
-    if let Some(report) = report_path(root) {
+pub fn clear_report(cache: &crate::config::ParseCache, root: &Path) {
+    if let Some(report) = report_path(cache, root) {
         let _ = std::fs::remove_file(report);
     }
 }
@@ -3272,13 +3279,17 @@ fn failed_cases(xml: &str) -> Option<std::collections::BTreeSet<(String, String)
 /// After a failing journaled run in the checkout at `root`: every failed case
 /// by name and binary id, in order. `None` where the report cannot be read.
 #[must_use]
-pub fn failed(root: &Path) -> Option<Vec<(String, String)>> {
-    Some(failed_cases(&report_text(root)?)?.into_iter().collect())
+pub fn failed(cache: &crate::config::ParseCache, root: &Path) -> Option<Vec<(String, String)>> {
+    Some(
+        failed_cases(&report_text(cache, root)?)?
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// The last journaled run's `JUnit` report in the checkout at `root`, as text.
-fn report_text(root: &Path) -> Option<String> {
-    crate::fsio::stream::source_text(report_path(root)?).ok()
+fn report_text(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    crate::fsio::stream::source_text(report_path(cache, root)?).ok()
 }
 
 /// Every case a nextest `JUnit` report names as passed (no `<failure>`,
@@ -3327,8 +3338,8 @@ fn passed_cases(xml: &str) -> Option<Vec<((String, String), u64)>> {
 /// reported time and tallied [`SPAWNED`] (CLOUD-2904, promise 1): such a case
 /// runs with no wrapper, so its pass is read from nextest's own report rather
 /// than written by a wrapper process per case. Returns how many it recorded.
-fn pending_from_report(state: &Path, root: &Path) -> usize {
-    report_text(root).map_or(0, |xml| {
+fn pending_from_report(cache: &crate::config::ParseCache, state: &Path, root: &Path) -> usize {
+    report_text(cache, root).map_or(0, |xml| {
         reds_from_xml(state, &xml);
         pending_from_xml(state, &xml)
     })
@@ -3454,7 +3465,7 @@ pub fn flaky_suspects(
     tree: &crate::git::WorktreeRoot,
 ) -> Option<(Vec<(String, String)>, usize)> {
     let root = tree.path();
-    let report = crate::fsio::stream::source_text(report_path(root)?).ok()?;
+    let report = crate::fsio::stream::source_text(report_path(cache, root)?).ok()?;
     let held = schema::resource_ids(tree)
         .ok()
         .and_then(|resources| held_cases(cache, stores, root, &resources, "").ok())
@@ -3739,7 +3750,8 @@ fn bare_to_supervisor(cache: &crate::config::ParseCache, root: &Path, step: &str
         Field::HeldStarts,
         u64::try_from(starts).unwrap_or(u64::MAX),
     );
-    let Some(xml) = report_path(root).and_then(|path| crate::fsio::stream::source_text(path).ok())
+    let Some(xml) =
+        report_path(cache, root).and_then(|path| crate::fsio::stream::source_text(path).ok())
     else {
         return;
     };
@@ -3763,12 +3775,12 @@ fn bare_to_supervisor(cache: &crate::config::ParseCache, root: &Path, step: &str
 /// the one surface every reader of case times shares (the flag ratchet, the
 /// per-module corpus, any later one), so none needs a change of its own. An
 /// economy: a report that cannot be rewritten keeps the wrapper's times.
-pub fn restore_times(root: &Path, state: &Path) {
+pub fn restore_times(cache: &crate::config::ParseCache, root: &Path, state: &Path) {
     let times = replayed_times(state);
     if times.is_empty() {
         return;
     }
-    let Some(report) = report_path(root) else {
+    let Some(report) = report_path(cache, root) else {
         return;
     };
     let Ok(xml) = crate::fsio::stream::source_text(&report) else {
@@ -4341,9 +4353,11 @@ mod tests {
     /// rerun that held a case exited 96).
     #[test]
     fn a_held_run_over_a_profileless_config_writes_one_that_parses() {
+        let cache = crate::config::ParseCache::off();
         let root = crate::scratch::scratch("resume-held-profileless");
         let skip = [(String::from("tests::held"), String::from("fix"))];
         let text = super::config_text(
+            &cache,
             &root,
             std::path::Path::new("/bin/wrapper"),
             std::path::Path::new("/tmp/journal"),
@@ -4351,7 +4365,7 @@ mod tests {
         )
         .expect("a config is written");
         let parsed: toml::Table = text.parse().expect("the written config parses");
-        let default = parsed["profile"][&super::journal_profile()]
+        let default = parsed["profile"][&super::journal_profile(&cache)]
             .as_table()
             .expect("the profile is a table");
         assert_eq!(
@@ -4966,26 +4980,45 @@ mod tests {
     /// under another profile (the `mutants` one) can tell the two apart.
     #[test]
     fn the_journal_profile_is_the_running_profile() {
+        let cache = crate::config::ParseCache::off();
         let running = batten_ambient::host::var("NEXTEST_PROFILE").unwrap_or_default();
         let want = if running.is_empty() {
             "default"
         } else {
             running.as_str()
         };
-        assert_eq!(journal_profile(), want);
+        assert_eq!(journal_profile(&cache), want);
+    }
+
+    /// A journaled run's profile is the RUN'S (CLOUD-2904 AU30): a
+    /// `NEXTEST_PROFILE` stated only on the run's environment names it, and a
+    /// run stating it unset journals under `default`, whatever the process
+    /// runs under. Fails by: the profile read from the process's environment,
+    /// where neither run's statement is set.
+    #[test]
+    fn the_journal_profile_is_read_from_the_runs_environment() {
+        let profile = |env: batten_ambient::host::HostEnv| {
+            journal_profile(&crate::config::ParseCache::off().with_host_env(env))
+        };
+        let named =
+            batten_ambient::host::HostEnv::default().set("NEXTEST_PROFILE", "au30-on-the-run");
+        assert_eq!(profile(named), "au30-on-the-run");
+        let unset = batten_ambient::host::HostEnv::default().unset("NEXTEST_PROFILE");
+        assert_eq!(profile(unset), "default");
     }
 
     /// Fails by: a declared report name dropped, or an empty one taken as the
     /// name rather than falling back to the built-in `junit.xml`.
     #[test]
     fn a_report_name_is_the_default_profiles_non_empty_path() {
+        let cache = crate::config::ParseCache::off();
         let doc = |text: &str| text.parse::<toml_edit::DocumentMut>().unwrap_or_default();
         assert_eq!(
-            report_name(&doc("[profile.default.junit]\npath = \"r.xml\"\n")).as_deref(),
+            report_name(&cache, &doc("[profile.default.junit]\npath = \"r.xml\"\n")).as_deref(),
             Some("r.xml")
         );
         assert_eq!(
-            report_name(&doc("[profile.default.junit]\npath = \"\"\n")),
+            report_name(&cache, &doc("[profile.default.junit]\npath = \"\"\n")),
             None
         );
     }
@@ -4994,6 +5027,7 @@ mod tests {
     /// none is read as the last run's verdicts.
     #[test]
     fn clearing_the_report_removes_the_last_runs_file() {
+        let cache = crate::config::ParseCache::off();
         let root = crate::scratch::scratch("test-run-clear-report");
         let config = root.join(".config");
         std::fs::create_dir_all(&config).unwrap_or_default();
@@ -5002,11 +5036,11 @@ mod tests {
             "[store]\ndir = \"out\"\n\n[profile.default.junit]\npath = \"r.xml\"\n",
         )
         .unwrap_or_default();
-        let report = root.join("out").join(journal_profile()).join("r.xml");
+        let report = root.join("out").join(journal_profile(&cache)).join("r.xml");
         std::fs::create_dir_all(report.parent().unwrap_or(&root)).unwrap_or_default();
         std::fs::write(&report, "<testsuites/>").unwrap_or_default();
         assert!(report.exists(), "the premise: a last run's report");
-        clear_report(&root);
+        clear_report(&cache, &root);
         assert!(!report.exists());
     }
 
@@ -5144,13 +5178,14 @@ mod tests {
     /// so its `JUnit` report is looked for under the default name.
     #[test]
     fn the_declared_junit_report_name_is_read() {
+        let cache = crate::config::ParseCache::off();
         let doc: toml_edit::DocumentMut = "[profile.default.junit]\npath = \"own.xml\"\n"
             .parse()
             .unwrap();
-        assert_eq!(report_name(&doc).as_deref(), Some("own.xml"));
+        assert_eq!(report_name(&cache, &doc).as_deref(), Some("own.xml"));
         let empty: toml_edit::DocumentMut =
             "[profile.default.junit]\npath = \"\"\n".parse().unwrap();
-        assert_eq!(report_name(&empty), None);
+        assert_eq!(report_name(&cache, &empty), None);
     }
 
     #[test]

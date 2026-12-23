@@ -1979,6 +1979,7 @@ fn run_union(
             // A replay's spliced tree is cargo's hand-off and keeps its
             // stores on the disk until replay's own slice (AU31).
             crate::mutate::resume::wrap(
+                cache,
                 std::sync::Arc::new(batten_facts::unit_store::OnDisk),
                 tree,
                 state,

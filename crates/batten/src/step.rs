@@ -3506,7 +3506,7 @@ async fn run_step_once(
     )
     .await;
     crate::lap_counts::to_supervisor(cache, Some(step), crate::lap_counts::Field::Ran, 1);
-    after_miss(cache.stores(), root, archive, journaled.as_ref());
+    after_miss(cache, cache.stores(), root, archive, journaled.as_ref());
     let elapsed = started.elapsed();
     // EVERY JOURNALED RUN SEEDS ITS PASSED CASES (CLOUD-2842, CLOUD-2961); the
     // verdict is `ran`'s, save that a run whose own key moved under it fails.
@@ -4109,7 +4109,7 @@ pub fn run_selected(
         err,
     );
     journaled.0.run.promoter.join();
-    let _ = crate::mutate::resume::promote(cache.stores(), &root);
+    let _ = crate::mutate::resume::promote(cache, cache.stores(), &root);
     crate::mutate::resume::settle(cache, step, &root, err).map_or(ran, Ok)
 }
 
@@ -4626,6 +4626,7 @@ type MissIo<'run> = (
 /// and the shard count.
 /// What a miss leaves behind, settled once its command exits.
 fn after_miss(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     archive: Option<&Path>,
@@ -4641,7 +4642,7 @@ fn after_miss(
     // the whole of it; an economy either way, so its failure is swallowed.
     if let Some((wrapped, root)) = journaled {
         wrapped.run.promoter.join();
-        let _ = crate::mutate::resume::promote(stores, root);
+        let _ = crate::mutate::resume::promote(cache, stores, root);
     }
 }
 
@@ -4968,7 +4969,7 @@ async fn run_sharded(
         };
         // A STALE REPORT IS NO SHARD'S: cleared before each, so a shard that
         // wrote none reads as having run nothing.
-        crate::mutate::resume::clear_report(root);
+        crate::mutate::resume::clear_report(cache, root);
         let outcome = run_published(
             cache,
             root,
@@ -4981,7 +4982,7 @@ async fn run_sharded(
         if !matches!(outcome, Ok(ExitCode::Success)) {
             return (outcome, shard_traces);
         }
-        let passed = crate::mutate::resume::report_path(root)
+        let passed = crate::mutate::resume::report_path(cache, root)
             .and_then(|path| crate::fsio::stream::source_text(path).ok())
             .and_then(|xml| passed_cases(&xml))
             .unwrap_or_default();
@@ -5408,7 +5409,7 @@ fn after_failure(
         .and_then(|root| report_flaky(cache, step, root, err));
     let cases = run
         .root
-        .and_then(|root| failed_cases_said(root.path(), command));
+        .and_then(|root| failed_cases_said(cache, root.path(), command));
     if let Some(cases) = &cases {
         let _ = writeln!(err, "step run: {step} {cases}");
     }
@@ -5536,8 +5537,12 @@ fn logged(report: &[u8]) -> Option<String> {
 
 /// A journaled run's failing cases and the command that confirms a fix: the
 /// step's own argv before any `--`, filtered to exactly those cases.
-fn failed_cases_said(root: &Path, command: &[String]) -> Option<String> {
-    cases_said(&crate::mutate::resume::failed(root)?, command)
+fn failed_cases_said(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    command: &[String],
+) -> Option<String> {
+    cases_said(&crate::mutate::resume::failed(cache, root)?, command)
 }
 
 /// [`failed_cases_said`] over the `failed` cases, each `(name, binary)`.
