@@ -5886,7 +5886,7 @@ fn run_state_record(
     // its transcript detectors in process, and the drain holding this lock is
     // recording the tree. Only drains take it, so neither the mediated path nor
     // the verb a human ran can lose a record to it.
-    let _scanning = if scan_tree && host::var(DRAIN_MARKER).is_some() {
+    let _scanning = if scan_tree && cache.env().var(DRAIN_MARKER).is_some() {
         let Some(scan_lock) = take_drain_scan_lock(&git_dir)? else {
             return Ok(ExitCode::Success);
         };
@@ -11280,7 +11280,7 @@ fn run_claim(
         ClaimCommand::Race => run_claim_race(
             (cache, fixture),
             root,
-            host::var(speculation::PUBLISHED_AS).as_deref(),
+            cache.env().var(speculation::PUBLISHED_AS).as_deref(),
             mode,
             overrides,
             out,
@@ -15181,7 +15181,10 @@ fn run_lease_unremoted(
         | cli::LeaseCommand::Hold
         | cli::LeaseCommand::Release
         | cli::LeaseCommand::Reserve { .. } => {
-            let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+            let name = cache
+                .env()
+                .var("LAND_LOCK_REMOTE")
+                .unwrap_or_else(|| String::from("origin"));
             writeln!(err, "::error:: lease: no remote named {name} is configured")?;
             Ok(ExitCode::Internal)
         }
@@ -15487,9 +15490,9 @@ fn run_land_on(
             run_land_fast_forward(cache, fixture, root, &branch, out, err)
         }
         cli::LandCommand::HeadIs => run_land_head_is(
-            &host::var("COMMENT_BODY").unwrap_or_default(),
-            &host::var("HEAD_SHA").unwrap_or_default(),
-            &host::var("PR_NUMBER").unwrap_or_default(),
+            &cache.env().var("COMMENT_BODY").unwrap_or_default(),
+            &cache.env().var("HEAD_SHA").unwrap_or_default(),
+            &cache.env().var("PR_NUMBER").unwrap_or_default(),
             out,
         ),
         cli::LandCommand::Placed => run_land_placed(root, err),
@@ -19708,7 +19711,7 @@ fn run_land_verify(
 ) -> Result<ExitCode> {
     // A STANDALONE VERIFY IS A LAP'S ENTRY TOO (CLOUD-2979): retention runs,
     // and reports `pruned`, once per lap. Under `land lap` its own entry ran it.
-    if host::var(land::LAP_GATE).is_none() {
+    if cache.env().var(land::LAP_GATE).is_none() {
         retain_at_entry(cache, fixture, root, branch, err);
     }
     // NOTHING REGISTERED: a standalone `land verify` arms the stall only under a
@@ -23891,7 +23894,7 @@ fn mutate_cargo_env(
     cache: &crate::config::ParseCache,
     err: &mut dyn Write,
 ) -> Result<Option<MutateCargoEnv>> {
-    let shard = match mutate::shard_set(host::var(mutate::SHARD))
+    let shard = match mutate::shard_set(cache.env().var(mutate::SHARD))
         .map(|shard| mutate::shard_parsed(&shard))
         .transpose()
     {
@@ -23901,13 +23904,14 @@ fn mutate_cargo_env(
             return Ok(None);
         }
     };
-    let phase = match mutate::schema::phase_parsed(host::var(mutate::schema::PHASE).as_deref()) {
-        Ok(phase) => phase,
-        Err(reason) => {
-            writeln!(err, "::error:: mutate cargo: {reason}")?;
-            return Ok(None);
-        }
-    };
+    let phase =
+        match mutate::schema::phase_parsed(cache.env().var(mutate::schema::PHASE).as_deref()) {
+            Ok(phase) => phase,
+            Err(reason) => {
+                writeln!(err, "::error:: mutate cargo: {reason}")?;
+                return Ok(None);
+            }
+        };
     let registry = match mutate::Registry::from_env(cache) {
         Ok(registry) => registry,
         Err(reason) => {
@@ -37289,7 +37293,9 @@ fn collect_before_admitting(
     if envelope.event != crate::config_model::Event::PreTool {
         return;
     }
-    let trace = host::var("BATTEN_DISK_TRACE")
+    let trace = cache
+        .env()
+        .var("BATTEN_DISK_TRACE")
         .map(std::ffi::OsString::from)
         .is_some_and(|value| value == "1");
     if band.is_none() && !trace {
@@ -47041,6 +47047,40 @@ mod tests {
         assert_eq!(
             super::current_process_dir(),
             Some(std::env::current_dir().unwrap())
+        );
+    }
+
+    /// A sweep's shard is the RUN'S (CLOUD-2904 AU30): a malformed shard
+    /// stated only on the run's environment is refused with its reason, and a
+    /// run that unsets it sweeps unsharded whatever the host holds.
+    /// Fails by: the shard read from the process's environment.
+    #[test]
+    fn a_sweeps_shard_is_read_from_the_runs_environment() {
+        let cache_with = |env: batten_ambient::host::HostEnv| {
+            crate::config::ParseCache::off().with_host_env(env)
+        };
+        let mut err = Vec::new();
+        let malformed =
+            cache_with(batten_ambient::host::HostEnv::default().set(mutate::SHARD, "au30/0"));
+        assert!(
+            super::mutate_cargo_env(&malformed, &mut err)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            String::from_utf8_lossy(&err).contains("au30/0"),
+            "the run's shard named in the refusal"
+        );
+        let unset = cache_with(
+            batten_ambient::host::HostEnv::default()
+                .unset(mutate::SHARD)
+                .unset(mutate::schema::PHASE),
+        );
+        let mut quiet = Vec::new();
+        let read = super::mutate_cargo_env(&unset, &mut quiet).unwrap();
+        assert!(
+            read.is_some_and(|(shard, _, _)| shard.is_none()),
+            "unsharded"
         );
     }
 

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "0f578ab97a895f0726e57d3f665bd31c1c51b352fb79d5d13fceaf9f80e7ee1a" }
+engine = { source = "866ff797fe7c5ab4dbc41304c5de6340c6eec916236ec0a32b6a621568bc88b3" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23334,3 +23334,7 @@ file = "crates/batten-codemods/recipes/unsubscribe-session-reads-the-runs-enviro
 [[codemod]]
 name = "ci-lists-read-the-runs-environment"
 file = "crates/batten-codemods/recipes/ci-lists-read-the-runs-environment.toml"
+
+[[codemod]]
+name = "lib-bare-env-reads-on-the-run"
+file = "crates/batten-codemods/recipes/lib-bare-env-reads-on-the-run.toml"

@@ -1,0 +1,43 @@
+requires = "^1.19"
+summary = "The bare-spelled `host::var` reads inside `lib.rs` functions that already hold the run's parse cache read the run's environment (CLOUD-2904 AU30): `lib-env-reads-on-the-run` matched only the qualified `batten_ambient::host::var`"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "host::var",
+  ], to = "cache.env().var", within = [
+    "run_state_record",
+    "run_claim",
+    "run_lease_unremoted",
+    "run_land_on",
+    "run_land_verify",
+    "mutate_cargo_env",
+    "collect_before_admitting",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run_claim(cache: &config::ParseCache) -> Option<String> {
+    let note = "host::var(speculation::PUBLISHED_AS)";
+    host::var(speculation::PUBLISHED_AS)
+}
+
+fn elsewhere() -> Option<String> {
+    let kept = host::var("HOME");
+    let other = shape::host::var("HOME");
+    kept
+}
+"""
+after = """
+fn run_claim(cache: &config::ParseCache) -> Option<String> {
+    let note = "host::var(speculation::PUBLISHED_AS)";
+    cache.env().var(speculation::PUBLISHED_AS)
+}
+
+fn elsewhere() -> Option<String> {
+    let kept = host::var("HOME");
+    let other = shape::host::var("HOME");
+    kept
+}
+"""
