@@ -33366,7 +33366,12 @@ fn ladder_rungs(
     // A REPORT OF AN UNREAD SESSION (CLOUD-2967), the fourth native Stop
     // refusal, once more only where the three above decided nothing.
     if block.is_none() {
-        *block = unread_session_block(cache.stores(), cache.files(), policy, envelope, root);
+        *block = unread_session_block(
+            (cache.stores(), cache.files(), &cache.env()),
+            policy,
+            envelope,
+            root,
+        );
     }
     // A LAP BEHIND THE PUSHED TIP (CLOUD-2904), ahead of the idle check: a
     // turn the operator opened is no reason to leave a stale lap running.
@@ -34596,8 +34601,11 @@ const SESSION_ID_PATTERN: &str = "session-id";
 /// records; each is recorded before the refusal is issued, so a second Stop
 /// over the same id passes (CLOUD-889). An unwritable receipt refuses nothing.
 fn unread_session_block(
-    stores: &dyn batten_facts::unit_store::Stores,
-    files: &dyn crate::fsio::files::Files,
+    (stores, files, env): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+        &batten_ambient::host::HostEnv,
+    ),
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     root: &Path,
@@ -34605,7 +34613,7 @@ fn unread_session_block(
     let message = envelope.last_message.as_deref()?;
     let patterns = policy.compiled_patterns();
     let matcher = patterns.get(SESSION_ID_PATTERN)?;
-    let own = policy.harness().own_session_id();
+    let own = policy.harness().own_session_id(env);
     let named: std::collections::BTreeSet<&str> = matcher
         .find_iter(message)
         .map(|found| found.as_str())
@@ -47209,10 +47217,12 @@ mod tests {
     fn the_landing_remote_is_named_by_the_runs_environment() {
         let dir = crate::scratch::scratch("lib-land-remote");
         gix::init(&dir).expect("a scratch repository");
-        let config = dir.join(".git/config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str("[remote \"au30\"]\n\turl = https://example.invalid/au30.git\n");
-        std::fs::write(&config, text).unwrap();
+        crate::fsio::files::Files::append(
+            &crate::fsio::files::Disk,
+            &dir.join(".git/config"),
+            "[remote \"au30\"]\n\turl = https://example.invalid/au30.git\n",
+        )
+        .unwrap();
         let cache_with = |env: batten_ambient::host::HostEnv| {
             crate::config::ParseCache::off().with_host_env(env)
         };

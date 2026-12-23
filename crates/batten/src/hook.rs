@@ -176,8 +176,9 @@ pub trait HarnessExt: Sized {
     /// where the harness exports none (CLOUD-2967). The exemption a final
     /// message naming its own session needs compares like with like: the
     /// envelope's `session` is the local transcript id, not this one.
+    /// Read from the run's environment (CLOUD-2904 AU30).
     #[must_use]
-    fn own_session_id(self) -> Option<String>;
+    fn own_session_id(self, env: &batten_ambient::host::HostEnv) -> Option<String>;
 
     /// The directory, relative to this harness's user config directory, that
     /// its hosted setup run writes into: the second form of
@@ -484,15 +485,14 @@ impl HarnessExt for Harness {
         }
     }
 
-    fn own_session_id(self) -> Option<String> {
+    fn own_session_id(self, env: &batten_ambient::host::HostEnv) -> Option<String> {
         match self {
             // Measured 2 Dec: the variable is `cse_` plus a suffix, and tool
             // calls name the same session `session_` plus that suffix.
-            Harness::ClaudeCode => batten_ambient::host::var("CLAUDE_CODE_REMOTE_SESSION_ID")
-                .and_then(|id| {
-                    id.strip_prefix("cse_")
-                        .map(|rest| format!("session_{rest}"))
-                }),
+            Harness::ClaudeCode => env.var("CLAUDE_CODE_REMOTE_SESSION_ID").and_then(|id| {
+                id.strip_prefix("cse_")
+                    .map(|rest| format!("session_{rest}"))
+            }),
             Harness::CodexCli
             | Harness::CopilotCli
             | Harness::GeminiCli
@@ -16247,6 +16247,21 @@ mod tests {
         }
     }
     use super::*;
+
+    /// A harness's own session is the one the RUN'S environment names
+    /// (CLOUD-2904 AU30), and a run that unsets it names none.
+    /// Fails by: the id read from the process's environment.
+    #[test]
+    fn the_own_session_is_read_from_the_runs_environment() {
+        let stated = batten_ambient::host::HostEnv::default()
+            .set("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_au30");
+        assert_eq!(
+            Harness::ClaudeCode.own_session_id(&stated).as_deref(),
+            Some("session_au30")
+        );
+        let unset = batten_ambient::host::HostEnv::default().unset("CLAUDE_CODE_REMOTE_SESSION_ID");
+        assert_eq!(Harness::ClaudeCode.own_session_id(&unset), None);
+    }
 
     /// Fails by: a bound planted while no release is bounded (CLOUD-2881's
     /// killed install), on any harness but Claude Code, or on any event but

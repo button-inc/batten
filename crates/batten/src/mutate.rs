@@ -10723,7 +10723,6 @@ mod tests {
 
     #[test]
     fn a_bound_ends_the_suites_whole_group_and_names_the_clock() {
-        let cache = crate::config::ParseCache::off();
         if !cfg!(unix) {
             return;
         }
@@ -10815,7 +10814,7 @@ mod tests {
         // the spawn, over the run the bound just ended, reaches `TimedOut`
         // whatever the suite printed before.
         let selection = selection_of(
-            &cache,
+            &crate::config::ParseCache::off(),
             &ran,
             &suite,
             &row.want,
@@ -10823,8 +10822,8 @@ mod tests {
             &dir.join("junit.xml"),
         );
         assert_eq!(selection.reach, Reach::TimedOut, "{selection:?}");
-        let verdict =
-            unreported(&cache, &selection, &suite, &row).expect("a timed-out run reports no case");
+        let verdict = unreported(&crate::config::ParseCache::off(), &selection, &suite, &row)
+            .expect("a timed-out run reports no case");
         assert!(
             matches!(verdict, Verdict::SuiteTimedOut { .. }),
             "{verdict}"
