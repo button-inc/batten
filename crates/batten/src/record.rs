@@ -2195,12 +2195,13 @@ pub fn derive_reading(
             // An input here is a caller still speaking the retired contract, and
             // it is refused rather than silently ignored.
             only_these_inputs(inputs, family, &[])?;
-            let posture = crate::signer_posture::read(cache.files(), root).map_err(|_| {
-                UsageError::raise(format!(
-                    "record derive {family}: not a git repository, so the signer posture could \
+            let posture =
+                crate::signer_posture::read(&cache.env(), cache.files(), root).map_err(|_| {
+                    UsageError::raise(format!(
+                        "record derive {family}: not a git repository, so the signer posture could \
                      not be read. Nothing recorded."
-                ))
-            })?;
+                    ))
+                })?;
             crate::signer_posture::record(&posture)
         }
         "transcript-corpus" => {

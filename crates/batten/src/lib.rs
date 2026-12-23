@@ -8991,8 +8991,12 @@ fn carry(
         // ONE PUSH IN FLIGHT, IN ONE ORDER: the drainer, woken at start and by
         // this verb's own writes, otherwise raced its pushes, and a failed
         // push landed on either (exit 0 or 3; the store contract case).
-        let producer = attribution::producer(here, &carry_attribution(cache, root, overrides)?)?
-            .unwrap_or_default();
+        let producer = attribution::producer(
+            &cache.env(),
+            here,
+            &carry_attribution(cache, root, overrides)?,
+        )?
+        .unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let local = land::receipts::produced_by(
             &land::receipts::local_set(cache.files(), &stores, &branch),
@@ -9101,6 +9105,7 @@ fn publish_in_flight(
         }
         let name = land::receipts::MUTATE_SHARED;
         let producer = attribution::producer(
+            &cache.env(),
             here,
             &carry_attribution(cache, root, &Overrides::default())?,
         )?
@@ -12395,7 +12400,7 @@ fn run_wiring(
         cli::WiringCommand::Gate {
             body: Some(body), ..
         } => {
-            let linked = wiring::link_commit_gate(root, body)?;
+            let linked = wiring::link_commit_gate(&cache.env(), root, body)?;
             output::message(
                 mode,
                 crate::surface_table::Verbosity::Normal,
@@ -14403,7 +14408,7 @@ fn run_override_request(
     // a failure — the author is a field of the record, not a precondition of it,
     // and refusing an override because git has no email configured would put a
     // gate in front of the break-glass for a reason unrelated to the situation.
-    let author = git::config_value(root, "user.email")
+    let author = git::config_value(&cache.env(), root, "user.email")
         .ok()
         .flatten()
         .unwrap_or_default();
@@ -25914,7 +25919,7 @@ fn run_attribution_signing(
     root: &Path,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let repaired = signer_posture::repair(cache.files(), root).map_err(|_| {
+    let repaired = signer_posture::repair(&cache.env(), cache.files(), root).map_err(|_| {
         UsageError::raise(
             "attribution signing: not a git repository, or its config could not be written, \
              so the signing posture was left as it was"
@@ -26006,6 +26011,7 @@ fn run_attribution_check(
         }
         (None, Some(message)) => {
             vec![attribution::read_message(
+                &cache.env(),
                 cache.files(),
                 Path::new("."),
                 Path::new(message),
@@ -26072,10 +26078,9 @@ fn run_attribution_identity(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let policy = attribution_policy(cache, root, overrides)?;
-    // The process environment, read here so the resolver takes it as an input
-    // and a case can fence it (CLOUD-2659).
-    let env = |var: &str| cache.env().var(var).filter(|value| !value.is_empty());
-    let outcome = attribution::set_identity(fixture, root, &policy, &env)?;
+    // The run's environment, handed to the resolver as an input so a case can
+    // fence it (CLOUD-2659).
+    let outcome = attribution::set_identity(fixture, root, &policy, &cache.env())?;
     // The report goes to stderr: this is a statement about what Batten did to the
     // clone, not a verdict about the repository, and §6 keeps those channels
     // apart.
@@ -42754,7 +42759,7 @@ fn run_doctor(
         cli::DoctorCommand::Egress { json } => {
             run_doctor_egress(cache, fixture.answering(), json, out)
         }
-        cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(json, out),
+        cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(&cache.env(), json, out),
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
             run_doctor_toolchain(cache.files(), input, manifest, json, out)
         }
@@ -43088,8 +43093,12 @@ fn run_ci_slow_needed(
 /// missing. Never the directory they were looked for in: that path is absolute
 /// and per-machine, which would defeat §6 byte-stability and put the layout of
 /// somebody's disk in a diagnostic that promises not to carry one (rule 4).
-fn run_doctor_commit_gate(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let check = doctor::diagnose_commit_gate(&std::env::current_dir()?);
+fn run_doctor_commit_gate(
+    env: &batten_ambient::host::HostEnv,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let check = doctor::diagnose_commit_gate(env, &std::env::current_dir()?);
     if json {
         // A data channel emits its document unconditionally, including on the
         // healthy path: JSON that is sometimes absent is unparseable.

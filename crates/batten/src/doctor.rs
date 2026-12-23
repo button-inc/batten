@@ -1536,8 +1536,11 @@ const COMMIT_HOOK_MISSING: &str = "commit-hook-missing";
 /// `None` is could-not-look and never an empty answer: a directory that is not a
 /// repository has already been reported by [`GIT_REPO`], and manufacturing a
 /// second failure from it would double-count one fault.
-pub(crate) fn hooks_dir(dir: &Path) -> Option<std::path::PathBuf> {
-    if let Ok(Some(configured)) = crate::git::config_value(dir, "core.hooksPath")
+pub(crate) fn hooks_dir(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+) -> Option<std::path::PathBuf> {
+    if let Ok(Some(configured)) = crate::git::config_value(env, dir, "core.hooksPath")
         && !configured.trim().is_empty()
     {
         let at = Path::new(configured.trim());
@@ -1676,8 +1679,8 @@ pub fn diagnose_config(cache: &crate::config::ParseCache, dir: &Path) -> Check {
 /// failed on, and reading "I cannot tell" as "the gate is bypassed" would redden
 /// every checkout on a machine where the read failed for an unrelated reason.
 #[must_use]
-pub fn diagnose_commit_gate(dir: &Path) -> Check {
-    let Some(hooks) = hooks_dir(dir) else {
+pub fn diagnose_commit_gate(env: &batten_ambient::host::HostEnv, dir: &Path) -> Check {
+    let Some(hooks) = hooks_dir(env, dir) else {
         return Check::passed(COMMIT_GATE);
     };
     let missing: Vec<String> = COMMIT_HOOKS

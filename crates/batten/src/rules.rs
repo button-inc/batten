@@ -2524,7 +2524,7 @@ fn run(
     // Every failure is could-not-look and yields `None`, which the projection
     // writes as `null`: outside a checkout there is no answer to give, and a
     // fabricated one is worse than none.
-    let git = git_facts_within(rules, root, scope.changed());
+    let git = git_facts_within(&cache.env(), rules, root, scope.changed());
     // The one acquisition of the `Cost::Effect` fact (CLOUD-760), beside the git
     // family and for the same reason: a projection must not spawn, so the spend
     // happens once here and only when a row declared it.
@@ -4477,14 +4477,19 @@ pub(crate) fn acquire_declared(
 /// `null`. Outside a checkout there is no answer to give, and the alternative is
 /// a fabricated one that a module cannot tell from a real answer.
 #[cfg(test)]
-fn git_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
-    git_facts_within(rules, root, None)
+fn git_facts(
+    env: &batten_ambient::host::HostEnv,
+    rules: &[Rule],
+    root: &Path,
+) -> crate::git::GitFacts {
+    git_facts_within(env, rules, root, None)
 }
 
 /// [`git_facts`] for a run narrowed to a change-set: the base delta compares
 /// only `within`'s paths on the working side (CLOUD-2789,
 /// [`crate::git::base_delta_within`]).
 fn git_facts_within(
+    env: &batten_ambient::host::HostEnv,
     rules: &[Rule],
     root: &Path,
     within: Option<&BTreeSet<String>>,
@@ -4499,7 +4504,7 @@ fn git_facts_within(
     // CLOUD-843's three members, acquired on their own declarations first and
     // carried into whichever value this returns — including the early one below,
     // which would otherwise drop them for a rule set declaring nothing else.
-    let state = repository_state_facts(rules, root);
+    let state = repository_state_facts(env, rules, root);
     // The delta is ONE object, so the rows declaring it must agree on the rev it
     // is against. Collected as a set rather than taking the first: two rows
     // naming different bases is a question with two answers, and silently
@@ -4638,7 +4643,11 @@ fn git_facts_within(
 /// hashes no file.
 ///
 /// [`GitFacts`]: crate::git::GitFacts
-fn repository_state_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
+fn repository_state_facts(
+    env: &batten_ambient::host::HostEnv,
+    rules: &[Rule],
+    root: &Path,
+) -> crate::git::GitFacts {
     // Sets, like every other declared read: two rows naming one glob, key or
     // pathspec ask one question and read one answer.
     let mut tags: BTreeSet<String> = BTreeSet::new();
@@ -4657,7 +4666,7 @@ fn repository_state_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
             .then(|| crate::git::tag_facts(root, &tags).ok())
             .flatten(),
         config: (!config.is_empty())
-            .then(|| crate::git::config_facts(root, &config).ok())
+            .then(|| crate::git::config_facts(env, root, &config).ok())
             .flatten(),
         index: (!index.is_empty())
             .then(|| crate::git::index_facts(root, &index).ok())
@@ -16809,7 +16818,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             git: vec![GitRead::Head],
             ..blank("p", RuleKind::Policy)
         };
-        let facts = git_facts(&[row], &dir);
+        let facts = git_facts(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &[row],
+            &dir,
+        );
         assert!(facts.head.is_some(), "{facts:?}");
         assert_eq!(facts.head, crate::git::head_fact(&dir).ok());
     }
@@ -16838,7 +16851,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 ..blank("q", RuleKind::Policy)
             },
         ];
-        let facts = git_facts(&rows, &dir);
+        let facts = git_facts(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &rows,
+            &dir,
+        );
         let expected = crate::git::history_facts(&dir, &distinct).ok();
         assert!(expected.is_some());
         assert_eq!(facts.history, expected);
@@ -16877,7 +16894,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             index: vec![String::from("a.txt")],
             ..blank("p", RuleKind::Policy)
         };
-        let facts = git_facts(std::slice::from_ref(&row), &dir);
+        let facts = git_facts(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            std::slice::from_ref(&row),
+            &dir,
+        );
         assert_eq!(facts.head, crate::git::head_fact(&dir).ok());
         assert_eq!(facts.status, crate::git::status_fact(&dir).ok());
         assert_eq!(facts.remote, crate::git::remote_fact(&dir).ok());
@@ -16903,7 +16924,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         assert_eq!(facts.tags, crate::git::tag_facts(&dir, &row.tags).ok());
         assert_eq!(
             facts.config,
-            crate::git::config_facts(&dir, &row.git_config).ok()
+            crate::git::config_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &dir,
+                &row.git_config
+            )
+            .ok()
         );
         assert_eq!(facts.index, crate::git::index_facts(&dir, &row.index).ok());
         let missing: Vec<&str> = [
@@ -16928,7 +16954,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         .collect();
         assert_eq!(missing, Vec::<&str>::new(), "declared and readable here");
         assert_eq!(
-            git_facts(&[blank("p", RuleKind::Policy)], &dir),
+            git_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
             crate::git::GitFacts::default()
         );
     }

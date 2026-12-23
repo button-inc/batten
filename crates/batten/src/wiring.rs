@@ -1137,7 +1137,11 @@ pub fn disarmed(
 /// A [`crate::error::UsageError`] when `dir` is not in a repository or `body`
 /// names no file in it, so a dangling link is never written; an internal error
 /// when the hooks directory cannot be created or a hook cannot be replaced.
-pub fn link_commit_gate(dir: &Path, body: &str) -> Result<usize> {
+pub fn link_commit_gate(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    body: &str,
+) -> Result<usize> {
     let root = git::repo_root(dir)?;
     let source = root.join(body);
     if !source.is_file() {
@@ -1145,7 +1149,7 @@ pub fn link_commit_gate(dir: &Path, body: &str) -> Result<usize> {
             "wiring gate: `{body}` is no file in this repository, so there is no hook body to link"
         )));
     }
-    let Some(hooks) = crate::doctor::hooks_dir(dir) else {
+    let Some(hooks) = crate::doctor::hooks_dir(env, dir) else {
         return Err(crate::error::UsageError::raise(
             "wiring gate: this checkout's hooks directory does not resolve".to_owned(),
         ));
@@ -1228,7 +1232,7 @@ pub fn link_git_hooks(
     check: bool,
 ) -> Result<GateReport> {
     let root = git::repo_root(dir)?;
-    let Some(hooks) = crate::doctor::hooks_dir(dir) else {
+    let Some(hooks) = crate::doctor::hooks_dir(&cache.env(), dir) else {
         return Err(crate::error::UsageError::raise(
             "wiring gate: this checkout's hooks directory does not resolve".to_owned(),
         ));
@@ -1950,10 +1954,17 @@ mod tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         std::fs::write(dir.join("gate.sh"), "#!/bin/sh\n").unwrap();
         assert_eq!(
-            link_commit_gate(&dir, "gate.sh").unwrap(),
+            link_commit_gate(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &dir,
+                "gate.sh"
+            )
+            .unwrap(),
             crate::doctor::COMMIT_HOOKS.len()
         );
-        let hooks = crate::doctor::hooks_dir(&dir).unwrap();
+        let hooks =
+            crate::doctor::hooks_dir(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+                .unwrap();
         for name in crate::doctor::COMMIT_HOOKS {
             assert_eq!(
                 crate::fsio::stream::source_text(hooks.join(name)).unwrap(),
@@ -1963,7 +1974,13 @@ mod tests {
         let blocked = hooks.join(crate::doctor::COMMIT_HOOKS[0]);
         std::fs::remove_file(&blocked).unwrap();
         std::fs::create_dir_all(&blocked).unwrap();
-        let err = link_commit_gate(&dir, "gate.sh").unwrap_err().to_string();
+        let err = link_commit_gate(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &dir,
+            "gate.sh",
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("will not be replaced"), "{err}");
     }
 
@@ -1976,7 +1993,9 @@ mod tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         let report = link_git_hooks(&crate::config::ParseCache::off(), &dir, false).unwrap();
         assert!(!report.owed(), "{report:?}");
-        let hooks = crate::doctor::hooks_dir(&dir).unwrap();
+        let hooks =
+            crate::doctor::hooks_dir(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+                .unwrap();
         let exe = std::env::current_exe().unwrap();
         for name in crate::config_model::GIT_HOOKS.iter().map(|&(name, _)| name) {
             assert_eq!(std::fs::read_link(hooks.join(name)).unwrap(), exe, "{name}");
@@ -2002,7 +2021,9 @@ mod tests {
     fn only_the_write_creates_a_missing_hooks_directory() {
         let dir = scratch("link-gate-no-hooks");
         crate::gitwrite::init_on_main(&dir).unwrap();
-        let hooks = crate::doctor::hooks_dir(&dir).unwrap();
+        let hooks =
+            crate::doctor::hooks_dir(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+                .unwrap();
         let _ = std::fs::remove_dir_all(&hooks);
         let owed = link_git_hooks(&crate::config::ParseCache::off(), &dir, true).unwrap();
         assert!(owed.owed(), "{owed:?}");

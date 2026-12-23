@@ -532,6 +532,61 @@ pub fn add_leading_argument_beside(
     Ok(edited)
 }
 
+/// Replace the initializer of each `let <name> = <expr>;` whose expression is
+/// spelled `from`, whitespace aside, with `to` (schema 1.21): a block
+/// extracted into a helper, every copy of it respelled as the call. Only a
+/// `let` binding exactly `name` is matched, inside a function named in
+/// `within` (every function when empty); the same expression anywhere else —
+/// an argument, a return, a string, another binding's initializer — is kept.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn replace_let_initializer(
+    source: &str,
+    edition: Edition,
+    (name, from, to): (&str, &str, &str),
+    within: &[&str],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let wanted = spelled(from);
+    let mut edits: Vec<std::ops::Range<usize>> = Vec::new();
+    for binding in root.descendants().filter_map(ast::LetStmt::cast) {
+        let named = binding.pat().is_some_and(|pat| match pat {
+            ast::Pat::IdentPat(ident) => ident.name().is_some_and(|got| got.text() == name),
+            _ => false,
+        });
+        let Some(initializer) = binding.initializer() else {
+            continue;
+        };
+        let inside = within.is_empty()
+            || binding
+                .syntax()
+                .ancestors()
+                .find_map(ast::Fn::cast)
+                .and_then(|function| ast::HasName::name(&function))
+                .is_some_and(|function| within.contains(&function.text().to_string().as_str()));
+        if named && inside && spelled(&initializer.syntax().to_string()) == wanted {
+            let range = initializer.syntax().text_range();
+            edits.push(usize::from(range.start())..usize::from(range.end()));
+        }
+    }
+    edits.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for range in edits {
+        edited.replace_range(range, to);
+    }
+    Ok(edited)
+}
+
 /// Give the method `method` a new parameter `param` right after its `self`,
 /// and pass `arg` first at every call of it in `source` (schema 1.20): a run's
 /// value threaded into a method, as [`add_leading_argument`] threads it into a
@@ -719,6 +774,29 @@ fn macro_method_calls(root: &ra_ap_syntax::SyntaxNode, method: &str) -> Vec<(usi
     found
 }
 
+/// Whether the name starting at `items[start]` inside a macro's tokens stands
+/// bare: not a method (`.f`), not a later segment of a path (`a::f`), not a
+/// definition (`fn f`). A LONE `:` SEPARATES (`json!({"k": f(x)})`) and leaves
+/// the name bare: a path's `::` arrives as two `:` tokens, so only a `:` after
+/// another `:` qualifies it.
+fn bare_in_tokens(items: &[ra_ap_syntax::SyntaxElement], start: usize) -> bool {
+    use ra_ap_syntax::SyntaxKind;
+    let Some(before_at) = start.checked_sub(1) else {
+        return true;
+    };
+    let Some(before) = items.get(before_at) else {
+        return true;
+    };
+    match before.kind() {
+        SyntaxKind::DOT | SyntaxKind::COLON2 | SyntaxKind::FN_KW => false,
+        SyntaxKind::COLON => before_at
+            .checked_sub(1)
+            .and_then(|earlier| items.get(earlier))
+            .is_none_or(|earlier| earlier.kind() != SyntaxKind::COLON),
+        _ => true,
+    }
+}
+
 /// The inserts for bare calls `function(..)` inside a macro's token tree
 /// (`assert!(f(x))`), which the parser leaves as tokens: an identifier
 /// followed by a parenthesised tree, whose previous token is not `.`, `::` or
@@ -747,18 +825,7 @@ fn macro_calls(
             let Some(start) = path_start(&items, at, function) else {
                 continue;
             };
-            let bare = start
-                .checked_sub(1)
-                .and_then(|before| items.get(before))
-                .is_none_or(|before| {
-                    !matches!(
-                        before.kind(),
-                        SyntaxKind::DOT
-                            | SyntaxKind::COLON2
-                            | SyntaxKind::COLON
-                            | SyntaxKind::FN_KW
-                    )
-                });
+            let bare = bare_in_tokens(&items, start);
             let Some(args) = items.get(at + 1).and_then(|next| next.as_node()) else {
                 continue;
             };
@@ -1895,18 +1962,7 @@ fn first_arguments_in_macros(
             let Some(start) = path_start(&items, at, function) else {
                 continue;
             };
-            let bare = start
-                .checked_sub(1)
-                .and_then(|before| items.get(before))
-                .is_none_or(|before| {
-                    !matches!(
-                        before.kind(),
-                        SyntaxKind::DOT
-                            | SyntaxKind::COLON2
-                            | SyntaxKind::COLON
-                            | SyntaxKind::FN_KW
-                    )
-                });
+            let bare = bare_in_tokens(&items, start);
             let Some(args) = items.get(at + 1).and_then(|next| next.as_node()) else {
                 continue;
             };
@@ -1966,18 +2022,7 @@ fn leading_in_macros(
             let Some(start) = path_start(&items, at, function) else {
                 continue;
             };
-            let bare = start
-                .checked_sub(1)
-                .and_then(|before| items.get(before))
-                .is_none_or(|before| {
-                    !matches!(
-                        before.kind(),
-                        SyntaxKind::DOT
-                            | SyntaxKind::COLON2
-                            | SyntaxKind::COLON
-                            | SyntaxKind::FN_KW
-                    )
-                });
+            let bare = bare_in_tokens(&items, start);
             let Some(args) = items.get(at + 1).and_then(|next| next.as_node()) else {
                 continue;
             };
@@ -4806,18 +4851,7 @@ fn macro_joins(
             let Some(start) = path_start(&items, found, function) else {
                 continue;
             };
-            let bare = start
-                .checked_sub(1)
-                .and_then(|before| items.get(before))
-                .is_none_or(|before| {
-                    !matches!(
-                        before.kind(),
-                        SyntaxKind::DOT
-                            | SyntaxKind::COLON2
-                            | SyntaxKind::COLON
-                            | SyntaxKind::FN_KW
-                    )
-                });
+            let bare = bare_in_tokens(&items, start);
             let Some(args) = items.get(found + 1).and_then(|next| next.as_node()) else {
                 continue;
             };
@@ -4907,18 +4941,7 @@ fn macro_pairs(
             let Some(start) = path_start(&items, found, function) else {
                 continue;
             };
-            let bare = start
-                .checked_sub(1)
-                .and_then(|before| items.get(before))
-                .is_none_or(|before| {
-                    !matches!(
-                        before.kind(),
-                        SyntaxKind::DOT
-                            | SyntaxKind::COLON2
-                            | SyntaxKind::COLON
-                            | SyntaxKind::FN_KW
-                    )
-                });
+            let bare = bare_in_tokens(&items, start);
             let Some(args) = items.get(found + 1).and_then(|next| next.as_node()) else {
                 continue;
             };

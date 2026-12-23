@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 20, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 21, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -291,6 +291,20 @@ pub enum Step {
         /// such a file is left.
         #[serde(default)]
         at: Option<usize>,
+    },
+    /// The initializer of each `let <name> = <expr>;` spelled `from`,
+    /// whitespace aside, becomes `to` (schema 1.21): copies of a block
+    /// extracted into a helper, respelled as its call.
+    ReplaceLetInitializer {
+        /// The binding, by name.
+        name: String,
+        /// The expression replaced, as written.
+        from: String,
+        /// What it becomes.
+        to: String,
+        /// Only inside functions of these names; every function when empty.
+        #[serde(default)]
+        within: Vec<String>,
     },
     /// The method `method` takes `param` right after its `self`, and every
     /// method call of that name passes `arg` first, `test_arg` in test code
@@ -783,7 +797,8 @@ fn door_step(
         | Step::AddMethodArgument { .. }
         | Step::AddStructField { .. }
         | Step::RemoveStructField { .. }
-        | Step::AddPatternAlternative { .. }) => item_step(item, text, edition),
+        | Step::AddPatternAlternative { .. }
+        | Step::ReplaceLetInitializer { .. }) => item_step(item, text, edition),
         Step::RedirectChainRoot {
             root,
             methods,
@@ -865,6 +880,14 @@ fn item_step(
         }
         Step::AddPatternAlternative { after, add } => {
             crate::codemod::add_pattern_alternative(text, edition, after, add)
+        }
+        Step::ReplaceLetInitializer {
+            name,
+            from,
+            to,
+            within,
+        } => {
+            crate::codemod::replace_let_initializer(text, edition, (name, from, to), &strs(within))
         }
         _ => Ok(text.to_owned()),
     }
@@ -969,6 +992,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::AddMethodArgument { .. }
             | Step::RemoveStructField { .. }
             | Step::AddPatternAlternative { .. }
+            | Step::ReplaceLetInitializer { .. }
             | Step::MethodToCall { .. }) => door_step(door, &text, edition)?,
         };
     }
@@ -1078,6 +1102,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             }
             Step::MethodToCall { methods, .. } => methods.clone(),
             Step::AddMethodArgument { method, .. } => vec![method.clone()],
+            Step::ReplaceLetInitializer { name, .. } => vec![name.clone()],
             Step::RedirectSpawns { program, .. } => vec![program.clone()],
             Step::RespellConstructors { .. } => vec![String::from("Command")],
             Step::DropExpects { lint }
@@ -1259,6 +1284,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::RenameMethodCalls { .. }
         | Step::MethodToCall { .. }
         | Step::AddMethodArgument { .. }
+        | Step::ReplaceLetInitializer { .. }
         | Step::RemoveConstItems { .. }
         | Step::BindCalls { .. }
         | Step::DropCallStatements { .. }

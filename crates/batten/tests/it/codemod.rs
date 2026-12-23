@@ -271,6 +271,84 @@ fn a_path_question_moves_onto_the_seam_inside_named_functions() {
     );
 }
 
+/// A BLOCK'S COPIES BECOME ITS HELPER'S CALL (schema 1.21): a `let` of the
+/// named binding whose initializer is the block, inside a listed function, is
+/// respelled; the same expression bound to another name, outside the listed
+/// functions, as an argument or in a string is kept.
+///
+/// Fails by: another binding, another function, an argument or a string
+/// rewritten, or a copy differing only in whitespace missed.
+#[test]
+fn a_blocks_copies_become_its_helpers_call() {
+    const SOURCE: &str = "fn one(n: u8) -> bool {\n\
+                          \x20   let s = \"n.checked_sub(1).is_some()\";\n\
+                          \x20   let bare = n\n\
+                          \x20       .checked_sub(1).is_some();\n\
+                          \x20   let other = n.checked_sub(1).is_some();\n\
+                          \x20   keep(n.checked_sub(1).is_some());\n\
+                          \x20   bare\n\
+                          }\n\
+                          fn two(n: u8) -> bool { let bare = n.checked_sub(1).is_some(); bare }\n\
+                          fn three(n: u8) -> bool { let bare = n.checked_sub(1).is_some(); bare }\n";
+    let edited = codemod::replace_let_initializer(
+        SOURCE,
+        Edition::E2021,
+        ("bare", "n.checked_sub(1).is_some()", "helper(n)"),
+        &["one", "two"],
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        "fn one(n: u8) -> bool {\n\
+         \x20   let s = \"n.checked_sub(1).is_some()\";\n\
+         \x20   let bare = helper(n);\n\
+         \x20   let other = n.checked_sub(1).is_some();\n\
+         \x20   keep(n.checked_sub(1).is_some());\n\
+         \x20   bare\n\
+         }\n\
+         fn two(n: u8) -> bool { let bare = helper(n); bare }\n\
+         fn three(n: u8) -> bool { let bare = n.checked_sub(1).is_some(); bare }\n"
+    );
+    assert_eq!(
+        codemod::replace_let_initializer(
+            &edited,
+            Edition::E2021,
+            ("bare", "n.checked_sub(1).is_some()", "helper(n)"),
+            &["one", "two"],
+        )
+        .unwrap(),
+        edited,
+        "a second run rewrites nothing"
+    );
+}
+
+/// A BARE CALL AFTER AN OBJECT KEY IN A MACRO'S TOKENS IS THREADED
+/// (`json!({"k": f(x)})`): a lone `:` separates; only `::` qualifies, so a
+/// path's later segment of the same name is still kept.
+///
+/// Fails by: the keyed call left unthreaded, or `other::f(x)` threaded.
+#[test]
+fn a_bare_call_after_an_object_key_in_a_macro_is_threaded() {
+    const SOURCE: &str = "fn f(x: u8) -> u8 { x }\n\
+                          fn g(x: u8) -> String {\n\
+                          \x20   json!({\"a\": f(x), \"b\": other::f(x)}).to_string()\n\
+                          }\n";
+    let edited = codemod::add_leading_argument(
+        SOURCE,
+        Edition::E2021,
+        "f",
+        ("env: &Env", "env", "&Env::sealed()"),
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        "fn f(env: &Env, x: u8) -> u8 { x }\n\
+         fn g(x: u8) -> String {\n\
+         \x20   json!({\"a\": f(env, x), \"b\": other::f(x)}).to_string()\n\
+         }\n"
+    );
+}
+
 /// A METHOD TAKES A RUN'S VALUE (schema 1.20): its definition takes the
 /// parameter after `self`, every method call of that name passes the argument
 /// first — a test's call the test argument, a call inside a macro's tokens

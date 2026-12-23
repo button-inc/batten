@@ -390,6 +390,7 @@ pub fn read_range(
 /// Returns an error when the message file cannot be read or git cannot resolve an
 /// identity — exit `1`, not a pass.
 pub fn read_message(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     message: &Path,
@@ -402,8 +403,8 @@ pub fn read_message(
     })?;
     Ok(CommitMeta {
         label: "pending".to_owned(),
-        author: git::stamped_identity(dir, "GIT_AUTHOR_IDENT")?,
-        committer: git::stamped_identity(dir, "GIT_COMMITTER_IDENT")?,
+        author: git::stamped_identity(env, dir, "GIT_AUTHOR_IDENT")?,
+        committer: git::stamped_identity(env, dir, "GIT_COMMITTER_IDENT")?,
         trailers: git::message_trailers(dir, message)?,
         body,
     })
@@ -435,10 +436,13 @@ pub fn set_identity(
     fixture: &crate::rest::Fixture,
     dir: &Path,
     attribution: &Attribution,
-    env: &dyn Fn(&str) -> Option<String>,
+    env: &batten_ambient::host::HostEnv,
 ) -> Result<Outcome> {
     let deny = Matchers::compile("identity_deny", &attribution.identity_deny)?;
-    let git = stamped_pair(dir).ok();
+    // AN EMPTY VALUE IS UNSET for the owner and the overriding names, as the
+    // reader the verb handed in read it (CLOUD-2659).
+    let read = |var: &str| env.var(var).filter(|value| !value.is_empty());
+    let git = stamped_pair(env, dir).ok();
     let was = match &git {
         // A contributor who set their own accountable identity keeps it.
         Some((author, committer)) if !deny.matches(author) && !deny.matches(committer) => {
@@ -447,7 +451,7 @@ pub fn set_identity(
         Some(_) => Prior::Denied,
         None => Prior::Unset,
     };
-    let owner = session_owner(env);
+    let owner = session_owner(&read);
     let forge = forge_user(fixture);
     let mut candidates = Vec::new();
     if let Some(email) = owner {
@@ -465,11 +469,11 @@ pub fn set_identity(
     };
     git::set_config_local(dir, "user.name", &identity.name)?;
     git::set_config_local(dir, "user.email", &identity.email)?;
-    if still_denied(dir, &deny)? {
+    if still_denied(env, dir, &deny)? {
         return Ok(Outcome::Outranked {
             identity,
             was,
-            by: overriding_names(dir, env),
+            by: overriding_names(env, dir),
         });
     }
     Ok(Outcome::Written { identity, was })
@@ -484,9 +488,13 @@ pub fn set_identity(
 /// # Errors
 ///
 /// Returns an error when the deny list does not compile.
-pub fn producer(dir: &Path, attribution: &Attribution) -> Result<Option<String>> {
+pub fn producer(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    attribution: &Attribution,
+) -> Result<Option<String>> {
     let deny = Matchers::compile("identity_deny", &attribution.identity_deny)?;
-    let Ok((author, committer)) = stamped_pair(dir) else {
+    let Ok((author, committer)) = stamped_pair(env, dir) else {
         return Ok(None);
     };
     Ok((!deny.matches(&author) && !deny.matches(&committer)).then_some(committer))
@@ -501,9 +509,9 @@ fn first_accountable(candidates: Vec<Identity>, deny: &Matchers) -> Option<Ident
 
 /// Both identities git would stamp, or an error where either half is
 /// unresolved or blank — half an identity is no identity.
-fn stamped_pair(dir: &Path) -> Result<(String, String)> {
-    let author = git::stamped_identity(dir, "GIT_AUTHOR_IDENT")?;
-    let committer = git::stamped_identity(dir, "GIT_COMMITTER_IDENT")?;
+fn stamped_pair(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<(String, String)> {
+    let author = git::stamped_identity(env, dir, "GIT_AUTHOR_IDENT")?;
+    let committer = git::stamped_identity(env, dir, "GIT_COMMITTER_IDENT")?;
     for stamped in [&author, &committer] {
         let (name, email) = stamped
             .rsplit_once(" <")
@@ -547,7 +555,7 @@ pub fn commit_stamp(
         "placed": true,
         "denied_half": denied_half,
         "unresolved": author.is_none() || committer.is_none(),
-        "signer_refused": signer_refused(files, site),
+        "signer_refused": signer_refused(&cache.env(), files, site),
     }))
 }
 
@@ -561,7 +569,7 @@ fn stamped_half(
     half: &str,
 ) -> Option<String> {
     let var = format!("GIT_{}_IDENT", half.to_uppercase());
-    let base = git::stamped_identity(&site.dir, &var).ok();
+    let base = git::stamped_identity(&cache.env(), &site.dir, &var).ok();
     let (mut name, mut email) = base
         .as_deref()
         .and_then(|it| it.rsplit_once(" <"))
@@ -608,14 +616,18 @@ fn stamped_half(
 
 /// Whether `site` signs, with the call's overrides, and its signer is one
 /// [`batten_core::signer_posture::posture`] refuses.
-fn signer_refused(files: &dyn crate::fsio::files::Files, site: &crate::hook::CommitSite) -> bool {
+fn signer_refused(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    site: &crate::hook::CommitSite,
+) -> bool {
     let value = |key: &str| {
         site.config
             .iter()
             .rev()
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.clone())
-            .or_else(|| git::config_value(&site.dir, key).ok().flatten())
+            .or_else(|| git::config_value(env, &site.dir, key).ok().flatten())
     };
     let on = site.sign.unwrap_or_else(|| {
         value("commit.gpgsign").is_some_and(|it| {
@@ -642,8 +654,8 @@ fn signer_refused(files: &dyn crate::fsio::files::Files, site: &crate::hook::Com
 }
 
 /// Whether either stamped identity is still denied after the write.
-fn still_denied(dir: &Path, deny: &Matchers) -> Result<bool> {
-    let (author, committer) = stamped_pair(dir)?;
+fn still_denied(env: &batten_ambient::host::HostEnv, dir: &Path, deny: &Matchers) -> Result<bool> {
+    let (author, committer) = stamped_pair(env, dir)?;
     Ok(deny.matches(&author) || deny.matches(&committer))
 }
 
@@ -689,7 +701,8 @@ fn forge_user(fixture: &crate::rest::Fixture) -> Option<Identity> {
 }
 
 /// The names of whatever outranks the repo-local `user.*`, never their values.
-fn overriding_names(dir: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+fn overriding_names(env: &batten_ambient::host::HostEnv, dir: &Path) -> Vec<String> {
+    let read = |var: &str| env.var(var).filter(|value| !value.is_empty());
     let mut names: Vec<String> = [
         "GIT_AUTHOR_NAME",
         "GIT_AUTHOR_EMAIL",
@@ -697,15 +710,15 @@ fn overriding_names(dir: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<Str
         "GIT_COMMITTER_EMAIL",
     ]
     .into_iter()
-    .filter(|var| env(var).is_some())
+    .filter(|var| read(var).is_some())
     .map(ToOwned::to_owned)
     .collect();
-    let count = env("GIT_CONFIG_COUNT")
+    let count = read("GIT_CONFIG_COUNT")
         .and_then(|count| count.trim().parse::<usize>().ok())
         .unwrap_or(0);
     for n in 0..count {
         let var = format!("GIT_CONFIG_KEY_{n}");
-        if env(&var).is_some_and(|key| identity_key(&key)) {
+        if read(&var).is_some_and(|key| identity_key(&key)) {
             names.push(var);
         }
     }
@@ -715,7 +728,7 @@ fn overriding_names(dir: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<Str
         "committer.name",
         "committer.email",
     ] {
-        if git::config_value(dir, key).ok().flatten().is_some() {
+        if git::config_value(env, dir, key).ok().flatten().is_some() {
             names.push(key.to_owned());
         }
     }
@@ -1308,8 +1321,9 @@ mod tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         git::set_config_local(&dir, "user.name", "Somebody").unwrap();
         git::set_config_local(&dir, "user.email", " ").unwrap();
-        let owner =
-            |var: &str| (var == "CLAUDE_CODE_USER_EMAIL").then(|| "o@example.test".to_owned());
+        let owner = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("CLAUDE_CODE_USER_EMAIL", "o@example.test");
         let forge = crate::rest::routed("attribution-half-forge", &[("/user", 401, "{}")]);
         assert_eq!(
             set_identity(&crate::rest::Fixture::at(&forge), &dir, &policy(), &owner).unwrap(),
@@ -1322,7 +1336,13 @@ mod tests {
             }
         );
         assert_eq!(
-            git::config_value(&dir, "user.email").unwrap().as_deref(),
+            git::config_value(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &dir,
+                "user.email"
+            )
+            .unwrap()
+            .as_deref(),
             Some("o@example.test")
         );
     }

@@ -391,6 +391,43 @@
           ]
         },
         {
+          "description": "The initializer of each `let <name> = <expr>;` spelled `from`,\nwhitespace aside, becomes `to` (schema 1.21): copies of a block\nextracted into a helper, respelled as its call.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The expression replaced, as written.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The binding, by name.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "replace-let-initializer"
+            },
+            "to": {
+              "description": "What it becomes.",
+              "type": "string"
+            },
+            "within": {
+              "description": "Only inside functions of these names; every function when empty.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "name",
+            "from",
+            "to"
+          ]
+        },
+        {
           "description": "The method `method` takes `param` right after its `self`, and every\nmethod call of that name passes `arg` first, `test_arg` in test code\n(schema 1.20): a run's value threaded into a method.",
           "type": "object",
           "properties": {

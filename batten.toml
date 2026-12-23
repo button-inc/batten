@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "8b17902ca46e0391e99cd683a7c28e3ea7ad10abdc6be61ef33e4892842132f5" }
+engine = { source = "1e95e468adb1c326ed4f4b199de1a870e13a7b7ebf1ed2968b93d763ea78d3f0" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23398,3 +23398,23 @@ file = "crates/batten-codemods/recipes/lease-holder-reads-the-environment-handed
 [[codemod]]
 name = "lease-identity-hands-the-runs-environment"
 file = "crates/batten-codemods/recipes/lease-identity-hands-the-runs-environment.toml"
+
+[[codemod]]
+name = "git-config-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/git-config-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "signer-posture-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/signer-posture-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "attribution-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/attribution-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "git-config-readers-take-the-runs-environment"
+file = "crates/batten-codemods/recipes/git-config-readers-take-the-runs-environment.toml"
+
+[[codemod]]
+name = "macro-passes-share-the-bare-name-test"
+file = "crates/batten-codemods/recipes/macro-passes-share-the-bare-name-test.toml"

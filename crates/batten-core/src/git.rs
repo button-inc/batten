@@ -2090,7 +2090,7 @@ impl Opens {
 ///
 /// Returns a [`UsageError`] (→ exit `1`) when `dir` is not inside a repository
 /// this binary can open.
-fn open_configured(dir: &Path) -> Result<gix::Repository> {
+fn open_configured(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gix::Repository> {
     let isolated = open(dir)?;
     let refused = || UsageError::raise(format!("{} is not a git repository", dir.display()));
     // A SCOPED `HOME` NAMES THE USER SCOPE (CLOUD-2904): gix reads `$HOME` from
@@ -2100,11 +2100,11 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
     // A SCOPED `GIT_CONFIG_GLOBAL` OR `GIT_CONFIG_NOSYSTEM` SCOPES IT TOO
     // (16 Dec): a case naming only the global file got the process's own
     // user scope, whose `commit.gpgsign` it never set.
-    let global = batten_ambient::host::scoped("GIT_CONFIG_GLOBAL");
-    let no_system = batten_ambient::host::scoped("GIT_CONFIG_NOSYSTEM");
-    let home = match batten_ambient::host::scoped("HOME") {
+    let global = env.answer("GIT_CONFIG_GLOBAL");
+    let no_system = env.answer("GIT_CONFIG_NOSYSTEM");
+    let home = match env.answer("HOME") {
         Some(home) => home,
-        None if global.is_some() || no_system.is_some() => batten_ambient::host::var("HOME"),
+        None if global.is_some() || no_system.is_some() => env.var("HOME"),
         None => return counted(gix::open(isolated.git_dir())).map_err(|_| refused()),
     };
     let mut permissions = gix::open::Permissions::default();
@@ -2120,7 +2120,7 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
         gix::open::Options::default().permissions(permissions),
     ))
     .map_err(|_| refused())?;
-    let user: Vec<std::path::PathBuf> = match batten_ambient::host::var("GIT_CONFIG_GLOBAL") {
+    let user: Vec<std::path::PathBuf> = match env.var("GIT_CONFIG_GLOBAL") {
         Some(global) => vec![global.into()],
         None => home.map_or_else(Vec::new, |home| {
             let home = std::path::PathBuf::from(home);
@@ -3988,8 +3988,12 @@ pub fn message_trailers(dir: &Path, message: &Path) -> Result<Vec<String>> {
 ///
 /// Failing to run `git` at all is an internal error (exit `3`); an unset key is
 /// `None`, which is an answer.
-pub fn config_value(dir: &Path, key: &str) -> Result<Option<String>> {
-    let repo = open_configured(dir)?;
+pub fn config_value(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    key: &str,
+) -> Result<Option<String>> {
+    let repo = open_configured(env, dir)?;
     // RESOLVED across every scope, which is why this reads through
     // `open_configured` rather than `open` — see that function on why the
     // isolation is about which repository, never about whether config is
@@ -4064,8 +4068,12 @@ pub fn set_config_local(dir: &Path, key: &str, value: &str) -> Result<()> {
 /// # Errors
 ///
 /// Raises a [`UsageError`] (exit `1`) when git cannot resolve an identity.
-pub fn stamped_identity(dir: &Path, var: &str) -> Result<String> {
-    let repo = open_configured(dir)?;
+pub fn stamped_identity(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    var: &str,
+) -> Result<String> {
+    let repo = open_configured(env, dir)?;
     let refusal = || UsageError::raise("could not resolve the identity git would stamp".to_owned());
     // `git var GIT_AUTHOR_IDENT` printed `Name <email> <epoch> <tz>` and the
     // caller trimmed the time back off. The identity is read as an identity now,
@@ -4080,8 +4088,8 @@ pub fn stamped_identity(dir: &Path, var: &str) -> Result<String> {
     // SEAM (CLOUD-3135): gix reads `GIT_<ROLE>_NAME`/`_EMAIL` off the process
     // environment, which a stated scope (`host::with_env`) never reaches, so
     // an in-process caller's identity went unseen.
-    let name = batten_ambient::host::var(&format!("GIT_{role}_NAME"));
-    let email = batten_ambient::host::var(&format!("GIT_{role}_EMAIL"));
+    let name = env.var(&format!("GIT_{role}_NAME"));
+    let email = env.var(&format!("GIT_{role}_EMAIL"));
     let configured = identity
         .and_then(Result::ok)
         .map(|identity| (identity.name.to_string(), identity.email.to_string()));
@@ -8586,8 +8594,12 @@ pub struct ConfigFact {
 /// # Errors
 ///
 /// Raises when `dir` is not inside a repository this binary can open.
-pub fn config_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, ConfigFact>> {
-    let repo = open_configured(dir)?;
+pub fn config_facts(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    declared: &[String],
+) -> Result<BTreeMap<String, ConfigFact>> {
+    let repo = open_configured(env, dir)?;
     let snapshot = repo.config_snapshot();
     let file = snapshot.plumbing();
     Ok(declared
@@ -11031,7 +11043,12 @@ mod tests {
             tags["v*"][0].created.as_deref(),
             Some(tags["v*"][0].committed.as_str())
         );
-        let config = config_facts(&dir, &names(&["remote.origin.url", "nope.key"])).unwrap();
+        let config = config_facts(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &dir,
+            &names(&["remote.origin.url", "nope.key"]),
+        )
+        .unwrap();
         let url = &config["remote.origin.url"];
         assert_eq!(
             url.effective
@@ -11125,24 +11142,42 @@ mod tests {
         set_config_local(&dir, "user.name", "U").unwrap();
         set_config_local(&dir, "user.email", "u@x").unwrap();
         set_config_local(&dir, "committer.name", "C").unwrap();
-        // The `GIT_*` identity variables outrank config, as they do for git,
-        // so a runner that exports them (perf.yml does) is expected to win.
-        let spelled = |name: &str, email: &str, role: &str| {
-            let var = |field: &str, default: &str| {
-                batten_ambient::host::var(&format!("GIT_{role}_{field}"))
-                    .unwrap_or_else(|| default.to_owned())
-            };
-            format!("{} <{}>", var("NAME", name), var("EMAIL", email))
-        };
+        // A SEALED ENVIRONMENT STATES NO `GIT_*` IDENTITY, so config alone
+        // answers, whatever the runner exports (perf.yml does).
+        let sealed = batten_ambient::host::HostEnv::default().sealed();
         assert_eq!(
-            stamped_identity(&dir, "GIT_AUTHOR_IDENT").unwrap(),
-            spelled("U", "u@x", "AUTHOR")
+            stamped_identity(&sealed, &dir, "GIT_AUTHOR_IDENT").unwrap(),
+            "U <u@x>"
         );
         assert_eq!(
-            stamped_identity(&dir, "GIT_COMMITTER_IDENT").unwrap(),
-            spelled("C", "u@x", "COMMITTER")
+            stamped_identity(&sealed, &dir, "GIT_COMMITTER_IDENT").unwrap(),
+            "C <u@x>"
         );
-        assert!(stamped_identity(&dir, "GIT_OTHER_IDENT").is_err());
+        assert!(stamped_identity(&sealed, &dir, "GIT_OTHER_IDENT").is_err());
+    }
+
+    /// The `GIT_<ROLE>_NAME`/`_EMAIL` the environment handed in states
+    /// outrank config, as they do for git (CLOUD-2904 AU30).
+    ///
+    /// Fails by: a process read, where this container states no identity and
+    /// config answers.
+    #[test]
+    fn a_stated_identity_outranks_config() {
+        let (dir, _) = history("stated-identity");
+        set_config_local(&dir, "user.name", "U").unwrap();
+        set_config_local(&dir, "user.email", "u@x").unwrap();
+        let stated = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("GIT_AUTHOR_NAME", "A")
+            .set("GIT_AUTHOR_EMAIL", "a@x");
+        assert_eq!(
+            stamped_identity(&stated, &dir, "GIT_AUTHOR_IDENT").unwrap(),
+            "A <a@x>"
+        );
+        assert_eq!(
+            stamped_identity(&stated, &dir, "GIT_COMMITTER_IDENT").unwrap(),
+            "U <u@x>"
+        );
     }
 
     /// The note `name` carries for `commit`, read back through gix.
@@ -11729,9 +11764,13 @@ mod tests {
 
         set_config_local(repo, "user.name", "Accountable Human").expect("write the local value");
         assert_eq!(
-            config_value(repo, "user.name")
-                .expect("read it back")
-                .as_deref(),
+            config_value(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                repo,
+                "user.name"
+            )
+            .expect("read it back")
+            .as_deref(),
             Some("Accountable Human"),
             "an existing value must be REPLACED, not shadowed or appended"
         );
@@ -11740,9 +11779,13 @@ mod tests {
         set_config_local(repo, "remote.origin.url", "https://example.test/x")
             .expect("write a subsectioned value");
         assert_eq!(
-            config_value(repo, "remote.origin.url")
-                .expect("read it back")
-                .as_deref(),
+            config_value(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                repo,
+                "remote.origin.url"
+            )
+            .expect("read it back")
+            .as_deref(),
             Some("https://example.test/x")
         );
     }

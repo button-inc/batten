@@ -145,9 +145,13 @@ pub fn posture(files: &dyn crate::fsio::files::Files, signingkey: &str, program:
 ///
 /// Raises when `dir` is not inside a repository this binary can open — the
 /// could-not-look the retired producer spelled as exit 2 and wrote nothing on.
-pub fn read(files: &dyn crate::fsio::files::Files, dir: &Path) -> anyhow::Result<Posture> {
-    let signingkey = crate::git::config_value(dir, "user.signingkey")?.unwrap_or_default();
-    let program = crate::git::config_value(dir, "gpg.ssh.program")?.unwrap_or_default();
+pub fn read(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> anyhow::Result<Posture> {
+    let signingkey = crate::git::config_value(env, dir, "user.signingkey")?.unwrap_or_default();
+    let program = crate::git::config_value(env, dir, "gpg.ssh.program")?.unwrap_or_default();
     Ok(posture(files, &signingkey, &program))
 }
 
@@ -187,8 +191,12 @@ impl Repair {
 ///
 /// Raises when `dir` is not a repository, or when the local write fails; a
 /// repair that did not happen is never reported as one.
-pub fn repair(files: &dyn crate::fsio::files::Files, dir: &Path) -> anyhow::Result<Repair> {
-    match read(files, dir)? {
+pub fn repair(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> anyhow::Result<Repair> {
+    match read(env, files, dir)? {
         Posture::Verifiable => Ok(Repair::LeftOn),
         Posture::Broken(why) => {
             crate::git::set_config_local(dir, "commit.gpgsign", "false")?;
