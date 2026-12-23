@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "78b6b3554ba477dba581994aac350656951e33d0683598f7b9d4896cde4f4309" }
+engine = { source = "ca11a9b109772d72021fb57039f4fb50ae967fca5a12a0fa77d4445351427dd7" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23270,3 +23270,11 @@ file = "crates/batten-codemods/recipes/perf-verbs-hand-the-runs-cache.toml"
 [[codemod]]
 name = "journal-reads-take-the-runs-environment"
 file = "crates/batten-codemods/recipes/journal-reads-take-the-runs-environment.toml"
+
+[[codemod]]
+name = "declared-rows-read-the-runs-environment"
+file = "crates/batten-codemods/recipes/declared-rows-read-the-runs-environment.toml"
+
+[[codemod]]
+name = "declared-rows-hand-the-runs-cache"
+file = "crates/batten-codemods/recipes/declared-rows-hand-the-runs-cache.toml"

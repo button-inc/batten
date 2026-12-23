@@ -187,8 +187,10 @@ const TASK_PREFIX: &str = "task-";
 /// census reports as a name resolving to no subject — a could-not-look, never a
 /// quiet pass. Read from the environment for `suite_bound`'s reason: the runner's
 /// own knobs arrive there, and this is one.
-fn task_manifest() -> Option<String> {
-    batten_ambient::host::var("MUTANT_TASKS")
+fn task_manifest(cache: &crate::config::ParseCache) -> Option<String> {
+    cache
+        .env()
+        .var("MUTANT_TASKS")
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .or_else(|| declared_mutate()?.tasks.clone())
@@ -321,15 +323,25 @@ fn task_names(lines: &[String]) -> Vec<String> {
 /// Every source but the manifest is read whole, exactly as before. The manifest is
 /// read as the named task's block alone — for a `task-` gate, so its reads cannot
 /// reach another task's rows (CLOUD-1909).
-fn declaring_lines(root: &Path, name: &str, source: &str) -> Option<Vec<String>> {
-    declaring_in(name, source, lines_of(root, source)?)
+fn declaring_lines(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    name: &str,
+    source: &str,
+) -> Option<Vec<String>> {
+    declaring_in(cache, name, source, lines_of(root, source)?)
 }
 
 /// [`declaring_lines`] over a source's lines already read: the task block a
 /// `task-` gate owns, else every line.
-fn declaring_in(name: &str, source: &str, lines: Vec<String>) -> Option<Vec<String>> {
+fn declaring_in(
+    cache: &crate::config::ParseCache,
+    name: &str,
+    source: &str,
+    lines: Vec<String>,
+) -> Option<Vec<String>> {
     match name.strip_prefix(TASK_PREFIX) {
-        Some(task) if task_manifest().as_deref() == Some(source) => task_block(&lines, task),
+        Some(task) if task_manifest(cache).as_deref() == Some(source) => task_block(&lines, task),
         _ => Some(lines),
     }
 }
@@ -356,8 +368,10 @@ const UNDECLARED: &str = "undeclared";
 /// `MUTANT_TASKS` is, beside the rest of the sweep's scope. Unset, there is no
 /// preset arm: the crate names no directory of a consumer's (rule 1,
 /// CLOUD-2711).
-fn presets_dir() -> Option<String> {
-    batten_ambient::host::var("MUTANT_PRESETS")
+fn presets_dir(cache: &crate::config::ParseCache) -> Option<String> {
+    cache
+        .env()
+        .var("MUTANT_PRESETS")
         .or_else(|| declared_mutate()?.presets.clone())
         .map(|value| value.trim().trim_end_matches('/').to_owned())
         .filter(|value| !value.is_empty())
@@ -980,7 +994,7 @@ fn rows_in(lines: &[String], source: &str) -> Vec<std::result::Result<Row, (Stri
 /// cannot reach, so a runner blind to that directory is blind to the class the
 /// sweep exists to find.
 #[must_use]
-pub fn sources_for(root: &Path, name: &str) -> Vec<String> {
+pub fn sources_for(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Vec<String> {
     let task = format!("mise-tasks/{name}.sh");
     if root.join(&task).is_file() {
         return vec![task];
@@ -989,7 +1003,7 @@ pub fn sources_for(root: &Path, name: &str) -> Vec<String> {
     if root.join(&module).is_file() {
         return vec![module];
     }
-    let mut found: Vec<String> = presets_dir()
+    let mut found: Vec<String> = presets_dir(cache)
         .and_then(|presets| {
             std::fs::read_dir(root.join(&presets).join(name))
                 .ok()
@@ -1014,7 +1028,7 @@ pub fn sources_for(root: &Path, name: &str) -> Vec<String> {
     // a name that resolved to anything before still resolves to exactly that, so
     // no landed gate changes meaning by growing a same-named task block.
     if let Some(task) = name.strip_prefix(TASK_PREFIX)
-        && let Some(manifest) = task_manifest()
+        && let Some(manifest) = task_manifest(cache)
         && lines_of(root, &manifest).is_some_and(|lines| task_block(&lines, task).is_some())
     {
         return vec![manifest];
@@ -1048,13 +1062,18 @@ fn is_source_path(name: &str) -> bool {
 /// `no-such-gate` rather than skipping, because a name in the set that resolves
 /// to nothing is exactly the drift the census exists to find.
 #[must_use]
-pub fn resolve(root: &Path, name: &str) -> Option<Gate> {
-    gate_of(root, name, &sources_for(root, name))
+pub fn resolve(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Option<Gate> {
+    gate_of(cache, root, name, &sources_for(cache, root, name))
 }
 
 /// The gate `name` is over `sources`, or `None` for no source: [`resolve`]'s
 /// reading, apart from where the sources were found.
-fn gate_of(root: &Path, name: &str, sources: &[String]) -> Option<Gate> {
+fn gate_of(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    name: &str,
+    sources: &[String],
+) -> Option<Gate> {
     if sources.is_empty() {
         return None;
     }
@@ -1065,7 +1084,7 @@ fn gate_of(root: &Path, name: &str, sources: &[String]) -> Option<Gate> {
     let mut own_suites = BTreeMap::new();
     let mut owner = None;
     for source in sources {
-        let Some(lines) = declaring_lines(root, name, source) else {
+        let Some(lines) = declaring_lines(cache, root, name, source) else {
             continue;
         };
         // EVERY DECLARATION IN THE SOURCE, NOT ITS FIRST (CLOUD-2193): each
@@ -1145,7 +1164,7 @@ pub fn enforced_set(
     root: &Path,
     table: Option<&crate::config_model::Mutate>,
 ) -> Result<Vec<String>> {
-    let mut names = committed(root, table)?;
+    let mut names = committed(cache, root, table)?;
     let raw = cache.env().var("MUTANT_GATES").unwrap_or_default();
     for name in raw
         .split(',')
@@ -1197,7 +1216,11 @@ pub fn selected_gates(names: Vec<String>, wanted: &[String]) -> Result<Vec<Strin
 
 /// The committed table's gates, each glob expanded to the names its matches
 /// already have as subjects, in tracked-path order.
-fn committed(root: &Path, table: Option<&crate::config_model::Mutate>) -> Result<Vec<String>> {
+fn committed(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    table: Option<&crate::config_model::Mutate>,
+) -> Result<Vec<String>> {
     let Some(table) = table else {
         return Ok(Vec::new());
     };
@@ -1218,7 +1241,7 @@ fn committed(root: &Path, table: Option<&crate::config_model::Mutate>) -> Result
             let matched: Vec<String> = tracked
                 .iter()
                 .filter(|path| selector.matches(path))
-                .map(|path| subject_name(root, path))
+                .map(|path| subject_name(cache, root, path))
                 .collect();
             // A glob matching nothing stays as written: it resolves to no
             // source, so the census names it rather than the set shrinking
@@ -1247,8 +1270,8 @@ fn committed(root: &Path, table: Option<&crate::config_model::Mutate>) -> Result
 /// **CHECKED BY RESOLVING IT BACK**, so a name is only offered where
 /// [`sources_for`] would take it to this very file: a module whose stem a shell
 /// task also carries resolves to the task, and gets its path instead.
-fn subject_name(root: &Path, path: &str) -> String {
-    let presets = presets_dir().map(|presets| format!("{presets}/"));
+fn subject_name(cache: &crate::config::ParseCache, root: &Path, path: &str) -> String {
+    let presets = presets_dir(cache).map(|presets| format!("{presets}/"));
     let candidates = [
         path.strip_prefix("mise-tasks/")
             .and_then(|rest| rest.strip_suffix(".sh"))
@@ -1266,7 +1289,10 @@ fn subject_name(root: &Path, path: &str) -> String {
         .into_iter()
         .flatten()
         .find(|name| {
-            !name.contains('/') && sources_for(root, name).iter().any(|source| source == path)
+            !name.contains('/')
+                && sources_for(cache, root, name)
+                    .iter()
+                    .any(|source| source == path)
         })
         .unwrap_or_else(|| path.to_owned())
 }
@@ -1308,7 +1334,7 @@ pub fn touched(
     names
         .iter()
         .filter(|name| {
-            resolve(root, name)
+            resolve(cache, root, name)
                 .is_none_or(|gate| changed_by(cache, root, &gate, name, changed, code_changed))
         })
         .cloned()
@@ -1345,7 +1371,7 @@ fn changed_by(
             .any(|s| code_changed.contains(s.path()) && !unrun(s))
     };
     let by_preset = || {
-        presets_dir().is_some_and(|presets| {
+        presets_dir(cache).is_some_and(|presets| {
             let dir = format!("{presets}/{name}/");
             changed.iter().any(|path| path.starts_with(&dir))
         })
@@ -1376,13 +1402,14 @@ fn changed_by(
 /// read is an empty file, and widens the same way.
 #[must_use]
 pub fn enrolled_since(
+    cache: &crate::config::ParseCache,
     root: &Path,
     base: &str,
     names: &[String],
     changed: &std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeSet<String> {
     let mut declaring = vec![crate::config_model::CONFIG_FILE.to_owned()];
-    declaring.extend(task_manifest());
+    declaring.extend(task_manifest(cache));
     let mut grown: BTreeMap<String, isize> = BTreeMap::new();
     for path in declaring.iter().filter(|path| changed.contains(*path)) {
         let now = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
@@ -1409,7 +1436,7 @@ pub fn enrolled_since(
         .filter(|name| {
             new.contains(*name)
                 || (!globs.is_empty()
-                    && resolve(root, name).is_some_and(|gate| {
+                    && resolve(cache, root, name).is_some_and(|gate| {
                         gate.sources
                             .iter()
                             .any(|source| globs.iter().any(|glob| glob.matches(source)))
@@ -1702,10 +1729,14 @@ pub fn owned_changes(
 /// CARGO-MUTANTS RUNS NEXTEST (`--test-tool nextest`), so nextest is probed
 /// beside it and reported as its own [`NEXTEST`] finding (CLOUD-2466 item 4).
 #[must_use]
-pub fn unresolvable(root: &Path, registry: &Registry) -> Vec<Finding> {
+pub fn unresolvable(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    registry: &Registry,
+) -> Vec<Finding> {
     // A LOOKUP, NEVER A PROBE RUN: the consumer's program has no `--version`
     // contract, and running it would be the sweep itself.
-    absent_runners(registry, |program| resolves(root, program))
+    absent_runners(registry, |program| resolves(cache, root, program))
         .into_iter()
         .map(runner_absent)
         .collect()
@@ -1763,11 +1794,13 @@ pub fn absent(runner: RunnerKind) -> Finding {
 
 /// Whether `program` names something runnable from `root`: a path (any name
 /// with a separator) that is a file, or a bare name found on `PATH`.
-fn resolves(root: &Path, program: &str) -> bool {
+fn resolves(cache: &crate::config::ParseCache, root: &Path, program: &str) -> bool {
     if program.contains('/') {
         return root.join(program).is_file();
     }
-    batten_ambient::host::var("PATH")
+    cache
+        .env()
+        .var("PATH")
         .map(std::ffi::OsString::from)
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
@@ -5409,7 +5442,7 @@ impl ChangeInputs {
         }
         for name in names {
             put(name.as_bytes());
-            if let Some(gate) = resolve(root, name) {
+            if let Some(gate) = resolve(cache, root, name) {
                 for row in &gate.rows {
                     put(row_key(cache, root, &gate, row).as_bytes());
                 }
@@ -5823,7 +5856,7 @@ fn build_owed(
 ) -> bool {
     names
         .iter()
-        .filter_map(|name| resolve(root, name))
+        .filter_map(|name| resolve(cache, root, name))
         .any(|gate| {
             gate.rows.iter().any(|row| {
                 registry.declares(row)
@@ -6082,6 +6115,7 @@ fn recorded_and_caught(
 /// each the slice reports that cannot: no such gate, or one [`gate_stopped`]
 /// stops before any row.
 fn gates_of_shard<'a>(
+    cache: &crate::config::ParseCache,
     root: &Path,
     names: &'a [String],
     shard: Option<(usize, usize)>,
@@ -6091,7 +6125,7 @@ fn gates_of_shard<'a>(
     let mut findings = Vec::new();
     let mut runnable = Vec::new();
     for (name, reports) in by_shard(names, shard) {
-        let (verdict, owner) = match resolve(root, name) {
+        let (verdict, owner) = match resolve(cache, root, name) {
             None => (Verdict::NoSuchGate, None),
             Some(gate) => {
                 let Some(verdict) = gate_stopped(root, &gate) else {
@@ -6132,7 +6166,7 @@ pub fn sweep_shard(
     progress: &mut dyn std::io::Write,
 ) -> Result<Sweep> {
     let stores = cache.stores();
-    let (mut findings, runnable) = gates_of_shard(root, names, shard);
+    let (mut findings, runnable) = gates_of_shard(cache, root, names, shard);
     // THE SHARD'S ROWS, numbered across the runnable gates in sorted order, so
     // one numbering partitions the rows between the shards.
     findings.extend(runner_owned(registry, &runnable));
@@ -6338,6 +6372,7 @@ fn is_gate(lines: &[String]) -> bool {
 /// With a committed `[mutate]` table, a DECLARATION ARM joins them (CLOUD-2010).
 #[must_use]
 pub fn subjects(
+    cache: &crate::config::ParseCache,
     root: &Path,
     table: Option<&crate::config_model::Mutate>,
 ) -> BTreeMap<String, String> {
@@ -6362,7 +6397,7 @@ pub fn subjects(
             }
         }
     }
-    if let Some(presets) = presets_dir()
+    if let Some(presets) = presets_dir(cache)
         && let Ok(entries) = std::fs::read_dir(root.join(&presets))
     {
         for entry in entries.filter_map(std::result::Result::ok) {
@@ -6370,7 +6405,7 @@ pub fn subjects(
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !sources_for(root, &name).is_empty() {
+            if !sources_for(cache, root, &name).is_empty() {
                 found.insert(name.clone(), format!("{presets}/{name}"));
             }
         }
@@ -6379,8 +6414,8 @@ pub fn subjects(
     // the manifest's tasks run, build or report and owe nothing, so
     // a block is a subject only once it declares something — and then it is held
     // to the set, so a row nobody sweeps reads `uncovered` rather than covered.
-    if let Some((manifest, lines)) =
-        task_manifest().and_then(|manifest| Some((manifest.clone(), lines_of(root, &manifest)?)))
+    if let Some((manifest, lines)) = task_manifest(cache)
+        .and_then(|manifest| Some((manifest.clone(), lines_of(root, &manifest)?)))
     {
         for task in task_names(&lines) {
             let declares = task_block(&lines, &task).is_some_and(|block| {
@@ -6466,12 +6501,13 @@ fn exemption_is_filed(row: &str) -> bool {
 /// (non-negotiable rule 4).
 #[must_use]
 pub fn census(
+    cache: &crate::config::ParseCache,
     root: &Path,
     names: &[String],
     table: Option<&crate::config_model::Mutate>,
     registry: &Registry,
 ) -> Census {
-    let subjects = subjects(root, table);
+    let subjects = subjects(cache, root, table);
     let mut findings = Vec::new();
     // A ROW NO RUNNER WILL EVER READ (CLOUD-2253): a subject declaring rows in a
     // source a registered runner owns. Reported whatever the set says, because
@@ -6481,7 +6517,7 @@ pub fn census(
     // would be declared.
     let known: std::collections::BTreeSet<&String> = subjects.keys().chain(names.iter()).collect();
     for name in known {
-        for source in sources_for(root, name) {
+        for source in sources_for(cache, root, name) {
             let owned = registry
                 .owner(&source)
                 .is_ok_and(|owner| owner != RunnerKind::Declared)
@@ -6496,10 +6532,10 @@ pub fn census(
         let in_set = names.iter().any(|declared| declared == name);
         // Through the block for a `task-` gate (CLOUD-1909): an exemption written
         // in one task's table is not a statement about any other task.
-        let declaring: Vec<(String, Vec<String>)> = sources_for(root, name)
+        let declaring: Vec<(String, Vec<String>)> = sources_for(cache, root, name)
             .into_iter()
             .filter_map(|source| {
-                let lines = declaring_lines(root, name, &source)?;
+                let lines = declaring_lines(cache, root, name, &source)?;
                 Some((source, lines))
             })
             .collect();
@@ -6533,11 +6569,11 @@ pub fn census(
     // deliberately off the landing path, so a rename that stranded a name could
     // sit unread. This is the cheap half and it runs wherever this gate does.
     for name in names {
-        if sources_for(root, name).is_empty() {
+        if sources_for(cache, root, name).is_empty() {
             findings.push((name.clone(), CensusVerdict::NamesNoSubject));
         }
     }
-    findings.extend(inert_rows(root, &subjects));
+    findings.extend(inert_rows(cache, root, &subjects));
     Census {
         findings,
         subjects: subjects.len(),
@@ -6560,18 +6596,25 @@ pub fn census(
 /// outside the one-substitution subset (a sed address block left from before
 /// CLOUD-2255). Neither can ever apply, both are decidable from the text, and
 /// the sweep named each only after an hour of building.
-fn inert_rows(root: &Path, subjects: &BTreeMap<String, String>) -> Vec<(String, CensusVerdict)> {
+fn inert_rows(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    subjects: &BTreeMap<String, String>,
+) -> Vec<(String, CensusVerdict)> {
     let mut found = Vec::new();
     for name in subjects.keys() {
-        for source in sources_for(root, name) {
+        for source in sources_for(cache, root, name) {
             let Ok(text) = crate::fsio::stream::source_text(root.join(&source)) else {
                 continue;
             };
             // ONE READ PER SOURCE: the declaring lines are sliced from the
             // text this already holds rather than read again.
-            let Some(lines) =
-                declaring_in(name, &source, text.lines().map(str::to_owned).collect())
-            else {
+            let Some(lines) = declaring_in(
+                cache,
+                name,
+                &source,
+                text.lines().map(str::to_owned).collect(),
+            ) else {
                 continue;
             };
             for row in rows_in(&lines, &source) {
@@ -8287,7 +8330,10 @@ mod tests {
                 registry.with_command(&[String::from("no-such-mutation-runner-anywhere")])
             })
             .expect("parses");
-        assert_eq!(unresolvable(Path::new("/"), &missing).len(), 1);
+        assert_eq!(
+            unresolvable(&crate::config::ParseCache::off(), Path::new("/"), &missing).len(),
+            1
+        );
     }
 
     /// An overlay needs all three variables, each trimmed, and names its
@@ -8814,7 +8860,7 @@ mod tests {
             .join("\n"),
         )
         .unwrap_or_else(|e| panic!("write: {e}"));
-        let Some(gate) = resolve(&root, "probe") else {
+        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "probe") else {
             panic!("the module resolves to a gate");
         };
         let _ = std::fs::remove_dir_all(&root);
@@ -9053,10 +9099,17 @@ mod tests {
         assert!(!is_source_path("nested/../predicate.pkl"));
         let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(
-            sources_for(crate_root, "Cargo.toml"),
+            sources_for(&crate::config::ParseCache::off(), crate_root, "Cargo.toml"),
             vec![String::from("Cargo.toml")]
         );
-        assert!(sources_for(crate_root, "absent-file.toml").is_empty());
+        assert!(
+            sources_for(
+                &crate::config::ParseCache::off(),
+                crate_root,
+                "absent-file.toml"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -9133,7 +9186,8 @@ mod tests {
         let sources: Vec<String> = ["a.rego", "b.rego", "c.rego"]
             .map(|file| format!("{presets}/probe/{file}"))
             .to_vec();
-        let Some(gate) = gate_of(&root, "probe", &sources) else {
+        let Some(gate) = gate_of(&crate::config::ParseCache::off(), &root, "probe", &sources)
+        else {
             panic!("the preset's modules make a gate");
         };
         let _ = std::fs::remove_dir_all(&root);
@@ -9536,7 +9590,13 @@ mod tests {
         let names = ["toy", "other", "third"].map(String::from);
         let changed = std::collections::BTreeSet::from([config.to_owned()]);
         assert_eq!(
-            enrolled_since(&root, "HEAD", &names, &changed),
+            enrolled_since(
+                &crate::config::ParseCache::off(),
+                &root,
+                "HEAD",
+                &names,
+                &changed
+            ),
             std::collections::BTreeSet::from([String::from("other")])
         );
     }
@@ -9905,11 +9965,37 @@ mod tests {
     fn a_subject_takes_an_arms_name_only_when_that_name_resolves_back_to_it() {
         let root = fixture("subject-name");
         put(&root, "policy/limit.rego", "package limit\n");
-        assert_eq!(subject_name(&root, "policy/limit.rego"), "limit");
         assert_eq!(
-            subject_name(&root, "mise-tasks/absent.sh"),
+            subject_name(
+                &crate::config::ParseCache::off(),
+                &root,
+                "policy/limit.rego"
+            ),
+            "limit"
+        );
+        assert_eq!(
+            subject_name(
+                &crate::config::ParseCache::off(),
+                &root,
+                "mise-tasks/absent.sh"
+            ),
             "mise-tasks/absent.sh"
         );
+    }
+
+    /// A sweep's task manifest and preset directory are the RUN'S (CLOUD-2904
+    /// AU30): stated only on the run's environment, each names its arm; the
+    /// preset directory loses its trailing slash as the process read did.
+    /// Fails by: either read from the process's environment, where neither
+    /// run's statement is set.
+    #[test]
+    fn the_declared_arms_are_read_from_the_runs_environment() {
+        let env = batten_ambient::host::HostEnv::default()
+            .set("MUTANT_TASKS", "au30/tasks.toml")
+            .set("MUTANT_PRESETS", "au30/presets/");
+        let cache = crate::config::ParseCache::off().with_host_env(env);
+        assert_eq!(task_manifest(&cache).as_deref(), Some("au30/tasks.toml"));
+        assert_eq!(presets_dir(&cache).as_deref(), Some("au30/presets"));
     }
 
     /// Fails by: a program read as runnable whether or not a file answers.
@@ -9917,9 +10003,21 @@ mod tests {
     fn a_program_resolves_only_where_a_file_answers_to_it() {
         let root = fixture("resolves");
         put(&root, "bin/tool.sh", "#!/bin/sh\n");
-        assert!(resolves(&root, "bin/tool.sh"));
-        assert!(!resolves(&root, "bin/absent.sh"));
-        assert!(!resolves(&root, "batten-no-program-is-called-this"));
+        assert!(resolves(
+            &crate::config::ParseCache::off(),
+            &root,
+            "bin/tool.sh"
+        ));
+        assert!(!resolves(
+            &crate::config::ParseCache::off(),
+            &root,
+            "bin/absent.sh"
+        ));
+        assert!(!resolves(
+            &crate::config::ParseCache::off(),
+            &root,
+            "batten-no-program-is-called-this"
+        ));
     }
 
     /// Fails by: the declaration arm reading outside its `scope` (or only
@@ -10038,7 +10136,7 @@ mod tests {
         let names = [String::from("probe")];
         let none = std::collections::HashSet::new();
         let elsewhere = Registry::parse("cargo-mutants=policy/*.rego").expect("parses");
-        let Some(gate) = resolve(&root, "probe") else {
+        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "probe") else {
             panic!("the module resolves to a gate");
         };
         let caught: std::collections::HashSet<String> = gate
@@ -10086,7 +10184,7 @@ mod tests {
         let rego = format!("#{ROW}one|s/x/y/|case_a\n#{ROW}two|s/a/b/|case_b\n");
         put(&root, "policy/probe.rego", &rego);
         let keys = |root: &Path| -> Vec<String> {
-            let Some(gate) = resolve(root, "probe") else {
+            let Some(gate) = resolve(&crate::config::ParseCache::off(), root, "probe") else {
                 panic!("the module resolves to a gate");
             };
             gate.rows
@@ -10140,7 +10238,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&root, "probe") else {
+        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "probe") else {
             panic!("the module resolves to a gate");
         };
         let work = fixture("sweep-shard-work");
@@ -10446,7 +10544,13 @@ mod tests {
         let names = ["alpha", "beta", "gamma", "delta"].map(String::from);
         let changed = std::collections::BTreeSet::from([String::from(config)]);
         assert_eq!(
-            enrolled_since(&root, "HEAD", &names, &changed),
+            enrolled_since(
+                &crate::config::ParseCache::off(),
+                &root,
+                "HEAD",
+                &names,
+                &changed
+            ),
             std::collections::BTreeSet::from([String::from("gamma")])
         );
     }
@@ -10973,7 +11077,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&root, "limit") else {
+        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "limit") else {
             panic!("the module resolves to a gate");
         };
         let [row] = gate.rows.as_slice() else {
@@ -11029,7 +11133,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&root, "limit") else {
+        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "limit") else {
             panic!("the module resolves to a gate");
         };
         let [row] = gate.rows.as_slice() else {
@@ -11135,7 +11239,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&root, "limit") else {
+        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "limit") else {
             panic!("the module resolves to a gate");
         };
         let [row] = gate.rows.as_slice() else {
@@ -11205,7 +11309,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&root, "limit") else {
+        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "limit") else {
             panic!("the module resolves to a gate");
         };
         let [row] = gate.rows.as_slice() else {
@@ -11344,7 +11448,13 @@ mod enrolled_tests {
         let names = ["kept".to_owned(), "added".to_owned()];
         let changed = std::iter::once(config.to_owned()).collect();
         assert_eq!(
-            enrolled_since(&dir, "HEAD", &names, &changed),
+            enrolled_since(
+                &crate::config::ParseCache::off(),
+                &dir,
+                "HEAD",
+                &names,
+                &changed
+            ),
             std::iter::once("added".to_owned()).collect()
         );
     }
@@ -11363,7 +11473,7 @@ mod enrolled_tests {
         crate::gitwrite::commit_paths(&dir, &[config.to_owned()], "base").unwrap();
         std::fs::write(dir.join(config), "gates = [\"mise-tasks/*.sh\"]\n").unwrap();
         assert!(
-            resolve(&dir, "toy").is_some(),
+            resolve(&crate::config::ParseCache::off(), &dir, "toy").is_some(),
             "premise: the task resolves to a gate over its source"
         );
         // `other` is never written and the new glob selects no source of it:
@@ -11371,7 +11481,13 @@ mod enrolled_tests {
         let names = ["toy".to_owned(), "other".to_owned()];
         let changed = std::iter::once(config.to_owned()).collect();
         assert_eq!(
-            enrolled_since(&dir, "HEAD", &names, &changed),
+            enrolled_since(
+                &crate::config::ParseCache::off(),
+                &dir,
+                "HEAD",
+                &names,
+                &changed
+            ),
             std::iter::once("toy".to_owned()).collect()
         );
     }
@@ -11389,6 +11505,15 @@ mod enrolled_tests {
         std::fs::write(dir.join(config), "gates = [\"kept\", \"src/*.zz\"]\n").unwrap();
         let names = ["kept".to_owned()];
         let changed = std::iter::once(config.to_owned()).collect();
-        assert!(enrolled_since(&dir, "HEAD", &names, &changed).is_empty());
+        assert!(
+            enrolled_since(
+                &crate::config::ParseCache::off(),
+                &dir,
+                "HEAD",
+                &names,
+                &changed
+            )
+            .is_empty()
+        );
     }
 }

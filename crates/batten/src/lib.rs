@@ -23409,7 +23409,7 @@ fn narrow_to_change(
     // A GATE THE CHANGE ENROLLED IS ONE IT MOVED (#1276), though nothing of its
     // own changed: kept in the set's own order.
     let touched = mutate::touched(cache, root, &names, &changed, &code_changed);
-    let enrolled = mutate::enrolled_since(root, &base, &names, &changed);
+    let enrolled = mutate::enrolled_since(cache, root, &base, &names, &changed);
     let names = names
         .into_iter()
         .filter(|name| touched.contains(name) || enrolled.contains(name))
@@ -23425,13 +23425,13 @@ fn narrow_to_change(
 /// sweep does. The shard arrives parsed (CLOUD-2541): a bad value is that verb's
 /// usage error, never a second refusal or a silent unsharded run here.
 fn run_registered_runner(
+    cache: &config::ParseCache,
     root: &Path,
     id: &str,
     registry: &mutate::Registry,
     change: Option<(String, std::collections::BTreeSet<String>)>,
     shard: Option<(usize, usize)>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<ExitCode> {
     if mutate::RunnerKind::parse(id) == Some(mutate::RunnerKind::CargoMutants) {
         writeln!(
@@ -23462,7 +23462,7 @@ fn run_registered_runner(
         )?;
         return Ok(ExitCode::Internal);
     };
-    let absent = mutate::unresolvable(root, registry);
+    let absent = mutate::unresolvable(cache, root, registry);
     if !absent.is_empty() {
         for finding in &absent {
             writeln!(out, "{finding}")?;
@@ -23604,7 +23604,7 @@ fn run_mutate(
                     return Ok(ExitCode::Usage);
                 }
             };
-            let census = mutate::census(root, &names, table, &registry);
+            let census = mutate::census(cache, root, &names, table, &registry);
             for (subject, verdict) in &census.findings {
                 writeln!(out, "{subject} {verdict}")?;
             }
@@ -24424,7 +24424,8 @@ fn run_mutate_sweep(
             };
             // BOTH HALVES RUN, AND THE FIRST REFUSAL IS THE VERDICT: a declared
             // finding must not hide behind a clean registered run, nor the reverse.
-            let registered = run_registered_runner(root, &id, &registry, change, parsed, out, err)?;
+            let registered =
+                run_registered_runner(cache, root, &id, &registry, change, parsed, (out, err))?;
             Ok(if declared == ExitCode::Success {
                 registered
             } else {
