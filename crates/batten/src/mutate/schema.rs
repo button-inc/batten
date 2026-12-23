@@ -4394,7 +4394,7 @@ pub const ROUNDS: usize = 12;
 ///
 /// An error no mutant owns, or no clean build within [`ROUNDS`].
 pub fn build(
-    (run_suite, root): (&RunSuite, &Sources),
+    (cache, run_suite, root): (&crate::config::ParseCache, &RunSuite, &Sources),
     work: &std::path::Path,
     target: &std::path::Path,
     mutants: &[Listed],
@@ -4443,7 +4443,8 @@ pub fn build(
             found
         };
         if ran.passed() {
-            crate::mutate::progress!(
+            advance!(
+                cache,
                 out,
                 "mutate schema: build {round} clean, {} unviable",
                 skip.len() - handed.len()
@@ -4456,7 +4457,8 @@ pub fn build(
             });
         }
         let refused = unviable(&schema, &ran.stdout);
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: build {round} refused {} mutant(s), handed back {} for a const caller, unprobed {} file(s), {} error(s) unowned",
             refused.owned.len(),
@@ -4465,7 +4467,7 @@ pub fn build(
             refused.stray.len()
         )?;
         for message in &refused.stray {
-            crate::mutate::progress!(out, "mutate schema:   unowned: {message}")?;
+            advance!(cache, out, "mutate schema:   unowned: {message}")?;
         }
         // AN ERROR NO MUTANT OWNS IS THE SCHEMA'S OWN FAULT, never retried:
         // on #1276 two of them were sources edited mid-sweep, which the
@@ -5818,18 +5820,26 @@ fn control_red(
     let (found, times) = control_batches(
         control_runs(&cases),
         &mut |open, fail_fast| judge_run(cache, judging, NULL_MUTANT, mutant, open, fail_fast),
-        &mut |times| journal_or_say((stores, judging.store), &control_lines(judging, times), out),
+        &mut |times| {
+            journal_or_say(
+                cache,
+                (stores, judging.store),
+                &control_lines(judging, times),
+                out,
+            )
+        },
     )?;
     red.extend(found);
     control.extend(times);
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: control ran {} of the {} case(s) still to judge, {} journaled passing",
         cases.len(),
         scope.len(),
         scope.len() - cases.len()
     )?;
-    crate::mutate::progress!(out, "{}", control_red_lines(&red).trim_end())?;
+    advance!(cache, out, "{}", control_red_lines(&red).trim_end())?;
     red.extend(judging.red.clone());
     Ok((red, control))
 }
@@ -8490,6 +8500,7 @@ impl SealContext {
 ///
 /// As [`seal_leftovers`], or the line cannot be written.
 fn keep_leftovers(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     state: &std::path::Path,
     out: &mut dyn std::io::Write,
@@ -8499,10 +8510,15 @@ fn keep_leftovers(
     // relaunch derives none and says nothing, and this count, never the
     // stage's seconds, is how a gate sees one that did.
     if derived > 0 {
-        crate::mutate::progress!(out, "mutate schema: leftovers derived {derived} case(s)")?;
+        advance!(
+            cache,
+            out,
+            "mutate schema: leftovers derived {derived} case(s)"
+        )?;
     }
     if leftovers > 0 {
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: sealed {leftovers} case(s) a stopped run finished"
         )?;
@@ -8635,6 +8651,7 @@ fn empty_scratch_parent(target: &std::path::Path) -> std::io::Result<()> {
 ///
 /// When `out` cannot be written.
 fn filtered_config(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     run_suite: &RunSuite,
     mut text: String,
@@ -8650,7 +8667,8 @@ fn filtered_config(
             super::stable::twice(),
         )
     });
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "{}",
         reach_starts_line(
@@ -9172,11 +9190,11 @@ pub fn record_reach(
         index,
     )?;
     write_listed(&base, identity)?;
-    crate::mutate::progress!(out, "{}", carry_line(carried, resumed, &reasons))?;
-    crate::mutate::progress!(out, "{}", opened_line(opened.get(), held))?;
+    advance!(cache, out, "{}", carry_line(carried, resumed, &reasons))?;
+    advance!(cache, out, "{}", opened_line(opened.get(), held))?;
     // EACH PHASE TIMED (CLOUD-2959): a stage that took 1,655 s to run 30 cases
     // said nothing of where the time went.
-    let at = stage_took(out, "reach carry", at)?;
+    let at = stage_took(cache, out, "reach carry", at)?;
     let config = state.join("nextest.toml");
     // A PRIVATE COPY of this binary is the recorder: the suite runs for minutes,
     // and the checkout's own `target/debug/batten` is relinked by any build in
@@ -9193,10 +9211,11 @@ pub fn record_reach(
         .binaries((work, target, state), packages)?;
     let text = super::cover::wrapped_config(work, &recorder, RECORD_ARG, &state.join("nextest"))?;
     let dirs = (work, state, base.as_path());
-    let text = filtered_config(stores, run_suite, text, dirs, (&binaries, &metadata), out)?;
-    let at = stage_took(out, "reach listing", at)?;
+    let lists = (binaries.as_path(), metadata.as_path());
+    let text = filtered_config(cache, stores, run_suite, text, dirs, lists, out)?;
+    let at = stage_took(cache, out, "reach listing", at)?;
     crate::durable::replace(&config, text)?;
-    let args = reach_args(&config, (&binaries, &metadata));
+    let args = reach_args(&config, lists);
     let mut env: Vec<(String, String)> = Vec::new();
     env.extend([
         (String::from(REACH), base.to_string_lossy().into_owned()),
@@ -9222,7 +9241,8 @@ pub fn record_reach(
             suite_watched(stores, run_suite, work, &base, &args, &env, in_flight);
         drop(shown);
         for k in sealed_at {
-            crate::mutate::progress!(
+            advance!(
+                cache,
                 out,
                 "mutate schema: reach sealed in flight at {k} finished record(s)"
             )?;
@@ -9250,32 +9270,27 @@ pub fn record_reach(
         }
         passed = suite()?;
     }
-    let at = stage_took(out, "reach suite", at)?;
+    let at = stage_took(cache, out, "reach suite", at)?;
     // THE FINISHED SUITE'S FIXTURES GO: nothing reads them once it has exited,
     // and on #1276 they held 3.7 GB of the tree's target while the judging ran.
     let _ = std::fs::remove_dir_all(target.join("tmp"));
     // EACH RED CASE'S LINE IS STORED IN ITS RECORD (CLOUD-2959), so a carry
     // names it without running it again.
-    let reported = crate::fsio::stream::source_text(
-        state
-            .join("nextest")
-            .join("batten-cover")
-            .join(super::cover::JUNIT),
-    )
-    .ok()
-    .and_then(|xml| junit_failures(&xml))
-    .unwrap_or_default();
+    let reported = crate::fsio::stream::source_text(reach_report(state))
+        .ok()
+        .and_then(|xml| junit_failures(&xml))
+        .unwrap_or_default();
     store_failures(stores, &base, &reported)?;
     let mut reach = collect_reach(stores, &base, identity)?;
     let red = failed_records(stores, &base);
-    let at = stage_took(out, "reach collect", at)?;
+    let at = stage_took(cache, out, "reach collect", at)?;
     // EVERY CASE RECORDED TWICE OVER IDENTICAL INPUTS RAN THE SAME FUNCTIONS,
     // or the sweep refuses ([`super::stable`]). A red case has its own verdict.
     let after = super::stable::passing(&reach.executed, identity.probes, &red);
     if let Some(line) = stable_line(super::stable::judge(stores, &base, &after)?) {
-        crate::mutate::progress!(out, "{line}")?;
+        advance!(cache, out, "{line}")?;
     }
-    stage_took(out, "reach compare", at)?;
+    stage_took(cache, out, "reach compare", at)?;
     reach.tree = inputs;
     let whole = ran_whole(passed, &reported, &red);
     Ok((reach, passed && red.is_empty(), whole))
@@ -10853,11 +10868,13 @@ struct CrateRead {
 ///
 /// `out` cannot be written.
 fn derived_said(
+    cache: &crate::config::ParseCache,
     root: &Sources,
     (derived, unheld): (usize, usize),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: reach derived {} case digest(s) the store did not hold, {} of them \
          kept under their key but no longer held",
@@ -13269,7 +13286,11 @@ pub fn swept_in(
     });
     let n = handed.load(std::sync::atomic::Ordering::SeqCst);
     if n > 0 {
-        let _ = crate::mutate::progress!(out, "mutate schema: reach handed {n} in-flight seal(s)");
+        let _ = advance!(
+            cache,
+            out,
+            "mutate schema: reach handed {n} in-flight seal(s)"
+        );
     }
     match swept {
         Ok(swept) => swept.code,
@@ -13371,7 +13392,7 @@ fn judge_all(
         path: Some(judging.store.to_path_buf()),
         ..Journal::default()
     });
-    say_stored(judging, todo, &nobody, out);
+    say_stored(cache, judging, todo, &nobody, out);
     let tally = Tally::default();
     let mut verdicts = Vec::with_capacity(todo.len());
     // ONE MUTANT PER WORKER AT A TIME through the workspace's one fan-out
@@ -13434,22 +13455,23 @@ fn judge_all(
         if verdicts.len() % PROGRESS_EVERY == 0 || verdicts.len() == todo.len() {
             let judged = format!("mutate schema: judged {}/{}", verdicts.len(), todo.len());
             let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
-            say_judged(&judged, started, (verdicts.len(), reused), out);
+            say_judged(cache, &judged, started, (verdicts.len(), reused), out);
         }
         true
     });
-    let _ = crate::mutate::progress!(out, "{}", tally.hang_line());
+    let _ = advance!(cache, out, "{}", tally.hang_line());
     // THE MUTANTS THIS SWEEP RAN, handed less reused, to a supervising lap
     // (CLOUD-2982). The step and shard come from the stage's environment. Read
     // before `line`, which takes the tally.
     let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
-    let _ = crate::mutate::progress!(out, "{}", tally.line(todo.len()));
+    let _ = advance!(cache, out, "{}", tally.line(todo.len()));
     mutants_to_supervisor(cache, todo.len(), reused);
     let journal = journal
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if journal.failed > 0 {
-        let _ = crate::mutate::progress!(
+        let _ = advance!(
+            cache,
             out,
             "mutate schema: {} journal line(s) could not be written to {}, so the next sweep \
              judges them again: {}",
@@ -13464,6 +13486,7 @@ fn judge_all(
 /// THE TOTAL AND THE STORED, BEFORE ANY IS JUDGED (CLOUD-2904): a sweep
 /// killed mid-judging then still leaves how many it had to reuse.
 fn say_stored(
+    cache: &crate::config::ParseCache,
     judging: &Judging<'_>,
     todo: &[u32],
     nobody: &BTreeSet<Case>,
@@ -13473,7 +13496,8 @@ fn say_stored(
         .iter()
         .filter(|&&id| stored_verdict(judging, id, nobody).is_some())
         .count();
-    let _ = crate::mutate::progress!(
+    let _ = advance!(
+        cache,
         out,
         "mutate schema: judging {} mutant(s), {stored} with a stored verdict",
         todo.len()
@@ -13483,12 +13507,14 @@ fn say_stored(
 /// One progress line: REUSED AGAINST RAN ON EVERY LINE (CLOUD-2904), so the
 /// next lap's reuse is a number in the log, however this one ends.
 fn say_judged(
+    cache: &crate::config::ParseCache,
     judged: &str,
     started: std::time::Instant,
     (done, reused): (usize, usize),
     out: &mut dyn std::io::Write,
 ) {
-    let _ = crate::mutate::progress!(
+    let _ = advance!(
+        cache,
         out,
         "{judged} in {}s: {reused} reused, {} ran",
         started.elapsed().as_secs(),
@@ -13702,7 +13728,7 @@ fn unprobe_key(root: &std::path::Path, file: &str) -> String {
 /// counts, and answer the sweep's exit: 3 when a run erred or hung, 2 when a mutant
 /// survived or went unjudged or a case was red unmutated, else 0.
 fn report(
-    out: &mut dyn std::io::Write,
+    (cache, out): (&crate::config::ParseCache, &mut dyn std::io::Write),
     mutants: &[Listed],
     verdicts: &[(u32, Verdict)],
     (red, sites): (&Red, &std::collections::BTreeMap<u32, BTreeSet<Case>>),
@@ -13733,13 +13759,15 @@ fn report(
             _ => writeln!(out, "{}\t{}", verdict.name(), mutant.name)?,
         }
     }
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: {counts:?}, {unviable} unviable, {classic} classic, in {seconds}s"
     )?;
     let unjudged = counts.get(Verdict::Unjudged.name()).copied().unwrap_or(0);
     if !red.is_empty() || unjudged > 0 {
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: {} baseline-red case(s), {unjudged} unjudged mutant(s)",
             red.len()
@@ -13748,7 +13776,8 @@ fn report(
     // A RUN THAT ERRED DECIDED NOTHING: could-not-look (3), above any verdict,
     // so a sweep whose runs failed never reads as a set of survivors.
     if verdicts.iter().any(|(_, v)| matches!(v, Verdict::Error)) {
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: run errors kept under {}",
             state.join("errors").display()
@@ -13759,7 +13788,8 @@ fn report(
     // next sweep with room judges it, since nothing was journaled.
     let no_room = counts.get(Verdict::NoRoom.name()).copied().unwrap_or(0);
     if no_room > 0 {
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: {no_room} hand-back(s) had no room to build, which decided nothing; \
              the next sweep with room judges them"
@@ -13770,7 +13800,8 @@ fn report(
     // fail or pass, so a sweep holding one is could-not-look, never green.
     let hung = counts.get(Verdict::Timeout.name()).copied().unwrap_or(0);
     if hung > 0 {
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: {hung} run(s) timed out, which decided nothing"
         )?;
@@ -13919,8 +13950,13 @@ impl Scope {
 /// # Errors
 ///
 /// `out` cannot be written.
-fn reach_sealed(out: &mut dyn std::io::Write, reach: &Reach) -> anyhow::Result<Swept> {
-    crate::mutate::progress!(
+fn reach_sealed(
+    cache: &crate::config::ParseCache,
+    out: &mut dyn std::io::Write,
+    reach: &Reach,
+) -> anyhow::Result<Swept> {
+    advance!(
+        cache,
         out,
         "mutate schema: {PHASE}=reach: built and reached, {} case record(s) sealed for the \
          shards to judge",
@@ -14270,6 +14306,7 @@ fn handback_room(handback: &Handback<'_>, tree: &std::path::Path) -> anyhow::Res
 ///
 /// `out` cannot be written.
 fn handback_run(
+    cache: &crate::config::ParseCache,
     (handback, live, tree, state): (
         &Handback<'_>,
         &std::path::Path,
@@ -14282,7 +14319,8 @@ fn handback_run(
     out: &mut dyn std::io::Write,
 ) -> std::io::Result<Result<super::Outcome, Verdict>> {
     if let Err(why) = handback_room(handback, tree) {
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: {} was not judged in the hand-back mirror {}: {why:#}",
             mutant.name,
@@ -14294,13 +14332,14 @@ fn handback_run(
         run_from_own_line((handback, state), mutant, filter, bound)
     }) {
         Ok(outcome) => {
-            say_siblings(&state.join("classic-out"), &mutant.name, out)?;
+            say_siblings(cache, &state.join("classic-out"), &mutant.name, out)?;
             Ok(Ok(outcome))
         }
         Err(why) => {
             let output = state.join("classic-out");
             let kept = keep_handback_error(state, id, &format!("{why:#}\n"), &output);
-            crate::mutate::progress!(
+            advance!(
+                cache,
                 out,
                 "mutate schema: {} could not be judged in the hand-back mirror {}: {why:#}; \
                  errors kept under {}",
@@ -14351,6 +14390,7 @@ fn keep_handback_error(
 ///
 /// `out` cannot be written.
 fn say_siblings(
+    cache: &crate::config::ParseCache,
     output: &std::path::Path,
     target: &str,
     out: &mut dyn std::io::Write,
@@ -14371,7 +14411,8 @@ fn say_siblings(
         .filter(|name| !name.is_empty() && name != target)
         .collect();
     for sibling in &siblings {
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: {target}'s run also judged {sibling} under its own cases; \
              that outcome is not a verdict, which is its own hand-back's"
@@ -14554,6 +14595,12 @@ fn synced_run<T>(
     run()
 }
 
+/// What [`judge_handbacks`] says when the checkout's sources moved under the
+/// sweep, so a hand-back it has not journaled cannot be judged.
+const SOURCES_MOVED: &str = "mutate schema: the checkout's Rust sources changed during the \
+     sweep, so each handed-back mutant not already journaled is an error; run the sweep again \
+     once the tree is still";
+
 /// Judge each handed-back mutant ONCE, IN PLACE, on the cases that can
 /// observe it, reusing a journaled verdict whose key holds; answer the
 /// verdicts and how many were unviable.
@@ -14572,6 +14619,7 @@ fn synced_run<T>(
 /// or a run that cannot be spawned makes the hand-backs it touches `error`,
 /// and a journal that cannot be written is said on `out`; none fails the call.
 fn judge_handbacks(
+    cache: &crate::config::ParseCache,
     judging: &Judging<'_>,
     (handback, live, listed_over, state): (&Handback<'_>, &std::path::Path, &str, &std::path::Path),
     classic: &BTreeSet<u32>,
@@ -14587,12 +14635,7 @@ fn judge_handbacks(
     // is could-not-look, and the report of everything else is still printed.
     let still = matches!(super::cover::source_digest(live), Ok(digest) if digest == listed_over);
     if !still {
-        crate::mutate::progress!(
-            out,
-            "mutate schema: the checkout's Rust sources changed during the sweep, so each \
-             handed-back mutant not already journaled is an error; run the sweep again once \
-             the tree is still"
-        )?;
+        advance!(cache, out, "{SOURCES_MOVED}")?;
     }
     let (tree, output) = (state.join("classic"), state.join("classic-out"));
     let (tree, output) = (tree.as_path(), output.as_path());
@@ -14636,11 +14679,8 @@ fn judge_handbacks(
                     .flatten()
             });
             if poisoner.is_some() && (green.is_empty() || filter.is_none()) {
-                journal_or_say(
-                    (judging.stores, judging.store),
-                    &journal_line(key.as_deref(), Verdict::Unjudged.name(), &mutant.name),
-                    out,
-                )?;
+                let unjudged = journal_line(key.as_deref(), Verdict::Unjudged.name(), &mutant.name);
+                journal_or_say(cache, (judging.stores, judging.store), &unjudged, out)?;
                 verdicts.push((id, Verdict::Unjudged));
                 continue;
             }
@@ -14655,6 +14695,7 @@ fn judge_handbacks(
             // mutant's `error` below, journaled nowhere, and the mirror is not
             // even synced.
             let outcome = match handback_run(
+                cache,
                 (handback, live, tree, state),
                 (id, mutant),
                 filter.as_deref(),
@@ -14676,7 +14717,8 @@ fn judge_handbacks(
             // hand-back errors left no cause to read.
             if erred(name) {
                 let kept = keep_handback_error(state, id, &format!("{outcome:?}\n"), output);
-                crate::mutate::progress!(
+                advance!(
+                    cache,
                     out,
                     "mutate schema: {} erred in the hand-back mirror; errors kept under {}",
                     mutant.name,
@@ -14686,7 +14728,7 @@ fn judge_handbacks(
             let mut lines = journal_line(key.as_deref(), name, &mutant.name);
             let run_over = green_observing.as_ref().unwrap_or(ran);
             lines.push_str(&pair_lines(&pairs, run_over, (name, &mutant.name), output));
-            journal_or_say((judging.stores, judging.store), &lines, out)?;
+            journal_or_say(cache, (judging.stores, judging.store), &lines, out)?;
             name.to_owned()
         };
         match handback_tally(&verdict) {
@@ -14694,7 +14736,8 @@ fn judge_handbacks(
             None => unviable += 1,
         }
     }
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: {} handed-back mutant(s) judged in place, {reused} reused",
         classic.len()
@@ -14767,13 +14810,15 @@ fn handback_tally(name: &str) -> Option<Verdict> {
 ///
 /// `out` cannot be written.
 fn journal_or_say(
+    cache: &crate::config::ParseCache,
     (stores, store): (&dyn batten_facts::unit_store::Stores, &std::path::Path),
     line: &str,
     out: &mut dyn std::io::Write,
 ) -> std::io::Result<()> {
     match journal(stores, store, line) {
         Ok(()) => Ok(()),
-        Err(why) => crate::mutate::progress!(
+        Err(why) => advance!(
+            cache,
             out,
             "mutate schema: {} could not be journaled, so the next sweep judges it again: {why:#}",
             line.trim_end()
@@ -14898,7 +14943,7 @@ pub fn sweep(
     // tree, rebuild into the target and judge under the first, and each would
     // read the other's half-written records as its own. Held until return.
     let Some(_held) = hold(&state)? else {
-        return held_elsewhere(&state, out);
+        return held_elsewhere(cache, &state, out);
     };
     // WHAT THE HAND-BACKS NEED IS CHECKED BEFORE THE BUILD, NEVER AFTER IT: on
     // #1276 they were judged 40 minutes in, behind the build, the reach run and
@@ -14916,8 +14961,8 @@ pub fn sweep(
     // WHAT A STOPPED RUN FINISHED IS KEPT, BEFORE ANYTHING MOVES IT: its
     // records are sealed against the snapshot it ran over, which the copy
     // below replaces.
-    keep_leftovers(stores, &state, out)?;
-    let at = stage_took(out, "leftovers", started)?;
+    keep_leftovers(cache, stores, &state, out)?;
+    let at = stage_took(cache, out, "leftovers", started)?;
     // THE CONTENT IDS ARE OF THE TREE THE SYNC COPIED (CLOUD-2927 item 3):
     // taken before it and checked after, so a non-Rust edit landing between
     // the two refuses the sweep rather than keying new bytes to old verdicts.
@@ -14928,7 +14973,7 @@ pub fn sweep(
     let sources = Sources::new(&root);
     let root = &sources;
     clear_run_state(&state);
-    let at = stage_took(out, "copy", at)?;
+    let at = stage_took(cache, out, "copy", at)?;
     let cache_path = state.join("verdicts");
     // NOT UNDER CI (CLOUD-2850), for `step`'s "Local only" reason: CI's job is
     // to confirm independently, so a journal a runner came by answers nothing.
@@ -14941,6 +14986,7 @@ pub fn sweep(
         schema,
         unprobed,
     } = build_journaled(
+        cache,
         stores,
         run_suite,
         (root, &work, &target),
@@ -14948,16 +14994,16 @@ pub fn sweep(
         (&site_keys, &mut kept, &cache_path),
         out,
     )?;
-    let at = stage_took(out, "render and build", at)?;
+    let at = stage_took(cache, out, "render and build", at)?;
     // WHAT EACH BUILD SCRIPT PRODUCED, BY CONTENT (CLOUD-2927 item 5).
     let outputs = build_outputs((stores, &work, &target, &state), mutants, &schema)?;
     resource_ids.extend(outputs);
-    stage_took(out, "build outputs", at)?;
+    stage_took(cache, out, "build outputs", at)?;
     // PACKED FOR A SHARD THAT READS NO JOURNAL (CLOUD-2882).
     let rendered_with = Known::of(&unviable, &handed, &unprobed);
     let classic = schema.classic(handed);
     let built = (mutants.len(), unviable.len(), classic.len());
-    announce_built(out, built, started.elapsed().as_secs())?;
+    announce_built(cache, out, built, started.elapsed().as_secs())?;
     let format = sweep_format(live, mutants, &schema, unprobed, &resource_ids);
     let skipped = unswitched(&classic, &unviable);
     let (reach, digests, seconds, red) = reached(
@@ -14973,16 +15019,10 @@ pub fn sweep(
     // after this point changes a source the binaries were built from, so every
     // judging run reuses them rather than asking cargo again. Before the reach
     // phase returns, so its pack is what the shards restore.
-    let reuse = announce_reuse(
-        stores,
-        &work,
-        &target,
-        (mutants, &rendered_with),
-        &state,
-        out,
-    )?;
+    let built_from = (mutants, &rendered_with);
+    let reuse = announce_reuse(cache, stores, &work, &target, built_from, &state, out)?;
     if scope.phase == Phase::Reach {
-        return reach_sealed(out, &reach);
+        return reach_sealed(cache, out, &reach);
     }
     let (todo, classic, unviable) = scope.slice(
         &shard_keys(mutants),
@@ -15034,7 +15074,7 @@ fn judge_todo(
 ) -> anyhow::Result<Swept> {
     let at = std::time::Instant::now();
     let shown = shown_over(&judging, todo, schema)?;
-    let at = stage_took(out, "originals shown", at)?;
+    let at = stage_took(cache, out, "originals shown", at)?;
     let handed = (handback.is_some(), classic, schema, reach);
     let (red, control) = control_red(
         cache,
@@ -15043,21 +15083,22 @@ fn judge_todo(
         &control_scope(&judging, todo, handed),
         out,
     )?;
-    let at = stage_took(out, "control", at)?;
+    let at = stage_took(cache, out, "control", at)?;
     let judging = judging.with_red(&red).with_control(&control);
     let mut verdicts = judge_all(cache, &judging, todo, workers, out);
     drop(shown);
-    let at = stage_took(out, "judging", at)?;
+    let at = stage_took(cache, out, "judging", at)?;
     let (names, handed_unviable) = settle_handed(
+        cache,
         &judging,
         handback,
         (classic, schema, reach),
         &mut verdicts,
         out,
     )?;
-    stage_took(out, "hand-backs", at)?;
+    stage_took(cache, out, "hand-backs", at)?;
     let code = report(
-        out,
+        (cache, out),
         judging.mutants,
         &verdicts,
         (&red, &reach.sites),
@@ -15086,8 +15127,13 @@ fn clear_run_state(state: &std::path::Path) {
     let _ = std::fs::remove_dir_all(state.join(JUDGE_TEMP));
 }
 
-fn held_elsewhere(state: &std::path::Path, out: &mut dyn std::io::Write) -> anyhow::Result<Swept> {
-    crate::mutate::progress!(
+fn held_elsewhere(
+    cache: &crate::config::ParseCache,
+    state: &std::path::Path,
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<Swept> {
+    advance!(
+        cache,
         out,
         "mutate schema: another sweep holds {}; could not look, run again once it ends",
         state.join(LOCK).display()
@@ -15133,11 +15179,13 @@ fn handback_inputs(handback: &Handback<'_>) -> anyhow::Result<()> {
 ///
 /// `out` cannot be written.
 fn stage_took(
+    cache: &crate::config::ParseCache,
     out: &mut dyn std::io::Write,
     stage: &str,
     since: std::time::Instant,
 ) -> std::io::Result<std::time::Instant> {
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: stage {stage} took {:.1}s",
         since.elapsed().as_secs_f64()
@@ -15153,11 +15201,13 @@ fn stage_took(
 ///
 /// `out` cannot be written.
 fn announce_built(
+    cache: &crate::config::ParseCache,
     out: &mut dyn std::io::Write,
     (mutants, unviable, classic): (usize, usize, usize),
     seconds: u64,
 ) -> anyhow::Result<()> {
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: {mutants} mutant(s), {unviable} unviable, {classic} classic, built in \
          {seconds}s"
@@ -15174,6 +15224,7 @@ fn announce_built(
 ///
 /// [`judge_handbacks`]' or [`handed_back`]'s.
 fn settle_handed(
+    cache: &crate::config::ParseCache,
     judging: &Judging<'_>,
     handback: Option<(&Handback<'_>, &std::path::Path, &str, &std::path::Path)>,
     (classic, schema, reach): (&BTreeSet<u32>, &Schema, &Reach),
@@ -15183,7 +15234,8 @@ fn settle_handed(
     let Some(handback) = handback else {
         return Ok((handed_back(out, judging.mutants, classic)?, 0));
     };
-    let (judged, unviable) = judge_handbacks(judging, handback, classic, (schema, reach), out)?;
+    let (judged, unviable) =
+        judge_handbacks(cache, judging, handback, classic, (schema, reach), out)?;
     verdicts.extend(judged);
     Ok((Vec::new(), unviable))
 }
@@ -15412,6 +15464,7 @@ fn snapshot_as_listed(
 ///
 /// `out` cannot be written.
 fn announce_reuse(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     work: &std::path::Path,
     target: &std::path::Path,
@@ -15430,7 +15483,7 @@ fn announce_reuse(
             None => (None, "rebuild-check the clean build's binaries"),
         },
     };
-    crate::mutate::progress!(out, "mutate schema: judging runs {how}")?;
+    advance!(cache, out, "mutate schema: judging runs {how}")?;
     Ok(reuse)
 }
 
@@ -15442,11 +15495,12 @@ fn announce_reuse(
 ///
 /// The build fails as [`build`] does, or the journal cannot be written.
 fn build_journaled(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     run_suite: &RunSuite,
     (root, work, target): (&Sources, &std::path::Path, &std::path::Path),
     mutants: &[Listed],
-    (site_keys, cache, cache_path): (
+    (site_keys, verdicts, cache_path): (
         &[Option<String>],
         &mut std::collections::BTreeMap<String, String>,
         &std::path::Path,
@@ -15454,15 +15508,16 @@ fn build_journaled(
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Built> {
     let known = Known {
-        unviable: cached_as(site_keys, cache, "unviable"),
-        handed: cached_as(site_keys, cache, HANDED),
+        unviable: cached_as(site_keys, verdicts, "unviable"),
+        handed: cached_as(site_keys, verdicts, HANDED),
         unprobed: mutants
             .iter()
             .map(|m| m.file.clone())
-            .filter(|file| cache.contains_key(&unprobe_key(root, file)))
+            .filter(|file| verdicts.contains_key(&unprobe_key(root, file)))
             .collect(),
     };
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: {} unviable, {} handed back and {} unprobed file(s) known from earlier runs",
         known.unviable.len(),
@@ -15475,32 +15530,36 @@ fn build_journaled(
     if let Some(state) = cache_path.parent()
         && let Some(built) = prebuilt(stores, root, work, state, mutants, &known)?
     {
-        crate::mutate::progress!(
+        advance!(
+            cache,
             out,
             "mutate schema: the rendered tree is the packed build's; not built again"
         )?;
         return Ok(built);
     }
     let mut keep = |refused: &Refused| {
-        let mut lines = newly_unviable(&refused.owned, site_keys, mutants, cache);
+        let mut lines = newly_unviable(&refused.owned, site_keys, mutants, verdicts);
         for id in &refused.reconst {
             if let (Some(Some(key)), Some(mutant)) =
                 (site_keys.get(*id as usize), mutants.get(*id as usize))
-                && cache.insert(key.clone(), String::from(HANDED)).is_none()
+                && verdicts.insert(key.clone(), String::from(HANDED)).is_none()
             {
                 lines.push_str(&journal_line(Some(key), HANDED, &mutant.name));
             }
         }
         for file in &refused.unprobe {
             let key = unprobe_key(root, file);
-            if cache.insert(key.clone(), String::from(UNPROBED)).is_none() {
+            if verdicts
+                .insert(key.clone(), String::from(UNPROBED))
+                .is_none()
+            {
                 lines.push_str(&journal_line(Some(&key), UNPROBED, file));
             }
         }
         journal(stores, cache_path, &lines)
     };
     build(
-        (run_suite, root),
+        (cache, run_suite, root),
         work,
         target,
         mutants,
@@ -15938,18 +15997,24 @@ fn seal_context(
 ///
 /// When `out` cannot be written.
 fn take_selection_digest(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     (base, root): (&std::path::Path, &std::path::Path),
     (resources, format): (&std::collections::BTreeMap<String, String>, &Format),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
     match seal_tested(stores, base, root, resources, format) {
-        Ok((taken, tried)) => crate::mutate::progress!(
+        Ok((taken, tried)) => advance!(
+            cache,
             out,
             "mutate schema: selection digest taken for {taken} case(s), {tried} tried"
         )?,
         Err(why) => {
-            crate::mutate::progress!(out, "mutate schema: no selection digest taken: {why:#}")?;
+            advance!(
+                cache,
+                out,
+                "mutate schema: no selection digest taken: {why:#}"
+            )?;
         }
     }
     Ok(())
@@ -16007,7 +16072,12 @@ fn reached(
     };
     let packages: BTreeSet<&str> = mutants.iter().map(|m| m.package.as_str()).collect();
     let (build, unprobed) = build_keys(cache, root, ids.0, format)?;
-    crate::mutate::progress!(out, "{}", build_line(cache, root, ids.0, format, &build))?;
+    advance!(
+        cache,
+        out,
+        "{}",
+        build_line(cache, root, ids.0, format, &build)
+    )?;
     let derived = Derived::at(state, &build)
         .beside(shared_store())
         .with_twin(Derived::shared(&build));
@@ -16040,7 +16110,7 @@ fn reached(
     let base = state.join("reach");
     std::fs::create_dir_all(&base)?;
     crate::durable::replace(base.join(CONTEXT), &context)?;
-    stage_took(out, "reach context", started)?;
+    stage_took(cache, out, "reach context", started)?;
     let before = (root.case_derivations(), root.case_unheld());
     let (reach, passed, whole) = record_reach(
         (cache, stores, run_suite, work),
@@ -16066,12 +16136,12 @@ fn reached(
     for case in reach.sites.values().flatten() {
         recorded.entry(case.clone()).or_default();
     }
-    let at = stage_took(out, "reach recorded", at)?;
-    derived_said(root, before, out)?;
+    let at = stage_took(cache, out, "reach recorded", at)?;
+    derived_said(cache, root, before, out)?;
     let digests = recompute(&recorded, &reach.read);
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
     let _ = memo.save(&memo_file);
-    let at = stage_took(out, "reach digests", at)?;
+    let at = stage_took(cache, out, "reach digests", at)?;
     let seconds = sweep_seconds(state, &reach)?;
     seal_reach(
         stores,
@@ -16082,9 +16152,9 @@ fn reached(
         &seconds,
         whole,
     )?;
-    let at = stage_took(out, "reach seal", at)?;
-    take_selection_digest(stores, (&base, root), (ids.0, format), out)?;
-    stage_took(out, "selection digest", at)?;
+    let at = stage_took(cache, out, "reach seal", at)?;
+    take_selection_digest(cache, stores, (&base, root), (ids.0, format), out)?;
+    stage_took(cache, out, "selection digest", at)?;
     // ONE RED CASE NO LONGER REFUSES THE SWEEP (#1276: four of ~10,500 left
     // 12,452 mutants with no verdict). Each is a finding, and poisons only the
     // mutants it reaches; a run that could not say which case failed still
@@ -16094,17 +16164,11 @@ fn reached(
     let junit = if reach.resumed {
         None
     } else {
-        crate::fsio::stream::source_text(
-            state
-                .join("nextest")
-                .join("batten-cover")
-                .join(super::cover::JUNIT),
-        )
-        .ok()
+        crate::fsio::stream::source_text(reach_report(state)).ok()
     };
     let red = baseline_red(passed, junit.as_deref(), red_records(stores, &base))?;
     let bounded = (!memo.recalled.get()).then_some(&derived);
-    reached_said(&reach, (schema.probes.len(), started), bounded, out)?;
+    reached_said(cache, &reach, (schema.probes.len(), started), bounded, out)?;
     Ok((reach, digests, seconds, red))
 }
 
@@ -16116,23 +16180,26 @@ fn reached(
 ///
 /// `out` cannot be written.
 fn reached_said(
+    cache: &crate::config::ParseCache,
     reach: &Reach,
     (probes, started): (usize, std::time::Instant),
     derived: Option<&Derived>,
     out: &mut dyn std::io::Write,
 ) -> std::io::Result<()> {
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: reach recorded for {} site(s), {probes} function(s) probed, in {}s",
         reach.sites.len(),
         started.elapsed().as_secs()
     )?;
-    crate::mutate::progress!(out, "{}", untraced_line(&reach.untraced))?;
+    advance!(cache, out, "{}", untraced_line(&reach.untraced))?;
     // NOT BOUNDED OVER RECALLED DIGESTS (CLOUD-2959): a digest an earlier run
     // took read no artifact here, so bounding the store to what this run read
     // would remove every one the next edited lap needs.
     let Some(derived) = derived else {
-        return crate::mutate::progress!(
+        return advance!(
+            cache,
             out,
             "mutate schema: derived store kept as it stood, its digests recalled"
         );
@@ -16140,7 +16207,8 @@ fn reached_said(
     // EVERY CASE'S DIGEST IS TAKEN, so every artifact the current build reads
     // has been read or kept by now.
     let (kept, removed) = derived.retain_touched();
-    crate::mutate::progress!(
+    advance!(
+        cache,
         out,
         "mutate schema: derived store kept {kept} artifact(s), removed {removed}"
     )
@@ -21100,6 +21168,7 @@ mod tests {
     /// against text it was not listed from.
     #[test]
     fn a_moved_checkout_errs_each_unjournaled_handback_and_still_answers() {
+        let parse = crate::config::ParseCache::off();
         let base = crate::scratch::scratch("schema-handback-moved");
         let mutants = [listed("BinaryOperator", "!=", (2, 7), (2, 9))];
         let (reach, seconds, cache, digests) = (
@@ -21135,6 +21204,7 @@ mod tests {
         };
         let mut out = Vec::new();
         let (verdicts, unviable) = judge_handbacks(
+            &parse,
             &judging,
             (&handback, &base, "not-this-tree", &base),
             &BTreeSet::from([0]),
@@ -21158,6 +21228,7 @@ mod tests {
         name: &str,
         warm: bool,
     ) -> (Vec<(u32, Verdict)>, String, bool, bool, String) {
+        let parse = crate::config::ParseCache::off();
         let base = crate::scratch::scratch(name);
         crate::gitwrite::init_on_main(&base).expect("a repository");
         std::fs::create_dir_all(base.join("src")).unwrap();
@@ -21211,6 +21282,7 @@ mod tests {
         let still = super::super::cover::source_digest(&base).unwrap();
         let mut out = Vec::new();
         let (verdicts, unviable) = judge_handbacks(
+            &parse,
             &judging,
             (&handback, &base, &still, &state),
             &BTreeSet::from([0]),
@@ -21448,6 +21520,7 @@ mod tests {
     /// `+=`), so the tally reports none.
     #[test]
     fn reused_handback_verdicts_are_counted_and_unviable_ones_tallied() {
+        let parse = crate::config::ParseCache::off();
         let base = crate::scratch::scratch("schema-handback-reused");
         std::fs::create_dir_all(base.join("src")).unwrap();
         std::fs::write(base.join("src/lib.rs"), KEYED_SOURCE).unwrap();
@@ -21494,6 +21567,7 @@ mod tests {
         };
         let mut out = Vec::new();
         let (verdicts, unviable) = judge_handbacks(
+            &parse,
             &judging,
             (&handback, &base, "not-this-tree", &base),
             &BTreeSet::from([0, 1, 2]),
@@ -21515,6 +21589,7 @@ mod tests {
     /// run could say anything about it.
     #[test]
     fn a_handback_only_red_cases_observe_is_unjudged_without_a_run() {
+        let parse = crate::config::ParseCache::off();
         let base = crate::scratch::scratch("schema-handback-red");
         let live = base.join("live");
         std::fs::create_dir_all(live.join("src")).unwrap();
@@ -21566,6 +21641,7 @@ mod tests {
         let state = base.join("state");
         let mut out = Vec::new();
         let (verdicts, _) = judge_handbacks(
+            &parse,
             &judging,
             (&handback, &live, &listed_over, &state),
             &BTreeSet::from([0]),
@@ -21585,6 +21661,7 @@ mod tests {
     /// runner here does not exist, so that run errs rather than being skipped.
     #[test]
     fn a_poisoned_handback_no_filter_can_isolate_is_unjudged_without_a_run() {
+        let parse = crate::config::ParseCache::off();
         let base = crate::scratch::scratch("schema-handback-unfiltered-red");
         let live = base.join("live");
         std::fs::create_dir_all(live.join("src")).unwrap();
@@ -21640,6 +21717,7 @@ mod tests {
         let state = base.join("state");
         let mut out = Vec::new();
         let (verdicts, _) = judge_handbacks(
+            &parse,
             &judging,
             (&handback, &live, &listed_over, &state),
             &BTreeSet::from([0]),
@@ -21656,6 +21734,7 @@ mod tests {
     /// exist, so the run it is owed errs rather than being skipped.
     #[test]
     fn a_handback_no_case_observes_and_none_poisons_is_still_run() {
+        let parse = crate::config::ParseCache::off();
         let base = crate::scratch::scratch("schema-handback-unobserved");
         let live = base.join("live");
         std::fs::create_dir_all(live.join("src")).unwrap();
@@ -21707,6 +21786,7 @@ mod tests {
         let state = base.join("state");
         let mut out = Vec::new();
         let (verdicts, _) = judge_handbacks(
+            &parse,
             &judging,
             (&handback, &live, &listed_over, &state),
             &BTreeSet::from([0]),
@@ -23326,6 +23406,7 @@ mod tests {
 
     #[test]
     fn a_line_the_journal_refuses_is_said_and_not_an_error() {
+        let cache = crate::config::ParseCache::off();
         // Fails by: a failed journal write answered as written, so the sweep
         // says nothing of the verdict the next sweep has to judge again.
         let base = crate::scratch::scratch("schema-journal-or-say");
@@ -23333,6 +23414,7 @@ mod tests {
         let store = base.join("verdicts");
         let mut out = Vec::new();
         journal_or_say(
+            &cache,
             (&batten_facts::unit_store::OnDisk, &store),
             "k\tcaught\tm\n",
             &mut out,
@@ -26929,6 +27011,7 @@ mod tests {
     /// bound, said nowhere, and an artifact the run never read kept.
     #[test]
     fn a_reach_says_what_it_recorded_and_what_the_store_kept() {
+        let cache = crate::config::ParseCache::off();
         let state = crate::scratch::scratch("schema-reached-said");
         let derived = Derived::at(&state, "build");
         std::fs::create_dir_all(&derived.dir).unwrap();
@@ -26936,6 +27019,7 @@ mod tests {
         std::fs::write(&unread, "a former file's").unwrap();
         let mut said = Vec::new();
         reached_said(
+            &cache,
             &Reach::default(),
             (3, std::time::Instant::now()),
             Some(&derived),
@@ -26967,13 +27051,14 @@ mod tests {
     /// land sweep at c72bd2ba6 found survived.
     #[test]
     fn the_siblings_said_are_every_other_judged_mutant() {
+        let cache = crate::config::ParseCache::off();
         let output = crate::scratch::scratch("schema-say-siblings");
         let lists = output.join("mutants.out");
         std::fs::create_dir_all(&lists).unwrap();
         std::fs::write(lists.join("caught.txt"), "target\n\nbeside\n").unwrap();
         std::fs::write(lists.join("missed.txt"), "  apart  \nbeside\n").unwrap();
         let mut said = Vec::new();
-        say_siblings(&output, "target", &mut said).unwrap();
+        say_siblings(&cache, &output, "target", &mut said).unwrap();
         let note = |sibling: &str| {
             format!(
                 "mutate schema: target's run also judged {sibling} under its own cases; \
@@ -27065,12 +27150,13 @@ mod tests {
     /// stages before it.
     #[test]
     fn a_stage_says_its_own_seconds_and_starts_the_next() {
+        let cache = crate::config::ParseCache::off();
         let mut out = Vec::new();
         let long_ago = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_secs(90))
             .unwrap();
-        let next = stage_took(&mut out, "copy", long_ago).unwrap();
-        stage_took(&mut out, "render and build", next).unwrap();
+        let next = stage_took(&cache, &mut out, "copy", long_ago).unwrap();
+        stage_took(&cache, &mut out, "render and build", next).unwrap();
         let said = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = said.lines().collect();
         assert!(
@@ -30003,8 +30089,9 @@ mod tests {
     /// of what it built and how long that took (CLOUD-2789).
     #[test]
     fn the_build_announces_its_counts_and_its_time() {
+        let cache = crate::config::ParseCache::off();
         let mut out = Vec::new();
-        announce_built(&mut out, (13_869, 2_180, 281), 695).unwrap();
+        announce_built(&cache, &mut out, (13_869, 2_180, 281), 695).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "mutate schema: 13869 mutant(s), 2180 unviable, 281 classic, built in 695s\n"
@@ -31136,6 +31223,7 @@ pub fn repo() -> u8 {{ scratch() }}
     /// back.
     #[test]
     fn a_pack_over_this_rendering_is_announced_as_reused() {
+        let cache = crate::config::ParseCache::off();
         let work = crate::scratch::scratch("schema-announce-work");
         let state = crate::scratch::scratch("schema-announce-state");
         std::fs::write(work.join("lib.rs"), "pub fn f() {}\n").unwrap();
@@ -31160,6 +31248,7 @@ pub fn repo() -> u8 {{ scratch() }}
         .unwrap();
         let mut out = Vec::new();
         let reuse = announce_reuse(
+            &cache,
             &batten_facts::unit_store::OnDisk,
             &work,
             &target,
@@ -31328,8 +31417,9 @@ pub fn repo() -> u8 {{ scratch() }}
     /// judged, or green standing in for the shards), or one listing hand-backs.
     #[test]
     fn a_reach_phase_sweep_answers_success_once_sealed() {
+        let cache = crate::config::ParseCache::off();
         let mut out = Vec::new();
-        let swept = reach_sealed(&mut out, &Reach::default()).unwrap();
+        let swept = reach_sealed(&cache, &mut out, &Reach::default()).unwrap();
         assert_eq!(exit_of(swept.code), crate::exit::ExitCode::Success);
         assert!(swept.classic.is_empty());
         let said = String::from_utf8(out).unwrap();
@@ -31599,6 +31689,7 @@ pub fn repo() -> u8 {{ scratch() }}
     /// a survivor and 0 when every mutant was caught.
     #[test]
     fn a_report_names_each_survivor_and_counts_every_verdict() {
+        let cache = crate::config::ParseCache::off();
         let state = crate::scratch::scratch("schema-report");
         let mutants: Vec<Listed> = ["m0", "m1", "m2"]
             .map(|name| {
@@ -31614,7 +31705,16 @@ pub fn repo() -> u8 {{ scratch() }}
             (2, Verdict::Uncovered),
         ];
         let none = (&Red::new(), &std::collections::BTreeMap::new());
-        let code = report(&mut out, &mutants, &verdicts, none, (4, 5), &state, 7).unwrap();
+        let code = report(
+            (&cache, &mut out),
+            &mutants,
+            &verdicts,
+            none,
+            (4, 5),
+            &state,
+            7,
+        )
+        .unwrap();
         let said = String::from_utf8(out).unwrap();
         assert_eq!(code, 2);
         assert!(
@@ -31630,12 +31730,21 @@ pub fn repo() -> u8 {{ scratch() }}
         );
         let mut out = Vec::new();
         let none = (&Red::new(), &std::collections::BTreeMap::new());
-        let code = report(&mut out, &mutants, &verdicts[..1], none, (0, 0), &state, 7).unwrap();
+        let code = report(
+            (&cache, &mut out),
+            &mutants,
+            &verdicts[..1],
+            none,
+            (0, 0),
+            &state,
+            7,
+        )
+        .unwrap();
         assert_eq!(code, 0);
         // A HANG DECIDED NOTHING: could-not-look, never a pass.
         let mut out = Vec::new();
         let hung = [(0, Verdict::Caught), (1, Verdict::Timeout)];
-        let code = report(&mut out, &mutants, &hung, none, (0, 0), &state, 7).unwrap();
+        let code = report((&cache, &mut out), &mutants, &hung, none, (0, 0), &state, 7).unwrap();
         let said = String::from_utf8(out).unwrap();
         assert_eq!(code, 3, "{said}");
         assert!(said.contains("timeout\tm1\n"), "{said}");
@@ -31647,7 +31756,7 @@ pub fn repo() -> u8 {{ scratch() }}
         let mut out = Vec::new();
         let poisoned = [(0, Verdict::Caught), (1, Verdict::Unjudged)];
         let code = report(
-            &mut out,
+            (&cache, &mut out),
             &mutants,
             &poisoned,
             (&red, &blame),
@@ -31668,7 +31777,7 @@ pub fn repo() -> u8 {{ scratch() }}
         }
         let mut out = Vec::new();
         let code = report(
-            &mut out,
+            (&cache, &mut out),
             &mutants,
             &verdicts[..1],
             (&red, none.1),
@@ -31683,6 +31792,7 @@ pub fn repo() -> u8 {{ scratch() }}
     /// the closing count, so a sweep that judged nothing of it says nothing.
     #[test]
     fn an_unjudged_mutant_alone_is_counted() {
+        let cache = crate::config::ParseCache::off();
         let state = crate::scratch::scratch("schema-report-unjudged");
         let mutants: Vec<Listed> = ["m0", "m1"]
             .map(|name| {
@@ -31694,7 +31804,16 @@ pub fn repo() -> u8 {{ scratch() }}
         let mut out = Vec::new();
         let unjudged = [(0, Verdict::Caught), (1, Verdict::Unjudged)];
         let none = (&Red::new(), &std::collections::BTreeMap::new());
-        report(&mut out, &mutants, &unjudged, none, (0, 0), &state, 7).unwrap();
+        report(
+            (&cache, &mut out),
+            &mutants,
+            &unjudged,
+            none,
+            (0, 0),
+            &state,
+            7,
+        )
+        .unwrap();
         let said = String::from_utf8(out).unwrap();
         assert!(
             said.contains("mutate schema: 0 baseline-red case(s), 1 unjudged mutant(s)\n"),
@@ -33570,9 +33689,10 @@ pub fn repo() -> u8 {{ scratch() }}
     /// Fails by: a run that left nothing to seal saying it sealed some.
     #[test]
     fn a_run_that_left_nothing_says_nothing() {
+        let cache = crate::config::ParseCache::off();
         let state = crate::scratch::scratch("schema-leftovers-none");
         let mut out = Vec::new();
-        keep_leftovers(&batten_facts::unit_store::OnDisk, &state, &mut out).unwrap();
+        keep_leftovers(&cache, &batten_facts::unit_store::OnDisk, &state, &mut out).unwrap();
         assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
     }
 
@@ -33725,6 +33845,7 @@ pub fn repo() -> u8 {{ scratch() }}
     /// errs every hand-back not already journaled.
     #[test]
     fn a_still_checkout_judges_a_poisoned_handback_unjudged() {
+        let parse = crate::config::ParseCache::off();
         let base = crate::scratch::scratch("schema-handback-still");
         crate::gitwrite::init_on_main(&base).unwrap();
         std::fs::write(base.join("lib.rs"), "fn f() {}\n").unwrap();
@@ -33771,6 +33892,7 @@ pub fn repo() -> u8 {{ scratch() }}
         };
         let mut out = Vec::new();
         let (verdicts, unviable) = judge_handbacks(
+            &parse,
             &judging,
             (&handback, &base, &over, &base),
             &BTreeSet::from([0]),

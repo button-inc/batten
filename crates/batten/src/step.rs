@@ -446,11 +446,7 @@ fn announce(cache: &crate::config::ParseCache, step: &str) {
 /// beside the phase. MEASURED ON #1276: the schema sweep judged 3,723 mutants
 /// in 8,193 s inside the one `mutant:changed` step, past the 240-beat bound,
 /// and the lap was cancelled as stalled while it was still advancing.
-pub(crate) fn advanced(what: &str) {
-    // THE PROCESS'S OWN, UNTIL `progress!` CARRIES THE RUN (CLOUD-2904 AU30):
-    // the macro is spelled at 52 sweep sites, 20 of them in functions holding
-    // no cache yet, so this one report reads the supervisor the process names.
-    let cache = crate::config::ParseCache::process();
+pub(crate) fn advanced(cache: &crate::config::ParseCache, what: &str) {
     push_to_supervisor(cache, Path::new("."), crate::task::Signal::Sig, what);
 }
 

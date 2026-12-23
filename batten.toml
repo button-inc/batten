@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "b51264f767663bd47be5368b27392bf819a903c98f25d6aebfc8d271446ea0e5" }
+engine = { source = "ebae3a5dda16eb6d78230b8b351194baea5608a42cec4ab565f31c5bba7bfc0d" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23254,3 +23254,7 @@ file = "crates/batten-codemods/recipes/landing-entries-read-files-from-the-cache
 [[codemod]]
 name = "supervisor-reports-read-the-runs-environment"
 file = "crates/batten-codemods/recipes/supervisor-reports-read-the-runs-environment.toml"
+
+[[codemod]]
+name = "sweep-progress-reports-to-the-runs-supervisor"
+file = "crates/batten-codemods/recipes/sweep-progress-reports-to-the-runs-supervisor.toml"

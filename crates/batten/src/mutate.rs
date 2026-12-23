@@ -97,8 +97,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
-/// Write one sweep progress line to `$out` and say the step advanced
-/// (CLOUD-2789): the line a person reads and the stamp the land's self-stall
+/// Write one sweep progress line to `$out` and say the step advanced to the
+/// supervisor the run `$cache` names (CLOUD-2789; AU30, never the process's
+/// environment): the line a person reads and the stamp the land's self-stall
 /// arm reads are one write, so no stage can report to the log and stay still to
 /// the lap. MEASURED ON #1276 at add313832: the declared sweep printed all 204
 /// of its rows over 9,754 s and the lap was cancelled as stalled, because only
@@ -107,14 +108,13 @@ use anyhow::{Context as _, Result, bail};
 /// Every `mutate sweep: row …` and `mutate schema: …` line goes through this,
 /// and `every_sweep_line_says_the_step_advanced` refuses one written any other
 /// way.
-macro_rules! progress {
-    ($out:expr, $($arg:tt)*) => {{
+macro_rules! advance {
+    ($cache:expr, $out:expr, $($arg:tt)*) => {{
         let line = ::std::format!($($arg)*);
-        $crate::step::advanced(&line);
+        $crate::step::advanced($cache, &line);
         ::std::writeln!($out, "{line}")
     }};
 }
-pub(crate) use progress;
 
 pub mod cover;
 pub mod resume;
@@ -3601,7 +3601,7 @@ fn run_row_suite(
             ..Selection::default()
         };
     };
-    let selection = selection_of(&ran, suite, want, dir, &junit);
+    let selection = selection_of(cache, &ran, suite, want, dir, &junit);
     let _ = fs::remove_file(&junit);
     selection
 }
@@ -3610,7 +3610,14 @@ fn run_row_suite(
 /// and [`ended_at_bound`] where its bound ended it (CLOUD-1860): the half of
 /// [`run_row_suite`] after the spawn, a function of the run alone, so the bound's
 /// branch is reached in process (CLOUD-2904).
-fn selection_of(ran: &Ran, suite: &Suite, want: &str, dir: &Path, junit: &Path) -> Selection {
+fn selection_of(
+    cache: &crate::config::ParseCache,
+    ran: &Ran,
+    suite: &Suite,
+    want: &str,
+    dir: &Path,
+    junit: &Path,
+) -> Selection {
     let selection = match suite {
         Suite::Cargo { .. } => Selection {
             selected: libtest_lines(&ran.output) + nextest_lines(&ran.output),
@@ -3629,7 +3636,8 @@ fn selection_of(ran: &Ran, suite: &Suite, want: &str, dir: &Path, junit: &Path) 
     };
     if ran.outcome == Outcome::TimedOut {
         if let Some(stopped) = stopped_at(&ran.output) {
-            let _ = crate::mutate::progress!(
+            let _ = advance!(
+                cache,
                 crate::exec::stderr(),
                 "mutate sweep: {want} timed out at `{stopped}`"
             );
@@ -5849,7 +5857,8 @@ fn build_if_owed(
     if !owed {
         return None;
     }
-    let _ = crate::mutate::progress!(
+    let _ = advance!(
+        cache,
         progress,
         "mutate sweep: building the cargo suites the rows run under"
     );
@@ -6147,7 +6156,8 @@ pub fn sweep_shard(
     let gates = findings.len() + holding.len();
     findings.extend(nextest_absent);
     let total = mine.len();
-    let _ = crate::mutate::progress!(
+    let _ = advance!(
+        cache,
         progress,
         "mutate sweep: {total} row(s) across {gates} gate(s)"
     );
@@ -6183,7 +6193,8 @@ pub fn sweep_shard(
         let key = row_key(cache, root, gate, row);
         if let Some(verdict) = recorded.get(&key) {
             replayed += 1;
-            let _ = crate::mutate::progress!(
+            let _ = advance!(
+                cache,
                 progress,
                 "mutate sweep: row {declared}/{total} {name} {} {verdict} (recorded) 0s",
                 row.slug
@@ -6204,7 +6215,8 @@ pub fn sweep_shard(
         if !bypassed {
             record_row(stores, &record, &key, &verdict);
         }
-        let _ = crate::mutate::progress!(
+        let _ = advance!(
+            cache,
             progress,
             "mutate sweep: row {declared}/{total} {name} {} {verdict} {}s",
             row.slug,
@@ -7469,9 +7481,48 @@ mod tests {
         );
     }
 
+    /// A sweep line reaches the supervisor the run names (AU30): written
+    /// through [`advance!`] under a task id stated only on the run's
+    /// environment, it lands in that task's `sig` field, and a run naming no
+    /// task advances none. The record sits in the git directory the process's
+    /// working directory resolves to (task 58), under a task id no lap takes,
+    /// unregistered after.
+    ///
+    /// Fails by: the supervisor read from the process's environment, which
+    /// names no such task, so the line never reaches the record.
+    #[test]
+    fn a_sweep_line_reaches_the_supervisor_the_run_names() {
+        use batten_ambient::host::HostEnv;
+        use batten_facts::lap_probe::TASK_PID;
+        use std::io::Write as _;
+        const TASK: &str = "4000002905";
+        let git_dir = crate::git::store_git_dir(std::path::Path::new(".")).unwrap();
+        crate::task::unregister(&git_dir, TASK);
+        crate::task::register(&git_dir, "probe", TASK, "mutant:changed", 1);
+        let say = |env: HostEnv, line: &str| {
+            let cache = crate::config::ParseCache::off().with_host_env(env);
+            let mut out = Vec::new();
+            advance!(&cache, &mut out, "mutate sweep: {line}").unwrap();
+            out
+        };
+        let unnamed = say(HostEnv::default().unset(TASK_PID), "unnamed");
+        let after_unnamed = crate::task::read_field(&git_dir, TASK, "sig");
+        let named = say(HostEnv::default().set(TASK_PID, TASK), "named");
+        let after_named = crate::task::read_field(&git_dir, TASK, "sig");
+        crate::task::unregister(&git_dir, TASK);
+        assert_eq!(unnamed, b"mutate sweep: unnamed\n");
+        assert_eq!(named, b"mutate sweep: named\n");
+        assert_eq!(
+            after_unnamed.as_deref(),
+            Some(""),
+            "a run naming no task advanced one"
+        );
+        assert_eq!(after_named.as_deref(), Some("mutate sweep: named"));
+    }
+
     /// EVERY SWEEP LINE SAYS THE STEP ADVANCED (CLOUD-2789): a census of the
     /// sweep's own sources, so a stage that reports to the log through any
-    /// writer but [`progress!`] is refused here rather than found as a lap
+    /// writer but [`advance!`] is refused here rather than found as a lap
     /// cancelled while it was still working (add313832: 204 declared rows over
     /// 9,754 s, none of them seen by the self-stall arm).
     ///
@@ -7503,7 +7554,7 @@ mod tests {
                 .collect();
             assert!(
                 unsaid.is_empty(),
-                "{name}: a sweep line written without progress! at line(s) {unsaid:?}"
+                "{name}: a sweep line written without advance! at line(s) {unsaid:?}"
             );
         }
     }
@@ -10512,6 +10563,7 @@ mod tests {
     /// run or a compile error as green, or a libtest-only run read as silent.
     #[test]
     fn a_cargo_selection_counts_both_runners_and_greens_only_a_compiled_pass() {
+        let cache = crate::config::ParseCache::off();
         let suite = Suite::Cargo {
             path: String::from("tests/toy.rs"),
         };
@@ -10526,6 +10578,7 @@ mod tests {
             };
             // The cargo arm reads no directory; any path but the cwd will do.
             selection_of(
+                &cache,
                 &ran,
                 &suite,
                 "a",
@@ -10657,7 +10710,14 @@ mod tests {
         // THE SWEEP'S OWN READING OF THE KILLED RUN: `run_suite`'s half after
         // the spawn, over the run the bound just ended, reaches `TimedOut`
         // whatever the suite printed before.
-        let selection = selection_of(&ran, &suite, &row.want, &dir, &dir.join("junit.xml"));
+        let selection = selection_of(
+            &cache,
+            &ran,
+            &suite,
+            &row.want,
+            &dir,
+            &dir.join("junit.xml"),
+        );
         assert_eq!(selection.reach, Reach::TimedOut, "{selection:?}");
         let verdict =
             unreported(&cache, &selection, &suite, &row).expect("a timed-out run reports no case");
