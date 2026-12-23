@@ -2146,6 +2146,7 @@ fn follow_pin(
     // means the tree's own engine stamps it (#1276, batten pins batten).
     let engine = match (pin.release.as_deref(), pin.source.as_deref()) {
         (Some(tag), None) => {
+            let repository = releases_repository(cache);
             let cache = state::repo_state_dir(&crate::git::state_checkout(&root))?;
             // `releases_repository()`, NOT THE BAKED LITERAL (CLOUD-2376). Every
             // other release fetch in this binary reads that seam; this one spelled
@@ -2158,7 +2159,7 @@ fn follow_pin(
             // decides the call and admits the one repair verb (CLOUD-2116);
             // a second fall-through here was that rule spelled twice, and it
             // made `run`'s copy unreachable by any case.
-            engine::pinned_release(answering, &cache, &releases_repository(), tag)?
+            engine::pinned_release(answering, &cache, &repository, tag)?
         }
         // A SOURCE PIN IS FOLLOWED TO THE CHECKOUT'S OWN BUILD (CLOUD-2232),
         // as a release pin is followed to its cache: the installed binary execs
@@ -2431,7 +2432,7 @@ fn engine_update(
             )));
         }
     };
-    let repository = releases_repository();
+    let repository = releases_repository(cache);
     let latest = engine::ref_release(answering, &repository, "main")?;
     let target = if engine::is_newer(&latest, &current)? {
         latest.clone()
@@ -2471,7 +2472,7 @@ fn engine_update(
     // install the ref's release under a config naming this one. A disagreeing
     // `BATTEN_VERSION` is refused now, before anything is written.
     let want = install_want(
-        named_env("BATTEN_VERSION").as_deref(),
+        named_env(cache, "BATTEN_VERSION").as_deref(),
         None,
         Some(crate::config_model::Pin {
             release: Some(target),
@@ -2832,6 +2833,7 @@ fn declared_release(
 /// it last spoke is not repeated. A suppressed notice with no record to write
 /// looks at nothing. Fallible here; its caller makes it best-effort.
 fn notice_once(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     ask: &Outdated,
@@ -2851,7 +2853,7 @@ fn notice_once(
     if !speak && ask.record.is_none() {
         return Ok(());
     }
-    let found = distance_bounded(&releases_repository(), &tag);
+    let found = distance_bounded(&releases_repository(cache), &tag);
     // THE RECORD FIRST, THEN THE STAMP: a stamp written over a record that did
     // not land would hide the gap for the whole window.
     match &found {
@@ -2900,6 +2902,7 @@ fn notice_once(
 /// looks at nothing, and a run that fails before it reads the pin (no worktree,
 /// no branch), which cannot name the record it would clear.
 fn engine_outdated(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
@@ -2910,7 +2913,7 @@ fn engine_outdated(
         // BEST-EFFORT, AND SO DISCARDED: a store it cannot write, a worktree it
         // cannot find or a lookup that does not answer is never a session
         // start's failure.
-        let _ = notice_once(stores, files, ask, out);
+        let _ = notice_once(cache, stores, files, ask, out);
         return Ok(ExitCode::Success);
     }
     let (root, _, pin) = declared_release(files, Path::new("."))?;
@@ -2936,7 +2939,7 @@ fn engine_outdated(
             return Ok(ExitCode::Violation);
         }
     };
-    let repository = releases_repository();
+    let repository = releases_repository(cache);
     let found = match distance(&repository, &tag, &|url| fetch::get(answering, url, &[])) {
         Ok(found) => found,
         Err(why) => {
@@ -3108,8 +3111,9 @@ fn sync_declarations(text: &str, tag: &str, sums: &dyn Fn() -> Result<String>) -
 /// The repository releases are fetched from: `BATTEN_RELEASES`, the
 /// bootstrap's own seam so a suite serves both halves of an install from one
 /// fixture host, else the engine's own.
-fn releases_repository() -> String {
-    named_env("BATTEN_RELEASES").unwrap_or_else(|| String::from(env!("CARGO_PKG_REPOSITORY")))
+fn releases_repository(cache: &crate::config::ParseCache) -> String {
+    named_env(cache, "BATTEN_RELEASES")
+        .unwrap_or_else(|| String::from(env!("CARGO_PKG_REPOSITORY")))
 }
 
 /// What `engine install` installs, decided before anything is fetched
@@ -3217,8 +3221,8 @@ fn release_bytes(
 
 /// Environment variable `name`, an empty value read as unset: the one reading
 /// `engine install` and `engine update` share of the knobs they both take.
-fn named_env(name: &str) -> Option<String> {
-    host::var(name).filter(|value| !value.is_empty())
+fn named_env(cache: &crate::config::ParseCache, name: &str) -> Option<String> {
+    cache.env().var(name).filter(|value| !value.is_empty())
 }
 
 /// `batten engine install` (CLOUD-2203, CLOUD-2287): install the `batten.toml`
@@ -3250,17 +3254,17 @@ fn engine_install(
     config_from: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let repository = releases_repository();
+    let repository = releases_repository(cache);
     let root = git::worktree_root(root).ok();
     // `--config-from <ref>` NAMES THE REF WHOSE PIN IS INSTALLED (5 Dec): it was
     // parsed and ignored, so the verb exited 0 having installed the worktree's
     // pin, or nothing, in place of the one asked for.
-    let by_ref = named_env("BATTEN_VERSION_FROM_REF")
+    let by_ref = named_env(cache, "BATTEN_VERSION_FROM_REF")
         .or_else(|| config_from.map(str::to_owned))
         .map(|reference| engine::ref_release(answering, &repository, &reference))
         .transpose()?;
     let pin = engine::worktree_pin(root.as_deref());
-    let want = install_want(named_env("BATTEN_VERSION").as_deref(), by_ref, pin)?;
+    let want = install_want(named_env(cache, "BATTEN_VERSION").as_deref(), by_ref, pin)?;
     // ONLY THE RUNNING ENGINE IS ITS OWN TO PIN: the row it writes names its own
     // release, so where `BATTEN_VERSION` or a ref placed another, writing it would
     // pin bytes that were never installed. That engine pins itself on its own
@@ -3560,8 +3564,9 @@ fn engine_path(
         writeln!(out, "engine path: batten.toml pins no engine")?;
         return Ok(ExitCode::Usage);
     };
+    let repository = releases_repository(cache);
     let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
-    let path = engine::pinned_release(answering, &cache, &releases_repository(), &tag)?;
+    let path = engine::pinned_release(answering, &cache, &repository, &tag)?;
     writeln!(out, "{}", path.display())?;
     Ok(ExitCode::Success)
 }
@@ -3600,7 +3605,7 @@ fn run_engine(
             max_days,
         } => {
             return run_outdated(
-                (cache.stores(), cache.files()),
+                (cache, cache.stores(), cache.files()),
                 answering,
                 notice,
                 record,
@@ -3668,7 +3673,7 @@ fn run_engine(
             max_days,
         } => {
             return run_outdated(
-                (cache.stores(), cache.files()),
+                (cache, cache.stores(), cache.files()),
                 answering,
                 notice,
                 record,
@@ -3722,7 +3727,8 @@ impl output::Line for engine::ToolsReading {
 /// `engine outdated`'s flags, read into an [`Outdated`] request: `--record` and
 /// its two thresholds arrive together or are refused.
 fn run_outdated(
-    (stores, files): (
+    (cache, stores, files): (
+        &crate::config::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
     ),
@@ -3762,7 +3768,14 @@ fn run_outdated(
             )));
         }
     };
-    engine_outdated(stores, files, answering, &Outdated { notice, record }, out)
+    engine_outdated(
+        cache,
+        stores,
+        files,
+        answering,
+        &Outdated { notice, record },
+        out,
+    )
 }
 
 /// `batten engine pin` (CLOUD-2063): write the config's one `engine` line.
@@ -3967,7 +3980,7 @@ fn engine_gate(
     // window: `land` moves `main` only after it published and verified vX, so a
     // pin naming a draft is a defect the fetch below reports, never a wait.
     let sums_dir = state::repo_state_dir(&crate::git::state_checkout(root))?;
-    let repository = releases_repository();
+    let repository = releases_repository(cache);
     // EVERY ARTIFACT IS THE PINNED RELEASE'S OWN (CLOUD-2418): a batten
     // provision row can name the pin and still fetch another release's url or
     // bytes, which `version` alone never shows. The manifest is cached beside the
@@ -16717,6 +16730,7 @@ fn takes_early_tree(early: Option<&str>, from: &str) -> bool {
 /// `what` names the occasion. `unwind_lap`'s undo and the entry reconcile
 /// (CLOUD-2371) share it, so the fan-in guard has one home.
 fn abandon_runs(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     repo: &str,
     sha: &str,
@@ -16754,7 +16768,8 @@ fn abandon_runs(
     // run (non-negotiable rule 4). The predecessor carried the
     // pointer too — `abandon-matrix.bats` pins it — because three
     // counts with no subject cannot be told from another head's.
-    let fanin = land::FanIn::from_workflow_path(host::var("CI_FANIN_WORKFLOW").unwrap_or_default());
+    let fanin =
+        land::FanIn::from_workflow_path(cache.env().var("CI_FANIN_WORKFLOW").unwrap_or_default());
     let report = land::abandon(fixture, repo, sha, &fanin);
     writeln!(
         out,
@@ -16951,6 +16966,7 @@ fn reconcile_at_entry(
         return Ok(());
     }
     abandon_runs(
+        cache,
         fixture,
         &repo,
         &stale,
@@ -17632,7 +17648,7 @@ fn run_on_stop(
                     "::error:: land: this clone's HEAD will not read, so the runs on it keep spending"
                 )?;
             }
-            land::StopAct::Cancel(sha) => abandon_runs(fixture, &repo, &sha, "stop", out)?,
+            land::StopAct::Cancel(sha) => abandon_runs(cache, fixture, &repo, &sha, "stop", out)?,
             land::StopAct::Redraft => {
                 let (Some(pr), Some(land::Readiness { node, .. })) = (&pr, &read) else {
                     continue;
@@ -26305,13 +26321,17 @@ fn red_head_for(
 ///
 /// THE ROOT, NOT THE PID: the module judges an absolute target by whether it
 /// lies under the lap's checkout, which a pid cannot tell it.
-fn land_live_for(policy: &hook::Policy, envelope: &hook::Envelope) -> Option<String> {
+fn land_live_for(
+    cache: &crate::config::ParseCache,
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> Option<String> {
     // NO MODULE ON THIS CALL, NO READ: the common call opens no repository for
     // it, as `red_head_for` keeps the hook's hot path.
     if !policy.reads_pinned(envelope) {
         return None;
     }
-    let ours = host::var(land::LAP_PID);
+    let ours = cache.env().var(land::LAP_PID);
     land_live_in(envelope, hook_authority_root(), ours.as_deref())
 }
 
@@ -26759,7 +26779,7 @@ fn call_facts(
 ) -> CallFacts {
     let files = cache.files();
     let (discards, singleton) = destructive_call_facts(files, envelope);
-    let land_live = land_live_for(policy, envelope);
+    let land_live = land_live_for(cache, policy, envelope);
     let lap_held = land_live
         .as_deref()
         .and_then(|root| lap_held_for(envelope, root));
@@ -30273,7 +30293,7 @@ fn adopt_engine_key(
         return Ok(None);
     }
     let state_dir = state::repo_state_dir(&crate::git::state_checkout(root))?;
-    let repository = releases_repository();
+    let repository = releases_repository(cache);
     if engine::pinned_sums(answering, &state_dir, &repository, &tag).is_err() {
         return Ok(None);
     }
@@ -44673,7 +44693,10 @@ mod tests {
             !policy.reads_pinned(&envelope),
             "premise: nothing reads a pin"
         );
-        assert_eq!(super::land_live_for(&policy, &envelope), None);
+        assert_eq!(
+            super::land_live_for(&crate::config::ParseCache::off(), &policy, &envelope),
+            None
+        );
         batten_base::task::singleton_release(&git_dir, super::LAND_TASK);
     }
 
@@ -47100,6 +47123,26 @@ mod tests {
         assert!(
             read.is_some_and(|(shard, _, _)| shard.is_none()),
             "unsharded"
+        );
+    }
+
+    /// The releases repository is the RUN'S (CLOUD-2904 AU30): one named only
+    /// on the run's environment is the one fetched from, and a run that unsets
+    /// it falls back to the engine's own whatever the host holds.
+    /// Fails by: the knob read from the process's environment.
+    #[test]
+    fn the_releases_repository_is_read_from_the_runs_environment() {
+        let cache_with = |env: batten_ambient::host::HostEnv| {
+            crate::config::ParseCache::off().with_host_env(env)
+        };
+        let named = cache_with(
+            batten_ambient::host::HostEnv::default().set("BATTEN_RELEASES", "au30/releases"),
+        );
+        assert_eq!(super::releases_repository(&named), "au30/releases");
+        let unset = cache_with(batten_ambient::host::HostEnv::default().unset("BATTEN_RELEASES"));
+        assert_eq!(
+            super::releases_repository(&unset),
+            env!("CARGO_PKG_REPOSITORY")
         );
     }
 

@@ -1,0 +1,68 @@
+requires = "^1.19"
+summary = "The engine's release knobs and the lap readers between them and a holder of the run's parse cache take it (CLOUD-2904 AU30): `named_env` and `releases_repository` read `cache.env()`, `notice_once`, `engine_outdated`, `abandon_runs` and `land_live_for` take the cache, and `run_outdated`, at clippy's argument limit, takes it joined into its first tuple"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "named_env",
+    "releases_repository",
+    "notice_once",
+    "engine_outdated",
+    "abandon_runs",
+    "land_live_for",
+    "super::land_live_for",
+    "run_outdated",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "join-tuple-argument", functions = [
+    "run_outdated",
+  ], first = "cache" },
+  { primitive = "redirect-calls", from = [
+    "host::var",
+  ], to = "cache.env().var", within = [
+    "named_env",
+    "abandon_runs",
+    "land_live_for",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn named_env(name: &str) -> Option<String> {
+    let note = "host::var(name)";
+    host::var(name).filter(|value| !value.is_empty())
+}
+
+fn releases_repository() -> String {
+    named_env("BATTEN_RELEASES").unwrap_or_default()
+}
+
+fn run_outdated((stores, files): (&dyn Stores, &dyn Files), notice: bool) -> String {
+    let kept = host::var("HOME");
+    releases_repository()
+}
+
+fn run_engine(cache: &config::ParseCache, stores: &dyn Stores, files: &dyn Files) -> String {
+    let other = shape::releases_repository();
+    run_outdated((stores, files), true)
+}
+"""
+after = """
+fn named_env(cache: &crate::config::ParseCache, name: &str) -> Option<String> {
+    let note = "host::var(name)";
+    cache.env().var(name).filter(|value| !value.is_empty())
+}
+
+fn releases_repository(cache: &crate::config::ParseCache) -> String {
+    named_env(cache, "BATTEN_RELEASES").unwrap_or_default()
+}
+
+fn run_outdated((cache, stores, files): (&crate::config::ParseCache, &dyn Stores, &dyn Files), notice: bool) -> String {
+    let kept = host::var("HOME");
+    releases_repository(cache)
+}
+
+fn run_engine(cache: &config::ParseCache, stores: &dyn Stores, files: &dyn Files) -> String {
+    let other = shape::releases_repository();
+    run_outdated((cache, stores, files), true)
+}
+"""
