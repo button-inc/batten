@@ -3496,7 +3496,7 @@ fn install_source(
         // cargo was told to put it and the follow looked under `target/`.
         // `checkout_build` is deliberately NOT the other end — it reads no
         // environment, because its callers ask about somebody else's tree.
-        (engine::release_build(root), digest)
+        (engine::release_build(cache, root), digest)
     };
     // EACH COPY STREAMS FROM THE BUILD (CLOUD-3134): the binary is never held whole.
     for target in behind {
@@ -7300,11 +7300,11 @@ fn collect_on_demand(
     let kept = collect::engine_kept(cache);
     let temp = disk.map_or_else(std::env::temp_dir, |(_, temp)| temp.to_path_buf());
     let collected = collect::collect_toward_max_in(
+        &collect::Settings::of(cache),
         here,
         declared,
         &kept,
-        now,
-        &mut free,
+        (now, &mut free),
         (None, true, None),
         &temp,
     );
@@ -17295,6 +17295,7 @@ fn room_for_a_lap(cache: &config::ParseCache, owner: &Path, out: &mut dyn Write)
     }
     if let Some(prune) = prune.as_ref()
         && let Some(done) = collect::collect_if_pressed(
+            &collect::Settings::of(cache),
             owner,
             prune,
             || collect::engine_kept(cache),
@@ -19214,6 +19215,7 @@ fn disk_watcher<'a>(
         kept: collect::engine_kept(cache),
         copies: std::env::temp_dir(),
         record: None,
+        settings: collect::Settings::of(cache),
     })
 }
 
@@ -19664,6 +19666,7 @@ fn guard_compile(cache: &config::ParseCache, rustc_args: &[std::ffi::OsString]) 
     };
     let deadline = std::time::Instant::now() + disk_watch::HOOK_COLLECT_DEADLINE;
     let _ = collect::collect_if_pressed(
+        &collect::Settings::of(cache),
         &repo,
         &pruning,
         || collect::engine_kept(cache),
@@ -24488,9 +24491,15 @@ fn disk_admits(
     let kept = collect::engine_kept(cache);
     let mut after = now;
     let mut held = Vec::new();
-    if let Some(done) =
-        collect::collect_toward_max(root, &prune, &kept, now, &mut free, None, false)
-    {
+    if let Some(done) = collect::collect_toward_max(
+        &collect::Settings::of(cache),
+        root,
+        &prune,
+        &kept,
+        now,
+        &mut free,
+        (None, false),
+    ) {
         for line in done.lines() {
             writeln!(err, "{step}: {line}")?;
         }
@@ -24529,9 +24538,15 @@ fn disk_admits(
         let Ok(now) = free() else {
             break;
         };
-        let Some(done) =
-            collect::collect_toward_max(root, &prune, &kept, now, &mut free, None, false)
-        else {
+        let Some(done) = collect::collect_toward_max(
+            &collect::Settings::of(cache),
+            root,
+            &prune,
+            &kept,
+            now,
+            &mut free,
+            (None, false),
+        ) else {
             break;
         };
         for line in done.lines() {
@@ -37270,6 +37285,7 @@ fn collect_before_admitting(
     let collected = band.and_then(|prune| {
         let deadline = std::time::Instant::now() + disk_watch::HOOK_COLLECT_DEADLINE;
         collect::collect_if_pressed(
+            &collect::Settings::of(cache),
             &repo,
             prune,
             || collect::engine_kept(cache),

@@ -1397,7 +1397,7 @@ pub fn diagnose_mediator(cache: &crate::config::ParseCache, dir: &Path) -> Media
     // described a checkout that cannot exist. Under this repository's own
     // documented worktree setup the verb then answered `Unbuilt` over a built
     // tree and `BuildBehindSource` could never fire at all.
-    let built = crate::engine::release_build(dir);
+    let built = crate::engine::release_build(cache, dir);
     // STREAMED (S1): either copy unreadable is unbuilt, as the whole reads
     // answered; two readable copies compare chunk by chunk.
     if crate::fsio::stream::open(&resolved).is_err() || crate::fsio::stream::open(&built).is_err() {

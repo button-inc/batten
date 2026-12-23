@@ -119,6 +119,7 @@ fn request<'a>(
         foreign: &[],
         classes: CARGO,
         repo: None,
+        trace: false,
     }
 }
 
@@ -532,13 +533,13 @@ fn the_checkout_build_is_never_collected() {
     config.min_free_mb = Some(10);
     config.max_free_mb = Some(1 << 30);
     let done = batten::collect::collect_toward_max(
+        &batten::collect::Settings::default(),
         &repo,
         &config,
         &[],
         0,
         &mut || Ok(0),
-        Some(unreached()),
-        false,
+        (Some(unreached()), false),
     );
     assert!(done.is_some());
     assert!(
@@ -700,8 +701,16 @@ fn collection_stops_at_max_free() {
     rules.max_free_mb = Some(20);
     let mut plenty = || Ok(1000);
     assert!(
-        batten::collect::collect_if_pressed(&root, &rules, Vec::new, &mut plenty, None, false)
-            .is_none()
+        batten::collect::collect_if_pressed(
+            &batten::collect::Settings::default(),
+            &root,
+            &rules,
+            Vec::new,
+            &mut plenty,
+            None,
+            false
+        )
+        .is_none()
     );
     assert!(present(&profile, "u2", "4444444444444443"));
 }
@@ -855,6 +864,7 @@ fn a_sibling_worktrees_units_are_ranked_with_the_checkouts() {
     rules.max_free_mb = Some(2);
     let mut pressed = || Ok(0);
     let collected = batten::collect::collect_if_pressed(
+        &batten::collect::Settings::default(),
         &repo,
         &rules,
         Vec::new,
@@ -912,6 +922,7 @@ fn the_arm_watches_past_the_gate() {
         kept: Vec::new(),
         copies: own_copies(&repo),
         record: None,
+        settings: batten::collect::Settings::default(),
     };
     let ((), lines) = batten::disk_watch::around(Some(watch), || {
         // THE FIRST STEP: the volume is fine while it runs, and it returns.
@@ -991,6 +1002,7 @@ fn watched(
         kept: Vec::new(),
         copies: own_copies(repo),
         record: None,
+        settings: batten::collect::Settings::default(),
     };
     let ((), lines) = batten::disk_watch::around(Some(watch), || {
         samples.wait_until(&done);
@@ -1108,6 +1120,7 @@ fn an_undeclared_band_watches_at_the_default() {
             kept: Vec::new(),
             copies: own_copies(&repo),
             record: None,
+            settings: batten::collect::Settings::default(),
         };
         // A floor the volume is under waits for THE EVENT, the unit going; one it
         // is above waits for two samples, which is all "watched and kept" can be.
@@ -1998,13 +2011,13 @@ fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
     // from the shared temp directory.
     let bound = std::time::Instant::now() + Duration::from_secs(3600);
     let done = batten::collect::collect_toward_max(
+        &batten::collect::Settings::default(),
         &repo,
         &config,
         &kept,
         1,
         &mut || Ok(1),
-        Some(bound),
-        false,
+        (Some(bound), false),
     );
     let _ = running
         .stdin

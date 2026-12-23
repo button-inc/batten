@@ -847,8 +847,16 @@ fn existing(build: PathBuf) -> Option<PathBuf> {
 /// one file therefore agree for every value of the variable, absolute or
 /// relative — which is the agreement this issue exists to restore.
 #[must_use]
-pub fn own_build(root: &Path) -> Option<PathBuf> {
-    existing(release_build(root))
+pub fn own_build(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+    existing(release_build(cache, root))
+}
+
+/// [`own_build`] over the target directory named outright (CLOUD-2904 AU30):
+/// a collector handed the run's [`crate::collect::Settings`] resolves the
+/// build without reading an environment.
+#[must_use]
+pub fn own_build_in(root: &Path, target: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    existing(release_build_in(root, target))
 }
 
 /// Where this checkout's release build LIVES — the one place that names it
@@ -874,10 +882,12 @@ pub fn own_build(root: &Path) -> Option<PathBuf> {
 /// directory to a child instead, as `replay`, `perf` and `mutate` each do for
 /// their own spawns, would have to pass it in.
 #[must_use]
-pub fn release_build(root: &Path) -> PathBuf {
+pub fn release_build(cache: &crate::config::ParseCache, root: &Path) -> PathBuf {
     release_build_in(
         root,
-        batten_ambient::host::var("CARGO_TARGET_DIR")
+        cache
+            .env()
+            .var("CARGO_TARGET_DIR")
             .map(std::ffi::OsString::from)
             .as_deref(),
     )
@@ -1032,7 +1042,7 @@ pub fn source_engine(
             )
         },
     );
-    candidates.extend(own_build(root));
+    candidates.extend(own_build(cache, root));
     stamped_engine(digest, candidates)
 }
 

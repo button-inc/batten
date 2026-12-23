@@ -1,0 +1,55 @@
+requires = "^1.19"
+summary = "The checkout's release build is resolved under the run's `CARGO_TARGET_DIR` (CLOUD-2904 AU30): `engine::release_build` and `own_build` take the run's parse cache and read `cache.env()`, and their callers — the source pin's engine, the install, doctor's mediator check and `perf`'s head binary — hand theirs on. The collector names the target through its `Settings` (`own_build_in`)"
+edition = "2024"
+roots = [
+  "crates/batten/src/engine.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/doctor.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "own_build",
+    "release_build",
+    "release_head",
+    "engine::release_build",
+    "crate::engine::release_build",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "release_build",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn own_build(root: &Path) -> Option<PathBuf> {
+    existing(release_build(root))
+}
+
+pub fn release_build(root: &Path) -> PathBuf {
+    release_build_in(root, batten_ambient::host::var("CARGO_TARGET_DIR").as_deref())
+}
+
+pub fn source_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+    let other = batten_ambient::host::var("KEPT");
+    let note = "own_build(root)";
+    own_build(root).or_else(|| crate::engine::own_build_in(root, None))
+}
+"""
+after = """
+pub fn own_build(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+    existing(release_build(cache, root))
+}
+
+pub fn release_build(cache: &crate::config::ParseCache, root: &Path) -> PathBuf {
+    release_build_in(root, cache.env().var("CARGO_TARGET_DIR").as_deref())
+}
+
+pub fn source_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+    let other = batten_ambient::host::var("KEPT");
+    let note = "own_build(root)";
+    own_build(cache, root).or_else(|| crate::engine::own_build_in(root, None))
+}
+"""

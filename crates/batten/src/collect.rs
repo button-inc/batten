@@ -144,16 +144,30 @@ impl Collected {
     }
 }
 
-/// Whether `BATTEN_DISK_TRACE=1` asks for the sample trace. Here rather than in
-/// [`crate::disk_watch`], which reaches this module: the collector is the lower
-/// of the two and never reaches its watcher.
-#[must_use]
-pub fn tracing() -> bool {
-    asks_trace(
-        batten_ambient::host::var("BATTEN_DISK_TRACE")
-            .map(std::ffi::OsString::from)
-            .as_deref(),
-    )
+/// What a collection reads from the run it serves (CLOUD-2904 AU30), read once
+/// from the run's environment and handed down as a value: a pass, its tree
+/// locks and the disk watcher's background passes never read the process's.
+/// Here rather than in [`crate::disk_watch`], which reaches this module: the
+/// collector is the lower of the two and never reaches its watcher.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    /// `BATTEN_DISK_TRACE=1` asks for the sample trace ([`asks_trace`]).
+    pub trace: bool,
+    /// `CARGO_TARGET_DIR`: where the checkout's own release build lives, a
+    /// root no pass collects ([`crate::engine::own_build_in`]).
+    pub target: Option<std::ffi::OsString>,
+}
+
+impl Settings {
+    /// The settings the run's environment states.
+    #[must_use]
+    pub fn of(cache: &crate::config::ParseCache) -> Self {
+        let env = cache.env();
+        Self {
+            trace: asks_trace(env.var_os("BATTEN_DISK_TRACE").as_deref()),
+            target: env.var_os("CARGO_TARGET_DIR"),
+        }
+    }
 }
 
 /// Whether a `BATTEN_DISK_TRACE` value asks for the trace: exactly `1`.
@@ -1488,12 +1502,12 @@ type TreeLock = Option<batten_ambient::lock_wait::Held>;
 /// release or its `stop`, and a tree this process already holds is
 /// [`batten_ambient::lock_wait::Taken::Reentrant`] — held, never waited on. Each park is
 /// traced `disk-wait <tree>`, the event a case releases its holder on.
-fn lock_tree(tree: &Path, wait: bool, stop: Halt<'_>) -> Option<TreeLock> {
+fn lock_tree(tree: &Path, (wait, trace): (bool, bool), stop: Halt<'_>) -> Option<TreeLock> {
     use batten_ambient::lock_wait::{Mode, Taken};
     let dir = crate::durable::open_handle(tree).ok()?;
     let taken = if wait {
         let mut parked = || {
-            if tracing() {
+            if trace {
                 let _ = std::io::Write::write_all(
                     &mut crate::exec::stderr(),
                     format!("disk-wait {}\n", tree.display()).as_bytes(),
@@ -1525,14 +1539,14 @@ fn lock_tree(tree: &Path, wait: bool, stop: Halt<'_>) -> Option<TreeLock> {
 /// the order every collector takes is the same one.
 fn lock_trees(
     trees: &[PathBuf],
-    wait: bool,
+    wait_and_trace: (bool, bool),
     stop: Halt<'_>,
 ) -> (Vec<(PathBuf, TreeLock)>, Vec<PathBuf>) {
     let mut order: Vec<usize> = (0..trees.len()).collect();
     order.sort_by_cached_key(|&at| (identity(&trees[at]), trees[at].clone()));
     let mut taken: Vec<Option<TreeLock>> = (0..trees.len()).map(|_| None).collect();
     for at in order {
-        taken[at] = lock_tree(&trees[at], wait, stop);
+        taken[at] = lock_tree(&trees[at], wait_and_trace, stop);
     }
     let mut locks = Vec::new();
     let mut held = Vec::new();
@@ -1647,6 +1661,8 @@ pub struct Request<'a> {
     /// The repository a path class's glob is relative to, or `None` to read
     /// no path class.
     pub repo: Option<&'a Path>,
+    /// The run asked for the sample trace ([`Settings::trace`]).
+    pub trace: bool,
 }
 
 /// The live units and scratch, in the order a pass takes them.
@@ -1692,7 +1708,7 @@ fn ranked(units: &[Unit]) -> Vec<usize> {
 #[must_use]
 pub fn collect(request: &Request<'_>) -> Pass {
     let (pass, traced) = pass_of(request);
-    if tracing() {
+    if request.trace {
         let _ =
             std::io::Write::write_all(&mut crate::exec::stderr(), format!("{traced}\n").as_bytes());
     }
@@ -1880,7 +1896,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
     let past =
         |deadline: Option<Instant>| halted(halt) || deadline.is_some_and(|at| Instant::now() >= at);
     let mut held = Held::default();
-    let (locks, waited) = lock_trees(request.trees, request.wait, halt);
+    let (locks, waited) = lock_trees(request.trees, (request.wait, request.trace), halt);
     held.locks = waited;
     let (mut removed, mut freed) = reclaim_before_units(request);
     for (tree, _) in &locks {
@@ -2207,6 +2223,7 @@ fn skips_of(why: &Skipped) -> Skips {
 /// system calls on every pre-tool call — before the one read that says nothing
 /// will be collected (2026-11-16).
 pub fn collect_if_pressed(
+    settings: &Settings,
     repo: &Path,
     prune: &crate::config_model::Prune,
     kept_files: impl FnOnce() -> Vec<Kept>,
@@ -2220,7 +2237,15 @@ pub fn collect_if_pressed(
         return None;
     }
     let kept = kept_files();
-    collect_toward_max(repo, prune, &kept, free, free_mb, deadline, wait)
+    collect_toward_max(
+        settings,
+        repo,
+        prune,
+        &kept,
+        free,
+        free_mb,
+        (deadline, wait),
+    )
 }
 
 /// The trees a collection ranks together: the checkout's `[prune] root`, each
@@ -2282,20 +2307,20 @@ fn distinct(dirs: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
 /// its own collection thread; the hook calls it through [`collect_if_pressed`].
 /// `None` where the band is undeclared.
 pub fn collect_toward_max(
+    settings: &Settings,
     repo: &Path,
     prune: &crate::config_model::Prune,
     kept: &[Kept],
     free: u64,
     free_mb: &mut dyn FnMut() -> anyhow::Result<u64>,
-    deadline: Option<Instant>,
-    wait: bool,
+    (deadline, wait): (Option<Instant>, bool),
 ) -> Option<Collected> {
     collect_toward_max_in(
+        settings,
         repo,
         prune,
         kept,
-        free,
-        free_mb,
+        (free, free_mb),
         (deadline, wait, None),
         &std::env::temp_dir(),
     )
@@ -2306,11 +2331,11 @@ pub fn collect_toward_max(
 /// the unbounded pass over a directory of its own, where no copy another
 /// suite's sweep left can be freed first (CLOUD-2789).
 pub(crate) fn collect_toward_max_in(
+    settings: &Settings,
     repo: &Path,
     prune: &crate::config_model::Prune,
     kept: &[Kept],
-    free: u64,
-    free_mb: &mut dyn FnMut() -> anyhow::Result<u64>,
+    (free, free_mb): (u64, &mut dyn FnMut() -> anyhow::Result<u64>),
     (deadline, wait, stop): (Option<Instant>, bool, Halt<'_>),
     temp: &Path,
 ) -> Option<Collected> {
@@ -2354,7 +2379,10 @@ pub(crate) fn collect_toward_max_in(
     // only one of the two was a root that moved when the environment did.
     let mut kept = kept.to_vec();
     kept.extend(crate::engine::checkout_build(repo).and_then(|build| identity(&build)));
-    kept.extend(crate::engine::own_build(repo).and_then(|build| identity(&build)));
+    kept.extend(
+        crate::engine::own_build_in(repo, settings.target.as_deref())
+            .and_then(|build| identity(&build)),
+    );
     // THE COPIES ARE READ BY AN UNBOUNDED PASS ONLY: dating a copy walks it
     // whole, and a hook or a compile is bounded by a deadline that walk would
     // spend before a single unit went.
@@ -2381,6 +2409,7 @@ pub(crate) fn collect_toward_max_in(
         foreign: &foreign,
         classes: &prune.classes,
         repo: Some(repo),
+        trace: settings.trace,
     });
     Some(Collected {
         freed_bytes: pass.freed_bytes,
@@ -2454,7 +2483,7 @@ fn await_locks(held: &[PathBuf], which: impl Fn(&Path) -> bool, parked: &mut dyn
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{Kept, Process, darwin, earliest_build_start, proc_stat};
+    use super::{Kept, Process, Settings, darwin, earliest_build_start, proc_stat};
     #[cfg(test)]
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
@@ -2952,6 +2981,7 @@ mod tests {
             foreign: &[],
             classes: CARGO,
             repo: None,
+            trace: false,
         }
     }
 
@@ -3489,15 +3519,31 @@ mod tests {
         assert!(!asks("0"));
         assert!(!asks("11"));
         assert!(!super::asks_trace(None));
+    }
+
+    /// A collection's settings are the RUN'S (CLOUD-2904 AU30): the trace and
+    /// the target its own build lives in, stated only on the run's
+    /// environment, are what [`Settings::of`] hands every pass; a run stating
+    /// neither asks for no trace and names no target.
+    /// Fails by: either read from the process's environment.
+    #[test]
+    fn a_collections_settings_are_the_runs() {
+        let of = |env: batten_ambient::host::HostEnv| {
+            Settings::of(&crate::config::ParseCache::off().with_host_env(env))
+        };
+        let stated = of(batten_ambient::host::HostEnv::default()
+            .set("BATTEN_DISK_TRACE", "1")
+            .set("CARGO_TARGET_DIR", "/au30/target"));
+        assert!(stated.trace, "the run's trace");
         assert_eq!(
-            super::tracing(),
-            super::asks_trace(
-                batten_ambient::host::var("BATTEN_DISK_TRACE")
-                    .map(std::ffi::OsString::from)
-                    .as_deref()
-            ),
-            "the variable is the one input"
+            stated.target.as_deref(),
+            Some(std::ffi::OsStr::new("/au30/target"))
         );
+        let unstated = of(batten_ambient::host::HostEnv::default()
+            .unset("BATTEN_DISK_TRACE")
+            .unset("CARGO_TARGET_DIR"));
+        assert!(!unstated.trace, "no trace the run did not ask for");
+        assert_eq!(unstated.target, None);
     }
 
     /// Fails by: a process with a path, or with no name, kept by name.
@@ -3961,6 +4007,7 @@ mod tests {
             // ([`a_collection_frees_toward_max_in_mebibytes`], CLOUD-2789).
             let bound = std::time::Instant::now() + Duration::from_secs(3600);
             super::collect_if_pressed(
+                &Settings::default(),
                 &repo,
                 &config,
                 Vec::new,
@@ -3985,7 +4032,16 @@ mod tests {
             Vec::new()
         };
         assert!(
-            super::collect_if_pressed(&repo, &config, kept, &mut || Ok(10), None, false).is_none()
+            super::collect_if_pressed(
+                &Settings::default(),
+                &repo,
+                &config,
+                kept,
+                &mut || Ok(10),
+                None,
+                false
+            )
+            .is_none()
         );
         assert_eq!(
             asked.get(),
@@ -3996,7 +4052,15 @@ mod tests {
             asked.set(asked.get() + 1);
             Vec::new()
         };
-        let _ = super::collect_if_pressed(&repo, &config, kept, &mut || Ok(9), None, false);
+        let _ = super::collect_if_pressed(
+            &Settings::default(),
+            &repo,
+            &config,
+            kept,
+            &mut || Ok(9),
+            None,
+            false,
+        );
         assert_eq!(asked.get(), 1, "below it, the kept files are read once");
     }
 
@@ -4069,11 +4133,11 @@ mod tests {
         );
         let temp = scratch("toward-max-temp");
         let done = super::collect_toward_max_in(
+            &Settings::default(),
             &repo,
             &band(Some((0, 1))),
             &[],
-            0,
-            &mut || Ok(5),
+            (0, &mut || Ok(5)),
             (None, false, None),
             &temp,
         )
@@ -4139,17 +4203,25 @@ mod tests {
         let mut config = band(Some((10, 11)));
         config.caches = vec!["target/sccache".to_owned()];
         assert!(
-            super::collect_if_pressed(&repo, &config, Vec::new, &mut || Ok(100), None, false)
-                .is_none()
+            super::collect_if_pressed(
+                &Settings::default(),
+                &repo,
+                &config,
+                Vec::new,
+                &mut || Ok(100),
+                None,
+                false
+            )
+            .is_none()
         );
         assert!(held.exists(), "above the band nothing is touched");
         let temp = scratch("cache-band-temp");
         let done = super::collect_toward_max_in(
+            &Settings::default(),
             &repo,
             &config,
             &[],
-            10,
-            &mut || Ok(10),
+            (10, &mut || Ok(10)),
             (None, false, None),
             &temp,
         )

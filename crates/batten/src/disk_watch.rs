@@ -80,6 +80,9 @@ pub struct DiskWatch<'a> {
     /// Where each collection's lines go the moment it ends (CLOUD-2782):
     /// `land` points it at the lap record. `None` keeps them for the join alone.
     pub record: Option<RecordSink<'a>>,
+    /// What the watched run states (CLOUD-2904 AU30): its sample trace and
+    /// its own build's target, handed to every pass this watcher starts.
+    pub settings: crate::collect::Settings,
 }
 
 impl std::fmt::Debug for DiskWatch<'_> {
@@ -118,7 +121,9 @@ struct Sampler<'a> {
         std::cell::RefCell<Option<std::sync::mpsc::Receiver<Option<crate::collect::Collected>>>>,
     /// The flag every collection ends on, set once the watcher stops.
     halt: Arc<batten_ambient::lock_wait::Stop>,
-    trace: bool,
+    /// What the watched run states ([`DiskWatch::settings`]), handed to every
+    /// pass this watcher starts.
+    settings: crate::collect::Settings,
     started: std::time::Instant,
     last_wake: std::cell::Cell<Option<std::time::Instant>>,
 }
@@ -198,7 +203,7 @@ impl Sampler<'_> {
     /// the floor.
     fn sample(&self) {
         let now = std::time::Instant::now();
-        if self.trace {
+        if self.settings.trace {
             // THE ACHIEVED PERIOD, per wake: the measurement CLOUD-2782's
             // runtime choice is checked against, recorded and never asserted.
             if let Some(last) = self.last_wake.replace(Some(now)) {
@@ -211,7 +216,7 @@ impl Sampler<'_> {
             return;
         };
         observe(free);
-        if self.trace {
+        if self.settings.trace {
             let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
             trace(&crate::collect::trace_line("disk-sample", &[ms, free]));
         }
@@ -236,6 +241,7 @@ impl Sampler<'_> {
         }
         let (repo, config, kept) = (self.repo.clone(), self.config.clone(), self.kept.clone());
         let (copies, halt) = (self.copies.clone(), Arc::clone(&self.halt));
+        let settings = self.settings.clone();
         let (answer, answered) = std::sync::mpsc::channel();
         // ON THE RUNTIME'S BLOCKING POOL, ANSWERING OVER A CHANNEL (CLOUD-2789,
         // CLOUD-3135): the watcher
@@ -256,11 +262,11 @@ impl Sampler<'_> {
             // lap died at `No space left on device`. It waits on its stop
             // flag, never on the lock itself (CLOUD-2789).
             let done = crate::collect::collect_toward_max_in(
+                &settings,
                 &repo,
                 &config,
                 &kept,
-                free,
-                &mut unread,
+                (free, &mut unread),
                 (None, true, Some(halt.as_ref())),
                 &copies,
             );
@@ -314,6 +320,7 @@ fn watch_on<'scope>(
             kept,
             copies,
             record,
+            settings,
         } = watch;
         let Some((min, _)) = config.free_band() else {
             return Vec::new();
@@ -340,7 +347,7 @@ fn watch_on<'scope>(
             pending: std::cell::RefCell::new(None),
             // THE RUN'S OWN STOP: a pass ends the moment the watched run does.
             halt: Arc::clone(stop),
-            trace: crate::collect::tracing(),
+            settings,
             started: std::time::Instant::now(),
             last_wake: std::cell::Cell::new(None),
         };
@@ -685,7 +692,7 @@ mod tests {
                 Ok(stop) => stop,
                 Err(why) => panic!("a stop: {why}"),
             }),
-            trace: false,
+            settings: crate::collect::Settings::default(),
             started: std::time::Instant::now(),
             last_wake: std::cell::Cell::new(None),
         }
@@ -822,6 +829,7 @@ mod tests {
             kept: Vec::new(),
             copies: no_copies(),
             record: None,
+            settings: crate::collect::Settings::default(),
         };
         reset_low_water();
         let (seen, _) = around(Some(watch), || {
@@ -852,6 +860,7 @@ mod tests {
             kept: Vec::new(),
             copies: no_copies(),
             record: None,
+            settings: crate::collect::Settings::default(),
         };
         let printed = format!("{watch:?}");
         assert!(printed.starts_with("DiskWatch {"), "{printed}");
@@ -960,6 +969,7 @@ mod tests {
             kept: Vec::new(),
             copies: no_copies(),
             record: None,
+            settings: crate::collect::Settings::default(),
         };
         let ((), lines) = around(Some(watch), || {
             // The event above, and no clock: a hang is the runner's to report.
@@ -1035,6 +1045,7 @@ mod tests {
             kept: Vec::new(),
             copies: no_copies(),
             record: sink,
+            settings: crate::collect::Settings::default(),
         }
     }
 
@@ -1108,6 +1119,7 @@ mod tests {
             kept: Vec::new(),
             copies: no_copies(),
             record: None,
+            settings: crate::collect::Settings::default(),
         };
         let (observed, lines) = around(Some(watch), || settled.recv().is_ok());
         assert!(observed, "THE PREMISE: the watcher sampled: {lines:?}");
@@ -1176,6 +1188,7 @@ mod tests {
             kept: Vec::new(),
             copies: no_copies(),
             record: None,
+            settings: crate::collect::Settings::default(),
         };
         let ((), _) = around(Some(watch), || {
             let _ = filled.recv();

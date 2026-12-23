@@ -1,0 +1,47 @@
+requires = "^1.19"
+summary = "The verbs and the hook hand a collection the settings their run states (CLOUD-2904 AU30): every `lib.rs` call into the collector passes `collect::Settings::of(cache)` and pairs the arguments the collector now takes as pairs. Qualified names only"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "collect::collect_if_pressed",
+    "collect::collect_toward_max",
+    "collect::collect_toward_max_in",
+  ], param = "settings: &collect::Settings", arg = "&collect::Settings::of(cache)", test_arg = "&collect::Settings::default()" },
+  { primitive = "pair-arguments", functions = [
+    "collect::collect_toward_max",
+  ], pair = [
+    "deadline",
+    "wait",
+  ], at = [
+    6,
+    7,
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "collect::collect_toward_max_in",
+  ], pair = [
+    "free",
+    "free_mb",
+  ], at = [
+    4,
+    5,
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn disk_admits(cache: &config::ParseCache, root: &Path) -> Result<()> {
+    let note = "collect::collect_toward_max(root)";
+    let _ = collect::collect_toward_max(root, &prune, &kept, now, &mut free, None, false);
+    let _ = shape::collect_toward_max(root, now, None, false);
+    Ok(())
+}
+"""
+after = """
+fn disk_admits(cache: &config::ParseCache, root: &Path) -> Result<()> {
+    let note = "collect::collect_toward_max(root)";
+    let _ = collect::collect_toward_max(&collect::Settings::of(cache), root, &prune, &kept, now, &mut free, (None, false));
+    let _ = shape::collect_toward_max(root, now, None, false);
+    Ok(())
+}
+"""

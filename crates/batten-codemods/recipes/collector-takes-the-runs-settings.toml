@@ -1,0 +1,76 @@
+requires = "^1.19"
+summary = "A collection is told what its run states (CLOUD-2904 AU30): `collect_if_pressed`, `collect_toward_max` and `collect_toward_max_in` take the run's `Settings` (the sample trace, the target its own build lives in) from their callers, never reading the process's environment; `collect_toward_max` pairs its deadline and wait, and `collect_toward_max_in` its free reading and reader, to stay under the argument limit. Cases hand the default settings"
+edition = "2024"
+roots = ["crates/batten/src/collect.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "collect_if_pressed",
+    "collect_toward_max",
+    "collect_toward_max_in",
+    "super::collect_if_pressed",
+    "super::collect_toward_max_in",
+  ], param = "settings: &Settings", arg = "settings", test_arg = "&Settings::default()" },
+  { primitive = "pair-arguments", functions = [
+    "collect_toward_max",
+  ], pair = [
+    "deadline",
+    "wait",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "collect_toward_max_in",
+    "super::collect_toward_max_in",
+  ], pair = [
+    "free",
+    "free_mb",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn collect_if_pressed(repo: &Path, deadline: Option<Instant>, wait: bool) -> Option<Collected> {
+    let note = "collect_toward_max(repo)";
+    collect_toward_max(repo, 1, deadline, wait)
+}
+
+pub fn collect_toward_max(repo: &Path, free: u64, deadline: Option<Instant>, wait: bool) -> Option<Collected> {
+    let free_mb = &mut || Ok(free);
+    collect_toward_max_in(repo, free, free_mb, (deadline, wait, None))
+}
+
+pub(crate) fn collect_toward_max_in(repo: &Path, free: u64, free_mb: &mut dyn FnMut() -> u64, (deadline, wait, stop): (Option<Instant>, bool, Halt<'_>)) -> Option<Collected> {
+    let other = shape::collect_if_pressed(repo);
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_pass_is_pressed() {
+        let _ = super::collect_if_pressed(Path::new("."), None, false);
+    }
+}
+"""
+after = """
+pub fn collect_if_pressed(settings: &Settings, repo: &Path, deadline: Option<Instant>, wait: bool) -> Option<Collected> {
+    let note = "collect_toward_max(repo)";
+    collect_toward_max(settings, repo, 1, (deadline, wait))
+}
+
+pub fn collect_toward_max(settings: &Settings, repo: &Path, free: u64, (deadline, wait): (Option<Instant>, bool)) -> Option<Collected> {
+    let free_mb = &mut || Ok(free);
+    collect_toward_max_in(settings, repo, (free, free_mb), (deadline, wait, None))
+}
+
+pub(crate) fn collect_toward_max_in(settings: &Settings, repo: &Path, (free, free_mb): (u64, &mut dyn FnMut() -> u64), (deadline, wait, stop): (Option<Instant>, bool, Halt<'_>)) -> Option<Collected> {
+    let other = shape::collect_if_pressed(repo);
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_pass_is_pressed() {
+        let _ = super::collect_if_pressed(&Settings::default(), Path::new("."), None, false);
+    }
+}
+"""

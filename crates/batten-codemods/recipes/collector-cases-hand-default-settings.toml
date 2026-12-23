@@ -1,0 +1,37 @@
+requires = "^1.19"
+summary = "The integration cases call the collector with the default settings (CLOUD-2904 AU30): no trace, no redirected target, pairing the arguments the collector now takes as pairs"
+edition = "2024"
+roots = ["crates/batten/tests/it/prune_watch.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::collect::collect_if_pressed",
+    "batten::collect::collect_toward_max",
+  ], param = "settings: &batten::collect::Settings", arg = "&batten::collect::Settings::default()", test_arg = "&batten::collect::Settings::default()" },
+  { primitive = "pair-arguments", functions = [
+    "batten::collect::collect_toward_max",
+  ], pair = [
+    "deadline",
+    "wait",
+  ], at = [
+    6,
+    7,
+  ] },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn a_pass_frees_toward_max() {
+    let note = "batten::collect::collect_toward_max(root)";
+    let done = batten::collect::collect_toward_max(&root, &rules, &[], 10, &mut free, None, true);
+    let other = shape::collect_toward_max(&root, None, true);
+}
+"""
+after = """
+#[test]
+fn a_pass_frees_toward_max() {
+    let note = "batten::collect::collect_toward_max(root)";
+    let done = batten::collect::collect_toward_max(&batten::collect::Settings::default(), &root, &rules, &[], 10, &mut free, (None, true));
+    let other = shape::collect_toward_max(&root, None, true);
+}
+"""
