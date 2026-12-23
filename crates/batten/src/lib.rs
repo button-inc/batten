@@ -12629,7 +12629,7 @@ pub fn wiring_reclaim_on(
             "wiring reclaim: no home directory resolves, so there are no merged surfaces to read",
         )
     })?;
-    let done = wiring::reclaim_in(cache.files(), repo, home, dry_run, env)?;
+    let done = wiring::reclaim(cache.files(), repo, home, dry_run, env)?;
     let verb = if dry_run || !done.authoritative {
         "would remove"
     } else {
@@ -12714,7 +12714,7 @@ pub fn wiring_reclaim_on(
     let declared = resolve::resolve(cache, repo, overrides)?
         .wiring
         .unwrap_or_default();
-    let disarmed = wiring::disarm_in(cache.files(), home, &declared.disarm, dry_run, env)?;
+    let disarmed = wiring::disarm(cache.files(), home, &declared.disarm, dry_run, env)?;
     if !declared.disarm.is_empty() {
         // The registration pass's own label rule, and it has to be this one: the
         // posture gate can downgrade this pass to a dry run on its own, so a

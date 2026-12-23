@@ -347,22 +347,9 @@ impl Reclaimed {
 /// could not be READ is not an error — it is a could-not-look, counted out of
 /// `surfaces_read` and left alone, because a file this verb cannot parse is one
 /// it must not rewrite.
-pub fn reclaim(dir: &Path, home: &Path, dry_run: bool) -> Result<Reclaimed> {
-    reclaim_in(
-        &crate::fsio::files::Disk,
-        dir,
-        home,
-        dry_run,
-        &hook::process_env,
-    )
-}
-
-/// [`reclaim`] over an injected environment (CLOUD-2904).
 ///
-/// # Errors
-///
-/// As [`reclaim`].
-pub(crate) fn reclaim_in(
+/// The filesystem and environment are the run's (CLOUD-2904 AU30).
+pub fn reclaim(
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     home: &Path,
@@ -1063,22 +1050,9 @@ fn shim(marker: &str) -> String {
 /// written back. A script that cannot be READ is a could-not-look and is left
 /// alone, reported [`DisarmState::Foreign`] — the same direction [`reclaim`]
 /// takes on a surface it cannot parse.
-pub fn disarm(home: &Path, declared: &[Disarm], dry_run: bool) -> Result<Disarmed> {
-    disarm_in(
-        &crate::fsio::files::Disk,
-        home,
-        declared,
-        dry_run,
-        &hook::process_env,
-    )
-}
-
-/// [`disarm`] over an injected environment (CLOUD-2904).
 ///
-/// # Errors
-///
-/// As [`disarm`].
-pub(crate) fn disarm_in(
+/// The filesystem and environment are the run's (CLOUD-2904 AU30).
+pub fn disarm(
     files: &dyn crate::fsio::files::Files,
     home: &Path,
     declared: &[Disarm],
@@ -1133,8 +1107,13 @@ pub(crate) fn disarm_in(
 /// and the repair disagree about what `shimmed` means is the defect
 /// [`committed_events`] exists to make unwritable one surface over.
 #[must_use]
-pub fn disarmed(home: &Path, declared: &[Disarm]) -> Vec<DisarmedRow> {
-    disarm(home, declared, true).map_or_default(|out| out.rows)
+pub fn disarmed(
+    files: &dyn crate::fsio::files::Files,
+    home: &Path,
+    declared: &[Disarm],
+    env: &hook::EnvRead<'_>,
+) -> Vec<DisarmedRow> {
+    disarm(files, home, declared, true, env).map_or_default(|out| out.rows)
 }
 
 /// Link this clone's two commit hooks to `body`, a hook body the repository
@@ -1910,7 +1889,8 @@ mod tests {
             surface(&[&command, "somebody-elses-hook.sh"]).to_string(),
         )
         .unwrap();
-        let checked = reclaim(&dir, &home, true).unwrap();
+        let env = |key: &str| cache.env().var_os(key);
+        let checked = reclaim(&crate::fsio::files::Disk, &dir, &home, true, &env).unwrap();
         assert_eq!(
             checked.authoritative,
             hook::disposable_here(&cache, Some(&home))
@@ -1926,10 +1906,26 @@ mod tests {
         assert_eq!((checked.surfaces_read, checked.surfaces_written), (1, 0));
         assert!(!checked.recorded);
 
-        let done = reclaim(&dir, &home, false).unwrap();
+        let done = reclaim(&crate::fsio::files::Disk, &dir, &home, false, &env).unwrap();
         let wrote = usize::from(done.authoritative);
         assert_eq!((done.surfaces_read, done.surfaces_written), (1, wrote));
         assert_eq!(done.recorded, done.authoritative);
+    }
+
+    /// A disarm's posture is the RUN'S environment (CLOUD-2904 AU30): one the run
+    /// states kept is not disposable, whatever the host says.
+    /// Fails by: the posture read from the process's environment.
+    #[test]
+    fn a_disarms_posture_is_the_runs_environment() {
+        let home = scratch("disarm-runs-posture");
+        let cache = crate::config::ParseCache::off().with_host_env(
+            batten_ambient::host::HostEnv::default()
+                .set("BATTEN_ENVIRONMENT", "kept")
+                .unset("CLAUDE_CODE_REMOTE"),
+        );
+        let env = |key: &str| cache.env().var_os(key);
+        let done = disarm(&crate::fsio::files::Disk, &home, &[], true, &env).unwrap();
+        assert!(!done.authoritative);
     }
 
     /// A disarm carries the environment's own posture, whatever it declared.
@@ -1937,7 +1933,8 @@ mod tests {
     fn a_disarm_reports_whether_its_environment_is_disposable() {
         let cache = crate::config::ParseCache::off();
         let home = scratch("disarm-posture");
-        let done = disarm(&home, &[], true).unwrap();
+        let env = |key: &str| cache.env().var_os(key);
+        let done = disarm(&crate::fsio::files::Disk, &home, &[], true, &env).unwrap();
         assert_eq!(
             done.authoritative,
             hook::disposable_here(&cache, Some(&home))

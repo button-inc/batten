@@ -2861,6 +2861,7 @@ fn merged_from(
     command: &str,
     exclusive: bool,
 ) -> MergedTally {
+    let cache = crate::config::ParseCache::off();
     merged_from_in(
         &crate::fsio::files::Disk,
         home,
@@ -2868,7 +2869,7 @@ fn merged_from(
         harness,
         command,
         exclusive,
-        &hook::process_env,
+        &|key| cache.env().var_os(key),
     )
 }
 
@@ -2909,6 +2910,7 @@ fn merged_under(
     command: &str,
     exclusive: bool,
 ) -> MergedTally {
+    let cache = crate::config::ParseCache::off();
     merged_under_in(
         &crate::fsio::files::Disk,
         home,
@@ -2916,7 +2918,7 @@ fn merged_under(
         harness,
         command,
         exclusive,
-        &hook::process_env,
+        &|key| cache.env().var_os(key),
     )
 }
 
@@ -3095,7 +3097,9 @@ pub fn diagnose_hooks_in(
         // is the could-not-look arm — a report with nowhere to look must not
         // claim every declared script is absent.
         disarmed: declared.as_ref().map_or_default(|rows| {
-            home().map_or_else(Vec::new, |home| wiring::disarmed(&home, &rows.disarm))
+            home().map_or_else(Vec::new, |home| {
+                wiring::disarmed(cache.files(), &home, &rows.disarm, env)
+            })
         }),
     }
 }

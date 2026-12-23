@@ -2227,15 +2227,10 @@ pub(crate) fn user_config_path(
     user_config_path_in(harness, home, surface, &|key| cache.env().var_os(key))
 }
 
-/// An environment reader: the process's own in production, a fixture's in an
-/// in-process case (CLOUD-2904), since `set_var` is `unsafe`; it may borrow the
-/// run it reads from (`|key| cache.env().var_os(key)`).
+/// An environment reader, borrowing the run it reads from
+/// (`|key| cache.env().var_os(key)`): the host's in production, a fixture's in
+/// an in-process case (CLOUD-2904 AU30), since `set_var` is `unsafe`.
 pub type EnvRead<'a> = dyn Fn(&str) -> Option<std::ffi::OsString> + 'a;
-
-/// The process environment, as an [`EnvRead`].
-pub(crate) fn process_env(key: &str) -> Option<std::ffi::OsString> {
-    batten_ambient::host::var(key).map(std::ffi::OsString::from)
-}
 
 /// [`user_config_path`] over an injected environment.
 pub(crate) fn user_config_path_in(
