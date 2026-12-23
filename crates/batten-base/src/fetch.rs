@@ -106,8 +106,8 @@ const TIMEOUT_OVERRIDE: &str = "BATTEN_FETCH_TIMEOUT_MS";
 /// ambient environment on a path whose job is to fetch one artifact, and a
 /// usage error about a timeout knob would turn a typo somewhere in an
 /// operator's shell into a failed provision.
-fn bounds() -> (Duration, Duration) {
-    bounds_from(batten_ambient::host::var(TIMEOUT_OVERRIDE).as_deref())
+fn bounds(answering: &Answering) -> (Duration, Duration) {
+    bounds_from(answering.var(TIMEOUT_OVERRIDE).as_deref())
 }
 
 /// The decision [`bounds`] makes, over a value rather than over the process
@@ -200,11 +200,11 @@ const CA_BUNDLE: &str = "SSL_CERT_FILE";
 /// who named a bundle is telling us the fetch needs it, and carrying on with
 /// the vendored roots alone would fail later with a certificate error that says
 /// nothing about the typo.
-fn tls_config() -> Result<rustls::ClientConfig> {
+fn tls_config(answering: &Answering) -> Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    if let Some(path) = batten_ambient::host::var(CA_BUNDLE).filter(|at| !at.trim().is_empty()) {
+    if let Some(path) = answering.var(CA_BUNDLE).filter(|at| !at.trim().is_empty()) {
         use rustls_pki_types::pem::PemObject as _;
 
         for certificate in
@@ -277,7 +277,12 @@ pub fn get(answering: &Answering, url: &str, headers: &[(String, String)]) -> Re
 /// # Errors
 ///
 /// As [`get`], or the bound passed first.
-pub fn get_within(url: &str, headers: &[(String, String)], within: Duration) -> Result<Response> {
+pub fn get_within(
+    answering: &Answering,
+    url: &str,
+    headers: &[(String, String)],
+    within: Duration,
+) -> Result<Response> {
     let runtime = batten_ambient::runtime::shared()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let call = Call {
@@ -290,7 +295,7 @@ pub fn get_within(url: &str, headers: &[(String, String)], within: Duration) -> 
         credentials: &[],
     };
     runtime
-        .block_on(bound::total(within, Box::pin(exchange(&call))))
+        .block_on(bound::total(within, Box::pin(exchange(answering, &call))))
         .map_err(|_| anyhow::anyhow!("fetch: {url} did not answer within {within:?}"))
         .and_then(|answer| answer)
 }
@@ -488,7 +493,7 @@ pub fn spend(answering: &Answering, calls: &[Call<'_>]) -> Result<Vec<Response>>
     let answer = runtime.block_on(async {
         let mut answers = Vec::with_capacity(calls.len());
         for call in calls {
-            answers.push(Box::pin(exchange(call)).await?);
+            answers.push(Box::pin(exchange(answering, call)).await?);
         }
         Ok(answers)
     });
@@ -543,14 +548,14 @@ pub fn spend_together(answering: &Answering, calls: &[Call<'_>]) -> Result<Vec<R
                 .collect();
             if !declined.is_empty() {
                 let passed: Vec<Call<'_>> = declined.iter().map(|&at| calls[at]).collect();
-                for (at, answer) in declined.into_iter().zip(network(&passed)?) {
+                for (at, answer) in declined.into_iter().zip(network(answering, &passed)?) {
                     answers[at] = answer;
                 }
             }
             return Ok(answers);
         }
     }
-    network(calls)
+    network(answering, calls)
 }
 
 /// A stand-in's answer that a call is not its to answer, so the call goes to
@@ -567,13 +572,13 @@ impl std::fmt::Display for Declined {
 impl std::error::Error for Declined {}
 
 /// `calls` over the real transport, together on one runtime.
-fn network(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
+fn network(answering: &Answering, calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
     let runtime = batten_ambient::runtime::shared()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let answers = runtime.block_on(async {
         let mut pending: Vec<_> = calls
             .iter()
-            .map(|call| Some(Box::pin(exchange(call))))
+            .map(|call| Some(Box::pin(exchange(answering, call))))
             .collect();
         let mut done: Vec<Option<Result<Response>>> = calls.iter().map(|_| None).collect();
         std::future::poll_fn(|cx| {
@@ -675,6 +680,10 @@ pub struct Answering {
     /// The run's stand-in, if a case handed it one.
     #[cfg(any(test, debug_assertions))]
     remote: Option<SharedStandIn>,
+    /// The run's environment, which names the route (the proxy and its
+    /// bypass list), the trust roots and the bounds (CLOUD-2904 AU30); `None`
+    /// reads the process's until every caller states its run's.
+    env: Option<batten_ambient::host::HostEnv>,
 }
 
 impl Answering {
@@ -685,7 +694,22 @@ impl Answering {
         Self {
             #[cfg(any(test, debug_assertions))]
             remote: None,
+            env: None,
         }
+    }
+
+    /// This route under the run's environment `env`.
+    #[must_use]
+    pub fn with_env(mut self, env: batten_ambient::host::HostEnv) -> Self {
+        self.env = Some(env);
+        self
+    }
+
+    /// `$name` as this route's run states it.
+    fn var(&self, name: &str) -> Option<String> {
+        self.env
+            .as_ref()
+            .map_or_else(|| batten_ambient::host::var(name), |env| env.var(name))
     }
 
     /// A run answered by `remote` first; a call it declines ([`Declined`]) goes
@@ -695,6 +719,7 @@ impl Answering {
     pub fn by(remote: StandIn) -> Self {
         Self {
             remote: Some(std::sync::Arc::from(remote)),
+            env: None,
         }
     }
 
@@ -710,18 +735,14 @@ impl PartialEq for Answering {
     /// answered alike, and a closure has no other equality.
     fn eq(&self, other: &Self) -> bool {
         #[cfg(any(test, debug_assertions))]
-        {
-            match (&self.remote, &other.remote) {
-                (None, None) => true,
-                (Some(one), Some(two)) => std::sync::Arc::ptr_eq(one, two),
-                _ => false,
-            }
-        }
+        let remote = match (&self.remote, &other.remote) {
+            (None, None) => true,
+            (Some(one), Some(two)) => std::sync::Arc::ptr_eq(one, two),
+            _ => false,
+        };
         #[cfg(not(any(test, debug_assertions)))]
-        {
-            let _ = other;
-            true
-        }
+        let remote = true;
+        remote && self.env == other.env
     }
 }
 
@@ -753,16 +774,16 @@ const MAX_REDIRECTS: u8 = 10;
 ///
 /// Lower case first, then upper, which is the order every other client in this
 /// class resolves them in.
-fn proxy_for(host: &str) -> Option<hyper::Uri> {
+fn proxy_for(answering: &Answering, host: &str) -> Option<hyper::Uri> {
     let no_proxy = ["no_proxy", "NO_PROXY"]
         .into_iter()
-        .find_map(batten_ambient::host::var);
+        .find_map(|name| answering.var(name));
     if bypassed(host, no_proxy.as_deref()) {
         return None;
     }
     ["https_proxy", "HTTPS_PROXY"]
         .into_iter()
-        .find_map(batten_ambient::host::var)
+        .find_map(|name| answering.var(name))
         .filter(|raw| !raw.trim().is_empty())
         .and_then(|raw| raw.trim().parse().ok())
 }
@@ -783,8 +804,8 @@ fn proxy_for(host: &str) -> Option<hyper::Uri> {
 /// so a caller may probe a reserved name to ask "is anything at all proxied?"
 /// without a packet leaving the process.
 #[must_use]
-pub fn is_direct(host: &str) -> bool {
-    proxy_for(host).is_none()
+pub fn is_direct(answering: &Answering, host: &str) -> bool {
+    proxy_for(answering, host).is_none()
 }
 
 /// Whether `host` is reached directly rather than through a proxy.
@@ -844,6 +865,7 @@ fn bypassed(host: &str, no_proxy: Option<&str>) -> bool {
 /// proxy `proxy` names when one does (CLOUD-3135): the socket, the CONNECT
 /// tunnel and the handshake are tasks of one runtime, never tokio's.
 async fn dialled(
+    answering: &Answering,
     uri: &hyper::Uri,
     proxy: Option<hyper::Uri>,
     connect_timeout: Duration,
@@ -874,7 +896,7 @@ async fn dialled(
     if proxy.is_some() {
         tunnel(&mut stream, &format!("{host}:{port}")).await?;
     }
-    let mut config = tls_config()?;
+    let mut config = tls_config(answering)?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let session = compio::tls::TlsConnector::from(Arc::new(config))
         .connect(&host, stream)
@@ -979,7 +1001,7 @@ const PROXY_HEAD_LIMIT: usize = 8192;
 /// bound on it. Both are here rather than in the transport, because a redirect
 /// is the one place the transport's `https_only` cannot speak: it refuses the
 /// URL it is HANDED, and a 302 hands it a new one.
-async fn exchange(call: &Call<'_>) -> Result<Response> {
+async fn exchange(answering: &Answering, call: &Call<'_>) -> Result<Response> {
     let mut target = call.url.to_owned();
     // **THE HEADERS NARROW WHEN THE ORIGIN CHANGES** (review of #848). This replayed
     // `call.headers` verbatim on every hop, and `redirect_target` constrains only
@@ -1004,6 +1026,7 @@ async fn exchange(call: &Call<'_>) -> Result<Response> {
     for _hop in 0..=MAX_REDIRECTS {
         let carried = carried_to(call.headers, call.url, &path, call.credentials);
         let (answer, location) = Box::pin(one_exchange(
+            answering,
             &target,
             &carried,
             call.body,
@@ -1190,13 +1213,14 @@ fn resolve(base: &hyper::Uri, location: &str) -> Result<String> {
 /// case prove the bound ended the request by reading the cause rather than by
 /// timing the process (CLOUD-2059).
 async fn one_exchange(
+    answering: &Answering,
     url: &str,
     headers: &[(String, String)],
     body: Option<&[u8]>,
     direct: bool,
     (patch, delete): (bool, bool),
 ) -> Result<(Response, Option<String>)> {
-    let (connect_timeout, total_timeout) = bounds();
+    let (connect_timeout, total_timeout) = bounds(answering);
     let uri: hyper::Uri = url
         .parse()
         .map_err(|_| UsageError::raise("fetch: the URL will not parse".to_owned()))?;
@@ -1206,7 +1230,7 @@ async fn one_exchange(
     let proxy = if direct {
         None
     } else {
-        proxy_for(uri.host().unwrap_or_default())
+        proxy_for(answering, uri.host().unwrap_or_default())
     };
     // HTTPS ONLY, BY CONSTRUCTION: every session is TLS, so a plain-HTTP URL
     // fails its handshake rather than being sent in the clear.
@@ -1231,7 +1255,7 @@ async fn one_exchange(
     // above bounds only the first of the three, and a server that accepts and
     // then says nothing is exactly the case this one exists for.
     let exchange = async {
-        let io = dialled(&uri_for_dial, proxy, connect_timeout)
+        let io = dialled(answering, &uri_for_dial, proxy, connect_timeout)
             .await
             .map_err(|err| anyhow::anyhow!("fetch: the request failed: {err}"))?;
         sent(io, request)
@@ -1381,7 +1405,7 @@ mod tests {
         // cheapest thing that would go red if the provider were dropped or
         // swapped for one that cannot serve TLS 1.2 and 1.3.
         assert!(
-            tls_config().is_ok(),
+            tls_config(&Answering::network()).is_ok(),
             "the vendored provider must serve the default TLS versions"
         );
     }
@@ -1574,8 +1598,35 @@ mod tests {
     /// A loopback destination is always direct, whatever the environment says.
     #[test]
     fn a_loopback_destination_is_always_direct() {
-        assert!(is_direct("127.0.0.1"));
-        assert!(proxy_for("localhost").is_none());
+        let route = Answering::network().with_env(
+            batten_ambient::host::HostEnv::default()
+                .set("https_proxy", "http://proxy.invalid:3128")
+                .unset("no_proxy")
+                .unset("NO_PROXY"),
+        );
+        assert!(is_direct(&route, "127.0.0.1"));
+        assert!(proxy_for(&route, "localhost").is_none());
+    }
+
+    /// THE RUN'S ROUTE (CLOUD-2904 AU30): the proxy and its bypass list are
+    /// read from the environment the route carries, each way. Fails by: the
+    /// process's read, which answers both routes alike.
+    #[test]
+    fn a_routes_proxy_and_bypass_are_the_runs() {
+        let stated = |proxy: Option<&str>| {
+            let env = batten_ambient::host::HostEnv::default()
+                .unset("HTTPS_PROXY")
+                .set("no_proxy", "bypassed.example")
+                .unset("NO_PROXY");
+            Answering::network().with_env(match proxy {
+                Some(proxy) => env.set("https_proxy", proxy),
+                None => env.unset("https_proxy"),
+            })
+        };
+        let proxied = stated(Some("http://proxy.invalid:3128"));
+        assert!(!is_direct(&proxied, "api.example"));
+        assert!(is_direct(&proxied, "bypassed.example"));
+        assert!(is_direct(&stated(None), "api.example"));
     }
 
     #[test]

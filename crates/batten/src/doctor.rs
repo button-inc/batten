@@ -1089,9 +1089,11 @@ pub fn diagnose_egress(
     cache: &crate::config::ParseCache,
     answering: &crate::fetch::Answering,
 ) -> Egress {
+    // The route the run states (AU30): its proxy and bypass list.
+    let route = answering.clone().with_env(cache.env().into_owned());
     egress_of(
-        crate::fetch::is_direct(EGRESS_NEVER_FENCED_HOST),
-        crate::fetch::is_direct(EGRESS_RESOLVER_HOST),
+        crate::fetch::is_direct(&route, EGRESS_NEVER_FENCED_HOST),
+        crate::fetch::is_direct(&route, EGRESS_RESOLVER_HOST),
         || crate::provision::credential_quiet(cache, answering),
     )
 }

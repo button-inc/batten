@@ -2686,13 +2686,20 @@ fn write_distance(
 
 /// [`distance`] bounded by [`NOTICE_LOOKUP`]: `None` for a lookup that failed
 /// or did not answer in time. The thread left behind ends with the process.
-fn distance_bounded(repository: &str, tag: &str) -> Option<Distance> {
+fn distance_bounded(
+    cache: &crate::config::ParseCache,
+    repository: &str,
+    tag: &str,
+) -> Option<Distance> {
     // THE BUDGET IS A VALUE EACH READ IS HANDED (CLOUD-2692): every request
     // gets what is left of it and is dropped when it runs out, never left on a
     // thread this caller stopped waiting for.
     let deadline = std::time::Instant::now() + NOTICE_LOOKUP;
+    // The route is the run's: its proxy, trust roots and bounds (AU30).
+    let answering = fetch::Answering::network().with_env(cache.env().into_owned());
     distance(repository, tag, &|url| {
         fetch::get_within(
+            &answering,
             url,
             &[],
             deadline.saturating_duration_since(std::time::Instant::now()),
@@ -2858,7 +2865,7 @@ fn notice_once(
     if !speak && ask.record.is_none() {
         return Ok(());
     }
-    let found = distance_bounded(&releases_repository(cache), &tag);
+    let found = distance_bounded(cache, &releases_repository(cache), &tag);
     // THE RECORD FIRST, THEN THE STAMP: a stamp written over a record that did
     // not land would hide the gap for the whole window.
     match &found {
