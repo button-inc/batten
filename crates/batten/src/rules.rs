@@ -5581,11 +5581,13 @@ pub fn symbols_launcher(
     // cheap; making every fixture pay two runner spawns is not.
     let read = crate::pinned::cached(root);
     let pinned = match read {
-        crate::facts::Look::CouldNotLook => crate::pinned::repaired(cache.pins_memo(), root),
+        crate::facts::Look::CouldNotLook => {
+            crate::pinned::repaired(&cache.env(), cache.pins_memo(), root)
+        }
         other => other,
     };
     let installed = matches!(pinned, crate::facts::Look::Is(_))
-        .then(|| crate::pinned::installed_program(crate::symbols::ANALYSER))
+        .then(|| crate::pinned::installed_program(&cache.env(), crate::symbols::ANALYSER))
         .flatten();
     launcher_for(installed.as_deref())
 }
@@ -9015,8 +9017,8 @@ pub(crate) fn spawn_resolving<T>(
     let memo = cache.pins_memo();
     let toolchain = Toolchain {
         cached: crate::pinned::cached,
-        repaired: &|root| crate::pinned::repaired(memo, root),
-        re_resolved: &|root| crate::pinned::re_resolved(memo, root),
+        repaired: &|root| crate::pinned::repaired(&cache.env(), memo, root),
+        re_resolved: &|root| crate::pinned::re_resolved(&cache.env(), memo, root),
         outside: crate::pinned::outside,
         routed: crate::pinned::routed,
     };
@@ -9039,7 +9041,7 @@ struct Toolchain<'memo> {
     re_resolved: &'memo dyn Fn(&Path) -> crate::pinned::PinnedFacts,
     /// Whether this process stands outside the pinned toolchain
     /// ([`crate::pinned::outside`]).
-    outside: fn(&Path) -> bool,
+    outside: fn(&batten_ambient::host::HostEnv, &Path) -> bool,
     /// The argv that runs a program under the pinned toolchain from outside
     /// it ([`crate::pinned::routed`]).
     routed: fn(&Path, &str) -> Option<crate::pinned::Route>,
@@ -9048,13 +9050,13 @@ struct Toolchain<'memo> {
 /// The refusal of a pinned `program` no `PATH` entry holds (CLOUD-2904): a
 /// pointer naming the program and where the pin installs it, never a spawn
 /// through the pin's runner.
-fn pinned_off_path(program: &str) -> std::io::Error {
+fn pinned_off_path(env: &batten_ambient::host::HostEnv, program: &str) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::NotFound,
         format!(
             "{program} is pinned but on no PATH entry; the pin installs it under {}: \
              put that install's bin directory on PATH",
-            crate::pinned::install_store().display()
+            crate::pinned::install_store(env).display()
         ),
     )
 }
@@ -9141,7 +9143,7 @@ fn spawn_resolving_pinned<T>(
     // Through rustup's own `run`, never the pin's runner: batten work is never
     // routed through it.
     if let Some(root) = root
-        && (toolchain.outside)(root)
+        && (toolchain.outside)(&cache.env(), root)
         && let Some((runner, prefix)) = (toolchain.routed)(root, program)
     {
         let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
@@ -9150,12 +9152,12 @@ fn spawn_resolving_pinned<T>(
         }
     }
     let first = spawn_resolving_on_image(
+        (&cache.env(), &pinned),
         path.as_deref(),
         root,
         running.as_deref(),
         program,
         &extensions,
-        &pinned,
         &mut spawn,
     );
 
@@ -9192,6 +9194,7 @@ fn spawn_resolving_pinned<T>(
             // re-offering the image would spawn a file that just declined to
             // run (CLOUD-2386).
             return spawn_resolving_on(
+                &cache.env(),
                 path.as_deref(),
                 root.into(),
                 program,
@@ -9220,6 +9223,7 @@ fn spawn_resolving_pinned<T>(
 /// rung -1 has already had its turn by then. Keeping this arity also keeps every
 /// case written against it running unmodified.
 fn spawn_resolving_on<T>(
+    env: &batten_ambient::host::HostEnv,
     path: Option<&std::ffi::OsStr>,
     root: Option<&Path>,
     program: &str,
@@ -9227,7 +9231,7 @@ fn spawn_resolving_on<T>(
     pinned: &crate::pinned::PinnedFacts,
     spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    spawn_resolving_on_image(path, root, None, program, extensions, pinned, spawn)
+    spawn_resolving_on_image((env, pinned), path, root, None, program, extensions, spawn)
 }
 
 /// Whether a declared program names this engine, and so resolves to the running
@@ -9262,12 +9266,12 @@ fn image_unusable(error: &std::io::Error) -> bool {
 /// [`spawn_resolving_on`], plus the image that asked — the full ladder, rung -1
 /// included.
 fn spawn_resolving_on_image<T>(
+    (env, pinned): (&batten_ambient::host::HostEnv, &crate::pinned::PinnedFacts),
     path: Option<&std::ffi::OsStr>,
     root: Option<&Path>,
     running: Option<&Path>,
     program: &str,
     extensions: &[String],
-    pinned: &crate::pinned::PinnedFacts,
     mut spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     // RUNG -1: A DECLARED `batten` IS THE ENGINE ASKING ITSELF, SO THE ENGINE
@@ -9385,7 +9389,7 @@ fn spawn_resolving_on_image<T>(
             .and_then(|path| lookup_on(program, path, extensions))
             .is_none()
     {
-        return Err(pinned_off_path(program));
+        return Err(pinned_off_path(env, program));
     }
 
     let first = match spawn(program, &[]) {
@@ -15189,6 +15193,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
         let log = std::cell::RefCell::new(Vec::new());
         let out = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(path.as_os_str()),
             Some(Path::new("/nowhere")),
             "judge-stub",
@@ -15227,6 +15232,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
         let log = std::cell::RefCell::new(Vec::new());
         let err = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(path.as_os_str()),
             None,
             "stub",
@@ -15245,6 +15251,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         // A program that is genuinely absent keeps reporting as absent: the
         // lookup finds nothing, so the error never advances past rung 1.
         let absent = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(path.as_os_str()),
             None,
             "no-such-program-anywhere",
@@ -15273,6 +15280,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
         let log = std::cell::RefCell::new(Vec::new());
         let out = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(std::ffi::OsStr::new("")),
             None,
             &scanner.display().to_string(),
@@ -15305,6 +15313,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
         let log = std::cell::RefCell::new(Vec::new());
         let out = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(std::ffi::OsStr::new("")),
             Some(root.as_path()),
             "bin/checker",
@@ -15336,6 +15345,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let attempts = |pinned: &crate::pinned::PinnedFacts| {
             let log = std::cell::RefCell::new(Vec::new());
             let _out = spawn_resolving_on(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 Some(std::ffi::OsStr::new("")),
                 None,
                 "hk",
@@ -15409,6 +15419,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         let log = std::cell::RefCell::new(Vec::new());
         let _out = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(dir.as_os_str()),
             None,
             "hk",
@@ -15450,12 +15461,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     }
 
     /// This process carries the pin's environment.
-    fn inside(_: &Path) -> bool {
+    fn inside(_: &batten_ambient::host::HostEnv, _: &Path) -> bool {
         false
     }
 
     /// This process lacks a variable the pin composes.
-    fn outside(_: &Path) -> bool {
+    fn outside(_: &batten_ambient::host::HostEnv, _: &Path) -> bool {
         true
     }
 
@@ -15737,12 +15748,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         let log = std::cell::RefCell::new(Vec::new());
         let out = spawn_resolving_on_image(
+            (&batten_ambient::host::HostEnv::default().sealed(), &pinned),
             Some(std::ffi::OsStr::new(path)),
             None,
             running,
             program,
             &[".EXE".to_owned()],
-            &pinned,
             |program: &str, _extra: &[&str]| {
                 log.borrow_mut().push(program.to_owned());
                 if runnable == Some(program) {
@@ -15893,12 +15904,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let walk = |kind: std::io::ErrorKind| {
             let mut tried = Vec::new();
             let out = spawn_resolving_on_image(
+                (&batten_ambient::host::HostEnv::default().sealed(), &pinned),
                 Some(std::ffi::OsStr::new(on_path)),
                 None,
                 Some(image.as_path()),
                 crate::surface::BINARY,
                 &[".EXE".to_owned()],
-                &pinned,
                 |program: &str, _extra: &[&str]| -> std::io::Result<()> {
                     tried.push(program.to_owned());
                     Err(std::io::Error::from(kind))

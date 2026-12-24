@@ -448,14 +448,14 @@ pub fn record_exists(root: &Path) -> bool {
 /// failure to answer: the caller still gets the resolved set, and the next
 /// session resolves again.
 #[must_use]
-pub fn refresh(root: &Path) -> PinnedFacts {
-    let resolved = resolve(root);
+pub fn refresh(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts {
+    let resolved = resolve(env, root);
     if let Look::Is(programs) = &resolved {
         // Discarded deliberately: a record that could not be written is not a
         // failure to answer. The caller still gets the resolved set, and the next
         // session resolves again — which is the same could-not-look the reader
         // already handles.
-        let recorded = record(root, &configs(root), programs);
+        let recorded = record(root, &configs(env, root), programs);
         // A RECORD THAT CANNOT BE REWRITTEN IS REMOVED, never left stale: it
         // already answers nothing, and a stale one reads as a lapse to repair
         // on every later spawn (CLOUD-2904, once `resolve` read the install
@@ -479,8 +479,12 @@ pub fn refresh(root: &Path) -> PinnedFacts {
 ///
 /// Both share the one memo, so a root that asks either way asks once.
 #[must_use]
-pub fn re_resolved(memo: &std::sync::Mutex<Memo>, root: &Path) -> PinnedFacts {
-    memoised(memo, root, refresh)
+pub fn re_resolved(
+    env: &batten_ambient::host::HostEnv,
+    memo: &std::sync::Mutex<Memo>,
+    root: &Path,
+) -> PinnedFacts {
+    memoised(env, memo, root, |root| refresh(env, root))
 }
 
 /// [`refresh`], at most once per root per process, and only where a record
@@ -503,7 +507,11 @@ pub fn re_resolved(memo: &std::sync::Mutex<Memo>, root: &Path) -> PinnedFacts {
 /// A poisoned lock answers could-not-look rather than panicking: this is a repair,
 /// and a repair that kills the run is worse than one that declines.
 #[must_use]
-pub fn repaired(memo: &std::sync::Mutex<Memo>, root: &Path) -> PinnedFacts {
+pub fn repaired(
+    env: &batten_ambient::host::HostEnv,
+    memo: &std::sync::Mutex<Memo>,
+    root: &Path,
+) -> PinnedFacts {
     // NO RECORD IS NOT A STALE ONE, and this narrowing is what keeps the EAGER
     // repair from being a spawn storm. `cached` answers could-not-look for two
     // very different trees: one whose record stopped validating, and one that
@@ -527,7 +535,7 @@ pub fn repaired(memo: &std::sync::Mutex<Memo>, root: &Path) -> PinnedFacts {
     if !(record_is_stale(root) || record_lapsed(root)) {
         return Look::CouldNotLook;
     }
-    re_resolved(memo, root)
+    re_resolved(env, memo, root)
 }
 
 /// Whether this checkout's record is absent where session setup has already
@@ -570,11 +578,12 @@ fn record_lapsed(root: &Path) -> bool {
 /// two in-process cases, a lap and its hook — never answer from each other's
 /// repair.
 fn memoised(
+    env: &batten_ambient::host::HostEnv,
     memo: &std::sync::Mutex<Memo>,
     root: &Path,
     ask: impl FnOnce(&Path) -> PinnedFacts,
 ) -> PinnedFacts {
-    let at = (root.to_path_buf(), key(&configs(root)));
+    let at = (root.to_path_buf(), key(&configs(env, root)));
     if let Ok(seen) = memo.lock()
         && let Some(answer) = seen.get(&at)
     {
@@ -652,10 +661,10 @@ pub fn record(root: &Path, configs: &[PathBuf], programs: &BTreeSet<String>) -> 
 /// configuration stat'ed its whole install store. Nothing present is a real
 /// answer, and keys no record.
 #[must_use]
-pub fn configs(root: &Path) -> Vec<PathBuf> {
+pub fn configs(env: &batten_ambient::host::HostEnv, root: &Path) -> Vec<PathBuf> {
     let pin = root.join("rust-toolchain.toml");
     let mut paths: Vec<PathBuf> = pin.is_file().then_some(pin).into_iter().collect();
-    paths.extend(installed_versions(&install_store()));
+    paths.extend(installed_versions(&install_store(env)));
     paths
 }
 
@@ -705,10 +714,10 @@ fn installed_versions(installs: &Path) -> Vec<PathBuf> {
 /// own `RUSTUP_TOOLCHAIN` and a case may rewrite the pin. Both reads are a
 /// line of one file and one variable.
 #[must_use]
-pub fn outside(root: &Path) -> bool {
+pub fn outside(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
     outside_of(
         toolchain_pin(root).as_deref(),
-        batten_ambient::host::var("RUSTUP_TOOLCHAIN").as_deref(),
+        env.var("RUSTUP_TOOLCHAIN").as_deref(),
     )
 }
 
@@ -751,10 +760,10 @@ pub fn routed(root: &Path, program: &str) -> Option<Route> {
 /// is one it provides, whatever the record says; `cached` keeps its own
 /// meaning, minted or not, for `doctor`.
 #[must_use]
-pub fn provided(root: &Path) -> PinnedFacts {
+pub fn provided(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts {
     match cached(root) {
         Look::CouldNotLook => {
-            let installed = installed_programs(&installs_dir());
+            let installed = installed_programs(&installs_dir(env));
             if installed.is_empty() {
                 Look::CouldNotLook
             } else {
@@ -767,15 +776,15 @@ pub fn provided(root: &Path) -> PinnedFacts {
 
 /// The mediator's install store: `$MISE_DATA_DIR/installs`, else
 /// `$XDG_DATA_HOME/mise/installs`, else `~/.local/share/mise/installs`.
-fn installs_dir() -> PathBuf {
-    install_store()
+fn installs_dir(env: &batten_ambient::host::HostEnv) -> PathBuf {
+    install_store(env)
 }
 
 /// Where the pin's install store holds the program `name`: the first
 /// executable of that name among its tools' directories, or `None`.
 #[must_use]
-pub fn installed_program(name: &str) -> Option<PathBuf> {
-    install_dirs(&install_store())
+pub fn installed_program(env: &batten_ambient::host::HostEnv, name: &str) -> Option<PathBuf> {
+    install_dirs(&install_store(env))
         .into_iter()
         .map(|dir| dir.join(name))
         .find(|path| executable(path))
@@ -783,8 +792,8 @@ pub fn installed_program(name: &str) -> Option<PathBuf> {
 
 /// The pin's install store, for a pointer naming where a pinned program lives.
 #[must_use]
-pub fn install_store() -> PathBuf {
-    let var = |name: &str| batten_ambient::host::var(name).filter(|value| !value.is_empty());
+pub fn install_store(env: &batten_ambient::host::HostEnv) -> PathBuf {
+    let var = |name: &str| env.var(name).filter(|value| !value.is_empty());
     var("MISE_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| var("XDG_DATA_HOME").map(|data| PathBuf::from(data).join(MEDIATOR)))
@@ -832,8 +841,8 @@ fn install_dirs(installs: &Path) -> Vec<PathBuf> {
 /// mediator (CLOUD-2904): batten work is never routed through the pin's
 /// runner. Asking it (`env --json`, `bin-paths`) stat'ed 14,055 files of its
 /// installs per process. An empty store is could-not-look, as before.
-fn resolve(_root: &Path) -> PinnedFacts {
-    let programs = installed_programs(&installs_dir());
+fn resolve(env: &batten_ambient::host::HostEnv, _root: &Path) -> PinnedFacts {
+    let programs = installed_programs(&installs_dir(env));
     if programs.is_empty() {
         Look::CouldNotLook
     } else {
@@ -927,12 +936,27 @@ mod tests {
         let first = crate::config::ParseCache::off();
         let second = crate::config::ParseCache::off();
 
-        let once = memoised(first.pins_memo(), root, spy);
-        let again = memoised(first.pins_memo(), root, spy);
+        let once = memoised(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            first.pins_memo(),
+            root,
+            spy,
+        );
+        let again = memoised(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            first.pins_memo(),
+            root,
+            spy,
+        );
         assert_eq!(asked.get(), 1, "one run asks the toolchain once");
         assert_eq!(once, again, "and answers from its memo after");
 
-        let other = memoised(second.pins_memo(), root, spy);
+        let other = memoised(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            second.pins_memo(),
+            root,
+            spy,
+        );
         assert_eq!(
             asked.get(),
             2,
@@ -1226,7 +1250,11 @@ mod tests {
         ));
         std::fs::write(&config, "after").expect("config");
         assert!(record_is_stale(&root), "the premise: the record is stale");
-        let _ = repaired(&std::sync::Mutex::default(), &root);
+        let _ = repaired(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &std::sync::Mutex::default(),
+            &root,
+        );
         assert!(!record_is_stale(&root));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1330,7 +1358,8 @@ mod tests {
             "installs alone, with no pin file, still key a record"
         );
         assert!(
-            configs(&root).contains(&root.join("rust-toolchain.toml")),
+            configs(&batten_ambient::host::HostEnv::default().sealed(), &root)
+                .contains(&root.join("rust-toolchain.toml")),
             "the checkout's pin keys the record"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -1370,10 +1399,19 @@ mod tests {
             "[toolchain]\nchannel = \"1.100.1\"\n",
         )
         .expect("write the pin");
+        // THE TOOLCHAIN IS THE ONE THE ENVIRONMENT HANDED IN NAMES (AU30), so
+        // the process holding another channel cannot answer for the run.
         let under = |toolchain: &str| {
             with_env(
-                HostEnv::default().set("RUSTUP_TOOLCHAIN", toolchain),
-                || outside(&dir),
+                HostEnv::default().set("RUSTUP_TOOLCHAIN", "1.100.1"),
+                || {
+                    outside(
+                        &HostEnv::default()
+                            .sealed()
+                            .set("RUSTUP_TOOLCHAIN", toolchain),
+                        &dir,
+                    )
+                },
             )
         };
         assert!(!under("1.100.1"), "the pinned channel is inside");
@@ -1396,8 +1434,14 @@ mod tests {
             .expect("write the pin");
         };
         let memo = std::sync::Mutex::default();
-        let answered =
-            |name: &str| memoised(&memo, &dir, |_| Look::Is(BTreeSet::from([name.to_owned()])));
+        let answered = |name: &str| {
+            memoised(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &memo,
+                &dir,
+                |_| Look::Is(BTreeSet::from([name.to_owned()])),
+            )
+        };
         pin("1.100.0");
         assert_eq!(
             answered("first"),

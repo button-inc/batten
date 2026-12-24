@@ -26388,11 +26388,12 @@ fn unsupported_event_note(
 /// narrowing is the fact's whole cost story rather than a detail of the
 /// dispatch. `CouldNotLook` is the unread arm and it allows.
 fn pinned_for(
+    env: &batten_ambient::host::HostEnv,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> facts::Look<std::collections::BTreeSet<String>> {
     if policy.reads_pinned(envelope) {
-        pinned::provided(hook_authority_root())
+        pinned::provided(env, hook_authority_root())
     } else {
         facts::Look::CouldNotLook
     }
@@ -26912,7 +26913,7 @@ fn call_facts(
         dispatch_revision: dispatch_revision_for(envelope),
         dispatch_archive: dispatch_archive_for(cache.files(), envelope),
         row_rulings: row_rulings_for(cache.files(), envelope),
-        pinned: pinned_for(policy, envelope),
+        pinned: pinned_for(&cache.env(), policy, envelope),
         red_head: red_head_for(cache.files(), policy, envelope),
         commit_subject: commit_subject_for(files, policy, envelope),
         pathspec_status: pathspec_status_for(&cache.env(), policy, envelope),
@@ -31269,7 +31270,7 @@ impl session_setup::Steps for SessionSteps<'_> {
 
     fn repair(&mut self, rows: &[crate::config_model::Startup]) {
         let cache = self.cache;
-        let _ = crate::pinned::refresh(self.root);
+        let _ = crate::pinned::refresh(&cache.env(), self.root);
         // The built-in harness registration first, as `startup --repair` runs
         // it (CLOUD-2953): this is the path rows run on since CLOUD-2840.
         let _ = startup::registration(cache, cache.files(), self.root, true);

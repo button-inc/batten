@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "89db8bcf1dc2537a0585c0b98914006fb5891da25fb9560c19799e3729b6e75c" }
+engine = { source = "2c51024edbe129771bdc0dbb034c7727f9551a57db584a3c7403cc2f8cbea9b8" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23458,3 +23458,11 @@ file = "crates/batten-codemods/recipes/sweep-verbs-hand-the-runs-environment.tom
 [[codemod]]
 name = "sweep-cases-bind-a-sealed-environment"
 file = "crates/batten-codemods/recipes/sweep-cases-bind-a-sealed-environment.toml"
+
+[[codemod]]
+name = "pinned-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/pinned-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "pinned-readers-take-the-runs-environment"
+file = "crates/batten-codemods/recipes/pinned-readers-take-the-runs-environment.toml"
