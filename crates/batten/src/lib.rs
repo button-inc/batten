@@ -937,6 +937,10 @@ pub fn run(
             .and_then(|here| config::declared_forge(cache, &here));
         forge.with_forge(declared)
     };
+    // ITS ENVIRONMENT IS THE RUN'S (CLOUD-2904 AU30): the credential, the
+    // fixture directory and the route are read from the run's, never the
+    // process's.
+    let forge = forge.with_env(cache.env().into_owned());
     let fixture = &forge;
     // The store's drain, armed when a verb opens it, pushes with this run's
     // credential.

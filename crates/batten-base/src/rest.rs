@@ -930,7 +930,18 @@ impl Fixture {
     /// ([`crate::lease`] speaks git's smart-HTTP transport).
     #[must_use]
     pub fn credential(&self) -> Option<String> {
-        credential(self.forge.as_ref())
+        // THE RUN'S ENVIRONMENT HOLDS THE CREDENTIAL (CLOUD-2904 AU30): the
+        // variable is read from the environment the run's answerer states,
+        // never the process's, so two runs in one process each send their own.
+        pick(self.forge.as_ref()?, |name| self.answering.var(name))
+    }
+
+    /// This run with its environment stated (CLOUD-2904 AU30): the route, the
+    /// credential and the fixture directory are read from `env`.
+    #[must_use]
+    pub fn with_env(mut self, env: batten_ambient::host::HostEnv) -> Self {
+        self.answering = self.answering.with_env(env);
+        self
     }
 
     /// Whether this run's effective `nothing_graded` covers `status`
@@ -951,7 +962,7 @@ impl Fixture {
     fn dir(&self) -> Option<std::path::PathBuf> {
         self.dir
             .clone()
-            .or_else(|| batten_ambient::host::var(FIXTURE).map(std::path::PathBuf::from))
+            .or_else(|| self.answering.var(FIXTURE).map(std::path::PathBuf::from))
     }
 }
 
@@ -1800,10 +1811,19 @@ mod tests {
                 ..Forge::default()
             }))
         };
-        let (one, two) = (named("BATTEN_REST_ONE"), named("BATTEN_REST_TWO"));
-        let env = batten_ambient::host::HostEnv::default()
+        // THE TOKEN IS THE RUN'S ENVIRONMENT'S (AU30): each run states its
+        // own, while the process names others that neither run may send.
+        let stated = batten_ambient::host::HostEnv::default()
+            .sealed()
             .set("BATTEN_REST_ONE", "token-one")
             .set("BATTEN_REST_TWO", "token-two");
+        let (one, two) = (
+            named("BATTEN_REST_ONE").with_env(stated.clone()),
+            named("BATTEN_REST_TWO").with_env(stated),
+        );
+        let env = batten_ambient::host::HostEnv::default()
+            .set("BATTEN_REST_ONE", "process-one")
+            .set("BATTEN_REST_TWO", "process-two");
         let bearer = |fixture: &Fixture| {
             headers(fixture, None, false)
                 .into_iter()
