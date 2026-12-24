@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "59c53d24e41fdd34b6aec536d0d458a1833d8c538145ae33ad7a076df42d6d4b" }
+engine = { source = "c0f961bd090d20ce86ef206f76c1c05be267173daa6ec7108c7d2f88f845a965" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23470,3 +23470,7 @@ file = "crates/batten-codemods/recipes/pinned-readers-take-the-runs-environment.
 [[codemod]]
 name = "lap-settings-read-the-runs-environment"
 file = "crates/batten-codemods/recipes/lap-settings-read-the-runs-environment.toml"
+
+[[codemod]]
+name = "children-take-the-runs-environment"
+file = "crates/batten-codemods/recipes/children-take-the-runs-environment.toml"

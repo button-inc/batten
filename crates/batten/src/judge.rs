@@ -243,7 +243,7 @@ pub fn invoke(
     // where rung 3 must read one from.
     let mut child =
         crate::rules::spawn_resolving(cache, Some(Path::new(".")), program, |program, extra| {
-            batten_ambient::process::declared(program)
+            batten_ambient::process::declared_in(&cache.env(), program)
                 .args(extra)
                 .args(arguments)
                 .stdin(std::process::Stdio::piped())

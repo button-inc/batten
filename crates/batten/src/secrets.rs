@@ -1228,7 +1228,7 @@ fn run_once(
     // failed to read, and echoing a child's stream would put output Batten
     // never shaped onto Batten's own (§6).
     let spawn = |program: &str, leading: &[&str]| {
-        batten_ambient::process::declared(program)
+        batten_ambient::process::declared_in(&cache.env(), program)
             .args(leading)
             .args(SCANNER_FLAGS)
             .args(batch)
@@ -1258,7 +1258,7 @@ fn run_once(
         // the `OsStr` it is and forgo a resolution whose two rungs both need a
         // `str`. Unreachable in practice — `provision` builds this path from the
         // config's own text — and a silent skip would be the worse failure.
-        None => batten_ambient::process::declared(binary)
+        None => batten_ambient::process::declared_in(&cache.env(), binary)
             .args(SCANNER_FLAGS)
             .args(batch)
             .current_dir(root)

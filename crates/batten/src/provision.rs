@@ -1314,7 +1314,7 @@ pub fn exec_launcher(
         ))
     })?;
 
-    let mut command = batten_ambient::process::declared(&launch.exec);
+    let mut command = batten_ambient::process::declared_in(&cache.env(), &launch.exec);
     // THE NAME IT WAS CALLED BY, NOT THE CACHED FILE'S (CLOUD-2093). The kernel
     // hands this process the path the launcher was invoked by, and a multicall
     // tool picks its personality from `argv[0]`: mise's shims are symlinks to

@@ -165,7 +165,7 @@ pub fn fire(
             Some(Path::new(".")),
             program,
             |program, extra| {
-                batten_ambient::process::declared(program)
+                batten_ambient::process::declared_in(&cache.env(), program)
                     .args(extra)
                     .args(args)
                     .stdin(Stdio::null())

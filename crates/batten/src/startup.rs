@@ -278,7 +278,7 @@ fn ran_clean(
     let (program, operands) = argv.split_first()?;
     let rest: Vec<&str> = operands.iter().map(String::as_str).collect();
     crate::rules::spawn_resolving(cache, Some(root), program, |program, extra| {
-        let mut command = batten_ambient::process::declared(program);
+        let mut command = batten_ambient::process::declared_in(&cache.env(), program);
         command
             .args(extra)
             .args(&rest)

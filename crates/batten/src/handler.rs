@@ -662,7 +662,7 @@ fn run_one(
     // row does.
     let spawned = crate::capture::spawned(|| {
         crate::rules::spawn_resolving(cache, Some(root), program, |program, extra| {
-            let mut builder = batten_ambient::process::compio_declared(program);
+            let mut builder = batten_ambient::process::compio_declared_in(&cache.env(), program);
             builder.args(extra).args(args).current_dir(root);
             let _ = builder.stdin(Stdio::piped());
             let _ = builder.stdout(Stdio::piped());

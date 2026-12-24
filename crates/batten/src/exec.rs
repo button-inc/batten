@@ -3787,7 +3787,8 @@ fn piped_child(
 ) -> std::io::Result<compio::process::Child> {
     {
         crate::rules::spawn_resolving(cache, resolve_root, program, |resolved, extra| {
-            let mut command = batten_ambient::process::compio_declared(OsString::from(resolved));
+            let mut command =
+                batten_ambient::process::compio_declared_in(&cache.env(), OsString::from(resolved));
             command
                 .args(extra.iter().map(OsString::from))
                 .args(args)
@@ -4478,7 +4479,8 @@ fn spawn_child(
 ) -> Result<compio::process::Child> {
     let spawned =
         crate::rules::spawn_resolving(cache, Some(tools_root), program, |program, extra| {
-            let mut builder = batten_ambient::process::compio_declared(OsString::from(program));
+            let mut builder =
+                batten_ambient::process::compio_declared_in(&cache.env(), OsString::from(program));
             builder
                 .args(extra.iter().map(OsString::from))
                 .args(args.iter().map(OsString::from));
@@ -4491,7 +4493,7 @@ fn spawn_child(
             // THROUGH THE SAME DECLARED FILTER (C6b): applied after it, a stated
             // variable the row never declared reached the unit, which an inherited
             // one never does, and the in-process lap recorded a blind receipt.
-            for (name, value) in batten_ambient::host::overrides() {
+            for (name, value) in cache.env().stated() {
                 match value {
                     Some(_) if !declared_for(published, &name) => {}
                     Some(value) => {
