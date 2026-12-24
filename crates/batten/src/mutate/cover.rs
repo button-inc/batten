@@ -79,10 +79,14 @@ pub fn target_args(binaries: &BTreeSet<&str>, mutated_file: &str) -> Vec<String>
 /// # Errors
 ///
 /// The checkout cannot be listed, or a source cannot be copied.
-pub fn pristine(root: &Path, dest: &Path) -> Result<String> {
+pub fn pristine(
+    host_env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    dest: &Path,
+) -> Result<String> {
     let _ = std::fs::remove_dir_all(dest);
     let mut digest = blake3::Hasher::new();
-    for path in checkout_files(root)? {
+    for path in checkout_files(host_env, root)? {
         let to = dest.join(&path);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
@@ -120,9 +124,9 @@ pub fn pristine(root: &Path, dest: &Path) -> Result<String> {
 /// # Errors
 ///
 /// The checkout cannot be listed, or a source cannot be read.
-pub fn source_digest(root: &Path) -> Result<String> {
+pub fn source_digest(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<String> {
     let mut digest = blake3::Hasher::new();
-    for path in rust_sources(root)? {
+    for path in rust_sources(host_env, root)? {
         // STREAMED (S1): the path, a NUL, the bytes chunk by chunk, a NUL, as
         // `pristine` digests its copy.
         digest.update(path.as_bytes());
@@ -143,9 +147,9 @@ pub fn source_digest(root: &Path) -> Result<String> {
 /// IGNORED AND LINKED FILES TOO (CLOUD-2927 item 2): a git-ignored source a
 /// build compiles, or a file under a symlinked directory, was in no snapshot
 /// and so in no key.
-fn checkout_files(root: &Path) -> Result<Vec<String>> {
+fn checkout_files(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
     let mut paths: BTreeSet<String> = crate::git::tracked_paths(root)?.into_iter().collect();
-    paths.extend(crate::git::changed_paths(root)?);
+    paths.extend(crate::git::changed_paths(host_env, root)?);
     // A LINK OUT OF THE CHECKOUT IS NOT ITS TREE (CLOUD-2959): a harness's
     // live transcript, once linked in, moved every snapshot, so no digest was
     // ever recalled, lap after lap. A link landing inside the checkout is still followed.
@@ -182,8 +186,8 @@ fn is_rust(path: &str) -> bool {
 }
 
 /// Every Rust file the checkout tracks or has changed that exists, sorted.
-fn rust_sources(root: &Path) -> Result<Vec<String>> {
-    Ok(checkout_files(root)?
+fn rust_sources(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
+    Ok(checkout_files(host_env, root)?
         .into_iter()
         .filter(|path| is_rust(path))
         .collect())
@@ -385,9 +389,15 @@ mod tests {
         .unwrap();
         std::fs::write(repo.join("src/new.rs"), "fn n() {}\n").unwrap();
         let dest = dir.join("pristine");
-        let listed_over = source_digest(&repo).unwrap();
+        let listed_over =
+            source_digest(&batten_ambient::host::HostEnv::default().sealed(), &repo).unwrap();
         assert_eq!(
-            pristine(&repo, &dest).unwrap(),
+            pristine(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &repo,
+                &dest
+            )
+            .unwrap(),
             listed_over,
             "the snapshot's digest is the checkout's when nothing moved"
         );
@@ -408,14 +418,14 @@ mod tests {
             "the snapshot does not follow the checkout"
         );
         assert_ne!(
-            source_digest(&repo).unwrap(),
+            source_digest(&batten_ambient::host::HostEnv::default().sealed(), &repo).unwrap(),
             listed_over,
             "an edit since the listing moves the digest the sweep checks"
         );
         std::fs::write(repo.join("notes.txt"), "moved\n").unwrap();
         std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
         assert_eq!(
-            source_digest(&repo).unwrap(),
+            source_digest(&batten_ambient::host::HostEnv::default().sealed(), &repo).unwrap(),
             listed_over,
             "a non-source edit does not"
         );
@@ -456,7 +466,12 @@ mod tests {
             std::fs::write(repo.join(path), "x").unwrap();
         }
         let dest = dir.join("pristine");
-        pristine(&repo, &dest).unwrap();
+        pristine(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &repo,
+            &dest,
+        )
+        .unwrap();
         assert!(dest.join("src/gen.rs").is_file(), "an ignored source");
         assert!(
             dest.join("src/target/t.rs").is_file(),
@@ -510,7 +525,12 @@ mod tests {
         symlink(&outside.join("live.jsonl"), &repo.join("transcript.jsonl")).unwrap();
         symlink(&outside, &repo.join("tasks")).unwrap();
         let dest = dir.join("pristine");
-        pristine(&repo, &dest).unwrap();
+        pristine(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &repo,
+            &dest,
+        )
+        .unwrap();
         assert!(dest.join("src/a.rs").is_file(), "the checkout's own file");
         assert!(!dest.join("transcript.jsonl").exists(), "a file linked out");
         assert!(!dest.join("tasks").exists(), "a directory linked out");

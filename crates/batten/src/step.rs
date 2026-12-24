@@ -841,13 +841,20 @@ fn at_commit(
         .and_then(|row| row.inputs)
     {
         Some(inputs) => {
-            crate::git::staged_paths(root).ok()?.is_empty()
+            crate::git::staged_paths(&cache.env(), root)
+                .ok()?
+                .is_empty()
                 && crate::git::index_facts(root, &inputs)
                     .ok()?
                     .values()
                     .all(|fact| fact.diverged.is_empty() && fact.untracked.is_empty())
         }
-        None => crate::git::status_fact(root).ok()?.uncommitted == 0,
+        None => {
+            crate::git::status_fact(&cache.env(), root)
+                .ok()?
+                .uncommitted
+                == 0
+        }
     };
     if clean {
         let head = crate::git::head_commit(root).ok()?;
@@ -6712,9 +6719,9 @@ pub fn run_graph_staged(
     let here = std::env::current_dir().context("step graph: no working directory")?;
     // THE COMMIT'S RANGE, `HEAD` TO THE INDEX: the paths a `${FILES}` row is
     // handed, so a hook judges what the commit changes and nothing else.
-    let index = crate::gitwrite::index_commit(&here)?;
+    let index = crate::gitwrite::index_commit(&cache.env(), &here)?;
     let range = (crate::git::head_commit(&here)?, index.clone());
-    if crate::git::unstaged(&here)? == 0 {
+    if crate::git::unstaged(&cache.env(), &here)? == 0 {
         return run_graph_over(
             cache,
             run_suite,
@@ -6725,7 +6732,7 @@ pub fn run_graph_staged(
             err,
         );
     }
-    let tree = crate::lap_tree::staged(&here, &index)?;
+    let tree = crate::lap_tree::staged(&cache.env(), &here, &index)?;
     std::env::set_current_dir(&tree.dir)
         .with_context(|| format!("step graph: {} will not enter", tree.dir.display()))?;
     let ran = run_graph_over(
@@ -8124,7 +8131,12 @@ mod tests {
             "chore: seed",
         )
         .expect("a commit");
-        let (lap, _) = crate::lap_tree::provision(&owner, "HEAD").expect("a lap tree");
+        let (lap, _) = crate::lap_tree::provision(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &owner,
+            "HEAD",
+        )
+        .expect("a lap tree");
         let tree = lap.dir.clone();
         std::fs::write(
             owner.join(crate::config_model::CONFIG_FILE),

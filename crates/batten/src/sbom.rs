@@ -1580,8 +1580,12 @@ fn component_counts(
 /// it derived (CLOUD-2907 H11): the state directory, under HEAD's tree id, and
 /// only for a clean tree, so a document is never read for bytes it was not
 /// derived from. `None` for a dirty tree or one whose state will not resolve.
-fn kept_document(root: &Path, derived: &Path) -> Option<PathBuf> {
-    if !crate::git::changed_paths(root).ok()?.is_empty() {
+fn kept_document(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    derived: &Path,
+) -> Option<PathBuf> {
+    if !crate::git::changed_paths(env, root).ok()?.is_empty() {
         return None;
     }
     let tree = crate::git::tree_of(root, "HEAD").ok()?;
@@ -1597,8 +1601,13 @@ fn kept_document(root: &Path, derived: &Path) -> Option<PathBuf> {
 
 /// Keep `--record`'s first derivation for `--conformance` to read
 /// ([`kept_document`]). Best effort: a document not kept is derived again.
-fn keep_for_conformance(files: &dyn crate::fsio::files::Files, root: &Path, derived: &Path) {
-    let Some(kept) = kept_document(root, derived) else {
+fn keep_for_conformance(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    derived: &Path,
+) {
+    let Some(kept) = kept_document(env, root, derived) else {
         return;
     };
     if let Some(dir) = kept.parent()
@@ -1631,7 +1640,7 @@ fn record_inventory(
         let (spdx, cdx) = (PathBuf::from(spdx), PathBuf::from(cdx));
         let metadata = derive_tree(cache, cache.files(), declared, root, &spdx, &cdx)?;
         if run == "one" {
-            keep_for_conformance(&crate::fsio::files::Disk, root, &spdx);
+            keep_for_conformance(&cache.env(), &crate::fsio::files::Disk, root, &spdx);
         }
         let (Some(spdx), Some(cdx)) = (
             read_json(&crate::fsio::files::Disk, &spdx),
@@ -1709,7 +1718,7 @@ fn record_conformance(
     let derived = PathBuf::from(spdx);
     // `--record`'s document for this clean tree, when it kept one: the same
     // derivation, so conformance reads it rather than deriving a third time.
-    let spdx = match kept_document(root, &derived) {
+    let spdx = match kept_document(&cache.env(), root, &derived) {
         Some(kept) if kept.is_file() => kept,
         _ => {
             derive_tree(cache, files, declared, root, &derived, Path::new(&cdx))?;
@@ -1841,7 +1850,11 @@ mod tests {
             panic!("commit it");
         };
         let derived = Path::new("/scratch/sbom/subject.spdx.json");
-        let Some(kept) = kept_document(&repo, derived) else {
+        let Some(kept) = kept_document(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &repo,
+            derived,
+        ) else {
             panic!("a clean tree keeps a document");
         };
         let Ok(tree) = crate::git::tree_of(&repo, "HEAD") else {
@@ -1852,7 +1865,11 @@ mod tests {
             panic!("edit the tracked file");
         };
         assert_eq!(
-            kept_document(&repo, derived),
+            kept_document(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &repo,
+                derived
+            ),
             None,
             "a dirty tree keeps nothing"
         );

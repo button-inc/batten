@@ -139,7 +139,8 @@ fn a_linked_worktree_counts_its_own_files_rather_than_the_main_checkouts() {
     );
 
     assert_eq!(
-        batten::git::uncommitted(&linked).expect("count the uncommitted paths"),
+        batten::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &linked)
+            .expect("count the uncommitted paths"),
         0,
         "a linked worktree is judged by its own files"
     );
@@ -174,7 +175,8 @@ fn a_submodule_is_not_counted_as_an_uncommitted_path() {
     );
 
     assert_eq!(
-        batten::git::uncommitted(&dir).expect("count the uncommitted paths"),
+        batten::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+            .expect("count the uncommitted paths"),
         0,
         "a checked-out submodule is not uncommitted work"
     );
@@ -182,7 +184,8 @@ fn a_submodule_is_not_counted_as_an_uncommitted_path() {
     // The other direction, so the skip is narrow rather than a blanket silence.
     std::fs::write(dir.join("tests/own.bats"), bats("own one edited")).unwrap();
     assert_eq!(
-        batten::git::uncommitted(&dir).expect("count the uncommitted paths"),
+        batten::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+            .expect("count the uncommitted paths"),
         1,
         "an ordinary unstaged edit is still counted"
     );

@@ -1793,8 +1793,11 @@ fn a_comment_edit_derives_no_case_digest() {
     let store = schema::Derived::at(&common::scratch("mutate-schema-comment-state"), "build");
     let none = std::collections::BTreeMap::new();
     let derive = || {
-        let index = schema::dependency_index(&schema::Sources::new(&root), &format)
-            .expect("index the fixture");
+        let index = schema::dependency_index(
+            &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &format,
+        )
+        .expect("index the fixture");
         let cases: std::collections::BTreeMap<schema::Case, schema::Ran> = [
             ("adds", &["adds", "add", "five"][..]),
             ("compares", &["compares", "same"][..]),
@@ -1809,7 +1812,8 @@ fn a_comment_edit_derives_no_case_digest() {
             )
         })
         .collect();
-        let sources = schema::Sources::new(&root);
+        let sources =
+            schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
         let digests =
             schema::test_digests_stored(&sources, &index, &format.dirs, &cases, (&none, &store));
         assert!(digests.values().all(Option::is_some), "{digests:?}");

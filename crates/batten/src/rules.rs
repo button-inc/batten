@@ -2569,7 +2569,7 @@ fn run(
     // THE TOOL VERDICTS (CLOUD-1171) — `forge_facts`' mechanism with a different
     // key, extracted for the same reason.
     let tool_verdicts = tool_facts(cache.files(), rules, root);
-    let plan = plan_facts(rules, root);
+    let plan = plan_facts(&cache.env(), rules, root);
     let minted = minted_facts(cache.files(), rules, root, now);
     // THE CAPTURED REDUCTIONS (CLOUD-1188) — guarded on the declaration for
     // `forge_facts`' reason, and here the guard matters more: resolving this
@@ -4558,7 +4558,7 @@ fn git_facts_within(
             .flatten(),
         status: declared_reads
             .contains(&GitRead::Status)
-            .then(|| crate::git::status_fact(root).ok())
+            .then(|| crate::git::status_fact(env, root).ok())
             .flatten(),
         remote: declared_reads
             .contains(&GitRead::Remote)
@@ -5332,8 +5332,14 @@ fn forge_facts(
 /// unwritable: the id nobody could acquire is exactly the id the module needs to
 /// name. A plan nobody could read and a plan with nothing wrong are otherwise
 /// identical on the decision surface, which is what this row exists to prevent.
-fn plan_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, Option<crate::hk::Planned>>> {
-    plan_facts_from(rules, root, crate::hk::acquire)
+fn plan_facts(
+    env: &batten_ambient::host::HostEnv,
+    rules: &[Rule],
+    root: &Path,
+) -> Option<BTreeMap<String, Option<crate::hk::Planned>>> {
+    plan_facts_from(rules, root, |root, query| {
+        crate::hk::acquire(env, root, query)
+    })
 }
 
 /// [`plan_facts`] over an injected plan runner, so the arm that KEEPS a taken
@@ -16900,7 +16906,10 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             &dir,
         );
         assert_eq!(facts.head, crate::git::head_fact(&dir).ok());
-        assert_eq!(facts.status, crate::git::status_fact(&dir).ok());
+        assert_eq!(
+            facts.status,
+            crate::git::status_fact(&batten_ambient::host::HostEnv::default().sealed(), &dir).ok()
+        );
         assert_eq!(facts.remote, crate::git::remote_fact(&dir).ok());
         assert_eq!(facts.worktrees, crate::git::worktree_fact(&dir).ok());
         assert_eq!(facts.refs, crate::git::ref_facts(&dir, &refs).ok());
@@ -17707,14 +17716,15 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             }],
             ..blank("p", RuleKind::Policy)
         };
-        let taken = plan_facts(&[row], &dir).map(|plans| {
+        let sealed = batten_ambient::host::HostEnv::default().sealed();
+        let taken = plan_facts(&sealed, &[row], &dir).map(|plans| {
             plans
                 .into_iter()
                 .map(|(id, plan)| (id, plan.is_some()))
                 .collect::<Vec<_>>()
         });
         assert_eq!(taken, Some(vec![(String::from("q"), false)]));
-        assert!(plan_facts(&[blank("p", RuleKind::Policy)], &dir).is_none());
+        assert!(plan_facts(&sealed, &[blank("p", RuleKind::Policy)], &dir).is_none());
     }
 
     /// A plan the runner DID take is kept under its id, whatever the runner

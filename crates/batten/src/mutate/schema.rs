@@ -64,13 +64,18 @@ pub struct Sources {
     /// Each case's [`Parts`], where this tree was opened to collect them
     /// ([`Sources::collecting`]); none otherwise.
     parts: Option<std::sync::Mutex<std::collections::BTreeMap<Case, Parts>>>,
+    /// The environment the run states, under which this tree's working
+    /// state (the index git names) is read ([`Sources::host_env`]).
+    host_env: batten_ambient::host::HostEnv,
 }
 
 impl Sources {
-    /// The tree at `root`, nothing read yet.
+    /// The tree at `root` as the run stating `host_env` sees it, nothing read
+    /// yet.
     #[must_use]
-    pub fn new(root: &std::path::Path) -> Self {
+    pub fn new(host_env: &batten_ambient::host::HostEnv, root: &std::path::Path) -> Self {
         Self {
+            host_env: host_env.clone(),
             root: root.to_path_buf(),
             read: std::sync::Mutex::default(),
             derivations: std::sync::atomic::AtomicUsize::new(0),
@@ -87,11 +92,17 @@ impl Sources {
     /// parts of the digests taken over its own tree, and never those another
     /// run takes meanwhile.
     #[must_use]
-    pub fn collecting(root: &std::path::Path) -> Self {
+    pub fn collecting(host_env: &batten_ambient::host::HostEnv, root: &std::path::Path) -> Self {
         Self {
             parts: Some(std::sync::Mutex::default()),
-            ..Self::new(root)
+            ..Self::new(host_env, root)
         }
+    }
+
+    /// The environment the run states, under which this tree is read.
+    #[must_use]
+    pub fn host_env(&self) -> &batten_ambient::host::HostEnv {
+        &self.host_env
     }
 
     /// Every case's [`Parts`] collected so far, taken; none where this tree
@@ -8505,7 +8516,7 @@ fn keep_leftovers(
     state: &std::path::Path,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
-    let (leftovers, derived) = seal_leftovers(stores, &state.join("reach"))?;
+    let (leftovers, derived) = seal_leftovers(&cache.env(), stores, &state.join("reach"))?;
     // WHAT IT DERIVED, SAID WHERE IT DERIVED ANY (CLOUD-2904): a null
     // relaunch derives none and says nothing, and this count, never the
     // stage's seconds, is how a gate sees one that did.
@@ -8537,6 +8548,7 @@ fn keep_leftovers(
 ///
 /// The context does not parse, or a record cannot be read or written.
 fn seal_leftovers(
+    host_env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
 ) -> anyhow::Result<(usize, usize)> {
@@ -8583,7 +8595,7 @@ fn seal_leftovers(
                 .beside(shared_store())
                 .with_twin(Derived::shared(build))
         });
-    let sources = Sources::new(&context.root);
+    let sources = Sources::new(host_env, &context.root);
     let digests = case_digests(
         &sources,
         executed.keys(),
@@ -8700,6 +8712,7 @@ fn records_held(stores: &dyn batten_facts::unit_store::Stores, base: &std::path:
 /// [`sealing_at`] admits, recording each seal in `sealed_at`. It never ends of
 /// itself; the suite's drive drops it.
 async fn seal_while_running(
+    host_env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     in_flight: &InFlight<'_>,
@@ -8714,7 +8727,7 @@ async fn seal_while_running(
         }
         // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the stage-end seal
         // takes every record regardless.
-        if seal_leftovers(stores, base).is_ok() {
+        if seal_leftovers(host_env, stores, base).is_ok() {
             (in_flight.handed)(base, finished);
             if let Ok(mut sealed) = sealed_at.lock() {
                 sealed.push(finished);
@@ -8726,7 +8739,10 @@ async fn seal_while_running(
 /// One suite run, with the in-flight watcher beside it when one is asked for:
 /// the run's answer, and the finished-record counts the watcher sealed at.
 fn suite_watched(
-    stores: &dyn batten_facts::unit_store::Stores,
+    (cache, stores): (
+        &crate::config::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+    ),
     run_suite: &RunSuite,
     work: &std::path::Path,
     base: &std::path::Path,
@@ -8734,13 +8750,15 @@ fn suite_watched(
     env: &[(String, String)],
     in_flight: Option<&InFlight<'_>>,
 ) -> (anyhow::Result<super::Ran>, Vec<usize>) {
+    let host_env = &cache.env();
     let sealed_at = std::sync::Mutex::new(Vec::new());
     // THE WATCHER IS A FUTURE ON THE SUITE'S OWN RUNTIME (CLOUD-3135), dropped
     // when the suite's drive ends: every `WATCH_PAUSE` it recounts the finished
     // records and seals from `floor` on, never a thread parked beside the run.
     let watching = in_flight.map(|in_flight| {
-        Box::pin(seal_while_running(stores, base, in_flight, &sealed_at))
-            as crate::capture::Watching<'_>
+        Box::pin(seal_while_running(
+            host_env, stores, base, in_flight, &sealed_at,
+        )) as crate::capture::Watching<'_>
     });
     let ran = run_suite.reach().run((work, base), args, env, watching);
     let mut sealed = sealed_at.into_inner().unwrap_or_default();
@@ -8750,7 +8768,9 @@ fn suite_watched(
     // sealed now and was not handed is handed once, whatever the count.
     if let Some(in_flight) = in_flight {
         let held = records_held(stores, base);
-        if held > sealed.last().copied().unwrap_or(0) && seal_leftovers(stores, base).is_ok() {
+        if held > sealed.last().copied().unwrap_or(0)
+            && seal_leftovers(host_env, stores, base).is_ok()
+        {
             (in_flight.handed)(base, held);
             sealed.push(held);
         }
@@ -9234,11 +9254,11 @@ pub fn record_reach(
     // watcher seals the finished passing records each time their count
     // reaches the next threshold and hands the reach directory off, so a
     // container reclaimed mid-suite loses fewer than half of them.
+    let seams = (cache, stores);
     let mut suite = || -> anyhow::Result<bool> {
         empty_scratch_parent(target)?;
         let shown = Shown::originals(root, work, rendered)?;
-        let (ran, sealed_at) =
-            suite_watched(stores, run_suite, work, &base, &args, &env, in_flight);
+        let (ran, sealed_at) = suite_watched(seams, run_suite, work, &base, &args, &env, in_flight);
         drop(shown);
         for k in sealed_at {
             advance!(
@@ -9325,9 +9345,12 @@ const SEALED: &str = "sealed";
 /// # Errors
 ///
 /// The checkout's index or status cannot be read.
-pub fn resource_digest(live: &std::path::Path) -> anyhow::Result<String> {
+pub fn resource_digest(
+    host_env: &batten_ambient::host::HostEnv,
+    live: &std::path::Path,
+) -> anyhow::Result<String> {
     let mut paths = crate::git::tracked_paths(live)?;
-    paths.extend(crate::git::changed_paths(live)?);
+    paths.extend(crate::git::changed_paths(host_env, live)?);
     let mut hasher = blake3::Hasher::new();
     for path in paths.iter().filter(|path| {
         !std::path::Path::new(path)
@@ -13266,7 +13289,7 @@ pub fn swept_in(
     };
     // THE WORKTREE, NEVER THE REPOSITORY'S ROOT (task #31).
     let swept = crate::git::WorktreeRoot::at(dir).and_then(|tree| {
-        let listed_over = super::cover::source_digest(tree.path())?;
+        let listed_over = super::cover::source_digest(&cache.env(), tree.path())?;
         let mutants = listing(&crate::fsio::stream::source_text(path)?)?;
         sweep(
             (cache, run_suite, &tree),
@@ -14633,7 +14656,7 @@ fn judge_handbacks(
     // reach run and every schema verdict, and a late `?` threw all of them and
     // the report away. A hand-back this run cannot judge is an `error`, which
     // is could-not-look, and the report of everything else is still printed.
-    let still = matches!(super::cover::source_digest(live), Ok(digest) if digest == listed_over);
+    let still = matches!(super::cover::source_digest(&cache.env(), live), Ok(digest) if digest == listed_over);
     if !still {
         advance!(cache, out, "{SOURCES_MOVED}")?;
     }
@@ -14966,11 +14989,11 @@ pub fn sweep(
     // THE CONTENT IDS ARE OF THE TREE THE SYNC COPIED (CLOUD-2927 item 3):
     // taken before it and checked after, so a non-Rust edit landing between
     // the two refuses the sweep rather than keying new bytes to old verdicts.
-    let (snapshot, (resources, mut resource_ids)) = stable_resources(tree, || {
-        copy_tree(root, (&work, &state), mutants, listed_over)
+    let (snapshot, (resources, mut resource_ids)) = stable_resources(&cache.env(), tree, || {
+        copy_tree(&cache.env(), root, (&work, &state), mutants, listed_over)
     })?;
     let (live, root) = (root, snapshot);
-    let sources = Sources::new(&root);
+    let sources = Sources::new(&cache.env(), &root);
     let root = &sources;
     clear_run_state(&state);
     let at = stage_took(cache, out, "copy", at)?;
@@ -15247,6 +15270,7 @@ fn settle_handed(
 ///
 /// The sync or the copy fails, or the sources moved since the listing.
 fn copy_tree(
+    host_env: &batten_ambient::host::HostEnv,
     root: &std::path::Path,
     (work, state): (&std::path::Path, &std::path::Path),
     mutants: &[Listed],
@@ -15254,7 +15278,7 @@ fn copy_tree(
 ) -> anyhow::Result<std::path::PathBuf> {
     sync(root, work, &package_sources(root, mutants))?;
     plain_rustc(work)?;
-    snapshot_as_listed(root, state, listed_over)
+    snapshot_as_listed(host_env, root, state, listed_over)
 }
 
 /// The schema tree's cargo config without its `rustc-workspace-wrapper`
@@ -15295,15 +15319,16 @@ type Resources = (String, std::collections::BTreeMap<String, String>);
 ///
 /// `during` fails, the tree cannot be read, or a non-Rust file changed.
 fn stable_resources<T>(
+    host_env: &batten_ambient::host::HostEnv,
     tree: &crate::git::WorktreeRoot,
     during: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<(T, Resources)> {
     let root = tree.path();
-    let before = resource_digest(root)?;
+    let before = resource_digest(host_env, root)?;
     let ids = resource_ids(tree)?;
     let done = during()?;
     anyhow::ensure!(
-        resource_digest(root)? == before,
+        resource_digest(host_env, root)? == before,
         "a non-Rust file changed while the tree was copied, so no content id would name what \
          was built; run the sweep again once the tree is still"
     );
@@ -15434,6 +15459,7 @@ fn built_outputs(
 ///
 /// The copy fails, or the sources changed since the listing.
 fn snapshot_as_listed(
+    host_env: &batten_ambient::host::HostEnv,
     root: &std::path::Path,
     state: &std::path::Path,
     listed_over: &str,
@@ -15448,7 +15474,7 @@ fn snapshot_as_listed(
     // between the listing and this copy, every span after it pointed into the
     // wrong text, and five builds refused delimiters no mutant owned.
     let snapshot = state.join("pristine");
-    let copied = super::cover::pristine(root, &snapshot)?;
+    let copied = super::cover::pristine(host_env, root, &snapshot)?;
     anyhow::ensure!(
         copied == listed_over,
         "the checkout's Rust sources changed while the mutants were listed, so no span would \
@@ -16003,7 +16029,7 @@ fn take_selection_digest(
     (resources, format): (&std::collections::BTreeMap<String, String>, &Format),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
-    match seal_tested(stores, base, root, resources, format) {
+    match seal_tested(&cache.env(), stores, base, root, resources, format) {
         Ok((taken, tried)) => advance!(
             cache,
             out,
@@ -16853,7 +16879,10 @@ fn include_path_in(tree: &ast::TokenTree, file: &str) -> Option<Included> {
 
 /// Every Rust source of the tree at `root`: the files git tracks or sees
 /// changed in a checkout, every file under a snapshot ([`super::cover::pristine`]).
-fn tree_rust_files(root: &std::path::Path) -> anyhow::Result<Vec<String>> {
+fn tree_rust_files(
+    host_env: &batten_ambient::host::HostEnv,
+    root: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
     let is_rust = |path: &str| {
         std::path::Path::new(path)
             .extension()
@@ -16861,7 +16890,7 @@ fn tree_rust_files(root: &std::path::Path) -> anyhow::Result<Vec<String>> {
     };
     if root.join(".git").exists() {
         let mut paths = crate::git::tracked_paths(root)?;
-        paths.extend(crate::git::changed_paths(root)?);
+        paths.extend(crate::git::changed_paths(host_env, root)?);
         return Ok(paths
             .into_iter()
             .filter(|path| is_rust(path) && root.join(path).is_file())
@@ -16902,7 +16931,8 @@ pub fn dependency_index(root: &Sources, format: &Format) -> anyhow::Result<Depen
     // function of the format and each Rust source's name and bytes alone, so
     // one another process built over the same sources is read back.
     let mut sources = Vec::new();
-    for file in tree_rust_files(root)? {
+    let host_env = root.host_env();
+    for file in tree_rust_files(host_env, root)? {
         let source = root.text(&file)?.to_string();
         sources.push((file, source));
     }
@@ -17036,7 +17066,8 @@ pub fn census_over(
             computed = dependency_index(root, format)?;
             &computed
         };
-        let collecting = Sources::collecting(&root.root);
+        let host_env = root.host_env();
+        let collecting = Sources::collecting(host_env, &root.root);
         let now = test_digests(&collecting, index, &format.dirs, cases, resources);
         let parts = collecting.take_parts();
         Ok((now.into_iter().collect(), parts.into_iter().collect()))
@@ -17682,13 +17713,21 @@ pub fn sealed_cases(
 ///
 /// The tree cannot be indexed or a digest cannot be written.
 pub fn seal_tested(
+    host_env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     root: &std::path::Path,
     resources: &std::collections::BTreeMap<String, String>,
     format: &Format,
 ) -> anyhow::Result<(usize, usize)> {
-    seal_tested_with(stores, base, &Sources::new(root), resources, format, None)
+    seal_tested_with(
+        stores,
+        base,
+        &Sources::new(host_env, root),
+        resources,
+        format,
+        None,
+    )
 }
 
 /// [`seal_tested`] over `index`, the tree's [`dependency_index`] under
@@ -18348,7 +18387,11 @@ mod tests {
         read: Option<&[&str]>,
         resources: &std::collections::BTreeMap<String, String>,
     ) -> Option<String> {
-        let index = dependency_index(&Sources::new(root), format).unwrap();
+        let index = dependency_index(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), root),
+            format,
+        )
+        .unwrap();
         let ran: BTreeSet<String> = functions
             .iter()
             .flat_map(|name| index.digests_of(name))
@@ -18357,9 +18400,15 @@ mod tests {
         let case = (String::from("tests::checks"), String::from("fix"));
         let read = read.map(|paths| paths.iter().map(|p| (*p).to_owned()).collect());
         let cases = [(case.clone(), (ran, read))].into();
-        test_digests(&Sources::new(root), &index, &format.dirs, &cases, resources)
-            .remove(&case)
-            .unwrap()
+        test_digests(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), root),
+            &index,
+            &format.dirs,
+            &cases,
+            resources,
+        )
+        .remove(&case)
+        .unwrap()
     }
 
     const SELECTED: &str = "pub fn run() -> u8 { helper() }\nfn helper() -> u8 { 1 }\n\
@@ -18449,7 +18498,11 @@ mod tests {
     fn a_censuss_parts_are_collected_on_its_own_tree() {
         let none = std::collections::BTreeMap::new();
         let (root, format) = selection_tree("schema-parts-own", SELECTED, "");
-        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let index = dependency_index(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &format,
+        )
+        .unwrap();
         let ran: BTreeSet<String> = ["run", "helper", "checks"]
             .iter()
             .flat_map(|name| index.digests_of(name))
@@ -18457,9 +18510,9 @@ mod tests {
         let case = (String::from("tests::checks"), String::from("fix"));
         let cases: std::collections::BTreeMap<Case, Ran> =
             [(case.clone(), (ran, Some(BTreeSet::new())))].into();
-        let plain = Sources::new(&root);
-        let other = Sources::collecting(&root);
-        let own = Sources::collecting(&root);
+        let plain = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
+        let other = Sources::collecting(&batten_ambient::host::HostEnv::default().sealed(), &root);
+        let own = Sources::collecting(&batten_ambient::host::HostEnv::default().sealed(), &root);
         for tree in [&plain, &other, &own] {
             assert!(test_digests(tree, &index, &format.dirs, &cases, &none)[&case].is_some());
         }
@@ -18546,14 +18599,22 @@ mod tests {
             "#[cfg(not(feature = \"x\"))]\npub const LIMIT: u8 = 1;\n",
         );
         format.features = vec![String::from("x")];
-        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let index = dependency_index(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &format,
+        )
+        .unwrap();
         assert!(index.gated_names.contains("LIMIT"), "a gated item");
         assert!(
             selection(&root, &format, &ran, Some(&[]), &none).is_some(),
             "an item nothing names"
         );
         let (root, format) = selection_tree("schema-select-gone", SELECTED, "");
-        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let index = dependency_index(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &format,
+        )
+        .unwrap();
         let case = (String::from("tests::checks"), String::from("fix"));
         let cases = [(
             case.clone(),
@@ -18561,7 +18622,14 @@ mod tests {
         )]
         .into();
         assert_eq!(
-            test_digests(&Sources::new(&root), &index, &format.dirs, &cases, &none).remove(&case),
+            test_digests(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &index,
+                &format.dirs,
+                &cases,
+                &none
+            )
+            .remove(&case),
             Some(None),
             "a function no longer in the tree"
         );
@@ -18638,7 +18706,11 @@ mod tests {
             pub fn run() -> u8 { u8::from(!held!(\"../tpl.txt\").is_empty()) }\n\
             #[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert_eq!(super::run(), 1); }\n}\n";
         let (root, format) = selection_tree("schema-seal-untaken", wrapped, "");
-        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let index = dependency_index(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &format,
+        )
+        .unwrap();
         let base = crate::scratch::scratch("schema-seal-untaken-base");
         std::fs::write(base.join(TREE), "t1").unwrap();
         let mut functions = String::from("D-\n");
@@ -18657,6 +18729,7 @@ mod tests {
         let none = std::collections::BTreeMap::new();
         assert_eq!(
             seal_tested(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &batten_facts::unit_store::OnDisk,
                 &base,
                 &root,
@@ -18677,7 +18750,7 @@ mod tests {
             sealed_cases(&batten_facts::unit_store::OnDisk, &base).is_empty(),
             "no selection stands on it"
         );
-        let sources = Sources::new(&root);
+        let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
         assert_eq!(
             seal_tested_with(
                 &batten_facts::unit_store::OnDisk,
@@ -18704,8 +18777,9 @@ mod tests {
     #[test]
     fn a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on() {
         use std::fmt::Write as _;
+        let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let (root, format) = selection_tree("schema-seal-tested", SELECTED, "");
-        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let index = dependency_index(&Sources::new(host_env, &root), &format).unwrap();
         let base = crate::scratch::scratch("schema-seal-tested-base");
         std::fs::write(base.join(TREE), "t1").unwrap();
         let mut functions = String::from("D-\n");
@@ -18732,7 +18806,7 @@ mod tests {
         }
         let none = std::collections::BTreeMap::new();
         assert_eq!(
-            seal_tested(&OnDisk, &base, &root, &none, &format)
+            seal_tested(host_env, &OnDisk, &base, &root, &none, &format)
                 .unwrap()
                 .0,
             1
@@ -18750,7 +18824,7 @@ mod tests {
         assert_eq!(Format::load(&base, &sealed[0].format), Some(format.clone()));
         assert_eq!(
             test_digests(
-                &Sources::new(&root),
+                &Sources::new(host_env, &root),
                 &index,
                 &format.dirs,
                 &[(sealed[0].case.clone(), sealed[0].ran.clone())].into(),
@@ -18761,7 +18835,7 @@ mod tests {
             "the digest a seal took is the one the same tree gives"
         );
         assert_eq!(
-            seal_tested(&OnDisk, &base, &root, &none, &format)
+            seal_tested(host_env, &OnDisk, &base, &root, &none, &format)
                 .unwrap()
                 .0,
             0,
@@ -18771,7 +18845,7 @@ mod tests {
         // unreadable, so it is taken again, not kept as sealed.
         std::fs::remove_file(base.join(format!("format-{}.json", sealed[0].format))).unwrap();
         assert_eq!(
-            seal_tested(&OnDisk, &base, &root, &none, &format)
+            seal_tested(host_env, &OnDisk, &base, &root, &none, &format)
                 .unwrap()
                 .0,
             1,
@@ -18818,7 +18892,11 @@ mod tests {
     fn a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used() {
         use std::fmt::Write as _;
         let (root, format) = selection_tree("schema-tested-from", SELECTED, "");
-        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let index = dependency_index(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &format,
+        )
+        .unwrap();
         let base = crate::scratch::scratch("schema-tested-from-base");
         std::fs::write(base.join(TREE), "t1").unwrap();
         let mut functions = String::from("D-\n");
@@ -18838,6 +18916,7 @@ mod tests {
             [(String::from("src/lib.rs"), String::from("id-1"))].into();
         assert_eq!(
             seal_tested(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 &batten_facts::unit_store::OnDisk,
                 &base,
                 &root,
@@ -18883,8 +18962,9 @@ mod tests {
     #[test]
     fn an_all_carry_sweep_leaves_every_record_with_a_selection_digest() {
         use std::fmt::Write as _;
+        let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let (root, format) = selection_tree("schema-carry-tested", SELECTED, "");
-        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let index = dependency_index(&Sources::new(host_env, &root), &format).unwrap();
         let base = crate::scratch::scratch("schema-carry-tested-base");
         std::fs::write(base.join(TREE), "t0").unwrap();
         let probes: Vec<String> = ["run", "helper", "checks"]
@@ -18934,7 +19014,10 @@ mod tests {
                 &base,
                 "t1",
                 &identity,
-                (&same, Some((&Sources::new(&root), &none, &format, None))),
+                (
+                    &same,
+                    Some((&Sources::new(host_env, &root), &none, &format, None))
+                ),
                 true,
             )
             .unwrap(),
@@ -18942,7 +19025,7 @@ mod tests {
             "every record carries"
         );
         let live = test_digests(
-            &Sources::new(&root),
+            &Sources::new(host_env, &root),
             &index,
             &format.dirs,
             &[(
@@ -19615,7 +19698,7 @@ mod tests {
             std::collections::BTreeMap::new(),
         );
         let folds = std::collections::BTreeMap::from([(String::from("p"), String::from("fold-p"))]);
-        let sources = Sources::new(&root);
+        let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
         let (values, _) = reach_index(
             &sources,
             &dirs,
@@ -20182,9 +20265,13 @@ mod tests {
         .unwrap();
         assert!(!base.join(CONTEXT).exists(), "the seal retired its context");
         assert_eq!(
-            seal_leftovers(&batten_facts::unit_store::OnDisk, &base)
-                .unwrap()
-                .0,
+            seal_leftovers(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &batten_facts::unit_store::OnDisk,
+                &base
+            )
+            .unwrap()
+            .0,
             0,
             "no leftovers"
         );
@@ -20474,6 +20561,7 @@ mod tests {
     /// seal written with no context.
     #[test]
     fn a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry() {
+        let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let context = seal_context("schema-seal-case-root");
         let by_recorder = crate::scratch::scratch("schema-seal-case-recorder");
         let by_sweep = crate::scratch::scratch("schema-seal-case-sweep");
@@ -20482,7 +20570,7 @@ mod tests {
         }
         let bare = crate::scratch::scratch("schema-seal-case-bare");
         record(&bare, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
-        assert_eq!(seal_leftovers(&OnDisk, &bare).unwrap().0, 0);
+        assert_eq!(seal_leftovers(host_env, &OnDisk, &bare).unwrap().0, 0);
         assert!(
             !bare.join("one").join(DEPENDS).exists(),
             "no context, no seal"
@@ -20507,7 +20595,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(&OnDisk, &by_recorder).unwrap().0,
+            seal_leftovers(host_env, &OnDisk, &by_recorder).unwrap().0,
             1,
             "only the leftover"
         );
@@ -20530,7 +20618,7 @@ mod tests {
         let mut reach = collect_reach(&OnDisk, &by_sweep, &identity).unwrap();
         reach.tree = String::from("tree-1");
         let digests = case_digests(
-            &Sources::new(&context.root),
+            &Sources::new(host_env, &context.root),
             reach.executed.keys(),
             &context.dirs,
             &reach.executed,
@@ -21009,7 +21097,7 @@ mod tests {
             work: base,
             target: base,
             scratch: base,
-            root: &Sources::new(base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -21075,7 +21163,7 @@ mod tests {
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             mutants: &[],
             reach: &reach,
             seconds: &seconds,
@@ -21091,7 +21179,13 @@ mod tests {
         let (a, b) = (case("a"), case("b"));
         let green: BTreeSet<Case> = [a.clone()].into();
         let pairs = handback_pairs(&judging, &mutant, &green, (true, true));
-        let key = pair_key(&Sources::new(&base), &mutant, &a, &digests).unwrap();
+        let key = pair_key(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
+            &mutant,
+            &a,
+            &digests,
+        )
+        .unwrap();
         assert_eq!(pairs, [(a.clone(), key.clone())].into());
         for (observed, clean) in [(false, true), (true, false), (false, false)] {
             assert!(
@@ -21132,7 +21226,7 @@ mod tests {
         let moved: std::collections::BTreeMap<Case, String> =
             [(case("a"), String::from("d2"))].into();
         let (red, control) = (Red::new(), Control::new());
-        let sources = Sources::new(base);
+        let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), base);
         let judging = |digests| Judging {
             work: base,
             target: base,
@@ -21186,7 +21280,7 @@ mod tests {
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -21251,7 +21345,7 @@ mod tests {
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -21282,7 +21376,11 @@ mod tests {
             )
             .unwrap();
         }
-        let still = super::super::cover::source_digest(&base).unwrap();
+        let still = super::super::cover::source_digest(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &base,
+        )
+        .unwrap();
         let mut out = Vec::new();
         let (verdicts, unviable) = judge_handbacks(
             &parse,
@@ -21530,7 +21628,13 @@ mod tests {
         let mutants = [keyed("!="), keyed("<"), keyed(">")];
         let digests = std::collections::BTreeMap::new();
         let key = |mutant: &Listed| {
-            verdict_key(&Sources::new(&base), mutant, &BTreeSet::new(), &digests).unwrap()
+            verdict_key(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
+                mutant,
+                &BTreeSet::new(),
+                &digests,
+            )
+            .unwrap()
         };
         let cache: std::collections::BTreeMap<String, String> = [
             (key(&mutants[0]), String::from("caught")),
@@ -21549,7 +21653,7 @@ mod tests {
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -21599,7 +21703,11 @@ mod tests {
         std::fs::write(live.join("src/lib.rs"), KEYED_SOURCE).unwrap();
         crate::gitwrite::init_on_main(&live).unwrap();
         crate::gitwrite::commit_paths(&live, &[String::from("src/lib.rs")], "lib").unwrap();
-        let listed_over = crate::mutate::cover::source_digest(&live).unwrap();
+        let listed_over = crate::mutate::cover::source_digest(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &live,
+        )
+        .unwrap();
         let mutants = [keyed("!=")];
         let reddened: Case = (String::from("tests::red"), String::from("p"));
         let (reach_by_id, seconds, cache, digests) = (
@@ -21614,7 +21722,7 @@ mod tests {
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&live),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &live),
             mutants: &mutants,
             reach: &reach_by_id,
             seconds: &seconds,
@@ -21671,7 +21779,11 @@ mod tests {
         std::fs::write(live.join("src/lib.rs"), KEYED_SOURCE).unwrap();
         crate::gitwrite::init_on_main(&live).unwrap();
         crate::gitwrite::commit_paths(&live, &[String::from("src/lib.rs")], "lib").unwrap();
-        let listed_over = crate::mutate::cover::source_digest(&live).unwrap();
+        let listed_over = crate::mutate::cover::source_digest(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &live,
+        )
+        .unwrap();
         let mutants = [keyed("!=")];
         let reddened: Case = (String::from("tests::red"), String::from("p"));
         let green: Case = (String::from("tests::green"), String::from("p"));
@@ -21687,7 +21799,7 @@ mod tests {
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&live),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &live),
             mutants: &mutants,
             reach: &reach_by_id,
             seconds: &seconds,
@@ -21744,7 +21856,11 @@ mod tests {
         std::fs::write(live.join("src/lib.rs"), KEYED_SOURCE).unwrap();
         crate::gitwrite::init_on_main(&live).unwrap();
         crate::gitwrite::commit_paths(&live, &[String::from("src/lib.rs")], "lib").unwrap();
-        let listed_over = crate::mutate::cover::source_digest(&live).unwrap();
+        let listed_over = crate::mutate::cover::source_digest(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &live,
+        )
+        .unwrap();
         let mutants = [keyed("!=")];
         let elsewhere: Case = (String::from("tests::elsewhere"), String::from("p"));
         let (reach_by_id, seconds, cache, digests) = (
@@ -21759,7 +21875,7 @@ mod tests {
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&live),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &live),
             mutants: &mutants,
             reach: &reach_by_id,
             seconds: &seconds,
@@ -22736,12 +22852,18 @@ mod tests {
             hasher.finalize().to_hex().to_string()
         };
         assert_eq!(
-            site_key(&Sources::new(&root), &mutant((2, 7), (2, 9))),
+            site_key(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &mutant((2, 7), (2, 9))
+            ),
             Some(expected(48, true)),
             "the first `&&` reassociates"
         );
         assert_eq!(
-            site_key(&Sources::new(&root), &mutant((2, 12), (2, 14))),
+            site_key(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &mutant((2, 12), (2, 14))
+            ),
             Some(expected(53, false)),
             "the second does not"
         );
@@ -23380,7 +23502,7 @@ mod tests {
                 .into()
         );
         let schema = write_schema(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &work,
             std::slice::from_ref(&inner),
             &BTreeSet::new(),
@@ -23397,7 +23519,7 @@ mod tests {
         // script includes it.
         let unprobed = [String::from("crates/x/src/m.rs")].into();
         let again = write_schema(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &work,
             &[inner],
             &BTreeSet::new(),
@@ -23931,6 +24053,7 @@ mod tests {
     /// code the case runs is no longer the code it passed on.
     #[test]
     fn an_unprobed_package_or_the_lockfile_moves_every_case_key() {
+        let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let root = two_package_tree();
         let ids: std::collections::BTreeMap<String, String> = [
             "Cargo.toml",
@@ -23961,7 +24084,7 @@ mod tests {
             )
         };
         let held = digests(&ids, b"rustc 1");
-        let pair = pair_key(&Sources::new(&root), &mutant, &case, &held).unwrap();
+        let pair = pair_key(&Sources::new(host_env, &root), &mutant, &case, &held).unwrap();
         let edited = |path: &str| {
             let mut moved = ids.clone();
             moved.insert(path.to_owned(), String::from("v2"));
@@ -23986,15 +24109,19 @@ mod tests {
             ("the toolchain", digests(&ids, b"rustc 2")),
         ] {
             assert_ne!(
-                pair_key(&Sources::new(&root), &mutant, &case, &now).unwrap(),
+                pair_key(&Sources::new(host_env, &root), &mutant, &case, &now).unwrap(),
                 pair,
                 "{why}"
             );
-            assert_ne!(
-                verdict_key(&Sources::new(&root), &mutant, &[case.clone()].into(), &now),
-                verdict_key(&Sources::new(&root), &mutant, &[case.clone()].into(), &held),
-                "{why}"
-            );
+            let verdict = |digests| {
+                verdict_key(
+                    &Sources::new(host_env, &root),
+                    &mutant,
+                    &[case.clone()].into(),
+                    digests,
+                )
+            };
+            assert_ne!(verdict(&now), verdict(&held), "{why}");
             let base = crate::scratch::scratch("schema-build-key-carry");
             let sealed = format!("D{}\n{FIXTURE_FROM}", held[&case]);
             record(&base, "t", "t", Some("0"), &[(DEPENDS, sealed.as_str())]);
@@ -24051,12 +24178,22 @@ mod tests {
             (1, 1),
             (3, 2),
         );
-        let key = site_key(&Sources::new(&root), &ne).unwrap();
+        let key = site_key(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &ne,
+        )
+        .unwrap();
         assert_eq!(key.len(), 64);
-        assert_ne!(Some(key.clone()), site_key(&Sources::new(&root), &lt));
+        assert_ne!(
+            Some(key.clone()),
+            site_key(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &lt
+            )
+        );
         assert_eq!(
             site_key(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &listed("BinaryOperator", "!=", (2, 7), (2, 9))
             ),
             None
@@ -24064,8 +24201,20 @@ mod tests {
         let dirs = [(String::from("p"), String::new())].into();
         let cases = [(String::from("x"), String::from("p"))].into();
         let none = std::collections::BTreeMap::new();
-        let digests = case_digests(&Sources::new(&root), &cases, &dirs, &none, &depends(&[]));
-        let verdict = verdict_key(&Sources::new(&root), &ne, &cases, &digests).unwrap();
+        let digests = case_digests(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &cases,
+            &dirs,
+            &none,
+            &depends(&[]),
+        );
+        let verdict = verdict_key(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &ne,
+            &cases,
+            &digests,
+        )
+        .unwrap();
         assert_eq!(verdict.len(), 64);
         assert_ne!(verdict, key);
         std::fs::write(root.join("src/lib.rs"), format!("\n{source}")).unwrap();
@@ -24074,10 +24223,27 @@ mod tests {
             (2, 1),
             (4, 2),
         );
-        assert_eq!(site_key(&Sources::new(&root), &moved), Some(key));
-        let digests = case_digests(&Sources::new(&root), &cases, &dirs, &none, &depends(&[]));
+        assert_eq!(
+            site_key(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &moved
+            ),
+            Some(key)
+        );
+        let digests = case_digests(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &cases,
+            &dirs,
+            &none,
+            &depends(&[]),
+        );
         assert_ne!(
-            verdict_key(&Sources::new(&root), &moved, &cases, &digests),
+            verdict_key(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &moved,
+                &cases,
+                &digests
+            ),
             Some(verdict)
         );
     }
@@ -24108,13 +24274,25 @@ mod tests {
                 names: &rendered.names,
                 ..depends(&rendered.probes)
             };
-            let digests = case_digests(&Sources::new(&root), &cases, &dirs, &executed, &depends);
+            let digests = case_digests(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &cases,
+                &dirs,
+                &executed,
+                &depends,
+            );
             let ne = in_function(
                 listed("BinaryOperator", "!=", (at + 1, 7), (at + 1, 9)),
                 (at, 1),
                 (at + 2, 2),
             );
-            verdict_key(&Sources::new(&root), &ne, &cases, &digests).unwrap()
+            verdict_key(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &ne,
+                &cases,
+                &digests,
+            )
+            .unwrap()
         };
         let held = key(source, 1);
         assert_eq!(key(&format!("\n{source}"), 2), held);
@@ -24228,7 +24406,7 @@ mod tests {
         let key_of = |source: &str, line: usize, end: usize| {
             std::fs::write(root.join("src/lib.rs"), source).unwrap();
             site_key(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &in_function(
                     listed("BinaryOperator", "!=", (line, 7), (line, 9)),
                     (1, 1),
@@ -24284,7 +24462,7 @@ mod tests {
             .into();
         let digest = |name: &str| {
             case_digests(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &cases,
                 &dirs,
                 &std::collections::BTreeMap::new(),
@@ -24407,7 +24585,7 @@ mod tests {
         let executed = [(one.clone(), [0].into()), (two.clone(), [1].into())].into();
         let digests = |probes: &[String], untraced: &str| {
             case_digests(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &cases,
                 &dirs,
                 &executed,
@@ -24447,7 +24625,7 @@ mod tests {
             let items: std::collections::BTreeMap<String, BTreeSet<String>> =
                 [(String::from("LIMIT"), BTreeSet::from([limit.to_owned()]))].into();
             case_digests(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &cases,
                 &dirs,
                 &executed,
@@ -24579,7 +24757,13 @@ mod tests {
                 mentions: &mentions,
                 ..depends(&rendered.probes)
             };
-            case_digests(&Sources::new(&root), &cases, &dirs, &executed, &depends)
+            case_digests(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &cases,
+                &dirs,
+                &executed,
+                &depends,
+            )
         };
         let held = digests(base);
         let added = digests(&format!(
@@ -24644,7 +24828,7 @@ mod tests {
             ..depends(&rendered.probes)
         };
         case_digests(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             cases,
             &std::collections::BTreeMap::new(),
             executed,
@@ -24827,7 +25011,7 @@ mod tests {
             ..depends(&probes)
         };
         case_digests(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             cases,
             &std::collections::BTreeMap::new(),
             executed,
@@ -25899,7 +26083,7 @@ mod tests {
             ..depends(&rendered.probes)
         };
         case_digests(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             cases,
             &std::collections::BTreeMap::new(),
             executed,
@@ -26554,11 +26738,17 @@ mod tests {
         .map(String::from)
         .into();
         assert_eq!(
-            flat_packages(&Sources::new(&root), &files),
+            flat_packages(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &files
+            ),
             BTreeSet::from([String::from("p"), String::from("r")])
         );
         assert_eq!(
-            included_sources(&Sources::new(&root), &files),
+            included_sources(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &files
+            ),
             BTreeSet::from([
                 String::from("p/src/gen.rs"),
                 String::from("p/src/outer/w.rs"),
@@ -26778,7 +26968,13 @@ mod tests {
             derived,
         };
         let dirs = [(String::from("fix"), String::new())].into();
-        case_digests(&Sources::new(&root), cases, &dirs, executed, &depends)
+        case_digests(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            cases,
+            &dirs,
+            executed,
+            &depends,
+        )
     }
 
     /// A sweep over a tree it has derived before parses no file, and one
@@ -26824,7 +27020,7 @@ mod tests {
         let sweep = |store: Option<&Derived>| {
             let before = shared.made() + store.map_or(0, Derived::made);
             let digests = case_digests(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &cases,
                 &dirs,
                 &executed,
@@ -26899,7 +27095,7 @@ mod tests {
                 ),
             );
             case_digests(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &cases,
                 &dirs,
                 &executed,
@@ -27447,7 +27643,7 @@ mod tests {
         let sweep = |store: &Derived| {
             let before = store.made();
             let digests = case_digests(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &cases,
                 &dirs,
                 &executed,
@@ -27613,7 +27809,7 @@ mod tests {
             [(String::from("fix"), String::new())].into();
         let at = root.clone();
         let sweep = move |probes: &[String], stored: bool| {
-            let sources = Sources::new(&at);
+            let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &at);
             let store = Derived::at(&state, "build");
             let digests = case_digests(
                 &sources,
@@ -27741,7 +27937,7 @@ mod tests {
         let dirs = [(String::from("fix"), String::new())].into();
         let probes = [String::from("f")];
         let sweep = || {
-            let sources = Sources::new(&root);
+            let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
             let digests = case_digests(
                 &sources,
                 &cases,
@@ -27789,7 +27985,7 @@ mod tests {
         let dirs = [(String::from("fix"), String::new())].into();
         let probes = [String::from("f")];
         let sweep = |store: Option<&Derived>| {
-            let sources = Sources::new(&root);
+            let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
             let digests = case_digests(
                 &sources,
                 &cases,
@@ -28090,7 +28286,7 @@ mod tests {
                 std::fs::write(work.join(path), text).unwrap();
             }
             write_schema(
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &work,
                 &[mutant],
                 &BTreeSet::new(),
@@ -28292,10 +28488,22 @@ mod tests {
             std::fs::write(root.join(path), text).unwrap();
         }
         let dirs = [(String::from("fix"), String::new())].into();
-        let pm = crate_sources(&Sources::new(&root), &dirs, "fix::pm", None).unwrap();
+        let pm = crate_sources(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &dirs,
+            "fix::pm",
+            None,
+        )
+        .unwrap();
         assert!(pm.contains(&String::from("tests/shared/a.rs")), "{pm:?}");
         assert!(pm.contains(&String::from("tests/shared/b.rs")), "{pm:?}");
-        let mm = crate_sources(&Sources::new(&root), &dirs, "fix::mm", None).unwrap();
+        let mm = crate_sources(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &dirs,
+            "fix::mm",
+            None,
+        )
+        .unwrap();
         assert!(
             mm.contains(&String::from("tests/elsewhere/hidden.rs")),
             "{mm:?}"
@@ -28375,7 +28583,13 @@ mod tests {
             std::fs::write(root.join(path), text).unwrap();
         }
         let dirs = [(String::from("fix"), String::new())].into();
-        let custom = crate_sources(&Sources::new(&root), &dirs, "fix::custom", None).unwrap();
+        let custom = crate_sources(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &dirs,
+            "fix::custom",
+            None,
+        )
+        .unwrap();
         assert!(
             custom.contains(&String::from("checks/support.rs")),
             "{custom:?}"
@@ -28539,16 +28753,22 @@ mod tests {
         std::fs::write(repo.join("notes.txt"), "a\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &[String::from("notes.txt")], "fixture").unwrap();
         assert!(
-            stable_resources(&crate::git::WorktreeRoot::at(&repo).expect("tree"), || Ok(
-                ()
-            ))
+            stable_resources(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &crate::git::WorktreeRoot::at(&repo).expect("tree"),
+                || Ok(())
+            )
             .is_ok(),
             "a still tree"
         );
-        let moved = stable_resources(&crate::git::WorktreeRoot::at(&repo).expect("tree"), || {
-            std::fs::write(repo.join("notes.txt"), "b\n")?;
-            Ok(())
-        });
+        let moved = stable_resources(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &crate::git::WorktreeRoot::at(&repo).expect("tree"),
+            || {
+                std::fs::write(repo.join("notes.txt"), "b\n")?;
+                Ok(())
+            },
+        );
         assert!(moved.is_err(), "an edit while copying");
     }
 
@@ -28696,7 +28916,7 @@ mod tests {
         )
         .unwrap();
         let included = included_sources(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &[String::from("crates/p/src/lib.rs")].into(),
         );
         assert!(included.contains("crates/p/gen.rs"), "{included:?}");
@@ -28718,7 +28938,13 @@ mod tests {
             std::fs::write(root.join(path), text).unwrap();
         }
         let dirs = [(String::from("fix"), String::new())].into();
-        let plain = crate_sources(&Sources::new(&root), &dirs, "fix::plain", None).unwrap();
+        let plain = crate_sources(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &dirs,
+            "fix::plain",
+            None,
+        )
+        .unwrap();
         assert_eq!(plain, [String::from("tests/plain.rs")], "{plain:?}");
     }
 
@@ -28752,7 +28978,8 @@ mod tests {
             std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
             std::fs::write(root.join(path), "").unwrap();
         }
-        let files = tree_rust_files(&root).unwrap();
+        let files =
+            tree_rust_files(&batten_ambient::host::HostEnv::default().sealed(), &root).unwrap();
         assert!(
             files.contains(&String::from("src/target/a.rs")),
             "{files:?}"
@@ -29536,7 +29763,7 @@ mod tests {
             ..listed("BinaryOperator", "!=", (7, 38), (7, 40))
         };
         let schema = write_schema(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &work,
             &[mutant],
             &BTreeSet::new(),
@@ -29707,7 +29934,10 @@ mod tests {
         .unwrap();
         let files = BTreeSet::from([String::from("src/lib.rs")]);
         assert_eq!(
-            included_sources(&Sources::new(&root), &files),
+            included_sources(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &files
+            ),
             BTreeSet::from([String::from("src/outer/p.rs"), String::from("src/p.rs")])
         );
     }
@@ -29819,7 +30049,13 @@ mod tests {
                 untraced: all,
                 ..depends(&[])
             };
-            case_digests(&Sources::new(&root), &cases, &dirs, &none, &depends)
+            case_digests(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &cases,
+                &dirs,
+                &none,
+                &depends,
+            )
         };
         let base = [("fixture.txt", "1"), ("mutants.toml", "1"), ("dir/a", "1")];
         let held = digests(&base, "all-1");
@@ -30132,7 +30368,7 @@ mod tests {
             work: base,
             target: base,
             scratch: base,
-            root: &Sources::new(base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), base),
             mutants: &mutants,
             reach: &listed_reach,
             seconds: &seconds,
@@ -30216,7 +30452,7 @@ mod tests {
         };
         assert_eq!(
             handback_cases(
-                &Sources::new(nowhere),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), nowhere),
                 0,
                 &named(Some("seed")),
                 &schema,
@@ -30226,12 +30462,24 @@ mod tests {
             "the case naming CHAIN observes seed"
         );
         assert_eq!(
-            handback_cases(&Sources::new(nowhere), 2, &named(None), &schema, &reach),
+            handback_cases(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), nowhere),
+                2,
+                &named(None),
+                &schema,
+                &reach
+            ),
             Some(BTreeSet::from([body])),
             "the case that ran its enclosing function"
         );
         assert_eq!(
-            handback_cases(&Sources::new(nowhere), 1, &named(None), &schema, &reach),
+            handback_cases(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), nowhere),
+                1,
+                &named(None),
+                &schema,
+                &reach
+            ),
             None,
             "nothing to go on"
         );
@@ -30240,7 +30488,13 @@ mod tests {
         let mut blind = named(Some("seed"));
         blind.file = String::from("src/unprobed.rs");
         assert_eq!(
-            handback_cases(&Sources::new(nowhere), 0, &blind, &schema, &reach),
+            handback_cases(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), nowhere),
+                0,
+                &blind,
+                &schema,
+                &reach
+            ),
             None,
             "an unprobed file's hand-back is judged by every case"
         );
@@ -30286,7 +30540,13 @@ mod tests {
             span: Some(mutant.span),
         });
         assert_eq!(
-            handback_cases(&Sources::new(&root), 0, &mutant, &schema, &reach),
+            handback_cases(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                0,
+                &mutant,
+                &schema,
+                &reach
+            ),
             Some(BTreeSet::from([direct])),
         );
     }
@@ -30513,7 +30773,7 @@ pub fn repo() -> u8 {{ scratch() }}
             std::collections::BTreeMap::new(),
         );
         let (red, control) = (Red::new(), Control::new());
-        let sources = Sources::new(&root);
+        let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
         let judging = |reuse| Judging {
             work: &work,
             target: &base,
@@ -30870,13 +31130,15 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(base.join("lib.rs"), "fn f() {}\n").unwrap();
         let paths = [String::from("notes.md"), String::from("lib.rs")];
         crate::gitwrite::commit_paths(&base, &paths, "base").unwrap();
-        let held = resource_digest(&base).unwrap();
+        let held =
+            resource_digest(&batten_ambient::host::HostEnv::default().sealed(), &base).unwrap();
         std::fs::write(base.join("notes.md"), "two\n").unwrap();
-        let moved = resource_digest(&base).unwrap();
+        let moved =
+            resource_digest(&batten_ambient::host::HostEnv::default().sealed(), &base).unwrap();
         assert_ne!(moved, held, "a fixture changed");
         std::fs::write(base.join("lib.rs"), "fn g() {}\n").unwrap();
         assert_eq!(
-            resource_digest(&base).unwrap(),
+            resource_digest(&batten_ambient::host::HostEnv::default().sealed(), &base).unwrap(),
             moved,
             "a source is the probes'"
         );
@@ -30973,7 +31235,7 @@ pub fn repo() -> u8 {{ scratch() }}
         assert!(
             prebuilt(
                 &batten_facts::unit_store::OnDisk,
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &work,
                 &state,
                 &[],
@@ -30984,7 +31246,7 @@ pub fn repo() -> u8 {{ scratch() }}
             "no record"
         );
         write_schema(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &work,
             &[],
             &BTreeSet::new(),
@@ -30997,7 +31259,7 @@ pub fn repo() -> u8 {{ scratch() }}
         assert!(
             prebuilt(
                 &batten_facts::unit_store::OnDisk,
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &work,
                 &state,
                 &[],
@@ -31011,7 +31273,7 @@ pub fn repo() -> u8 {{ scratch() }}
         assert!(
             prebuilt(
                 &batten_facts::unit_store::OnDisk,
-                &Sources::new(&root),
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
                 &work,
                 &state,
                 &[],
@@ -31024,7 +31286,7 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(state.join("reuse").join(PACKED_BUILT), "{}").unwrap();
         let built = prebuilt(
             &batten_facts::unit_store::OnDisk,
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &work,
             &state,
             &[],
@@ -31072,7 +31334,7 @@ pub fn repo() -> u8 {{ scratch() }}
         };
         let skip = BTreeSet::from([0, 1]);
         write_schema(
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &work,
             &mutants,
             &skip,
@@ -31103,7 +31365,7 @@ pub fn repo() -> u8 {{ scratch() }}
         let known = Known::default();
         let built = prebuilt(
             &batten_facts::unit_store::OnDisk,
-            &Sources::new(&root),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &work,
             &state,
             &mutants,
@@ -31442,13 +31704,16 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(base.join("notes.md"), "one\n").unwrap();
         crate::gitwrite::commit_paths(&base, &[String::from("notes.md")], "base").unwrap();
         std::fs::write(base.join("notes.md"), "").unwrap();
-        let emptied = resource_digest(&base).unwrap();
+        let emptied =
+            resource_digest(&batten_ambient::host::HostEnv::default().sealed(), &base).unwrap();
         std::fs::remove_file(base.join("notes.md")).unwrap();
-        let deleted = resource_digest(&base).unwrap();
+        let deleted =
+            resource_digest(&batten_ambient::host::HostEnv::default().sealed(), &base).unwrap();
         assert_ne!(deleted, emptied, "absent is not empty");
         std::fs::create_dir(base.join("notes.md")).unwrap();
         std::fs::write(base.join("notes.md").join("inner"), "x").unwrap();
-        let refused = resource_digest(&base).expect_err("a path that cannot be read");
+        let refused = resource_digest(&batten_ambient::host::HostEnv::default().sealed(), &base)
+            .expect_err("a path that cannot be read");
         assert!(format!("{refused:#}").contains("notes.md"), "{refused:#}");
     }
 
@@ -31492,7 +31757,7 @@ pub fn repo() -> u8 {{ scratch() }}
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -31551,7 +31816,7 @@ pub fn repo() -> u8 {{ scratch() }}
                     work: &base,
                     target: &base,
                     scratch: &base,
-                    root: &Sources::new(&base),
+                    root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
                     mutants: &[],
                     reach: &reach,
                     seconds: &seconds,
@@ -31605,7 +31870,7 @@ pub fn repo() -> u8 {{ scratch() }}
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -31835,6 +32100,7 @@ pub fn repo() -> u8 {{ scratch() }}
     fn a_recorded_outcome_per_case_decides_or_narrows_a_mutant() {
         /// An id no other case's run uses, so its kept log is this case's.
         const ERRING: u32 = 90_017;
+        let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let base = crate::scratch::scratch("schema-judge-pairs");
         std::fs::create_dir_all(base.join("src")).unwrap();
         std::fs::write(
@@ -31851,7 +32117,9 @@ pub fn repo() -> u8 {{ scratch() }}
         let b: Case = (String::from("b"), String::from("batten"));
         let cases: BTreeSet<Case> = [a.clone(), b.clone()].into();
         let digests = std::collections::BTreeMap::new();
-        let pair = |case: &Case| pair_key(&Sources::new(&base), &mutant, case, &digests).unwrap();
+        let pair = |case: &Case| {
+            pair_key(&Sources::new(host_env, &base), &mutant, case, &digests).unwrap()
+        };
         let mutants = [mutant.clone()];
         let ran: std::cell::RefCell<Vec<BTreeSet<Case>>> = std::cell::RefCell::default();
         let judged_by = |cache: std::collections::BTreeMap<String, String>| {
@@ -31861,7 +32129,7 @@ pub fn repo() -> u8 {{ scratch() }}
                 work: &base,
                 target: &base,
                 scratch: &base,
-                root: &Sources::new(&base),
+                root: &Sources::new(host_env, &base),
                 mutants: &mutants,
                 reach: &reach,
                 seconds: &seconds,
@@ -32266,7 +32534,7 @@ pub fn repo() -> u8 {{ scratch() }}
             work: &work,
             target: &work,
             scratch: &work,
-            root: &Sources::new(&work),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &work),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -32759,6 +33027,7 @@ pub fn repo() -> u8 {{ scratch() }}
 
     #[test]
     fn stored_kills_are_reused_and_progress_is_counted_by_hundreds() {
+        let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let base = crate::scratch::scratch("schema-judge-all");
         let source = "fn f(a: u8, b: u8) -> bool {\n    a == b\n}\n";
         std::fs::create_dir_all(base.join("src")).unwrap();
@@ -32779,7 +33048,8 @@ pub fn repo() -> u8 {{ scratch() }}
         mutants.push(with(">=", "kept-unreached"));
         let digests = std::collections::BTreeMap::new();
         let nobody = BTreeSet::new();
-        let key = |m: &Listed| verdict_key(&Sources::new(&base), m, &nobody, &digests).unwrap();
+        let key =
+            |m: &Listed| verdict_key(&Sources::new(host_env, &base), m, &nobody, &digests).unwrap();
         let cache = [
             (key(&mutants[0]), String::from("caught")),
             (key(&mutants[101]), String::from("timeout")),
@@ -32794,7 +33064,7 @@ pub fn repo() -> u8 {{ scratch() }}
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(host_env, &base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -32884,9 +33154,15 @@ pub fn repo() -> u8 {{ scratch() }}
         let digests: std::collections::BTreeMap<Case, String> =
             [(red_case.clone(), String::from("d"))].into();
         let reached: BTreeSet<Case> = [red_case.clone()].into();
-        let over_red = verdict_key(&Sources::new(&base), &mutants[0], &reached, &digests).unwrap();
+        let over_red = verdict_key(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
+            &mutants[0],
+            &reached,
+            &digests,
+        )
+        .unwrap();
         let over_green = verdict_key(
-            &Sources::new(&base),
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             &mutants[0],
             &BTreeSet::new(),
             &digests,
@@ -32903,7 +33179,7 @@ pub fn repo() -> u8 {{ scratch() }}
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -33266,9 +33542,13 @@ pub fn repo() -> u8 {{ scratch() }}
         .unwrap();
         std::fs::write(context.root.join("lib.rs"), "fn replaced() {}").unwrap();
         assert_eq!(
-            seal_leftovers(&batten_facts::unit_store::OnDisk, &moved)
-                .unwrap()
-                .0,
+            seal_leftovers(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &batten_facts::unit_store::OnDisk,
+                &moved
+            )
+            .unwrap()
+            .0,
             0,
             "the snapshot moved"
         );
@@ -33282,9 +33562,13 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(&batten_facts::unit_store::OnDisk, &unnamed)
-                .unwrap()
-                .0,
+            seal_leftovers(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &batten_facts::unit_store::OnDisk,
+                &unnamed
+            )
+            .unwrap()
+            .0,
             0,
             "no snapshot named"
         );
@@ -33297,9 +33581,13 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(&batten_facts::unit_store::OnDisk, &held)
-                .unwrap()
-                .0,
+            seal_leftovers(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &batten_facts::unit_store::OnDisk,
+                &held
+            )
+            .unwrap()
+            .0,
             1,
             "the snapshot held"
         );
@@ -33318,17 +33606,25 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(&batten_facts::unit_store::OnDisk, &stale)
-                .unwrap()
-                .0,
+            seal_leftovers(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &batten_facts::unit_store::OnDisk,
+                &stale
+            )
+            .unwrap()
+            .0,
             0,
             "a record made over another tree than the context's"
         );
         std::fs::write(stale.join(TREE), "t-old").unwrap();
         assert_eq!(
-            seal_leftovers(&batten_facts::unit_store::OnDisk, &stale)
-                .unwrap()
-                .0,
+            seal_leftovers(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &batten_facts::unit_store::OnDisk,
+                &stale
+            )
+            .unwrap()
+            .0,
             1,
             "over the context's tree"
         );
@@ -33532,7 +33828,10 @@ pub fn repo() -> u8 {{ scratch() }}
             std::fs::write(root.join(path), text).unwrap();
         }
         assert_eq!(
-            custom_root_sources(&Sources::new(&root), "pkg"),
+            custom_root_sources(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                "pkg"
+            ),
             [String::from("pkg/bin/x.rs"), String::from("pkg/lib/lib.rs")].into()
         );
     }
@@ -33560,10 +33859,21 @@ pub fn repo() -> u8 {{ scratch() }}
         crate::gitwrite::commit_paths(&repo, &files.map(|(path, _)| path.to_owned()), "fixture")
             .unwrap();
         let snapshot = dir.join("pristine");
-        super::super::cover::pristine(&repo, &snapshot).unwrap();
+        super::super::cover::pristine(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &repo,
+            &snapshot,
+        )
+        .unwrap();
         assert!(custom_target(&snapshot, "pkg"));
         assert_eq!(
-            custom_root_sources(&Sources::new(&snapshot), "pkg"),
+            custom_root_sources(
+                &Sources::new(
+                    &batten_ambient::host::HostEnv::default().sealed(),
+                    &snapshot
+                ),
+                "pkg"
+            ),
             [String::from("pkg/lib/lib.rs")].into()
         );
     }
@@ -33575,11 +33885,21 @@ pub fn repo() -> u8 {{ scratch() }}
         let root = crate::scratch::scratch("schema-crate-sources-none");
         let dirs = [(String::from("p"), String::new())].into();
         assert_eq!(
-            crate_sources(&Sources::new(&root), &dirs, "p::", None),
+            crate_sources(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &dirs,
+                "p::",
+                None
+            ),
             None
         );
         assert_eq!(
-            crate_sources(&Sources::new(&root), &dirs, "p::a/b", None),
+            crate_sources(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &dirs,
+                "p::a/b",
+                None
+            ),
             None
         );
     }
@@ -33782,7 +34102,11 @@ pub fn repo() -> u8 {{ scratch() }}
         );
         format.probed.insert(String::from("src/more.rs"));
         format.features = vec![String::from("x")];
-        let index = dependency_index(&Sources::new(&root), &format).unwrap();
+        let index = dependency_index(
+            &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &format,
+        )
+        .unwrap();
         assert_eq!(
             index.gated_probes, index.own_names["b"],
             "the gate is b's, and only b's"
@@ -33880,7 +34204,11 @@ pub fn repo() -> u8 {{ scratch() }}
         crate::gitwrite::init_on_main(&base).unwrap();
         std::fs::write(base.join("lib.rs"), "fn f() {}\n").unwrap();
         crate::gitwrite::commit_paths(&base, &[String::from("lib.rs")], "base").unwrap();
-        let over = super::super::cover::source_digest(&base).unwrap();
+        let over = super::super::cover::source_digest(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &base,
+        )
+        .unwrap();
         let mutants = [Listed {
             function: None,
             ..listed("BinaryOperator", "!=", (2, 7), (2, 9))
@@ -33901,7 +34229,7 @@ pub fn repo() -> u8 {{ scratch() }}
             work: &base,
             target: &base,
             scratch: &base,
-            root: &Sources::new(&base),
+            root: &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &base),
             mutants: &mutants,
             reach: &reach,
             seconds: &seconds,
@@ -34127,7 +34455,10 @@ pub fn repo() -> u8 {{ scratch() }}
             "crates/a/src/plain.rs".to_owned(),
         ]);
         assert_eq!(
-            included_sources(&Sources::new(&root), &files),
+            included_sources(
+                &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+                &files
+            ),
             BTreeSet::from(["crates/a/src/gen.rs".to_owned()])
         );
     }
@@ -34550,7 +34881,7 @@ pub fn repo() -> u8 {{ scratch() }}
             [(passed.clone(), String::from("d1"))].into();
         let empty = std::collections::BTreeMap::new();
         let (red, control) = (Red::new(), Control::new());
-        let sources = Sources::new(base);
+        let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), base);
         let judging = |cache| Judging {
             work: base,
             target: base,
@@ -34594,7 +34925,7 @@ pub fn repo() -> u8 {{ scratch() }}
             [(passed.clone(), String::from("d1"))].into();
         let empty = std::collections::BTreeMap::new();
         let (red, control) = (Red::new(), Control::new());
-        let sources = Sources::new(base);
+        let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), base);
         let judging = |cache| Judging {
             work: base,
             target: base,
@@ -34819,7 +35150,7 @@ pub fn repo() -> u8 {{ scratch() }}
         let executed = [(t.clone(), [0].into())].into();
         let dirs = [(String::from("fix"), String::new())].into();
         let sweep = || {
-            let sources = Sources::new(&root);
+            let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
             let store = Derived::at(&state, "build");
             let digests = case_digests(
                 &sources,
@@ -34876,7 +35207,7 @@ pub fn repo() -> u8 {{ scratch() }}
         let dirs = [(String::from("fix"), String::new())].into();
         let probes = [String::from("f")];
         let sweep = |store: Option<&Derived>| {
-            let sources = Sources::new(&root);
+            let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
             let digests = case_digests(
                 &sources,
                 &cases,

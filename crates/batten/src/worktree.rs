@@ -472,8 +472,12 @@ fn normalise(declared: &str, remotes: &[String]) -> Option<Trunk> {
 /// repository or `must_land_on` resolves to no commit — a target nobody can
 /// resolve is a config error, and answering `0` over it would be a vacuous pass.
 /// An I/O or `git` failure propagates as an internal error (→ exit `3`).
-pub fn status(repo: &Path, must_land_on: Option<&str>) -> Result<AtRisk> {
-    let uncommitted = git::uncommitted(repo)?;
+pub fn status(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    must_land_on: Option<&str>,
+) -> Result<AtRisk> {
+    let uncommitted = git::uncommitted(env, repo)?;
     let branch = git::current_branch(repo)?;
     let label = branch.clone().unwrap_or_else(|| DETACHED.to_owned());
 

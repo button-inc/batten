@@ -138,7 +138,7 @@ impl LapTree {
 ///
 /// An index that will not write as a commit, or a worktree that will not
 /// prune, remove or link.
-pub fn staged(owner: &Path, commit: &str) -> Result<LapTree> {
+pub fn staged(env: &batten_ambient::host::HostEnv, owner: &Path, commit: &str) -> Result<LapTree> {
     let lap = of(owner)?;
     let tree = LapTree {
         dir: lap.dir.with_file_name("staged-tree"),
@@ -147,7 +147,7 @@ pub fn staged(owner: &Path, commit: &str) -> Result<LapTree> {
     };
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
     let kept = tree.dir.join(".git").is_file()
-        && crate::git::uncommitted(&tree.dir).is_ok_and(|dirty| dirty == 0);
+        && crate::git::uncommitted(env, &tree.dir).is_ok_and(|dirty| dirty == 0);
     if kept && gitwrite::move_detached(&tree.common, &tree.id, commit).is_ok() {
         return Ok(tree);
     }
@@ -167,9 +167,13 @@ pub fn staged(owner: &Path, commit: &str) -> Result<LapTree> {
 ///
 /// A worktree that will not prune, remove, move or link, or a marker that will
 /// not write.
-pub fn provision(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
+pub fn provision(
+    env: &batten_ambient::host::HostEnv,
+    owner: &Path,
+    commit: &str,
+) -> Result<(LapTree, Provisioned)> {
     let branch = crate::git::current_branch(owner).ok().flatten();
-    let provisioned = provision_detached(owner, commit)?;
+    let provisioned = provision_detached(env, owner, commit)?;
     if let Some(branch) = branch {
         crate::durable::replace_as(
             provisioned.0.admin().join(BRANCH_FILE),
@@ -228,14 +232,18 @@ pub fn record_key(root: &Path) -> Result<String> {
     }
 }
 
-fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
+fn provision_detached(
+    env: &batten_ambient::host::HostEnv,
+    owner: &Path,
+    commit: &str,
+) -> Result<(LapTree, Provisioned)> {
     let tree = of(owner)?;
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
     let marker = tree.marker();
     let linked = tree.dir.join(".git").is_file();
     // Asked only of a green linked tree: the dirty read is the costly one.
     let dirty = (marker.as_ref().is_some_and(|marker| marker.state == GREEN) && linked)
-        .then(|| crate::git::uncommitted(&tree.dir).ok())
+        .then(|| crate::git::uncommitted(env, &tree.dir).ok())
         .flatten();
     let provisioned = if reusable(marker.as_ref(), linked, dirty) {
         gitwrite::move_detached(&tree.common, &tree.id, commit)?;
@@ -568,9 +576,19 @@ mod tests {
         gitwrite::commit_paths(&top, &["plain".to_owned()], "two")
             .unwrap_or_else(|err| panic!("{err}"));
         let second = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
-        let (early, _) = provision(&top, &first).unwrap_or_else(|err| panic!("{err}"));
+        let (early, _) = provision(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &top,
+            &first,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         let early = Abandon::new(early);
-        let (later, _) = provision(&top, &second).unwrap_or_else(|err| panic!("{err}"));
+        let (later, _) = provision(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &top,
+            &second,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         let later = Abandon::new(later);
         drop(early);
         assert_eq!(

@@ -1586,7 +1586,7 @@ fn dependency_keys(
 ) -> BTreeMap<String, String> {
     let stores = cache.stores();
     let mut deps = BTreeMap::new();
-    if !crate::git::changed_paths(root).is_ok_and(|changed| changed.is_empty()) {
+    if !crate::git::changed_paths(&cache.env(), root).is_ok_and(|changed| changed.is_empty()) {
         return deps;
     }
     let env = crate::mutate::resume::env_digest(
@@ -3988,7 +3988,11 @@ mod dependency_key_tests {
             batten_facts::json::to_string(&format).unwrap(),
         )
         .unwrap();
-        let index = schema::dependency_index(&schema::Sources::new(&root), &format).unwrap();
+        let index = schema::dependency_index(
+            &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
+            &format,
+        )
+        .unwrap();
         let functions: BTreeSet<String> = ["kept", "helper"]
             .iter()
             .flat_map(|name| index.digests_of(name))
@@ -3996,7 +4000,7 @@ mod dependency_key_tests {
         let case = (String::from("tests::kept"), String::from("fix"));
         let cases = [(case.clone(), (functions.clone(), None))].into();
         let tested = schema::test_digests(
-            &schema::Sources::new(&root),
+            &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &index,
             &format.dirs,
             &cases,

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "1e95e468adb1c326ed4f4b199de1a870e13a7b7ebf1ed2968b93d763ea78d3f0" }
+engine = { source = "89db8bcf1dc2537a0585c0b98914006fb5891da25fb9560c19799e3729b6e75c" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23418,3 +23418,43 @@ file = "crates/batten-codemods/recipes/git-config-readers-take-the-runs-environm
 [[codemod]]
 name = "macro-passes-share-the-bare-name-test"
 file = "crates/batten-codemods/recipes/macro-passes-share-the-bare-name-test.toml"
+
+[[codemod]]
+name = "git-index-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/git-index-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "hk-fingerprint-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/hk-fingerprint-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "lap-tree-own-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/lap-tree-own-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "lap-tree-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/lap-tree-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "worktree-status-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/worktree-status-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "working-tree-readers-take-the-runs-environment"
+file = "crates/batten-codemods/recipes/working-tree-readers-take-the-runs-environment.toml"
+
+[[codemod]]
+name = "sweep-checkout-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/sweep-checkout-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "sweep-tree-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/sweep-tree-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "sweep-verbs-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/sweep-verbs-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "sweep-cases-bind-a-sealed-environment"
+file = "crates/batten-codemods/recipes/sweep-cases-bind-a-sealed-environment.toml"

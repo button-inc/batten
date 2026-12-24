@@ -2357,9 +2357,9 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<()> {
 ///
 /// A repository or index that will not open, an index entry whose mode is not
 /// a blob, link or gitlink, or an object that will not write.
-pub fn index_commit(dir: &Path) -> Result<String> {
+pub fn index_commit(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<String> {
     let repo = crate::git::open_for_write(dir)?;
-    let index = crate::git::current_index(&repo).map_err(|err| {
+    let index = crate::git::current_index(env, &repo).map_err(|err| {
         anyhow::anyhow!(
             "gitwrite: the index of {} will not read: {err}",
             dir.display()
@@ -3158,7 +3158,7 @@ mod tests {
             crate::git::tracked_paths(&source).ok()
         );
         let status = |dir: &Path| {
-            crate::git::status_fact(dir)
+            crate::git::status_fact(&batten_ambient::host::HostEnv::default().sealed(), dir)
                 .unwrap_or_else(|err| panic!("status: {err}"))
                 .changed
         };
@@ -3218,7 +3218,8 @@ mod tests {
             "every entry carries the stat of the file it wrote"
         );
         let staged = |dir: &Path| {
-            crate::git::staged_paths(dir).unwrap_or_else(|err| panic!("staged: {err}"))
+            crate::git::staged_paths(&batten_ambient::host::HostEnv::default().sealed(), dir)
+                .unwrap_or_else(|err| panic!("staged: {err}"))
         };
         assert!(staged(&copy).is_empty(), "{:?}", staged(&copy));
         std::fs::write(copy.join("a.txt"), "a\none line\n").unwrap_or_else(|err| panic!("{err}"));
@@ -3792,9 +3793,15 @@ mod tests {
         assert_ne!(first, second);
         // The branch moved under the checkout, as a lap's publish moves it.
         set_ref(&top, "refs/heads/main", &second).unwrap_or_else(|err| panic!("{err}"));
-        assert_ne!(crate::git::uncommitted(&top).ok(), Some(0));
+        assert_ne!(
+            crate::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &top).ok(),
+            Some(0)
+        );
         assert!(follow_branch(&top, "main", &first, &second).unwrap_or_else(|err| panic!("{err}")));
-        assert_eq!(crate::git::uncommitted(&top).ok(), Some(0));
+        assert_eq!(
+            crate::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &top).ok(),
+            Some(0)
+        );
         assert_eq!(
             crate::fsio::stream::source_text(top.join("plain"))
                 .unwrap_or_else(|err| panic!("{err}")),
@@ -3909,7 +3916,8 @@ mod tests {
             );
         }
         assert_eq!(
-            crate::git::uncommitted(&dir).unwrap_or_else(|err| panic!("{err}")),
+            crate::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             0
         );
     }

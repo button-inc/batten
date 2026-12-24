@@ -1707,7 +1707,7 @@ fn measure(
     // tree is skipped, because then the binary is not the build of HEAD's trees.
     // Read once: both the kept base and the sources check below ask it, and
     // nothing between them writes the tree.
-    let clean = crate::git::uncommitted(repo).is_ok_and(|changed| changed == 0);
+    let clean = crate::git::uncommitted(&cache.env(), repo).is_ok_and(|changed| changed == 0);
     if !options.null {
         let _ = keep_head_as_base(cache, repo, base_sha, &head_bin, clean);
     }
@@ -5845,7 +5845,10 @@ mod tests {
         let out = perf_scratch("commit-out");
         let commit = stage_commit(&repo, &out, COMMIT_TOML)?;
         assert_eq!(commit, out.join("commit-repo"));
-        let staged: Vec<String> = crate::git::staged_paths(&commit)?.into_iter().collect();
+        let staged: Vec<String> =
+            crate::git::staged_paths(&batten_ambient::host::HostEnv::default().sealed(), &commit)?
+                .into_iter()
+                .collect();
         assert_eq!(staged, ["batten.toml", COMMIT_SOURCE, COMMIT_TOML]);
         for (path, before) in [
             (COMMIT_SOURCE, "fn main() {}\n"),

@@ -187,7 +187,7 @@ pub fn facts(
     store_dir: Option<&Path>,
 ) -> Result<StopFacts> {
     let at_risk = match repo {
-        Some(repo) => Some(crate::worktree::status(repo, must_land_on)?),
+        Some(repo) => Some(crate::worktree::status(&cache.env(), repo, must_land_on)?),
         None => None,
     };
     let pending = match store_dir {

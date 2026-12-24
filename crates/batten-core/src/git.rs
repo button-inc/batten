@@ -2406,13 +2406,13 @@ pub fn list_tree(dir: &Path, reference: &str, directory: &str) -> Result<Vec<Str
 /// # Errors
 ///
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository.
-pub fn uncommitted(dir: &Path) -> Result<usize> {
+pub fn uncommitted(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<usize> {
     // A COUNT, and the list it counts never leaves this module (non-negotiable
     // rule 4). Sharing `working_tree_changes` with `changed_paths` is what keeps
     // the two from disagreeing about what "changed" means — under the shell-out
     // one counted `status --porcelain` lines and the other unioned `diff HEAD`
     // with `ls-files --others`, which are nearly but not exactly the same set.
-    Ok(working_tree_changes(dir, Changes::All)?.len())
+    Ok(working_tree_changes(env, dir, Changes::All)?.len())
 }
 
 /// How many paths in the working tree differ from the index, untracked
@@ -2422,8 +2422,8 @@ pub fn uncommitted(dir: &Path) -> Result<usize> {
 /// # Errors
 ///
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository.
-pub fn unstaged(dir: &Path) -> Result<usize> {
-    Ok(working_tree_changes(dir, Changes::Unstaged)?.len())
+pub fn unstaged(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<usize> {
+    Ok(working_tree_changes(env, dir, Changes::Unstaged)?.len())
 }
 
 /// The index git is working with (CLOUD-2974): `$GIT_INDEX_FILE` where git
@@ -2434,8 +2434,12 @@ pub fn unstaged(dir: &Path) -> Result<usize> {
 /// # Errors
 ///
 /// An index file that will not read.
-pub fn current_index(repo: &gix::Repository) -> anyhow::Result<gix::index::File> {
-    if let Some(named) = batten_ambient::host::var("GIT_INDEX_FILE")
+pub fn current_index(
+    env: &batten_ambient::host::HostEnv,
+    repo: &gix::Repository,
+) -> anyhow::Result<gix::index::File> {
+    if let Some(named) = env
+        .var("GIT_INDEX_FILE")
         .map(std::ffi::OsString::from)
         .filter(|value| !value.is_empty())
     {
@@ -2567,8 +2571,8 @@ pub fn resolve_ref(dir: &Path, name: &str) -> Result<Option<String>> {
 ///
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository, or
 /// is one with no commits.
-pub fn changed_paths(dir: &Path) -> Result<BTreeSet<String>> {
-    working_tree_changes(dir, Changes::All)
+pub fn changed_paths(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<BTreeSet<String>> {
+    working_tree_changes(env, dir, Changes::All)
 }
 
 /// Every repo-relative path the INDEX holds differently from `HEAD` — the staged
@@ -2587,8 +2591,8 @@ pub fn changed_paths(dir: &Path) -> Result<BTreeSet<String>> {
 ///
 /// As [`changed_paths`]: a [`UsageError`] (exit `1`) when `dir` is not inside a
 /// repository, or is one whose index or `HEAD` cannot be read.
-pub fn staged_paths(dir: &Path) -> Result<BTreeSet<String>> {
-    working_tree_changes(dir, Changes::Staged)
+pub fn staged_paths(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<BTreeSet<String>> {
+    working_tree_changes(env, dir, Changes::Staged)
 }
 
 /// Which comparisons [`working_tree_changes`] folds in.
@@ -2640,7 +2644,11 @@ enum Changes {
 ///
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository, or
 /// is one whose index or `HEAD` cannot be read.
-fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
+fn working_tree_changes(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    want: Changes,
+) -> Result<BTreeSet<String>> {
     let repo = open(dir)?;
     // THIS CHECKOUT'S OWN WORKDIR, never [`repo_root`]. That helper answers with
     // the COMMON dir's parent on purpose (CLOUD-164), so every linked worktree
@@ -2664,7 +2672,7 @@ fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
                 .to_owned(),
         )
     };
-    let index = current_index(&repo).map_err(|_| refusal())?;
+    let index = current_index(env, &repo).map_err(|_| refusal())?;
     let mut changed = BTreeSet::new();
 
     // Staged: the index against `HEAD`'s tree. An unborn HEAD has no tree, so
@@ -7555,10 +7563,10 @@ pub fn head_fact(dir: &Path) -> Result<HeadFact> {
 /// # Errors
 ///
 /// Raises when the working tree cannot be compared against HEAD.
-pub fn status_fact(dir: &Path) -> Result<StatusFact> {
+pub fn status_fact(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<StatusFact> {
     // ONE WALK: `uncommitted` is `changed_paths`' own count, and asking for
     // both walked the tree twice per step.
-    let changed = changed_paths(dir)?;
+    let changed = changed_paths(env, dir)?;
     let uncommitted = changed.len();
     Ok(StatusFact {
         changed: changed.into_iter().collect(),
@@ -10910,11 +10918,17 @@ mod tests {
             tracked_paths(&dir).unwrap(),
             BTreeSet::from(["a.txt".to_owned(), "c.txt".to_owned()])
         );
-        assert_eq!(uncommitted(&dir).unwrap(), 0);
-        fs::write(dir.join("a.txt"), "dirty\n").unwrap();
-        assert_eq!(uncommitted(&dir).unwrap(), 1);
         assert_eq!(
-            changed_paths(&dir).unwrap(),
+            uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &dir).unwrap(),
+            0
+        );
+        fs::write(dir.join("a.txt"), "dirty\n").unwrap();
+        assert_eq!(
+            uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &dir).unwrap(),
+            1
+        );
+        assert_eq!(
+            changed_paths(&batten_ambient::host::HostEnv::default().sealed(), &dir).unwrap(),
             BTreeSet::from(["a.txt".to_owned()])
         );
         fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
@@ -11095,12 +11109,40 @@ mod tests {
                 .map(|item| (*item).to_owned())
                 .collect::<BTreeSet<String>>()
         };
-        assert_eq!(staged_paths(&dir).unwrap(), set(&["a.txt", "c.txt"]));
         assert_eq!(
-            changed_paths(&dir).unwrap(),
+            staged_paths(&batten_ambient::host::HostEnv::default().sealed(), &dir).unwrap(),
+            set(&["a.txt", "c.txt"])
+        );
+        assert_eq!(
+            changed_paths(&batten_ambient::host::HostEnv::default().sealed(), &dir).unwrap(),
             set(&["a.txt", "c.txt", "u.txt"])
         );
-        assert_eq!(uncommitted(&dir).unwrap(), 3);
+        assert_eq!(
+            uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &dir).unwrap(),
+            3
+        );
+    }
+
+    /// THE INDEX GIT NAMES IS THE CALLER'S (CLOUD-2904 AU30): `GIT_INDEX_FILE`
+    /// stated on the environment handed in is the index read, never the
+    /// process's. Here it names a file that does not exist, so the reading
+    /// cannot be taken; the same repository under a sealed environment reads
+    /// its own index.
+    ///
+    /// Fails by: the index named only on the stated environment unread (the
+    /// process read planted back answers from `.git/index`).
+    #[test]
+    fn the_index_named_on_the_environment_handed_is_the_one_read() {
+        let (dir, _) = history("index-named");
+        let sealed = batten_ambient::host::HostEnv::default().sealed();
+        let named = sealed
+            .clone()
+            .set("GIT_INDEX_FILE", dir.join("absent.index").to_string_lossy());
+        assert!(staged_paths(&sealed, &dir).is_ok());
+        assert!(
+            staged_paths(&named, &dir).is_err(),
+            "the index the environment names was not the one read"
+        );
     }
 
     /// Fails by: a directory's listing answering other than its entries, or a

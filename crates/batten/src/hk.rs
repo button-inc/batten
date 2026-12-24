@@ -919,11 +919,11 @@ fn reason_kinds(entry: &batten_facts::json::Value) -> Vec<String> {
 /// Pointer-only in the value it produces: the digest carries no path and no byte
 /// to any reader (rule 4). The paths are inputs to a hash, never output.
 #[must_use]
-pub fn fingerprint(root: &Path) -> Look<String> {
+pub fn fingerprint(env: &batten_ambient::host::HostEnv, root: &Path) -> Look<String> {
     let Ok(head) = crate::git::head_fact(root) else {
         return Look::CouldNotLook;
     };
-    let Ok(status) = crate::git::status_fact(root) else {
+    let Ok(status) = crate::git::status_fact(env, root) else {
         return Look::CouldNotLook;
     };
     let mut material = String::new();
@@ -951,14 +951,18 @@ pub fn fingerprint(root: &Path) -> Look<String> {
 /// `[[rule.tools]]`'s keying exists to remove. Here the fact simply cannot be
 /// stale, because it is taken now.
 #[must_use]
-pub fn acquire(root: &Path, query: &PlanQuery) -> Look<Planned> {
+pub fn acquire(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    query: &PlanQuery,
+) -> Look<Planned> {
     let Some(argv) = SURFACES.iter().find(|argv| hook_of(argv) == query.hook) else {
         return Look::CouldNotLook;
     };
     let Look::Is(tool_version) = version(root) else {
         return Look::CouldNotLook;
     };
-    let Look::Is(fingerprint) = fingerprint(root) else {
+    let Look::Is(fingerprint) = fingerprint(env, root) else {
         return Look::CouldNotLook;
     };
     let extra = profile_words(&query.profile);

@@ -1752,8 +1752,12 @@ fn a_tree_relinked_over_a_running_one_opens() {
     // THE RUNNING TREE CARRIES AN EDIT the relink must not keep.
     std::fs::write(tree.dir.join("tracked.txt"), "left behind\n").expect("dirty it");
     let opened = batten::git::opens_in_this_process();
-    let (relinked, provisioned) =
-        batten::lap_tree::provision(&dir, &trunk).expect("provision over the running tree");
+    let (relinked, provisioned) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &trunk,
+    )
+    .expect("provision over the running tree");
     // ONE OPEN PER PROVISION (CLOUD-2904): the linked tree's, which checks the
     // commit out. The store's common directory and the commit's id are read
     // without one.
@@ -1796,11 +1800,21 @@ fn a_tree_relinked_over_a_running_one_opens() {
 #[test]
 fn a_tree_left_torn_by_a_power_loss_still_relinks() {
     let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-torn");
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("the first tree");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("the first tree");
     tree.mark(batten::lap_tree::GREEN, &tip)
         .expect("a green marker");
     std::fs::write(tree.admin().join("HEAD"), "").expect("tear the admin HEAD");
-    let (again, _) = batten::lap_tree::provision(&dir, &trunk).expect("provision over the tear");
+    let (again, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &trunk,
+    )
+    .expect("provision over the tear");
     let opened = batten::git::shallow(&again.dir);
     assert!(
         matches!(opened, Ok(false)),
@@ -1821,7 +1835,12 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
     let before = checkout_snapshot(&dir);
     // RED: the replay onto the moved trunk, then a refusing gate.
     {
-        let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+        let (tree, _) = batten::lap_tree::provision(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &dir,
+            &tip,
+        )
+        .expect("provision");
         let abandon = batten::lap_tree::Abandon::new(tree);
         let at = &abandon.tree().dir;
         let replayed = land::replay_onto(
@@ -1862,7 +1881,12 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
         "a red lap left the checkout as it was"
     );
     // KILLED: the guard never runs.
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
     land::replay_onto(
         &batten::loader::config::ParseCache::off(),
         &tree.dir,
@@ -1884,7 +1908,12 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
 #[test]
 fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
     let (dir, tip) = lap_fixture("land-lap-tree-gate");
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
     let abandon = batten::lap_tree::Abandon::new(tree);
     let at = abandon.tree().dir.clone();
     land::replay_onto(
@@ -1948,7 +1977,12 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
 #[test]
 fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
     let (dir, tip) = lap_fixture("land-lap-tree-write");
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
     let abandon = batten::lap_tree::Abandon::new(tree);
     let at = abandon.tree().dir.clone();
     let gate = vec![
@@ -1984,7 +2018,12 @@ fn a_dirty_checkout_does_not_stop_a_lap() {
         "edited, not committed\n",
         "the premise: the checkout carries an edit"
     );
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("a dirty checkout provisions");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("a dirty checkout provisions");
     assert_eq!(
         batten::fsio::stream::source_text(tree.dir.join("tracked.txt")).expect("read"),
         "base\n"
@@ -1997,7 +2036,12 @@ fn a_dirty_checkout_does_not_stop_a_lap() {
 #[test]
 fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
     let (dir, tip) = lap_fixture("land-lap-tree-receipt");
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
     let abandon = batten::lap_tree::Abandon::new(tree);
     let at = abandon.tree().dir.clone();
     let green = vec![String::from("true")];
@@ -2028,11 +2072,21 @@ fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
 fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
     let (dir, tip) = lap_fixture("land-lap-tree-killed");
     let base = base_of(&dir);
-    let (killed, _) = batten::lap_tree::provision(&dir, &base).expect("provision");
+    let (killed, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &base,
+    )
+    .expect("provision");
     // The kill: the directory is gone, the admin entry is not.
     std::fs::remove_dir_all(&killed.dir).expect("the kill");
     assert!(killed.admin().exists());
-    let (next, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let (next, provisioned) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
     assert_eq!(provisioned, batten::lap_tree::Provisioned::Linked);
     assert_eq!(
         batten::git::head_commit(&next.dir).expect("its head reads"),
@@ -2089,7 +2143,12 @@ fn a_green_laps_worktree_is_reused_and_keeps_unchanged_mtimes() {
         .and_then(|file| file.set_modified(before))
         .expect("backdate");
     assert_eq!(mtime(&tree), before);
-    let (tree, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let (tree, provisioned) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
     assert_eq!(provisioned, batten::lap_tree::Provisioned::Reused);
     assert_eq!(mtime(&tree), before);
     assert!(tree.dir.join("work.txt").is_file());

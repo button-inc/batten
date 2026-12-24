@@ -657,7 +657,11 @@ fn the_index_commit_holds_the_tree_git_would_write() {
     common::write(&graph.dir, "moved/three.txt", "changed\n");
     common::git_in(&graph.dir, &["add", "moved/three.txt"]);
     // FIRST, while `moved/` and the root are invalidated and `kept/` is not.
-    let commit = batten::gitwrite::index_commit(&graph.dir).expect("index commit");
+    let commit = batten::gitwrite::index_commit(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &graph.dir,
+    )
+    .expect("index commit");
     let expected = common::git_in(&graph.dir, &["write-tree"])
         .trim()
         .to_owned();

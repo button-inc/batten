@@ -490,7 +490,7 @@ fn archived_inputs(
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
-    let non_rust = schema::resource_digest(root)?;
+    let non_rust = schema::resource_digest(&cache.env(), root)?;
     let build = build_digest(cache, root, resources).context("the compiler cannot be asked")?;
     Ok(run_key(
         &non_rust,
@@ -1059,7 +1059,7 @@ pub fn build_inputs(
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
-    let non_rust = schema::resource_digest(root)?;
+    let non_rust = schema::resource_digest(&cache.env(), root)?;
     let build = build_digest(cache, root, resources).context("the compiler cannot be asked")?;
     Ok(run_key(
         &non_rust,
@@ -1488,8 +1488,13 @@ pub fn held_census_over(
         let keyed = keyed_resources(resources, &format);
         // THE CENSUS OF A TREE AND FORMAT ONCE PER MACHINE (CLOUD-2904), kept
         // whole with its parts ([`schema::census_over`]).
-        let (now, parts) =
-            schema::census_over(&schema::Sources::new(root), index, &format, &cases, &keyed)?;
+        let (now, parts) = schema::census_over(
+            &schema::Sources::new(&cache.env(), root),
+            index,
+            &format,
+            &cases,
+            &keyed,
+        )?;
         lines.extend(census_lines(&records, &now, &parts));
         keyed_moved += judge_sealed(
             &records,
@@ -6042,7 +6047,12 @@ mod tests {
         };
         let keyed = || {
             let snapshot = dir.join("pristine");
-            super::super::cover::pristine(&repo, &snapshot).unwrap();
+            super::super::cover::pristine(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &repo,
+                &snapshot,
+            )
+            .unwrap();
             let ids = schema::resource_ids(&crate::git::WorktreeRoot::at(&repo).unwrap()).unwrap();
             unprobed_packages_digest(&snapshot, &ids, &format)
         };

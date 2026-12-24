@@ -1,0 +1,109 @@
+requires = "^1.21"
+summary = "A sweep reads its tree's working state under the environment the run states (CLOUD-2904 AU30): `Sources::new` takes it and keeps it, the resource digest, the Rust file listing, the stable-resources guard, the snapshot copy and the record seals take it as `host_env`, and a holder of the run's parse cache hands its own; cases hand a sealed one"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/tests/it/step_journal.rs",
+  "crates/batten/tests/it/mutate_schema.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "resource_digest",
+    "schema::resource_digest",
+    "tree_rust_files",
+    "stable_resources",
+    "snapshot_as_listed",
+    "copy_tree",
+    "seal_tested",
+    "schema::seal_tested",
+    "seal_leftovers",
+    "seal_while_running",
+    "Sources::new",
+    "schema::Sources::new",
+    "Sources::collecting",
+    "schema::Sources::collecting",
+    "cover::source_digest",
+    "super::cover::source_digest",
+    "super::super::cover::source_digest",
+    "crate::mutate::cover::source_digest",
+    "mutate::cover::source_digest",
+    "cover::pristine",
+    "super::cover::pristine",
+    "super::super::cover::pristine",
+    "crate::git::changed_paths",
+    "git::changed_paths",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "host_env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "drop-leading-argument", functions = [
+    "seal_tested_with",
+    "schema::seal_tested_with",
+  ], only = [
+    "host_env: &batten_ambient::host::HostEnv",
+    "host_env",
+    "&batten_ambient::host::HostEnv::default().sealed()",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "resource_digest",
+    "schema::resource_digest",
+    "copy_tree",
+    "stable_resources",
+    "snapshot_as_listed",
+    "seal_tested",
+    "schema::seal_tested",
+    "seal_leftovers",
+    "Sources::new",
+    "schema::Sources::new",
+    "cover::source_digest",
+    "super::cover::source_digest",
+    "super::super::cover::source_digest",
+    "crate::mutate::cover::source_digest",
+    "mutate::cover::source_digest",
+  ], from = [
+    "host_env",
+  ], to = "&cache.env()", within = [
+    "take_selection_digest",
+    "keep_leftovers",
+    "swept_in",
+    "judge_handbacks",
+    "run_reach_seed",
+    "run_mutate_cargo",
+    "held_census_over",
+    "sweep",
+    "build_inputs",
+    "archived_inputs",
+    "record_reach",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn resource_digest(root: &Path) -> Result<String> {
+    let note = "resource_digest(root)";
+    Ok(crate::git::changed_paths(root)?.len().to_string())
+}
+
+fn stable_resources(tree: &WorktreeRoot) -> Result<String> {
+    resource_digest(tree.path())
+}
+
+pub fn sweep((cache, run_suite, tree): SweepRun<'_>) -> Result<String> {
+    let sources = Sources::new(&tree.path());
+    stable_resources(tree)
+}
+"""
+after = """
+fn resource_digest(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<String> {
+    let note = "resource_digest(root)";
+    Ok(crate::git::changed_paths(host_env, root)?.len().to_string())
+}
+
+fn stable_resources(host_env: &batten_ambient::host::HostEnv, tree: &WorktreeRoot) -> Result<String> {
+    resource_digest(host_env, tree.path())
+}
+
+pub fn sweep((cache, run_suite, tree): SweepRun<'_>) -> Result<String> {
+    let sources = Sources::new(&cache.env(), &tree.path());
+    stable_resources(&cache.env(), tree)
+}
+"""

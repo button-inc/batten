@@ -326,10 +326,10 @@ pub fn untracked_among(
 /// # Errors
 ///
 /// When `root` is not inside a repository.
-pub fn untracked_inputs(root: &Path) -> Result<Vec<String>> {
+pub fn untracked_inputs(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
     Ok(untracked_among(
         &crate::git::tracked_paths(root)?,
-        &crate::git::changed_paths(root)?,
+        &crate::git::changed_paths(env, root)?,
     ))
 }
 

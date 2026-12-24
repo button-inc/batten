@@ -1,0 +1,39 @@
+requires = "^1.21"
+summary = "hk's plan fingerprint reads the working tree's status under the environment handed in (CLOUD-2904 AU30): `hk::fingerprint` and `hk::acquire` take it; cases hand a sealed one"
+edition = "2024"
+roots = [
+  "crates/batten/src/hk.rs",
+  "crates/batten/tests/it/hk_plan.rs",
+  "crates/batten/tests/it/hook_profile.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "fingerprint",
+    "hk::fingerprint",
+    "acquire",
+    "hk::acquire",
+    "crate::git::status_fact",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+pub fn fingerprint(root: &Path) -> Look<String> {
+    let note = "fingerprint(root)";
+    crate::git::status_fact(root).ok().into()
+}
+
+pub fn acquire(root: &Path, query: &PlanQuery) -> Look<Planned> {
+    fingerprint(root).map(|digest| plan(digest, query))
+}
+"""
+after = """
+pub fn fingerprint(env: &batten_ambient::host::HostEnv, root: &Path) -> Look<String> {
+    let note = "fingerprint(root)";
+    crate::git::status_fact(env, root).ok().into()
+}
+
+pub fn acquire(env: &batten_ambient::host::HostEnv, root: &Path, query: &PlanQuery) -> Look<Planned> {
+    fingerprint(env, root).map(|digest| plan(digest, query))
+}
+"""

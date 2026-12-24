@@ -1760,8 +1760,12 @@ fn a_refused_second_land_does_not_move_the_live_laps_tree() {
     let url = repo.display().to_string();
     common::git_in(&repo, &["remote", "add", "origin", &url]);
     let first = crate::common::head(&repo).trim().to_owned();
-    let (tree, _) =
-        batten::lap_tree::provision(&repo, &first).expect("provision the live lap's tree");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &repo,
+        &first,
+    )
+    .expect("provision the live lap's tree");
     let abandon = batten::lap_tree::Abandon::new(tree);
     // A LIVE HOLDER: this test process, standing for the lap that tree belongs to.
     let lock = repo.join(".git").join("batten-singleton").join("land");

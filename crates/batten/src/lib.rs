@@ -3870,7 +3870,7 @@ fn engine_pin(
     // Measured 20 Dec: three commits on #1276 carried such a pin, each from a
     // new recipe file staged only after the stamp.
     if source.is_some()
-        && let Some(first) = engine::untracked_inputs(root)?.first()
+        && let Some(first) = engine::untracked_inputs(&cache.env(), root)?.first()
     {
         return Err(UsageError::raise(format!(
             "engine pin: {first} is an engine input this tree does not track, so the digest \
@@ -5411,7 +5411,8 @@ fn run_baseline(
     // The minting gate. A refusal is the verdict, not an error: exit 2, on the
     // one table, unprefixed — a host reads that as a policy answer rather than
     // as Batten falling over (§7).
-    if let Some(refusal) = baseline::mintable(&root, config.must_land_on.as_deref())? {
+    if let Some(refusal) = baseline::mintable(&cache.env(), &root, config.must_land_on.as_deref())?
+    {
         for line in refusal.lines() {
             output::verdict(err, &line)?;
         }
@@ -5495,7 +5496,7 @@ fn run_worktree_status(
     // properties of the repository, and answering from a subdirectory would
     // report a clean tree for a dirty one one level up.
     let repo = git::repo_root(root)?;
-    let at_risk = worktree::status(&repo, target)?;
+    let at_risk = worktree::status(&cache.env(), &repo, target)?;
 
     if json {
         // Unconditional, including the clean run: JSON that is sometimes absent
@@ -8813,7 +8814,7 @@ fn run_receipt(
 ) -> Result<ExitCode> {
     let stores = cache.stores();
     match command {
-        ReceiptCommand::Clean => receipt::run_clean(root, out, err),
+        ReceiptCommand::Clean => receipt::run_clean(&cache.env(), root, out, err),
         ReceiptCommand::Record { check } => receipt::run_record(cache, root, &check, mode, err),
         // `--or` absent is the single-check reading every earlier caller makes,
         // through the same walk: a one-element disjunction IS `run_status`.
@@ -16929,7 +16930,7 @@ fn publish_at_landing_entry(
             &match early {
                 Some((at, dir)) if local.as_deref() == Some(at) => dir.to_path_buf(),
                 _ => {
-                    lap_tree::provision(root, local.as_deref().unwrap_or("HEAD"))?
+                    lap_tree::provision(&cache.env(), root, local.as_deref().unwrap_or("HEAD"))?
                         .0
                         .dir
                 }
@@ -17500,7 +17501,7 @@ fn provision_the_lap(
     // that never returns leaves `wait worktree` as the record's last line.
     crate::recorder::record_wait_entry(cache.stores(), cache.files(), owner, "worktree");
     batten_ambient::stop::at("WT1");
-    let (tree, _) = lap_tree::provision(owner, &from)?;
+    let (tree, _) = lap_tree::provision(&cache.env(), owner, &from)?;
     writeln!(
         out,
         "land: lap tree {} at {}",
@@ -19835,7 +19836,7 @@ fn run_land_placed(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let under_lap = cache.env().var(land::LAP_GATE).is_some();
-    let uncommitted = git::uncommitted(root).unwrap_or(1);
+    let uncommitted = git::uncommitted(&cache.env(), root).unwrap_or(1);
     let placed = land::placement(under_lap, uncommitted, git::head_on_a_remote(root));
     if placed == land::Placement::BeforeLand {
         let head = git::head_commit(root).unwrap_or_default();
@@ -23840,7 +23841,7 @@ fn run_reach_seed(
     else {
         return Ok(ExitCode::Internal);
     };
-    let listed_over = mutate::cover::source_digest(root)?;
+    let listed_over = mutate::cover::source_digest(&cache.env(), root)?;
     let listed = mutate::list_mutants(run_suite, root, &runner, None)?;
     writeln!(
         out,
@@ -24105,7 +24106,7 @@ fn run_mutate_cargo(
         .join("change.diff");
     // THE TREE THE LISTING READS, fixed before the change is written: the
     // schema's snapshot and the classic stage are each held to it.
-    let listed_over = mutate::cover::source_digest(root)?;
+    let listed_over = mutate::cover::source_digest(&cache.env(), root)?;
     // THE INCREMENTAL RANGE (CLOUD-2973): head against this step's last
     // passing whole-range run, where one is recorded in `base..head`; the
     // lap's baseline otherwise, always under CI, a shard or the whole tree.
@@ -25147,7 +25148,7 @@ fn commit_admissions(
                 .iter()
                 .map(|glob| crate::selector::Selector::new(glob))
                 .collect::<Result<Vec<_>>>()?;
-            let staged = git::staged_paths(root)?
+            let staged = git::staged_paths(&cache.env(), root)?
                 .into_iter()
                 .filter(|path| selectors.iter().any(|selector| selector.matches(path)))
                 .collect();
@@ -25342,7 +25343,7 @@ fn commit_arm_sequencing(
             // The pending twin, and the earliest computable moment: the index is
             // the commit-to-be and `HEAD` is its parent, so a refusal here means
             // the self-authorizing commit is never created.
-            let staged = git::staged_paths(root)?;
+            let staged = git::staged_paths(&cache.env(), root)?;
             if !staged.contains(crate::config_model::CONFIG_FILE) {
                 return Ok(Vec::new());
             }
@@ -26914,7 +26915,7 @@ fn call_facts(
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(cache.files(), policy, envelope),
         commit_subject: commit_subject_for(files, policy, envelope),
-        pathspec_status: pathspec_status_for(policy, envelope),
+        pathspec_status: pathspec_status_for(&cache.env(), policy, envelope),
         shell_introduced: hook::shell_introduced_for(
             cache.files(),
             policy,
@@ -26933,6 +26934,7 @@ fn call_facts(
 /// behind [`pinned_for`]'s narrowing and only for such a call: one index read
 /// and one status read, in process, never an argv carrying a caller's path.
 fn pathspec_status_for(
+    env: &batten_ambient::host::HostEnv,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> facts::Look<batten_facts::json::Value> {
@@ -26948,7 +26950,7 @@ fn pathspec_status_for(
     };
     let mut entries = Vec::new();
     for call in &calls {
-        let Some(placed) = placed_pathspecs(call) else {
+        let Some(placed) = placed_pathspecs(env, call) else {
             return facts::Look::CouldNotLook;
         };
         entries.extend(placed);
@@ -26962,11 +26964,14 @@ fn current_process_dir() -> Option<PathBuf> {
 
 /// One call's pathspecs, repo-relative with their status, or `None` where one
 /// leaves the repository or the repository cannot be read.
-fn placed_pathspecs(call: &hook::PathspecCall) -> Option<Vec<batten_facts::json::Value>> {
+fn placed_pathspecs(
+    env: &batten_ambient::host::HostEnv,
+    call: &hook::PathspecCall,
+) -> Option<Vec<batten_facts::json::Value>> {
     let dir = git::canonical(&call.dir);
     let root = git::worktree_root(&dir).ok()?;
     let tracked = git::tracked_paths(&root).ok()?;
-    let changed = git::changed_paths(&root).ok()?;
+    let changed = git::changed_paths(env, &root).ok()?;
     let inside = dir.strip_prefix(&root).ok()?.to_string_lossy().into_owned();
     let mut entries = Vec::new();
     for spec in &call.pathspecs {
@@ -32505,7 +32510,7 @@ fn drain_advisories(
     let records = findings::load_all(cache, &dir)?;
     let drained = drain::cycle(
         &records,
-        &git::changed_paths(here)?,
+        &git::changed_paths(&cache.env(), here)?,
         context.as_ref(),
         &config,
         &state.counts,
@@ -33869,7 +33874,8 @@ fn record_state(cache: &config::ParseCache, root: &Path, overrides: &Overrides) 
     // ran a whole-tree scan, `cargo clippy` included, at every Stop with an
     // uncommitted edit: 88 minutes beside a lap's `test:cargo`, then holding the
     // build lock a compile waited on.
-    if !stop_gate_on(cache, root, |gates| gates.drain) || !drain_needed(git::uncommitted(root).ok())
+    if !stop_gate_on(cache, root, |gates| gates.drain)
+        || !drain_needed(git::uncommitted(&cache.env(), root).ok())
     {
         return;
     }
@@ -35279,6 +35285,8 @@ fn closed_by_branch(
     work: &mut hook_work::Work,
 ) -> std::collections::BTreeSet<String> {
     let stores = cache.stores();
+    // The run's environment, taken before the closure below shadows `cache`.
+    let env = cache.env();
     // READ AS A DELTA (CLOUD-3141): the set is cached by head and extended
     // by only the commits since, never re-read from trunk on every Stop.
     ready::Grammar::from_compiled(&crate::pattern::compiled(&config.patterns))
@@ -35299,7 +35307,7 @@ fn closed_by_branch(
             let saved: Option<hook_work::Closed> =
                 hook_work::load(stores, cache.as_deref(), "closed-rows", &inputs);
             let closed = hook_work::closed_rows(
-                &hook_work::Checkout(root),
+                &hook_work::Checkout(root, &env),
                 &base,
                 &grammar,
                 saved.as_ref(),
@@ -35341,6 +35349,7 @@ impl FiledScan {
 /// earlier findings kept for every path not re-read. A cursor the head does
 /// not descend from, or a different record, scans the whole tree once.
 fn filed_scan(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -35359,7 +35368,7 @@ fn filed_scan(
     let saved: Option<(hook_work::Cursor, Vec<String>)> =
         hook_work::load(stores, cache.as_deref(), "filed-scan", &keyed);
     let delta = hook_work::changed_since(
-        &hook_work::Checkout(root),
+        &hook_work::Checkout(root, env),
         saved.as_ref().map(|s| &s.0),
         work,
     );
@@ -35459,7 +35468,14 @@ fn filed_here_rows(
     // one is a boundary and does. Latent here only because no `[[rule.minted]]`
     // row is declared today.
     let mut work = hook_work::Work::default();
-    let mut filed = filed_scan(cache.stores(), cache.files(), root, &config, &mut work);
+    let mut filed = filed_scan(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        &config,
+        &mut work,
+    );
     let scope = std::mem::replace(&mut filed.scope, rules::Scope::Tree);
     let kept = std::mem::take(&mut filed.kept);
     let scan = rules::run_static_over(
@@ -35729,7 +35745,10 @@ pub mod hook_work {
 
     /// [`History`] and [`Tree`] over the checkout at `root`.
     #[derive(Debug)]
-    pub struct Checkout<'a>(pub &'a std::path::Path);
+    pub struct Checkout<'a>(
+        pub &'a std::path::Path,
+        pub &'a batten_ambient::host::HostEnv,
+    );
 
     impl History for Checkout<'_> {
         fn head(&self) -> Option<String> {
@@ -35756,7 +35775,8 @@ pub mod hook_work {
         }
 
         fn dirty(&self) -> Option<BTreeSet<String>> {
-            crate::git::changed_paths(self.0).ok()
+            let env = self.1;
+            crate::git::changed_paths(env, self.0).ok()
         }
     }
 
@@ -36067,7 +36087,8 @@ pub mod hook_work {
                 crate::gitwrite::commit_paths(&root, &paths, message).is_ok()
             };
             assert!(commit(&["a"], "one\n\nCloses CLOUD-1"));
-            let checkout = Checkout(&root);
+            let sealed = batten_ambient::host::HostEnv::default().sealed();
+            let checkout = Checkout(&root, &sealed);
             let first = History::head(&checkout).unwrap_or_default();
             assert!(write("b"));
             assert!(commit(&["a", "b"], "two\n\nCloses CLOUD-2"));
@@ -40479,10 +40500,10 @@ impl<'a> CheckScope<'a> {
     ///
     /// A [`UsageError`] (exit `1`) when the rev does not resolve, or when the
     /// working directory is not a repository whose index and `HEAD` can be read.
-    fn resolve(self, root: &Path) -> Result<rules::Scope> {
+    fn resolve(self, env: &batten_ambient::host::HostEnv, root: &Path) -> Result<rules::Scope> {
         match self {
             CheckScope::Tree => Ok(rules::Scope::Tree),
-            CheckScope::Staged => Ok(rules::Scope::Changed(git::staged_paths(root)?)),
+            CheckScope::Staged => Ok(rules::Scope::Changed(git::staged_paths(env, root)?)),
             CheckScope::Since(rev) => {
                 if git::resolve_ref(root, rev)?.is_none() {
                     return Err(UsageError::raise(format!(
@@ -41530,7 +41551,7 @@ fn run_rules(
     // baseline and admissions run in BOTH halves: the tree half's receipt keys
     // them through `enforce --half tree --inputs-digest` (step 13a).
     let live = half != Some(crate::surface_table::Half::Tree);
-    let scope = scope.resolve(&root)?;
+    let scope = scope.resolve(&cache.env(), &root)?;
     let opts = rules::RunOptions {
         half,
         keyed_bases,
@@ -44767,7 +44788,11 @@ mod tests {
             "premise: nothing reads a pin"
         );
         assert_eq!(
-            super::pathspec_status_for(&policy, &envelope),
+            super::pathspec_status_for(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &policy,
+                &envelope
+            ),
             crate::facts::Look::CouldNotLook
         );
     }
@@ -47115,10 +47140,13 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &[String::from("a.txt"), String::from("d/x")], "seed")
             .unwrap();
         let specs = ["a.txt", ":(top)a.txt", "*.txt", "d", "."];
-        let placed = placed_pathspecs(&hook::PathspecCall {
-            dir: repo.clone(),
-            pathspecs: specs.iter().map(|spec| (*spec).to_owned()).collect(),
-        })
+        let placed = placed_pathspecs(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &hook::PathspecCall {
+                dir: repo.clone(),
+                pathspecs: specs.iter().map(|spec| (*spec).to_owned()).collect(),
+            },
+        )
         .unwrap();
         let literal: Vec<bool> = placed
             .iter()

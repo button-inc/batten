@@ -398,8 +398,12 @@ impl Refusal {
 ///
 /// Propagates `worktree::status`'s errors: a [`crate::UsageError`] when `root` is
 /// not a repository or a declared `must_land_on` resolves to no commit.
-pub fn mintable(root: &Path, must_land_on: Option<&str>) -> Result<Option<Refusal>> {
-    let at_risk = worktree::status(root, must_land_on)?;
+pub fn mintable(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    must_land_on: Option<&str>,
+) -> Result<Option<Refusal>> {
+    let at_risk = worktree::status(env, root, must_land_on)?;
     if at_risk.any() {
         return Ok(Some(Refusal::AtRisk(at_risk.lines())));
     }
@@ -1029,7 +1033,12 @@ mod tests {
         let repo = bound_repository(&crate::fsio::files::Memory::new(), "baseline-mintable");
         std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
         assert!(matches!(
-            mintable(&repo, None).unwrap(),
+            mintable(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &repo,
+                None
+            )
+            .unwrap(),
             Some(Refusal::AtRisk(_))
         ));
     }

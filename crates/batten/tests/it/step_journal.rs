@@ -258,8 +258,11 @@ fn seed_selected_reading(
     };
     // THE TREE IS TAKEN FIRST: a repository's index reads what is committed.
     let resources = ids(repo);
-    let index =
-        schema::dependency_index(&schema::Sources::new(repo), &format).expect("index the fixture");
+    let index = schema::dependency_index(
+        &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), repo),
+        &format,
+    )
+    .expect("index the fixture");
     common::write(base, "tree", "seed");
     for (case, function, read) in [
         ("uses_alpha", "alpha", ""),
@@ -290,7 +293,7 @@ fn seed_selected_reading(
         schema::seal_tested_with(
             &batten_facts::unit_store::OnDisk,
             base,
-            &schema::Sources::new(repo),
+            &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), repo),
             &resources,
             &format,
             Some(&index)
@@ -766,6 +769,7 @@ fn reseal_tree(root: &std::path::Path) {
         ..schema::Format::default()
     };
     schema::seal_tested(
+        &batten_ambient::host::HostEnv::default().sealed(),
         &batten_facts::unit_store::OnDisk,
         &reach_beside(root),
         root,

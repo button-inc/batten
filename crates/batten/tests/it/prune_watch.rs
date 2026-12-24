@@ -1446,7 +1446,12 @@ fn a_running_lap_s_own_target_is_collected_first() {
     common::git_in(&dir, &["commit", "-q", "-m", "base"]);
     std::fs::create_dir_all(dir.join("target/debug")).expect("checkout target");
     let tip = crate::common::head(&dir).trim().to_owned();
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
     let abandon = batten::lap_tree::Abandon::new(tree);
     let lap = batten::lap_tree::lap_target(&dir);
     std::fs::create_dir_all(lap.join("debug")).expect("lap target");

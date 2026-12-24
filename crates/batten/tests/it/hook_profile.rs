@@ -332,6 +332,7 @@ fn this_repositorys_two_tier_gate_is_wired_today() {
         batten_facts::json::from_value(value).expect("a query a row declares")
     };
     let Look::Is(fast) = hk::acquire(
+        &batten_ambient::host::HostEnv::default().sealed(),
         &root,
         &query(
             batten_facts::json::json!({"id": "gate-fast", "hook": "check", "profile": ["!slow"]}),
@@ -340,6 +341,7 @@ fn this_repositorys_two_tier_gate_is_wired_today() {
         panic!("the pinned runner plans this checkout with the tier off")
     };
     let Look::Is(full) = hk::acquire(
+        &batten_ambient::host::HostEnv::default().sealed(),
         &root,
         &query(batten_facts::json::json!({"id": "gate", "hook": "check"})),
     ) else {

@@ -1688,8 +1688,8 @@ use crate::clock::rfc3339_utc;
 /// # Errors
 ///
 /// As [`crate::git::uncommitted`]: when this is not inside a repository.
-fn tree_state(root: &Path) -> Result<Option<usize>> {
-    let dirty = crate::git::uncommitted(root)?;
+fn tree_state(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Option<usize>> {
+    let dirty = crate::git::uncommitted(env, root)?;
     Ok((dirty > 0).then_some(dirty))
 }
 
@@ -1707,8 +1707,13 @@ fn tree_state(root: &Path) -> Result<Option<usize>> {
 /// directly, could-not-look is an answer worth reporting rather than one to
 /// degrade past — which is where this differs from [`tree_is_head`], whose caller
 /// must not fail a lap over its own bookkeeping.
-pub fn run_clean(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let Ok(state) = tree_state(root) else {
+pub fn run_clean(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let Ok(state) = tree_state(env, root) else {
         writeln!(
             err,
             "::error:: receipt clean: the working tree state cannot be read, so whether a receipt \
@@ -1797,7 +1802,12 @@ pub fn run_clean(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resul
 ///
 /// A [`UsageError`] (exit `1`) when the tree differs from HEAD — a statement
 /// about this invocation, never a policy verdict, so never exit `2`.
-fn tree_is_head(root: &Path, facts: &RepoFacts, err: &mut dyn Write) -> Result<()> {
+fn tree_is_head(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    facts: &RepoFacts,
+    err: &mut dyn Write,
+) -> Result<()> {
     // Could-not-look degrades to permitting the write rather than refusing it.
     // `repo_facts` has already resolved the repository, so a failure here is the
     // status read alone — and a receipt verb that refused because it could not
@@ -1806,7 +1816,7 @@ fn tree_is_head(root: &Path, facts: &RepoFacts, err: &mut dyn Write) -> Result<(
     // asked directly, could-not-look is an answer worth reporting.
     // THE TREE BEING RECORDED, never the process's directory: a record at a
     // root other than `.` judged whichever checkout the process stood in.
-    let Ok(Some(dirty)) = tree_state(root) else {
+    let Ok(Some(dirty)) = tree_state(env, root) else {
         return Ok(());
     };
     // A COUNT AND THE HEAD, never a path list and never a diff (rule 4). The
@@ -1850,7 +1860,7 @@ pub fn run_record(
 ) -> Result<ExitCode> {
     validate_check_name(check)?;
     let facts = repo_facts(cache, root)?;
-    tree_is_head(root, &facts, err)?;
+    tree_is_head(&cache.env(), root, &facts, err)?;
     let policy = git::show(root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(

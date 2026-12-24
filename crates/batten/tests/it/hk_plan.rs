@@ -96,7 +96,11 @@ fn the_boundary_acquires_a_plan_the_module_can_read() {
         batten_facts::json::json!({"id": "gate", "hook": "check", "required": ["batten-check"]}),
     )
     .expect("the query a row declares");
-    let Look::Is(planned) = hk::acquire(&root, &query) else {
+    let Look::Is(planned) = hk::acquire(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &root,
+        &query,
+    ) else {
         panic!("the pinned runner plans this checkout")
     };
     assert_eq!(planned.hook, "check");
@@ -227,17 +231,21 @@ fn a_dirty_edit_with_head_unchanged_moves_the_fingerprint() {
     common::git_in(&dir, &["commit", "-m", "seed", "--no-verify"]);
 
     let head = crate::common::head(&dir);
-    let Look::Is(clean) = hk::fingerprint(&dir) else {
+    let Look::Is(clean) = hk::fingerprint(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+    else {
         panic!("a committed tree fingerprints")
     };
 
     fs::write(dir.join("tracked.txt"), "two\n").expect("dirty the tree");
-    let Look::Is(dirty) = hk::fingerprint(&dir) else {
+    let Look::Is(dirty) = hk::fingerprint(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+    else {
         panic!("a dirty tree fingerprints")
     };
 
     fs::write(dir.join("tracked.txt"), "three\n").expect("dirty it differently");
-    let Look::Is(dirtier) = hk::fingerprint(&dir) else {
+    let Look::Is(dirtier) =
+        hk::fingerprint(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+    else {
         panic!("a differently dirty tree fingerprints")
     };
 
@@ -262,11 +270,14 @@ fn an_untracked_file_moves_the_fingerprint() {
     common::git_in(&dir, &["add", "-A"]);
     common::git_in(&dir, &["commit", "-m", "seed", "--no-verify"]);
 
-    let Look::Is(before) = hk::fingerprint(&dir) else {
+    let Look::Is(before) =
+        hk::fingerprint(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+    else {
         panic!("a committed tree fingerprints")
     };
     fs::write(dir.join("new.txt"), "new\n").expect("add an untracked file");
-    let Look::Is(after) = hk::fingerprint(&dir) else {
+    let Look::Is(after) = hk::fingerprint(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+    else {
         panic!("a tree with an untracked file fingerprints")
     };
     assert_ne!(before, after);
