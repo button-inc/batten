@@ -130,9 +130,10 @@ pub fn published() -> Vec<(String, String)> {
 static SCOPED: std::sync::Mutex<Option<LapEnv>> = std::sync::Mutex::new(None);
 
 /// The setting `name`: the scoped [`LapEnv`]'s where one is scoped to this
-/// thread and `name` is one of the lap's, else the environment's.
+/// thread and `name` is one of the lap's, else `env`'s — the run's
+/// environment, never the process's (CLOUD-2904 AU30).
 #[must_use]
-pub fn var(name: &str) -> Option<String> {
+pub fn var(env: &batten_ambient::host::HostEnv, name: &str) -> Option<String> {
     let scoped = SCOPED.lock().ok().and_then(|scoped| {
         scoped
             .as_ref()
@@ -140,7 +141,7 @@ pub fn var(name: &str) -> Option<String> {
     });
     match scoped {
         Some(held) => held,
-        None => batten_ambient::host::var(name),
+        None => env.var(name),
     }
 }
 
@@ -215,24 +216,33 @@ mod tests {
     /// its body (CLOUD-3126).
     #[test]
     fn a_scoped_lap_env_replaces_every_setting_and_ends_with_its_body() {
-        let path = batten_ambient::host::var("PATH");
+        // THE RUN'S ENVIRONMENT ANSWERS OUTSIDE THE SCOPE (AU30): a setting
+        // the process names and the run does not stays unset.
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("PATH", "/run/bin")
+            .set(ENTRY_GATES, "run-gates");
         let env = LapEnv {
             verify: Some(String::from("true")),
             ..LapEnv::default()
         };
-        with_env(env, || {
-            assert_eq!(var(VERIFY).as_deref(), Some("true"));
-            assert_eq!(var(ENTRY_GATES), None, "unset in the scope is unset");
+        let process = batten_ambient::host::HostEnv::default().set(VERIFY, "process-verify");
+        batten_ambient::host::with_env(process, || {
+            with_env(env, || {
+                assert_eq!(var(&run, VERIFY).as_deref(), Some("true"));
+                assert_eq!(var(&run, ENTRY_GATES), None, "unset in the scope is unset");
+                assert_eq!(
+                    var(&run, "PATH").as_deref(),
+                    Some("/run/bin"),
+                    "a name outside the lap's reads the run's environment"
+                );
+            });
             assert_eq!(
-                var("PATH"),
-                path,
-                "a name outside the lap's reads the environment"
+                var(&run, VERIFY),
+                None,
+                "the scope ended, and the process never answers"
             );
+            assert_eq!(var(&run, ENTRY_GATES).as_deref(), Some("run-gates"));
         });
-        assert_eq!(
-            var(VERIFY),
-            batten_ambient::host::var(VERIFY),
-            "the scope ended"
-        );
     }
 }

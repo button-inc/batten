@@ -868,7 +868,7 @@ static TRAILER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 /// second answer to which repository a forge read is about.
 #[must_use]
 pub fn repo_slug(cache: &crate::config::ParseCache, root: &std::path::Path) -> Option<String> {
-    if let Some(declared) = crate::lap_env::var(crate::lap_env::REPO)
+    if let Some(declared) = crate::lap_env::var(&cache.env(), crate::lap_env::REPO)
         && !declared.trim().is_empty()
     {
         return Some(declared);

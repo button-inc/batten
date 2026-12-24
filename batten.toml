@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "b8c579ce9b4fc8c73fe6d9e1398849aa11be7ab7936a317485bef6fa5d0822e9" }
+engine = { source = "59c53d24e41fdd34b6aec536d0d458a1833d8c538145ae33ad7a076df42d6d4b" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23466,3 +23466,7 @@ file = "crates/batten-codemods/recipes/pinned-reads-the-environment-handed.toml"
 [[codemod]]
 name = "pinned-readers-take-the-runs-environment"
 file = "crates/batten-codemods/recipes/pinned-readers-take-the-runs-environment.toml"
+
+[[codemod]]
+name = "lap-settings-read-the-runs-environment"
+file = "crates/batten-codemods/recipes/lap-settings-read-the-runs-environment.toml"

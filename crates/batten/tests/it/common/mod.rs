@@ -7483,7 +7483,10 @@ const LAP_SETTINGS: [&str; 9] = [
 fn lap_settings_said() -> String {
     use std::fmt::Write as _;
     LAP_SETTINGS.iter().fold(String::new(), |mut said, name| {
-        let value = batten::lap_env::var(name).unwrap_or_else(|| "<unset>".to_owned());
+        // The real side reads its own process environment, which is what a
+        // spawned lap's setting is.
+        let own = batten_ambient::host::HostEnv::open();
+        let value = batten::lap_env::var(&own, name).unwrap_or_else(|| "<unset>".to_owned());
         let _ = writeln!(said, "{name}={value}");
         said
     })

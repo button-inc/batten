@@ -16632,8 +16632,8 @@ fn run_land_lap(
     // singleton, because the census store is this worktree's and the singleton is
     // what makes this the one landing in it: a second land refused above wrote
     // nothing, so it cannot mask a live one.
-    let beat_note = lap_env::var(lap_env::BEAT_NOTE).unwrap_or_default();
-    let stop_note = lap_env::var(lap_env::STOP_NOTE).unwrap_or_default();
+    let beat_note = lap_env::var(&cache.env(), lap_env::BEAT_NOTE).unwrap_or_default();
+    let stop_note = lap_env::var(&cache.env(), lap_env::STOP_NOTE).unwrap_or_default();
     let mut run = Laps {
         root,
         url,
@@ -18925,7 +18925,7 @@ fn run_land_fast_forward(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let clock = &batten_ambient::clock::Clock::host();
-    let workflow = lap_env::var(lap_env::WORKFLOW).unwrap_or_default();
+    let workflow = lap_env::var(&cache.env(), lap_env::WORKFLOW).unwrap_or_default();
     if workflow.trim().is_empty() {
         writeln!(
             err,
@@ -20141,7 +20141,7 @@ struct VerifyGate<'a> {
 /// ([`land_groups_command`], CLOUD-3129), or its `verify` argv (CLOUD-3044),
 /// else empty.
 fn land_verify_command(cache: &config::ParseCache, root: &Path) -> Vec<String> {
-    let declared = lap_env::var(lap_env::VERIFY).unwrap_or_default();
+    let declared = lap_env::var(&cache.env(), lap_env::VERIFY).unwrap_or_default();
     let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
     if !command.is_empty() {
         return command;
@@ -20195,7 +20195,7 @@ pub fn land_groups_command(groups: &[String], receipt: Option<&str>) -> Vec<Stri
 fn land_verify_receipt(cache: &config::ParseCache, root: &Path) -> String {
     land_table(cache, root)
         .and_then(|land| land.receipt)
-        .or_else(|| lap_env::var(lap_env::VERIFY_RECEIPT))
+        .or_else(|| lap_env::var(&cache.env(), lap_env::VERIFY_RECEIPT))
         .unwrap_or_default()
 }
 
@@ -21036,7 +21036,7 @@ fn run_land_ready(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let declared = lap_env::var(lap_env::BODY_GATES).unwrap_or_default();
+    let declared = lap_env::var(&cache.env(), lap_env::BODY_GATES).unwrap_or_default();
     let gates = land::body_gates(&declared);
     // AN UNDECLARED GATE SET IS A PASS AND NOT AN EARLY RETURN, which is the
     // correction this step needed most: returning here skipped the ready itself,
@@ -21049,7 +21049,7 @@ fn run_land_ready(
         // not evidence about what the author wrote, which is the predecessor's
         // posture spelled `[[ -n "$body" ]] &&`. An unreadable source therefore
         // yields an empty body and `land::ready` treats that as clear.
-        let source = lap_env::var(lap_env::BODY_SOURCE).unwrap_or_default();
+        let source = lap_env::var(&cache.env(), lap_env::BODY_SOURCE).unwrap_or_default();
         let body = land::body_gates(&source)
             .first()
             // `Drop`: this string is PARSED as the body, so a client's notice
@@ -21363,7 +21363,7 @@ fn run_land_entry_gates(
     if let Some(refused) = refuse_unread_red_head(cache, root, branch, err)? {
         return Ok(Some(refused));
     }
-    let declared = lap_env::var(lap_env::ENTRY_GATES).unwrap_or_default();
+    let declared = lap_env::var(&cache.env(), lap_env::ENTRY_GATES).unwrap_or_default();
     let gates = land::body_gates(&declared);
     if gates.is_empty() {
         return Ok(None);
