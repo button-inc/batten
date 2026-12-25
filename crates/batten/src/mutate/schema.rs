@@ -8691,7 +8691,7 @@ fn filtered_config(
         run_filter(
             listed,
             &finished_cases(stores, base),
-            super::stable::twice(),
+            super::stable::twice(cache),
         )
     });
     advance!(
@@ -9314,7 +9314,7 @@ pub fn record_reach(
     // THE WHOLE SUITE RECORDED TWICE, ONCE (CLOUD-2904): every case that passed
     // is its own witness, its record cleared, and the suite recorded again over
     // the same inputs.
-    if passed && super::stable::twice() {
+    if passed && super::stable::twice(cache) {
         let first = collect_reach(stores, &base, identity)?;
         let red = failed_records(stores, &base);
         for (case, functions) in super::stable::passing(&first.executed, identity.probes, &red) {
@@ -16322,7 +16322,7 @@ fn sweep_format(
         dirs: package_dirs(mutants),
         probed: schema.probed.clone(),
         unprobed,
-        features: super::overlay_features(live),
+        features: super::overlay_features(cache, live),
         cargo_args,
         flags: build_flags(cache),
         built: resources

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "070411985b6169af373f44c686131f454680312163aa741b0f75977f74cf194d" }
+engine = { source = "1a62890bead3f0b3b493f08204d5e0b9118e74bad911dea56a947a58d596b142" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23547,3 +23547,7 @@ file = "crates/batten-codemods/recipes/session-home-hands-the-runs-environment.t
 [[codemod]]
 name = "provision-cache-takes-the-runs-cache"
 file = "crates/batten-codemods/recipes/provision-cache-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "sweep-overlay-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/sweep-overlay-reads-the-runs-environment.toml"

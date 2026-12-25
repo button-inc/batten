@@ -3173,8 +3173,8 @@ impl Overlay {
     /// The overlay the environment declares for the tree at `root`, or `None`
     /// where any of the three variables is unset or blank.
     #[must_use]
-    pub fn declared(root: &Path) -> Option<Self> {
-        Self::declared_with(root, overlay_var, declared_mutate())
+    pub fn declared(cache: &crate::config::ParseCache, root: &Path) -> Option<Self> {
+        Self::declared_with(root, |name| overlay_var(cache, name), declared_mutate())
     }
 
     /// [`Overlay::declared_by`], with the committed `[mutate]` table standing
@@ -3277,53 +3277,30 @@ impl Overlay {
     }
 }
 
+/// Run `body` with a run whose environment states `vars` alone, so every
+/// overlay and job-cost reader answers from them and nothing the host holds.
 #[cfg(test)]
-/// The variables [`with_overlay_vars`] scoped to this process.
-static OVERLAY_VARS: std::sync::Mutex<Option<Vec<(&'static str, &'static str)>>> =
-    std::sync::Mutex::new(None);
-
-/// Run `body` with [`Overlay::declared`] answered from `vars` on this thread,
-/// as the environment would answer it: THE ENVIRONMENT'S OWN SEAM, REACHABLE
-/// IN PROCESS, because this crate forbids the `unsafe` `set_var` needs (the
-/// pattern of `rest::with_fixture`). The previous scope is restored on the way
-/// out, unwinding included.
-#[cfg(test)]
-fn with_overlay_vars<T>(vars: &[(&'static str, &'static str)], body: impl FnOnce() -> T) -> T {
-    /// Puts the scope it replaced back when dropped.
-    struct Restore(Option<Vec<(&'static str, &'static str)>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Ok(mut scoped) = OVERLAY_VARS.lock() {
-                *scoped = self.0.take();
-            }
-        }
-    }
-    let _restore = Restore(
-        OVERLAY_VARS
-            .lock()
-            .ok()
-            .and_then(|mut scoped| scoped.replace(vars.to_vec())),
+fn with_overlay_vars<T>(
+    vars: &[(&'static str, &'static str)],
+    body: impl FnOnce(&crate::config::ParseCache) -> T,
+) -> T {
+    let env = vars.iter().fold(
+        batten_ambient::host::HostEnv::default().sealed(),
+        |env, &(name, value)| env.set(name, value),
     );
-    body()
+    body(&crate::config::ParseCache::off().with_host_env(env))
 }
 
 /// One overlay variable: the thread's scoped set where a test declared one,
 /// else the environment.
-fn overlay_var(name: &str) -> Option<String> {
-    #[cfg(test)]
-    if let Some(vars) = OVERLAY_VARS.lock().ok().and_then(|scoped| scoped.clone()) {
-        return vars
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| (*value).to_owned());
-    }
-    batten_ambient::host::var(name)
+fn overlay_var(cache: &crate::config::ParseCache, name: &str) -> Option<String> {
+    cache.env().var(name)
 }
 
 /// The `--features` every cargo invocation of a sweep carries, so the build it
 /// pays once is the one every row runs.
-fn overlay_features(root: &Path) -> Vec<String> {
-    Overlay::declared(root)
+fn overlay_features(cache: &crate::config::ParseCache, root: &Path) -> Vec<String> {
+    Overlay::declared(cache, root)
         .as_ref()
         .map_or_else(Vec::new, Overlay::feature_args)
 }
@@ -3344,7 +3321,7 @@ fn nextest_env(
         staged,
         cache.env().var("MISE_TRUSTED_CONFIG_PATHS"),
     ));
-    if let Some(overlay) = Overlay::declared(root) {
+    if let Some(overlay) = Overlay::declared(cache, root) {
         env.push((overlay.env, overlay.dir.to_string_lossy().into_owned()));
     }
     if let Some(profile) = declared_profile(staged, cache.env().var("NEXTEST_PROFILE"))
@@ -3567,7 +3544,7 @@ fn run_row_suite(
     if let Suite::Policy { path } = suite {
         // AN EMBEDDED SOURCE IS MUTATED IN THE OVERLAY: its copy is read and
         // receipted, as `preset::read_overlay` does, so the sweep sees it judged.
-        let copy = row_overlay(root, row, prebuilt).and_then(|o| o.path_of(&row.source));
+        let copy = row_overlay(cache, root, row, prebuilt).and_then(|o| o.path_of(&row.source));
         let mutated = copy.as_deref().map(|copy| (row.source.as_str(), copy));
         return policy_selection(&crate::policy::policy_rule_verdict(
             cache, dir, path, want, mutated,
@@ -3582,7 +3559,7 @@ fn run_row_suite(
     // The recorded binaries, unless they embed this row's subject outside the
     // overlay — then only a rebuild sees the mutation ([`Prebuilt`]).
     let overlaid =
-        row_overlay(root, row, prebuilt).is_some_and(|o| o.path_of(&row.source).is_some());
+        row_overlay(cache, root, row, prebuilt).is_some_and(|o| o.path_of(&row.source).is_some());
     let reuse = prebuilt.filter(|built| cargo && (overlaid || !built.embeds(&row.source)));
     let env = nextest_env(cache, root, dir);
     // Where a `JUnit` report lands for the one arm whose verdict is a file
@@ -3607,7 +3584,7 @@ fn run_row_suite(
         // to report.
         let _ = run_suite
             .reach()
-            .build_tests(dir, &overlay_features(root), &env);
+            .build_tests(dir, &overlay_features(cache, root), &env);
     }
     if let Some(built) = prebuilt.filter(|_| cargo) {
         built.dirty.set(reuse.is_none());
@@ -3649,7 +3626,7 @@ fn run_row_suite(
     if let Some(built) = reuse {
         argv.extend(built.reuse_args());
     } else if cargo {
-        argv.extend(overlay_features(root));
+        argv.extend(overlay_features(cache, root));
     }
     // DECLARED AS AN ARM (CLOUD-1714), which is what makes this module an
     // INSTANCE of the harness rather than a second copy of it. The arm carries
@@ -4687,12 +4664,12 @@ fn judge_row(
     staged.stage_subject(root, &row.source)?;
     // The previous row's mutated copy goes with its subject: a clean run must
     // read the embedded module.
-    if let Some(overlay) = Overlay::declared(root) {
+    if let Some(overlay) = Overlay::declared(cache, root) {
         let _ = fs::remove_dir_all(&overlay.dir);
     }
     // The overlay this row is mutated in, or none where a test target embeds
     // its source past the overlay ([`row_overlay`]).
-    let overlay = row_overlay(root, row, prebuilt);
+    let overlay = row_overlay(cache, root, row, prebuilt);
     if declares_own_case(root, row)
         && let Some(verdict) = judge_by_module(cache, root, staged, row)?
     {
@@ -5738,8 +5715,13 @@ fn covers(paths: &[String], source: &str) -> bool {
 /// it; a test that `include_str!`s the source holds the unmutated bytes, so the
 /// row would read SURVIVED over a mutation its case never saw. Such a row is
 /// mutated in place, and the embeds check then rebuilds.
-fn row_overlay(root: &Path, row: &Row, prebuilt: Option<&Prebuilt>) -> Option<Overlay> {
-    Overlay::declared(root)
+fn row_overlay(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    row: &Row,
+    prebuilt: Option<&Prebuilt>,
+) -> Option<Overlay> {
+    Overlay::declared(cache, root)
         .filter(|_| !prebuilt.is_some_and(|built| built.tests_embed(&row.source)))
 }
 
@@ -5941,7 +5923,7 @@ fn build_if_owed(
     };
     let (binaries, metadata) = run_suite.reach().prebuilt(
         staged.dir(),
-        &overlay_features(root),
+        &overlay_features(cache, root),
         &nextest_env(cache, root, staged.dir()),
     )?;
     crate::durable::replace(&prebuilt.binaries, &binaries).ok()?;
@@ -6709,10 +6691,10 @@ impl JobCost {
     ///
     /// Either variable absent or not a whole number of megabytes: a job count
     /// sized against a guessed cost is the hardcoding this replaces.
-    pub fn declared() -> Result<Self> {
+    pub fn declared(cache: &crate::config::ParseCache) -> Result<Self> {
         Ok(Self {
-            disk_mb: Self::declared_disk_mb()?,
-            memory_mb: declared_mb("MUTANT_JOB_MEMORY_MB")?,
+            disk_mb: Self::declared_disk_mb(cache)?,
+            memory_mb: declared_mb(cache, "MUTANT_JOB_MEMORY_MB")?,
         })
     }
 
@@ -6723,8 +6705,8 @@ impl JobCost {
     /// # Errors
     ///
     /// `MUTANT_JOB_DISK_MB` absent or not a whole number: a usage error.
-    pub fn declared_disk_mb() -> Result<u64> {
-        declared_mb("MUTANT_JOB_DISK_MB")
+    pub fn declared_disk_mb(cache: &crate::config::ParseCache) -> Result<u64> {
+        declared_mb(cache, "MUTANT_JOB_DISK_MB")
     }
 
     /// The declared peak of one judged case's process tree,
@@ -6734,8 +6716,8 @@ impl JobCost {
     /// # Errors
     ///
     /// `MUTANT_JUDGE_MEMORY_MB` absent or not a whole number: a usage error.
-    pub fn declared_judge_mb() -> Result<u64> {
-        declared_mb("MUTANT_JUDGE_MEMORY_MB")
+    pub fn declared_judge_mb(cache: &crate::config::ParseCache) -> Result<u64> {
+        declared_mb(cache, "MUTANT_JUDGE_MEMORY_MB")
     }
 }
 
@@ -6743,8 +6725,8 @@ impl JobCost {
 /// a usage error when absent or not a whole number, as the sibling variables
 /// of `mutate cargo` are. Read through [`overlay_var`], the module's one
 /// environment seam, so a unit case can declare it without `set_var`.
-fn declared_mb(name: &str) -> Result<u64> {
-    let raw = overlay_var(name)
+fn declared_mb(cache: &crate::config::ParseCache, name: &str) -> Result<u64> {
+    let raw = overlay_var(cache, name)
         .ok_or_else(|| crate::error::UsageError::raise(format!("`{name}` is not declared")))?;
     raw.trim().parse().map_err(|_| {
         crate::error::UsageError::raise(format!("`{name}` is not a whole number of megabytes"))
@@ -8622,15 +8604,18 @@ mod tests {
             ("MUTANT_OVERLAY_ENV", "BATTEN_PRESET_OVERLAY"),
             ("MUTANT_OVERLAY_FEATURES", "preset-overlay"),
         ];
-        let (overlay, features) = with_overlay_vars(&declared, || {
-            (Overlay::declared(root), overlay_features(root))
+        let (overlay, features) = with_overlay_vars(&declared, |cache| {
+            (
+                Overlay::declared(cache, root),
+                overlay_features(cache, root),
+            )
         });
         assert_eq!(
             overlay.map(|overlay| overlay.root),
             Some(String::from("crates/x/presets"))
         );
         assert_eq!(features, ["--features", "preset-overlay"]);
-        assert!(with_overlay_vars(&[], || overlay_features(root)).is_empty());
+        assert!(with_overlay_vars(&[], |cache| overlay_features(cache, root)).is_empty());
     }
 
     /// `[mutate]` with `presets` and, where `overlay` holds, the overlay's

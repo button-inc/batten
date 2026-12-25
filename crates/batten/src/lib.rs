@@ -23979,12 +23979,13 @@ fn mutate_cargo_runner(
 ///
 /// `MUTANT_JUDGE_MEMORY_MB` is not declared, or a stream cannot be written.
 fn judges_on(
+    cache: &crate::config::ParseCache,
     machine: mutate::Machine,
     listed: usize,
     sources: &str,
     (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<Option<mutate::Judges>> {
-    let case_mb = mutate::JobCost::declared_judge_mb()?;
+    let case_mb = mutate::JobCost::declared_judge_mb(cache)?;
     let Some(judges) = mutate::judging_jobs(machine, case_mb) else {
         writeln!(
             err,
@@ -24177,7 +24178,7 @@ fn run_mutate_cargo(
         listed.len(),
     );
     let scope = mutate::schema::Scope { shard, phase };
-    let Some(judges) = judges_on(machine, listed.len(), &sources, (out, err))? else {
+    let Some(judges) = judges_on(cache, machine, listed.len(), &sources, (out, err))? else {
         return Ok(ExitCode::Internal);
     };
     // THE HANDED-BACK MUTANTS ARE JUDGED INSIDE THE SWEEP, in place, on the
@@ -24190,7 +24191,7 @@ fn run_mutate_cargo(
     let handback = mutate::schema::Handback {
         runner: &runner,
         diff: listing,
-        disk: Some((mutate::JobCost::declared_disk_mb()?, floor)),
+        disk: Some((mutate::JobCost::declared_disk_mb(cache)?, floor)),
     };
     let swept = mutate::schema::sweep(
         (cache, run_suite, &git::WorktreeRoot::at(root)?),
