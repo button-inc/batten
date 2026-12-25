@@ -1,0 +1,66 @@
+requires = "^1.21"
+summary = "The capture verbs read the run's environment and filesystem from the parse cache they now hold (CLOUD-2904 AU30), so `run_capture`, `run_capture_show` and `run_capture_raw` stay inside clippy's argument limit"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "drop-leading-argument", at = 1, functions = [
+    "run_capture",
+    "run_capture_show",
+    "run_capture_raw",
+  ], only = [
+    "env: &batten_ambient::host::HostEnv",
+    "&cache.env()",
+    "env",
+  ] },
+  { primitive = "drop-leading-argument", at = 1, functions = [
+    "run_capture",
+    "run_capture_show",
+    "run_capture_raw",
+  ], only = [
+    "files: &dyn crate::fsio::files::Files",
+    "cache.files()",
+    "files",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "run_capture",
+    "run_capture_show",
+    "run_capture_raw",
+  ], statement = "let files = cache.files();" },
+  { primitive = "bind-at-entry", within = [
+    "run_capture",
+    "run_capture_show",
+    "run_capture_raw",
+  ], statement = "let env = &cache.env();" },
+]
+
+[[fixtures]]
+before = """
+fn dispatch(cache: &ParseCache, out: &mut dyn Write) -> Result<ExitCode> {
+    let note = "run_capture(cache, &cache.env(), cache.files(), out)";
+    run_capture(cache, &cache.env(), cache.files(), out)
+}
+fn run_capture(
+    cache: &ParseCache,
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let _ = (env.var("HOME"), files);
+    run_capture_show(cache, env, files, out)
+}
+"""
+after = """
+fn dispatch(cache: &ParseCache, out: &mut dyn Write) -> Result<ExitCode> {
+    let note = "run_capture(cache, &cache.env(), cache.files(), out)";
+    run_capture(cache, out)
+}
+fn run_capture(
+    cache: &ParseCache,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let env = &cache.env();
+    let files = cache.files();
+    let _ = (env.var("HOME"), files);
+    run_capture_show(cache, out)
+}
+"""

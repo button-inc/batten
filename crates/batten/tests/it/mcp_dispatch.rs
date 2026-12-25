@@ -937,15 +937,22 @@ fn a_reduced_read_points_at_a_view_whose_lines_hold_each_field() {
     });
     let bytes = document.to_string().into_bytes();
     let stored = batten::capture::store(
+        &batten::loader::config::ParseCache::off(),
         &batten::fsio::files::Disk,
         &repo,
         batten::capture::Stream::Response,
         &bytes,
     )
     .expect("store the response");
-    let (path, index) = batten::capture::view(&batten::fsio::files::Disk, &repo, &stored, &bytes)
-        .expect("write the view")
-        .expect("a JSON object has a view");
+    let (path, index) = batten::capture::view(
+        &batten::loader::config::ParseCache::off(),
+        &batten::fsio::files::Disk,
+        &repo,
+        &stored,
+        &bytes,
+    )
+    .expect("write the view")
+    .expect("a JSON object has a view");
     let lines: Vec<String> = batten::fsio::stream::source_text(&path)
         .expect("the view is a readable file")
         .lines()
@@ -1145,6 +1152,7 @@ fn a_capture_held_only_by_the_runs_filesystem_is_shown() {
             .expect("the config is in the store");
     }
     let stored = batten::capture::store(
+        &batten::loader::config::ParseCache::off(),
         &files,
         &dir,
         batten::capture::Stream::Response,

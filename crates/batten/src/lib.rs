@@ -1020,15 +1020,9 @@ pub fn run(
         // unreadable authority is still a usage error here: a pattern table nobody
         // could read is a gate that silently did not run.
         Some(Command::Exec(request)) => run_exec(cache, &request, &overrides, err),
-        Some(Command::Capture { command }) => run_capture(
-            &cache.env(),
-            cache.files(),
-            Path::new("."),
-            &command,
-            mode,
-            out,
-            err,
-        ),
+        Some(Command::Capture { command }) => {
+            run_capture(cache, Path::new("."), &command, mode, out, err)
+        }
         // The one verb whose reach leaves this machine (CLOUD-1260). Declared
         // unclassified in `SURFACE` for that reason, so it is excluded from §5's
         // derived read-only allowlist by construction rather than by good
@@ -6337,14 +6331,15 @@ fn run_state_settle(
 /// resolves a selection, `list` filters a directory, and `prune` removes, which
 /// are three jobs sharing nothing but a repository root.
 fn run_capture(
-    env: &batten_ambient::host::HostEnv,
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     root: &Path,
     command: &cli::CaptureCommand,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let env = &cache.env();
+    let files = cache.files();
     let repo = git::repo_root(root)?;
     match command {
         cli::CaptureCommand::Show {
@@ -6356,8 +6351,7 @@ fn run_capture(
             bytes,
             json,
         } => run_capture_show(
-            env,
-            files,
+            cache,
             &repo,
             handle,
             &ShowRequest {
@@ -6378,6 +6372,7 @@ fn run_capture(
             raw,
             json,
         } => run_capture_find(
+            cache,
             env,
             files,
             &repo,
@@ -6395,9 +6390,9 @@ fn run_capture(
             stream,
             calls,
             json,
-        } => run_capture_list(files, &repo, stream.as_deref(), *calls, *json, out),
+        } => run_capture_list(cache, files, &repo, stream.as_deref(), *calls, *json, out),
         cli::CaptureCommand::Prune { yes, dry_run } => {
-            run_capture_prune(files, &repo, *yes, *dry_run, mode, err)
+            run_capture_prune(cache, files, &repo, *yes, *dry_run, mode, err)
         }
     }
 }
@@ -7133,11 +7128,12 @@ fn file_and_report(
     // the gates would report could-not-look over a store that was full.
     let payload = mcp::payload(result);
     let whole = batten_facts::json::to_vec(&payload.value)?;
-    let stored = capture::store(files, repo, capture::Stream::Response, &whole)?;
+    let stored = capture::store(cache, files, repo, capture::Stream::Response, &whole)?;
     // The call log, so a later reader can resolve this response by the key it
     // carries without the bytes ever having entered anyone's context — the same
     // record `capture find` reads.
     capture::record_call(
+        cache,
         files,
         repo,
         &capture::CallRow {
@@ -7409,6 +7405,7 @@ struct ShowRequest<'a> {
 /// capture that is not JSON, or a pointer that names nothing, is a usage error:
 /// the caller asked about a field that is not there.
 fn field_text(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     parsed: &capture::Handle,
@@ -7418,7 +7415,7 @@ fn field_text(
     let Ok(document) = batten_facts::json::from_slice::<batten_facts::json::Value>(bytes) else {
         // A SPILLED LEAF IS ITS RAW TEXT (CLOUD-2284), so its field is read
         // from the view its index names: the lines the pointer printed.
-        return capture::view_field(files, repo, &parsed.digest, pointer).ok_or_else(|| {
+        return capture::view_field(cache, files, repo, &parsed.digest, pointer).ok_or_else(|| {
             UsageError::raise(format!(
                 "capture show: {parsed} is not a JSON document, so --field has nothing to name"
             ))
@@ -7484,14 +7481,14 @@ fn refuse_show_combinations(asked: &ShowRequest<'_>) -> Result<()> {
 /// wants both greps first and then widens around what it found, which is the
 /// navigation loop this verb exists to make possible.
 fn run_capture_show(
-    env: &batten_ambient::host::HostEnv,
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     repo: &Path,
     handle: &str,
     asked: &ShowRequest<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let files = cache.files();
     let ShowRequest {
         lines,
         grep,
@@ -7511,8 +7508,7 @@ fn run_capture_show(
             None => (None, None),
         };
         return run_capture_raw(
-            env,
-            files,
+            cache,
             repo,
             &parsed,
             RawRequest {
@@ -7548,14 +7544,14 @@ fn run_capture_show(
         bytes: 0,
         digest: parsed.digest.clone(),
     };
-    let bytes = capture::read(files, repo, &record).map_err(|_| {
+    let bytes = capture::read(cache, files, repo, &record).map_err(|_| {
         UsageError::raise(format!(
             "capture show: no capture at {parsed} — `batten capture list` names the ones this \
              repository holds"
         ))
     })?;
     let bytes = match field {
-        Some(pointer) => field_text(files, repo, &parsed, &bytes, pointer)?,
+        Some(pointer) => field_text(cache, files, repo, &parsed, &bytes, pointer)?,
         None => bytes,
     };
     let answer = capture::select(&parsed, &bytes, &selection);
@@ -7620,14 +7616,15 @@ struct RawRequest {
 /// the workspace lints forbid. So the verbatim guarantee is a guarantee about a
 /// REDIRECTED stdout, which is the only way a program consumes these bytes.
 fn run_capture_raw(
-    env: &batten_ambient::host::HostEnv,
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     repo: &Path,
     parsed: &capture::Handle,
     asked: RawRequest,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let env = &cache.env();
+    let files = cache.files();
     let RawRequest {
         from,
         to,
@@ -7639,7 +7636,7 @@ fn run_capture_raw(
         bytes: 0,
         digest: parsed.digest.clone(),
     };
-    let bytes = capture::read(files, repo, &record).map_err(|_| {
+    let bytes = capture::read(cache, files, repo, &record).map_err(|_| {
         UsageError::raise(format!(
             "capture show: no capture at {parsed} — `batten capture list` names the ones this \
              repository holds"
@@ -7655,7 +7652,9 @@ fn run_capture_raw(
         //
         // Reported and never raised: the retrieval is legitimate and a storage
         // failure must not turn it into an error.
-        if let Err(failure) = capture::record_escape(env, files, repo, parsed, answer.data.len()) {
+        if let Err(failure) =
+            capture::record_escape(cache, env, files, repo, parsed, answer.data.len())
+        {
             writeln!(
                 err,
                 "batten: capture show: the escape was not recorded: {failure}"
@@ -7734,6 +7733,7 @@ const DEFAULT_KEY_AT: &str = "id";
 /// harness that read "no capture here" as a deny would be reading a fact about a
 /// local store as a fact about the repository.
 fn run_capture_find(
+    cache: &crate::config::ParseCache,
     env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
@@ -7759,7 +7759,7 @@ fn run_capture_find(
     }
     let key_at = key_at.unwrap_or(DEFAULT_KEY_AT);
     let selector = capture::Selector { tools, key, key_at };
-    let found = capture::find(files, repo, &selector)?;
+    let found = capture::find(cache, files, repo, &selector)?;
     let Some(found) = found else {
         // Pointer-only in the refusal too: the key and the path a caller already
         // typed, the tools they named, and nothing about what the store does
@@ -7781,9 +7781,10 @@ fn run_capture_find(
         // uncounted — which is exactly the shape that made a convention useless.
         // STREAMED (S1): the escape copies the capture through, chunk by chunk;
         // its length comes from the stored file, recorded before the write.
-        let len = capture::stored_len(files, repo, &found.capture)?;
+        let len = capture::stored_len(cache, files, repo, &found.capture)?;
         let handle = capture::Handle::parse(&found.capture.handle())?;
         if let Err(failure) = capture::record_escape(
+            cache,
             env,
             files,
             repo,
@@ -7795,7 +7796,7 @@ fn run_capture_find(
                 "batten: capture find: the escape was not recorded: {failure}"
             )?;
         }
-        capture::copy_to(files, repo, &found.capture, out)?;
+        capture::copy_to(cache, files, repo, &found.capture, out)?;
     } else if json {
         writeln!(
             out,
@@ -8575,7 +8576,13 @@ fn run_ready(
         // effects — a capture lookup, a receipt — need a repository, and each says
         // so at its own site.
         ReadyCommand::Lint { issue, json } => run_ready_lint(
-            &ready_payload(files, input, &board_root(Path::new(".")), issue.as_deref())?,
+            &ready_payload(
+                cache,
+                files,
+                input,
+                &board_root(Path::new(".")),
+                issue.as_deref(),
+            )?,
             &board_root(Path::new(".")),
             (cache, &board_grammar(cache, Path::new("."), overrides)?),
             json,
@@ -11172,7 +11179,7 @@ fn run_board_check(
         input.read_into(&mut raw)?;
         raw
     } else {
-        board_check_payloads(files, &board_root(Path::new(".")), issues)?
+        board_check_payloads(cache, files, &board_root(Path::new(".")), issues)?
     };
     board_check_over(
         (cache, Path::new(".")),
@@ -11236,6 +11243,7 @@ pub fn board_check_over(
 /// **A key with no stored read is could-not-look, never skipped**: a set short
 /// one row is exactly the closure the graph refuses to judge by guessing.
 fn board_check_payloads(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     issues: &[String],
@@ -11248,13 +11256,13 @@ fn board_check_payloads(
             key,
             key_at: DEFAULT_KEY_AT,
         };
-        let Some(found) = capture::find(files, root, &selector)? else {
+        let Some(found) = capture::find(cache, files, root, &selector)? else {
             return Err(UsageError::raise(format!(
                 "board check: no stored {READ_TOOL} read for {key} in this repository's capture \
                  store — read the row and the capture mints itself, then run this again"
             )));
         };
-        let bytes = capture::read(files, root, &found.capture)?;
+        let bytes = capture::read(cache, files, root, &found.capture)?;
         let text = String::from_utf8(bytes).map_err(|_| {
             UsageError::raise(format!(
                 "board check: the stored response for {key} is not UTF-8"
@@ -11485,6 +11493,7 @@ fn run_ready_lint(
 /// then reports `no-ready-block` — a verdict about the store wearing the costume
 /// of a verdict about the issue.
 fn ready_payload(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     input: &mut input::Input,
     repo: &Path,
@@ -11504,7 +11513,7 @@ fn ready_payload(
         key,
         key_at: DEFAULT_KEY_AT,
     };
-    let Some(found) = capture::find(files, repo, &selector)? else {
+    let Some(found) = capture::find(cache, files, repo, &selector)? else {
         return Err(UsageError::raise(format!(
             "ready lint: no stored payload for {key} in this repository's capture store — read \
              the row and the capture mints itself, then run this again"
@@ -11512,7 +11521,7 @@ fn ready_payload(
     };
     // STREAMED (S2): the stored payload deserializes into its typed shape as it
     // is read — no whole capture, no `Value` document.
-    ready::Payload::from_reader(capture::open(files, repo, &found.capture)?)
+    ready::Payload::from_reader(capture::open(cache, files, repo, &found.capture)?)
 }
 
 /// One JSON document, or the could-not-read refusal.
@@ -11564,7 +11573,7 @@ fn run_board_sweep(
         input.read_into(&mut raw)?;
         raw
     } else {
-        stored_payloads(files, &root, issues)?
+        stored_payloads(cache, files, &root, issues)?
     };
     let (payload, count) =
         sweep::prepare(&text).map_err(|why| UsageError::raise(format!("board sweep: {why}")))?;
@@ -11579,6 +11588,7 @@ fn run_board_sweep(
 /// omitting `relations` — so letting a later write displace the read would hand
 /// the gates a poorer payload than the one the tracker served (CLOUD-782).
 fn stored_payloads(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     issues: &[String],
@@ -11591,13 +11601,13 @@ fn stored_payloads(
             key,
             key_at: DEFAULT_KEY_AT,
         };
-        let Some(found) = capture::find(files, root, &selector)? else {
+        let Some(found) = capture::find(cache, files, root, &selector)? else {
             return Err(UsageError::raise(format!(
                 "board sweep: no stored {READ_TOOL} read for {key} in this repository's capture \
                  store — read the row and the capture mints itself, then run this again"
             )));
         };
-        let bytes = capture::read(files, root, &found.capture)?;
+        let bytes = capture::read(cache, files, root, &found.capture)?;
         let text = String::from_utf8(bytes).map_err(|_| {
             UsageError::raise(format!(
                 "board sweep: the stored response for {key} is not UTF-8"
@@ -11776,7 +11786,7 @@ fn run_claim_check(
             adopt_from,
             json,
         },
-        &mut || claim_payloads(files, input, repo, issue),
+        &mut || claim_payloads(cache, files, input, repo, issue),
         mode,
         out,
         err,
@@ -12184,6 +12194,7 @@ fn run_claim_adopt(
 /// Accepts either a JSON array or a single object, so a caller can pipe what the
 /// tracker returned without reshaping it.
 fn claim_payloads(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     input: &mut input::Input,
     repo: &Path,
@@ -12196,12 +12207,12 @@ fn claim_payloads(
             key,
             key_at: DEFAULT_KEY_AT,
         };
-        let Some(found) = capture::find(files, repo, &selector)? else {
+        let Some(found) = capture::find(cache, files, repo, &selector)? else {
             return Err(UsageError::raise(format!(
                 "claim check: no stored payload for {key} in this repository's capture store"
             )));
         };
-        let bytes = capture::read(files, repo, &found.capture)?;
+        let bytes = capture::read(cache, files, repo, &found.capture)?;
         String::from_utf8(bytes).map_err(|_| {
             UsageError::raise(format!(
                 "claim check: the stored response for {key} is not UTF-8"
@@ -12290,6 +12301,7 @@ fn base64(bytes: &[u8]) -> String {
 /// never renders `seen_at`, because a listing that printed a timestamp would stop
 /// agreeing with itself across runs.
 fn run_capture_list(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     stream: Option<&str>,
@@ -12298,7 +12310,7 @@ fn run_capture_list(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     if calls {
-        let recorded = capture::calls(files, repo)?;
+        let recorded = capture::calls(cache, files, repo)?;
         if json {
             writeln!(out, "{}", batten_facts::json::to_string_pretty(&recorded)?)?;
         } else {
@@ -12325,7 +12337,7 @@ fn run_capture_list(
         // stream is. The `00` is a throwaway digest: only the stream is judged.
         capture::Handle::parse(&format!("{stream}:00"))?;
     }
-    let held: Vec<capture::Capture> = capture::list(files, repo)?
+    let held: Vec<capture::Capture> = capture::list(cache, files, repo)?
         .into_iter()
         .filter(|record| stream.is_none_or(|want| record.stream == want))
         .collect();
@@ -12341,6 +12353,7 @@ fn run_capture_list(
 
 /// Remove this repository's captures — the one removal path.
 fn run_capture_prune(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     yes: bool,
@@ -12349,7 +12362,7 @@ fn run_capture_prune(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     if dry_run {
-        let held = capture::list(files, repo)?.len();
+        let held = capture::list(cache, files, repo)?.len();
         output::message(
             mode,
             crate::surface_table::Verbosity::Normal,
@@ -12369,7 +12382,7 @@ fn run_capture_prune(
              or -n to see what would go",
         ));
     }
-    let removed = capture::prune(files, repo)?;
+    let removed = capture::prune(cache, files, repo)?;
     output::message(
         mode,
         crate::surface_table::Verbosity::Normal,
@@ -20342,7 +20355,7 @@ fn run_land_verify_gate(
         })
         .collect();
     if let Some(pointer) =
-        gate_streams.and_then(|held| capture::streams_pointer(files, root, &held))
+        gate_streams.and_then(|held| capture::streams_pointer(cache, files, root, &held))
     {
         writeln!(out, "land: gate log {pointer}")?;
     }
@@ -27740,6 +27753,7 @@ fn dispatch_envelope(
         extracted: &extracted,
         files: cache.files(),
         stores: cache.stores(),
+        cache,
         ..call.facts(&stop)
     };
     // THE DOOR (CLOUD-898). Declared handlers run here, under the contract in
@@ -27811,7 +27825,7 @@ fn dispatch_envelope(
     // the advice went to the operator's stream. The other three delivering
     // events carry no verdict, so none of them can collide.
     if show_input {
-        show_policy_input(facts.files, &envelope, &facts, err);
+        show_policy_input(cache, facts.files, &envelope, &facts, err);
     }
     let decision = admitted(cache, handled, policy, &envelope, &facts, out, err)?;
     // A REFUSAL OUTRANKS ADVICE ABOUT THE SAME CALL, which is this function's own
@@ -28184,7 +28198,7 @@ fn preapproval_context(
     let taken = std::mem::take(advice);
     let mut sighter = HookSighter::new(cache, harness, envelope);
     let emission = advisory::admit(taken, ceiling, &mut sighter);
-    let text = closed_emission(files, emission, ceiling);
+    let text = closed_emission(cache, files, emission, ceiling);
     Some(if sighter.sighted {
         legend_for(cache, envelope, text)
     } else {
@@ -28262,7 +28276,8 @@ fn answer_permission_event(
     err: &mut dyn Write,
 ) -> Result<HookDispatch> {
     let files = cache.files();
-    let granted = hook::permission_grant(policy, envelope, policy.host_on(&cache.env())).is_some();
+    let granted =
+        hook::permission_grant(cache, policy, envelope, policy.host_on(&cache.env())).is_some();
     if hook::permission_counted(envelope, granted) {
         doctor::record_permission_event(
             cache,
@@ -30145,6 +30160,7 @@ impl advisory::Sighter for HookSighter<'_> {
 /// cut it (CLOUD-2175): the overflow is stored whole in the capture store and
 /// the closing line names its view, as every stored output is named (CLOUD-2284).
 fn closed_emission(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     emission: advisory::Emission,
     ceiling: Option<&crate::config_model::Channel>,
@@ -30157,13 +30173,14 @@ fn closed_emission(
     // the read the closing line invites, and taken first after it.
     let pointer = git::repo_root(hook_session_home()).ok().and_then(|root| {
         let stored = capture::store(
+            cache,
             files,
             &root,
             capture::Stream::Advisory,
             emission.overflow.as_bytes(),
         )
         .ok()?;
-        capture::streams_pointer(files, &root, &[stored])
+        capture::streams_pointer(cache, files, &root, &[stored])
     });
     format!(
         "{}\n\n{}",
@@ -30246,6 +30263,7 @@ fn compose(
 /// output goes and the reader follows the pointer. Silent on every failure: a
 /// diagnostic that cannot be stored must not change the decision it describes.
 fn show_policy_input(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
     facts: &hook::Facts<'_>,
@@ -30261,10 +30279,10 @@ fn show_policy_input(
     let Ok(bytes) = batten_facts::json::to_vec(&input) else {
         return;
     };
-    let Ok(stored) = capture::store(files, &root, capture::Stream::Response, &bytes) else {
+    let Ok(stored) = capture::store(cache, files, &root, capture::Stream::Response, &bytes) else {
         return;
     };
-    let Ok((path, index)) = capture::result_view(files, &root, &stored, &input) else {
+    let Ok((path, index)) = capture::result_view(cache, files, &root, &stored, &input) else {
         return;
     };
     let _ = writeln!(err, "{}", capture::pointer_line(&path, &index, &[&stored]));
@@ -30572,13 +30590,13 @@ fn rewrite_post_tool(
     // nothing leaves the host its own result. A SPILLED RESULT IS POINTED AT
     // FROM ITS FILES (CLOUD-2224), its bulk never having entered memory, unless
     // a raised bound keeps it whole.
-    let bounded = if reads_a_view(files, envelope) {
+    let bounded = if reads_a_view(cache, files, envelope) {
         None
     } else if !spilled.is_empty() {
         if spills_within_bound(cache, loads, current, spilled) {
             None
         } else {
-            point_at_spills(files, harness, envelope, current, spilled)
+            point_at_spills(cache, files, harness, envelope, current, spilled)
         }
     } else {
         bound_result(cache, loads, harness, envelope, current)
@@ -30731,6 +30749,7 @@ fn post_tool(
 /// streamed read never held. `None` with no repository to store into, which
 /// leaves the marker as `bound_result` leaves an over-bound leaf: unrewritten.
 fn point_at_spills(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -30754,9 +30773,10 @@ fn point_at_spills(
     let root = git::repo_root(hook_session_home()).ok()?;
     let mut stored = Vec::new();
     for spill in spilled {
-        let leaf =
-            capture::store_file(files, &root, capture::Stream::Response, &spill.path).ok()?;
+        let leaf = capture::store_file(cache, files, &root, capture::Stream::Response, &spill.path)
+            .ok()?;
         record_stored(
+            cache,
             files,
             &root,
             envelope,
@@ -30774,12 +30794,13 @@ fn point_at_spills(
         .map(|spill| (stream_input::marker(&spill.pointer), spill.path.clone()))
         .collect();
     let (_, first) = stored.first()?;
-    let (path, index) = capture::result_view_spilled(files, &root, first, result, &markers).ok()?;
+    let (path, index) =
+        capture::result_view_spilled(cache, files, &root, first, result, &markers).ok()?;
     let leaves: Vec<&capture::Capture> = stored.iter().map(|(_, leaf)| leaf).collect();
     // EVERY LEAF'S HANDLE RESOLVES `--field` (CLOUD-2284): a leaf is stored as
     // its raw text, no JSON document, so its index names the view's lines.
     for leaf in &leaves {
-        let _ = capture::write_view_index(files, &root, &leaf.digest, &path, &index);
+        let _ = capture::write_view_index(cache, files, &root, &leaf.digest, &path, &index);
     }
     let pointer = capture::pointer(&path, &index, &leaves);
     let line = pointer.render_finding(refusal::Arm::Pointer);
@@ -30881,7 +30902,11 @@ fn spills_within(
 /// handed back a pointer to a pointer: measured 2026-11-11, a `sed` over a view
 /// spilled into a second view, and on PR #1276 a `Read` of a spilled leaf's
 /// `response-<digest>` file did the same. One route, one answer.
-fn reads_a_view(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope) -> bool {
+fn reads_a_view(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    envelope: &hook::Envelope,
+) -> bool {
     let named: Vec<&str> = ["/file_path", "/notebook_path", "/path"]
         .iter()
         .filter_map(|pointer| {
@@ -30907,7 +30932,7 @@ fn reads_a_view(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope
     named
         .into_iter()
         .chain(words)
-        .any(|word| capture::is_view(files, &root, Path::new(word)))
+        .any(|word| capture::is_view(cache, files, &root, Path::new(word)))
 }
 
 /// Whether a shell command runs `batten capture show` over a window the reader
@@ -31046,8 +31071,9 @@ fn bound_result(
     // `capture_response` refuses for the same reason.
     let root = git::repo_root(hook_session_home()).ok()?;
     let bytes = batten_facts::json::to_vec(result).ok()?;
-    let stored = capture::store(files, &root, capture::Stream::Response, &bytes).ok()?;
+    let stored = capture::store(cache, files, &root, capture::Stream::Response, &bytes).ok()?;
     record_stored(
+        cache,
         files,
         &root,
         envelope,
@@ -31055,11 +31081,11 @@ fn bound_result(
         capture::POST_TOOL_MEMBER,
         &stored,
     );
-    let (path, index) = capture::result_view(files, &root, &stored, result).ok()?;
+    let (path, index) = capture::result_view(cache, files, &root, &stored, result).ok()?;
     // THE INDEX BESIDE THE VIEW ON THIS ROUTE TOO, as the streamed route writes
     // it (CLOUD-2284): without it `--field` cannot resolve this capture and a
     // read of the view credits no line of the file it holds (task #49).
-    let _ = capture::write_view_index(files, &root, &stored.digest, &path, &index);
+    let _ = capture::write_view_index(cache, files, &root, &stored.digest, &path, &index);
     let pointer = capture::pointer(&path, &index, &[&stored]);
     let line = pointer.render_finding(refusal::Arm::Pointer);
     let mut bounded = result.clone();
@@ -31735,7 +31761,7 @@ fn emit_channel(
     // beside a verdict is never recorded as seen (CLOUD-2075).
     let mut sighter = HookSighter::new(cache, harness, envelope);
     let emission = advisory::admit(advice, ceiling, &mut sighter);
-    let text = closed_emission(files, emission, ceiling);
+    let text = closed_emission(cache, files, emission, ceiling);
     let text = if sighter.sighted {
         legend_for(cache, envelope, text)
     } else {
@@ -31797,7 +31823,7 @@ fn worktree_answer(
     if !pending.is_empty() {
         let mut sighter = HookSighter::new(cache, harness, envelope);
         let emission = advisory::admit(pending, ceiling, &mut sighter);
-        output::verdict(err, &closed_emission(files, emission, ceiling))?;
+        output::verdict(err, &closed_emission(cache, files, emission, ceiling))?;
     }
     match answer {
         Ok(Some(dir)) => {
@@ -34254,8 +34280,8 @@ fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &h
         }
         _ => return,
     };
-    if crate::capture::is_view(files, root, &absolute) {
-        note_view_read(files, root, (&git_dir, &context), &absolute, span);
+    if crate::capture::is_view(cache, files, root, &absolute) {
+        note_view_read(cache, files, root, (&git_dir, &context), &absolute, span);
         return;
     }
     // Best-effort: a receipt that cannot be written leaves the file unread,
@@ -34271,6 +34297,7 @@ fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &h
 /// Credited only where every credited line of the view still equals the
 /// file's line now, so a view of an older text credits nothing.
 fn note_view_read(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     (git_dir, context): (&Path, &str),
@@ -34281,12 +34308,12 @@ fn note_view_read(
         return;
     };
     let field = |pointer: &str| {
-        crate::capture::view_field(files, root, digest, pointer)
+        crate::capture::view_field(cache, files, root, digest, pointer)
             .and_then(|bytes| String::from_utf8(bytes).ok())
     };
     let number = |pointer: &str| field(pointer).and_then(|text| text.trim().parse::<u64>().ok());
     let (Some((from, to)), Some(source), Some(source_first), Some(viewed_text)) = (
-        crate::capture::view_range(files, root, digest, "/file/content"),
+        crate::capture::view_range(cache, files, root, digest, "/file/content"),
         field("/file/filePath"),
         number("/file/startLine"),
         field("/file/content"),
@@ -35558,13 +35585,18 @@ fn filed_here_rows(
     let closed_here = closed_by_branch(cache, root, &config, &branch, &mut work);
     let filed = filed
         .into_iter()
-        .filter(|id| !row_closed(cache.files(), root, id) && !closed_here.contains(id))
+        .filter(|id| !row_closed(cache, cache.files(), root, id) && !closed_here.contains(id))
         .collect();
     Some((flagged, filed))
 }
 
 /// Whether the newest stored read of `key` says the row is closed.
-fn row_closed(files: &dyn crate::fsio::files::Files, authority: &Path, key: &str) -> bool {
+fn row_closed(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    authority: &Path,
+    key: &str,
+) -> bool {
     // THE ROOT THE WRITER STORED UNDER: `capture_response` keys the store by
     // `git::repo_root` of the authority, never the authority path itself.
     let Ok(repo) = git::repo_root(authority) else {
@@ -35580,12 +35612,12 @@ fn row_closed(files: &dyn crate::fsio::files::Files, authority: &Path, key: &str
         key,
         key_at: DEFAULT_KEY_AT,
     };
-    let Ok(Some(found)) = capture::find(files, repo, &selector) else {
+    let Ok(Some(found)) = capture::find(cache, files, repo, &selector) else {
         return false;
     };
     // STREAMED (S2): one member is pulled from the stored row; the rest of the
     // capture is skipped unread, and nothing is built.
-    capture::open(files, repo, &found.capture)
+    capture::open(cache, files, repo, &found.capture)
         .ok()
         .and_then(|stream| batten_facts::json::stream::string_at(stream, &["statusType"]).ok())
         .flatten()
@@ -37251,7 +37283,7 @@ fn capture_response(
         Ok(decoded) => decoded,
         Err(reason) => {
             note(reason);
-            record_absence(files, &root, envelope, harness, reason, advice);
+            record_absence(cache, files, &root, envelope, harness, reason, advice);
             return;
         }
     };
@@ -37260,6 +37292,7 @@ fn capture_response(
     // next. The host's transcript holds the same response, so a power failure
     // loses a copy rather than the only record; `rename` still publishes it whole.
     let Ok(stored) = capture::store_as(
+        cache,
         files,
         &root,
         capture::Stream::Response,
@@ -37268,6 +37301,7 @@ fn capture_response(
     ) else {
         note(capture::STORE_UNWRITABLE);
         record_absence(
+            cache,
             files,
             &root,
             envelope,
@@ -37284,7 +37318,7 @@ fn capture_response(
         decoded.fidelity,
         stored.digest,
     );
-    if capture::record_call_as(files, &root, &row, durable::Persist::Atomic).is_err() {
+    if capture::record_call_as(cache, files, &root, &row, durable::Persist::Atomic).is_err() {
         // THE ONE UNRECORDABLE FAILURE (CLOUD-917 clause 4): the provenance write
         // itself. The advisory is the only channel left, which is why it is not
         // conditional on the row.
@@ -37297,7 +37331,7 @@ fn capture_response(
     // budget refusal. `BUDGET_EXHAUSTED` would send a `doctor` reader to the
     // wrong remedy, which is the whole point of a reason id. The response just
     // stored is kept (CLOUD-2302): this call's pointer names it.
-    let evicted = capture::captures_dir(&root).and_then(|dir| {
+    let evicted = capture::captures_dir(cache, &root).and_then(|dir| {
         capture::evict_to_budget_in_keeping(
             files,
             &dir,
@@ -37357,6 +37391,7 @@ fn stored_row(
 /// [`capture::Fidelity::Prefix`], and [`capture::find`], which selects only
 /// complete rows, never answers a lookup with one.
 fn record_stored(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     envelope: &hook::Envelope,
@@ -37369,7 +37404,7 @@ fn record_stored(
         declared: None,
     };
     let row = stored_row(envelope, harness, source, part, stored.digest.clone());
-    let _ = capture::record_call_as(files, root, &row, durable::Persist::Atomic);
+    let _ = capture::record_call_as(cache, files, root, &row, durable::Persist::Atomic);
 }
 
 /// A post-tool call whose host sent no response member.
@@ -37394,6 +37429,7 @@ fn record_absent_response(
         return;
     };
     record_absence(
+        cache,
         files,
         &root,
         envelope,
@@ -37405,13 +37441,15 @@ fn record_absent_response(
     // one does: a host that sends no response appends a row per post-tool call
     // and mints no blob, so nothing else would ever bring the log inside its
     // record bound — and `next_order` scans that log on every later call.
-    if capture::evict_to_budget(files, &root, capture_budget(cache, loads).as_ref()).is_err() {
+    if capture::evict_to_budget(cache, files, &root, capture_budget(cache, loads).as_ref()).is_err()
+    {
         push_capture_notice(advice, capture::STORE_UNWRITABLE);
     }
 }
 
 /// Record that a capture did not happen, so "no record" cannot mean "no calls".
 fn record_absence(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     envelope: &hook::Envelope,
@@ -37438,7 +37476,7 @@ fn record_absence(
         digest: None,
         absent: Some(reason.to_owned()),
     };
-    if capture::record_call_as(files, root, &row, durable::Persist::Atomic).is_err() {
+    if capture::record_call_as(cache, files, root, &row, durable::Persist::Atomic).is_err() {
         push_capture_notice(advice, capture::STORE_UNWRITABLE);
     }
 }

@@ -2479,7 +2479,9 @@ pub fn run_in_with_env(
 ) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
     let outcomes = dispatch(cache, repo_root, &bundle, settings, published, next_run())?;
-    report_bundle(repo_root, &bundle, &outcomes, patterns, settings, report)
+    report_bundle(
+        cache, repo_root, &bundle, &outcomes, patterns, settings, report,
+    )
 }
 
 /// [`run_in_with_env`] on the runtime the caller drives (CLOUD-3135): a step
@@ -2508,7 +2510,7 @@ pub(crate) async fn run_in_with_env_on(
         decided,
     )
     .await?;
-    report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
+    report_bundle(cache, repo_root, &bundle, &outcomes, &[], settings, report)
 }
 
 /// [`run_in_with`] with the pipe-drain budget supplied: the group decision is
@@ -2540,7 +2542,7 @@ pub fn run_in_within(
         (next_run(), None),
         decided,
     )?;
-    report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
+    report_bundle(cache, repo_root, &bundle, &outcomes, &[], settings, report)
 }
 
 /// [`run_in_with_env`] with Batten owning the child's process group outright
@@ -2636,7 +2638,7 @@ pub(crate) async fn run_owned_on(
         decided,
     )
     .await?;
-    report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
+    report_bundle(cache, repo_root, &bundle, &outcomes, &[], settings, report)
 }
 
 /// The process group a Batten of pid `supervisor` recorded as owned
@@ -4527,18 +4529,21 @@ fn spawn_child(
 /// A scripted command's [`Outcome`]: `ran`'s bytes sealed under the key a
 /// spawned run of the same position takes, and its exit as reported.
 fn answered_outcome(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     (run, index): (u64, usize),
     ran: Answered,
 ) -> Result<Outcome> {
     let key = format!("{}.{run}.{index}", std::process::id());
     let captures = [
-        capture::Spool::open(repo_root, capture::LiveStream::STDOUT, &key)?.seal(
+        capture::Spool::open(cache, repo_root, capture::LiveStream::STDOUT, &key)?.seal(
+            cache,
             repo_root,
             Stream::Stdout,
             &ran.stdout,
         )?,
-        capture::Spool::open(repo_root, capture::LiveStream::STDERR, &key)?.seal(
+        capture::Spool::open(cache, repo_root, capture::LiveStream::STDERR, &key)?.seal(
+            cache,
             repo_root,
             Stream::Stderr,
             &ran.stderr,
@@ -4600,7 +4605,7 @@ async fn run_one(
     // A SCRIPTED COMMAND IS ANSWERED, NEVER SPAWNED (CLOUD-3135): its bytes are
     // sealed as a run's would be, so the record and the report read the same.
     if let Some(ran) = answered(command) {
-        return answered_outcome(repo_root, (run, index), ran);
+        return answered_outcome(cache, repo_root, (run, index), ran);
     }
 
     // THE SAME RESOLUTION EVERY SPAWNING KIND GETS (CLOUD-617). `exec` runs
@@ -4681,12 +4686,12 @@ async fn run_one(
     let out_drain = Drain::spawn(
         out_pipe,
         ChildSink::of(settings, program, capture::LiveStream::STDOUT).with_hook(hook),
-        capture::Spool::open(repo_root, capture::LiveStream::STDOUT, &key)?,
+        capture::Spool::open(cache, repo_root, capture::LiveStream::STDOUT, &key)?,
     );
     let err_drain = Drain::spawn(
         err_pipe,
         ChildSink::of(settings, program, capture::LiveStream::STDERR).with_hook(hook),
-        capture::Spool::open(repo_root, capture::LiveStream::STDERR, &key)?,
+        capture::Spool::open(cache, repo_root, capture::LiveStream::STDERR, &key)?,
     );
 
     let group = GroupRecord::write(repo_root, decision, child.id())?;
@@ -4754,8 +4759,8 @@ async fn run_one(
     // Sealing is `capture::store` unchanged, which is what makes a bundled
     // command's record byte-identical to the same command run on its own.
     let captures = [
-        out_spool.seal(repo_root, Stream::Stdout, &out_bytes)?,
-        err_spool.seal(repo_root, Stream::Stderr, &err_bytes)?,
+        out_spool.seal(cache, repo_root, Stream::Stdout, &out_bytes)?,
+        err_spool.seal(cache, repo_root, Stream::Stderr, &err_bytes)?,
     ];
     reaper.disarm();
 
@@ -4781,6 +4786,7 @@ async fn run_one(
 
 /// Render everything the bundle has to say, and decide its exit code.
 fn report_bundle(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     bundle: &[&[String]],
     outcomes: &[Outcome],
@@ -4847,6 +4853,7 @@ fn report_bundle(
                 // A CHILD'S STREAMS, sealed from its live spool onto the disk:
                 // they move with the child-output slice (CLOUD-2904 AU31).
                 if let Some(line) = capture::streams_pointer(
+                    cache,
                     &crate::fsio::files::Disk,
                     repo_root,
                     &outcome.captures,

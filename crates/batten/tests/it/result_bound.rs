@@ -93,7 +93,13 @@ fn stored(dir: &Path, handle: &str) -> String {
         digest: parsed.digest.clone(),
     };
     String::from_utf8_lossy(
-        &batten::capture::read(&batten::fsio::files::Disk, dir, &record).expect("the stored leaf"),
+        &batten::capture::read(
+            &batten::loader::config::ParseCache::off(),
+            &batten::fsio::files::Disk,
+            dir,
+            &record,
+        )
+        .expect("the stored leaf"),
     )
     .into_owned()
 }

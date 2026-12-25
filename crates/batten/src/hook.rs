@@ -6708,6 +6708,9 @@ pub struct Facts<'a> {
     /// store (the directive journal's owed account) open through, beside
     /// `files` because a redb store is not a file the `Files` seam can hold.
     pub stores: &'a dyn batten_facts::unit_store::Stores,
+    /// The run's parse cache, whose environment places the stores a policy
+    /// projection reads (the capture store, CLOUD-2904 AU30).
+    pub cache: &'a crate::config::ParseCache,
     /// The call's policy answer memo (CLOUD-2315, AU30): one evaluation per
     /// bundle per input across this call's asks. `None` memoises nothing.
     pub answers: Option<&'a crate::policy::Answers>,
@@ -6879,7 +6882,7 @@ impl<'a> Facts<'a> {
     /// Every field its could-not-look value, which is what a surface with no
     /// question to ask should pass — never a fabricated empty answer.
     #[must_use]
-    pub const fn none(stop: &'a crate::stop::StopFacts) -> Facts<'a> {
+    pub fn none(stop: &'a crate::stop::StopFacts) -> Facts<'a> {
         Facts {
             receipts: &crate::facts::Look::CouldNotLook,
             keys: &crate::facts::Look::CouldNotLook,
@@ -6915,6 +6918,8 @@ impl<'a> Facts<'a> {
             // The disk, as a caller that holds no run of its own reads it.
             files: &crate::fsio::files::Disk,
             stores: &batten_facts::unit_store::OnDisk,
+            // The process's own cache, as a caller that holds no run reads it.
+            cache: crate::config::ParseCache::process(),
             // No call to hold answers for: every ask is evaluated afresh.
             answers: None,
             spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
@@ -9583,6 +9588,7 @@ fn policy_protected_paths(rule: &Rule) -> Vec<String> {
 /// registers no module.
 #[must_use]
 pub fn stop_advice(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Option<Refusal> {
+    let cache = facts.cache;
     if envelope.event != Event::Stop {
         return None;
     }
@@ -9609,7 +9615,7 @@ pub fn stop_advice(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> O
     // `deny` or `advise` module's nudge is its whole voice; a `record` module's
     // violation is written to the store through [`nonblocking_findings`] and
     // never spoken.
-    let (severity, refusal) = policy_refusal(policy, envelope, facts)?;
+    let (severity, refusal) = policy_refusal(cache, policy, envelope, facts)?;
     (severity != RuleSeverity::Record).then_some(refusal)
 }
 
@@ -9634,6 +9640,7 @@ pub fn stop_advice(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> O
 /// arm rare rather than routine — a module that faults here almost certainly
 /// faulted there and never reached a running gate.
 fn policy_rules(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
+    let cache = facts.cache;
     // THE SEVERITY COLUMN REACHES THIS SURFACE (CLOUD-1131). It did not until
     // this row: every module violation became a `Decision::Deny`, so a row
     // declaring `severity = "warn"` denied exactly as `deny` did while its config
@@ -9643,7 +9650,7 @@ fn policy_rules(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Deci
     // A NON-BLOCKING VIOLATION IS NOT DISCARDED (CLOUD-1131, CLOUD-2707):
     // `nonblocking_findings` returns it at its grade, and `run_hook` SPEAKS an
     // `advise` one on the call and RECORDS a `record` one in the findings store.
-    match policy_refusal(policy, envelope, facts) {
+    match policy_refusal(cache, policy, envelope, facts) {
         Some((severity, refusal)) if blocks(severity, policy.fail_on_warning) => {
             Decision::Deny(refusal)
         }
@@ -9668,12 +9675,13 @@ pub fn nonblocking_findings(
     envelope: &Envelope,
     facts: &Facts<'_>,
 ) -> Vec<Graded> {
+    let cache = facts.cache;
     let turn_end = envelope.event == Event::Stop;
     if turn_end {
         // A nonblocking module's end-of-turn violation, for the RECORD:
         // [`stop_advice`] is what speaks at Stop (an `advise` one, never a
         // `record` one), so the boundary speaks none of these here.
-        return policy_refusal(policy, envelope, facts)
+        return policy_refusal(cache, policy, envelope, facts)
             .filter(|(severity, _)| nonblocking(*severity, policy.fail_on_warning))
             .into_iter()
             .collect();
@@ -9701,7 +9709,8 @@ pub fn nonblocking_findings(
 /// `adjudicate --show-input` shows is what the bundles were handed.
 #[must_use]
 pub fn policy_input(envelope: &Envelope, facts: &Facts<'_>) -> Option<batten_facts::json::Value> {
-    batten_facts::json::from_str(&call_document(envelope, facts).ok()?).ok()
+    let cache = facts.cache;
+    batten_facts::json::from_str(&call_document(cache, envelope, facts).ok()?).ok()
 }
 
 /// The STRONGEST violation any enabled bundle raises, with the severity its
@@ -9726,6 +9735,7 @@ pub fn policy_input(envelope: &Envelope, facts: &Facts<'_>) -> Option<batten_fac
 /// changes no decision, and it stops [`stop_advice`] nudging for a rule the
 /// consumer switched off.
 fn policy_refusal(
+    cache: &crate::config::ParseCache,
     policy: &Policy,
     envelope: &Envelope,
     facts: &Facts<'_>,
@@ -9741,6 +9751,7 @@ fn policy_refusal(
     }
     // ONLY THE COSTLY KEYS SOME BUNDLE READS (CLOUD-2904).
     let Ok(input) = call_document_wanting(
+        cache,
         Path::new("."),
         envelope,
         facts,
@@ -9818,10 +9829,11 @@ fn policy_refusal(
 /// A blocking violation empties the result: it is the call's decision, and
 /// saying it twice would put one finding on two channels.
 fn policy_advisories(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Vec<Graded> {
+    let cache = facts.cache;
     if policy.bundles.is_empty() {
         return Vec::new();
     }
-    let Ok(input) = call_document(envelope, facts) else {
+    let Ok(input) = call_document(cache, envelope, facts) else {
         return Vec::new();
     };
     let mut advised = Vec::new();
@@ -9867,10 +9879,11 @@ pub fn policy_preapproval(
     envelope: &Envelope,
     facts: &Facts<'_>,
 ) -> Option<Refusal> {
+    let cache = facts.cache;
     if envelope.event != Event::PreTool || policy.bundles.is_empty() {
         return None;
     }
-    let input = call_document(envelope, facts).ok()?;
+    let input = call_document(cache, envelope, facts).ok()?;
     for bundle in &policy.bundles {
         if let crate::facts::Look::Is(ids) =
             crate::policy::preapprove_in(facts.answers, bundle, &input)
@@ -9898,11 +9911,12 @@ fn preapproval_refusal(id: &str) -> Refusal {
 /// than the [`crate::policy::rewritable`] ones is the call's own, byte for byte.
 #[must_use]
 pub fn policy_rewrite(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Option<Value> {
+    let cache = facts.cache;
     if envelope.event != Event::PreTool || policy.bundles.is_empty() {
         return None;
     }
     let mut updated = envelope.input.as_object()?.clone();
-    let input = call_document(envelope, facts).ok()?;
+    let input = call_document(cache, envelope, facts).ok()?;
     let mut changed = false;
     for bundle in &policy.bundles {
         if let crate::facts::Look::Is(rewrites) =
@@ -9928,6 +9942,7 @@ pub fn policy_rewrite(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -
 /// where no module grants, which leaves the prompt to the host and the person.
 #[must_use]
 pub fn permission_grant(
+    cache: &crate::config::ParseCache,
     policy: &Policy,
     envelope: &Envelope,
     host: crate::environment::Host,
@@ -9937,6 +9952,7 @@ pub fn permission_grant(
     }
     let stop = crate::stop::StopFacts::default();
     let input = call_document(
+        cache,
         envelope,
         &Facts {
             host,
@@ -10067,10 +10083,11 @@ pub fn permission_subject(files: &dyn crate::fsio::files::Files, envelope: &Enve
 // leave a reader assembling the answer from two places. The per-fact arms are
 // the correspondence property `no_hook_fact_is_left_unprojected` asserts.
 fn call_document(
+    cache: &crate::config::ParseCache,
     envelope: &Envelope,
     facts: &Facts<'_>,
 ) -> Result<String, batten_facts::json::Error> {
-    call_document_wanting(Path::new("."), envelope, facts, &CallWants::ALL)
+    call_document_wanting(cache, Path::new("."), envelope, facts, &CallWants::ALL)
 }
 
 /// [`call_document`], building only the costly keys `wants` names.
@@ -10079,6 +10096,7 @@ fn call_document(
     reason = "the projected document is one object, and each arm carries why that fact is or is not in it"
 )]
 fn call_document_wanting(
+    cache: &crate::config::ParseCache,
     root: &Path,
     envelope: &Envelope,
     facts: &Facts<'_>,
@@ -10841,7 +10859,7 @@ fn call_document_wanting(
                         batten_facts::json::json!({
                             "unread": unread,
                             "journal": journal.display().to_string(),
-                            "store": crate::capture::captures_dir(home)
+                            "store": crate::capture::captures_dir(cache, home)
                                 .map_or(Value::Null, |store| Value::String(store.display().to_string())),
                         })
                     }),
@@ -10944,7 +10962,14 @@ pub fn module_input_for<'a>(
     facts: &Facts<'_>,
     bundles: impl IntoIterator<Item = &'a crate::policy::Bundle>,
 ) -> Result<String, batten_facts::json::Error> {
-    call_document_wanting(Path::new("."), envelope, facts, &CallWants::of(bundles))
+    let cache = facts.cache;
+    call_document_wanting(
+        cache,
+        Path::new("."),
+        envelope,
+        facts,
+        &CallWants::of(bundles),
+    )
 }
 
 /// The input document a module reads for `envelope` under `facts`: the one
@@ -10958,7 +10983,8 @@ pub fn module_input(
     envelope: &Envelope,
     facts: &Facts<'_>,
 ) -> Result<String, batten_facts::json::Error> {
-    call_document(envelope, facts)
+    let cache = facts.cache;
+    call_document(cache, envelope, facts)
 }
 
 /// The subcommands `mise` itself answers, which therefore never name a task.
@@ -16517,6 +16543,7 @@ mod tests {
                 red_head: &crate::facts::Look::CouldNotLook,
                 pathspec_status: &crate::facts::Look::CouldNotLook,
                 shell_introduced: &crate::facts::Look::CouldNotLook,
+                cache: &crate::config::ParseCache::off(),
             },
         )
     }
@@ -18523,9 +18550,12 @@ mod tests {
     #[test]
     fn a_forge_envelope_projects_its_tokens_and_no_other_event_does() {
         let project = |envelope: &Envelope| -> batten_facts::json::Value {
-            let document =
-                call_document(envelope, &Facts::none(&crate::stop::StopFacts::default()))
-                    .expect("the document serializes");
+            let document = call_document(
+                &crate::config::ParseCache::off(),
+                envelope,
+                &Facts::none(&crate::stop::StopFacts::default()),
+            )
+            .expect("the document serializes");
             batten_facts::json::from_str(&document).expect("the document parses")
         };
         let forge = crate::forge_event::normalize_webhook(
@@ -18778,6 +18808,7 @@ mod tests {
     #[test]
     fn the_call_document_projects_a_segments_redirections() {
         let document = call_document(
+            &crate::config::ParseCache::off(),
             &envelope("cargo build > /tmp/log 2>&1"),
             &Facts::none(&crate::stop::StopFacts::default()),
         )
@@ -19231,6 +19262,7 @@ mod tests {
     #[test]
     fn every_hook_resolvable_fact_is_projected_under_its_own_token() {
         let document = call_document(
+            &crate::config::ParseCache::off(),
             &envelope("git status"),
             &Facts::none(&crate::stop::StopFacts::default()),
         )
@@ -19273,6 +19305,7 @@ mod tests {
     #[test]
     fn a_fact_the_boundary_could_not_resolve_is_null_rather_than_absent() {
         let document = call_document(
+            &crate::config::ParseCache::off(),
             &envelope("git status"),
             &Facts::none(&crate::stop::StopFacts::default()),
         )
@@ -19320,6 +19353,7 @@ mod tests {
         let stop = crate::stop::StopFacts::default();
         let rendered = |receipts: &ReceiptFacts, keys: &KeyFacts| {
             let document = call_document(
+                &crate::config::ParseCache::off(),
                 &envelope("git status"),
                 &Facts {
                     receipts,
@@ -19360,6 +19394,7 @@ mod tests {
         let mut verdicts = std::collections::BTreeMap::new();
         verdicts.insert("verify".to_owned(), crate::receipt::Validity::StaleHead);
         let document = call_document(
+            &crate::config::ParseCache::off(),
             &envelope("git status"),
             &Facts {
                 receipts: &crate::facts::Look::Is(verdicts),
@@ -26169,7 +26204,8 @@ deny contains "refused by themodule" if {
             "",
         );
         let (_, strongest) =
-            no_facts(|f| policy_refusal(&ties, &call, f)).expect("a warn violation");
+            no_facts(|f| policy_refusal(&crate::config::ParseCache::off(), &ties, &call, f))
+                .expect("a warn violation");
         assert_eq!(strongest.verdict(), Some("refused by alpha"));
     }
 
@@ -27645,10 +27681,23 @@ deny contains "refused by themodule" if {
             preapprove contains \"module-gate\" if { input.call.command != \"\" }\n";
         let policy = module_policy("permission-grant", GRANTS);
         let host = crate::environment::Host::Machine;
-        assert_eq!(permission_grant(&policy, &envelope("ls"), host), None);
         assert_eq!(
-            permission_grant(&policy, &envelope_at(Event::PermissionRequest, "ls"), host)
-                .as_deref(),
+            permission_grant(
+                &crate::config::ParseCache::off(),
+                &policy,
+                &envelope("ls"),
+                host
+            ),
+            None
+        );
+        assert_eq!(
+            permission_grant(
+                &crate::config::ParseCache::off(),
+                &policy,
+                &envelope_at(Event::PermissionRequest, "ls"),
+                host
+            )
+            .as_deref(),
             Some("module-gate")
         );
     }

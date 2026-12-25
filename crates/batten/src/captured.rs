@@ -68,6 +68,7 @@ use crate::facts::{CaptureQuery, Format};
 /// Returns the response's text, so the caller parses it through the crate's one
 /// [`crate::rules::parse_node`] call site rather than through a second mapping.
 fn find_by_key_at(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     key: &str,
@@ -78,8 +79,8 @@ fn find_by_key_at(
         key,
         key_at,
     };
-    let resolved = crate::capture::find_any_tool(files, root, &selector).ok()??;
-    let bytes = crate::capture::read(files, root, &resolved.capture).ok()?;
+    let resolved = crate::capture::find_any_tool(cache, files, root, &selector).ok()??;
+    let bytes = crate::capture::read(cache, files, root, &resolved.capture).ok()?;
     String::from_utf8(bytes).ok()
 }
 
@@ -125,6 +126,7 @@ const RESPONSES: &str = "response";
 /// unreadable one stay apart for a reason a caller cannot accidentally cause.
 #[must_use]
 pub fn reduce(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     declared: &[CaptureQuery],
@@ -134,7 +136,7 @@ pub fn reduce(
     // addressed, which is could-not-look and never an empty answer.
     let root = files.canonicalize(root).ok()?;
     let root = root.as_path();
-    let captures = crate::capture::list(files, root).ok()?;
+    let captures = crate::capture::list(cache, files, root).ok()?;
     // Read once per capture rather than once per (capture, row): a store holding
     // hundreds of responses and a config declaring several rows would otherwise
     // re-read the same bytes per row, which is the acquisition cost CLOUD-851
@@ -144,7 +146,7 @@ pub fn reduce(
         if capture.stream != RESPONSES {
             continue;
         }
-        let Ok(bytes) = crate::capture::read(files, root, capture) else {
+        let Ok(bytes) = crate::capture::read(cache, files, root, capture) else {
             continue;
         };
         let Ok(text) = String::from_utf8(bytes) else {
@@ -176,7 +178,7 @@ pub fn reduce(
             // are matched with `any`, so an empty slice is "no tool matches" —
             // hence the dedicated resolver below rather than a `find` call with
             // a fabricated list.
-            let Some(text) = find_by_key_at(files, root, &row.key, key_at) else {
+            let Some(text) = find_by_key_at(cache, files, root, &row.key, key_at) else {
                 // NOTHING CAPTURED CARRIES THIS KEY AT THIS PATH. Absent, never
                 // a falsy answer — the could-not-look arm the module reads.
                 continue;
@@ -301,6 +303,7 @@ mod tests {
             "an unresolved spelling must name the store its resolved one does"
         );
         let stored = crate::capture::store(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &root,
             Stream::Response,
@@ -308,6 +311,7 @@ mod tests {
         )
         .unwrap();
         crate::capture::record_call(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &root,
             &CallRow {
@@ -328,17 +332,22 @@ mod tests {
         // DECOYS THAT DO NOT MENTION THE KEY, one of which sorts ahead of the
         // record in handle order, so containment is what selects it.
         let first_is_a_decoy = || {
-            crate::capture::list(&crate::fsio::files::Disk, &root)
-                .unwrap()
-                .iter()
-                .find(|capture| capture.stream == "response")
-                .is_some_and(|capture| capture.digest != stored.digest)
+            crate::capture::list(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &root,
+            )
+            .unwrap()
+            .iter()
+            .find(|capture| capture.stream == "response")
+            .is_some_and(|capture| capture.digest != stored.digest)
         };
         for pad in 0..64 {
             if first_is_a_decoy() {
                 break;
             }
             crate::capture::store(
+                &crate::config::ParseCache::off(),
                 &crate::fsio::files::Disk,
                 &root,
                 Stream::Response,
@@ -358,6 +367,7 @@ mod tests {
             reduce: Reduction::Token,
         };
         let found = super::reduce(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &given,
             &[

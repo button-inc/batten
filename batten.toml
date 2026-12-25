@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "abf7cf865695de05c27fbb5c48758165958acbc525d9c7ccae3c1ed6b8056c9b" }
+engine = { source = "08fcfb226a8b4a82b6583d0680f2617f0a008dacc3883703e3a636d512c20995" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23515,3 +23515,19 @@ file = "crates/batten-codemods/recipes/store-identity-takes-the-runs-cache.toml"
 [[codemod]]
 name = "store-identity-callers-hand-the-runs-cache"
 file = "crates/batten-codemods/recipes/store-identity-callers-hand-the-runs-cache.toml"
+
+[[codemod]]
+name = "capture-store-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/capture-store-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "capture-store-callers-hand-the-runs-cache"
+file = "crates/batten-codemods/recipes/capture-store-callers-hand-the-runs-cache.toml"
+
+[[codemod]]
+name = "capture-store-cases-hand-a-fresh-cache"
+file = "crates/batten-codemods/recipes/capture-store-cases-hand-a-fresh-cache.toml"
+
+[[codemod]]
+name = "capture-verbs-read-their-seams-from-the-cache"
+file = "crates/batten-codemods/recipes/capture-verbs-read-their-seams-from-the-cache.toml"

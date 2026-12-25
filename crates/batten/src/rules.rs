@@ -2575,7 +2575,7 @@ fn run(
     // `forge_facts`' reason, and here the guard matters more: resolving this
     // reads and parses every response in the store, so a run whose rows ask for
     // none must not pay for one.
-    let captured = captured_facts(cache.files(), rules, root);
+    let captured = captured_facts(cache, cache.files(), rules, root);
     let state = if tree_half || declared_state.is_empty() {
         None
     } else {
@@ -5438,6 +5438,7 @@ fn minted_facts(
 /// store was read and answered nothing"), which is exactly what a board gate must
 /// not infer from a store nobody filled.
 fn captured_facts(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -5452,7 +5453,7 @@ fn captured_facts(
     // `reduce`'s OWN `None` rides through rather than being flattened: a store
     // that could not be addressed is could-not-look, and turning it into an empty
     // map here would undo the distinction the function just made.
-    crate::captured::reduce(files, root, &declared)
+    crate::captured::reduce(cache, files, root, &declared)
 }
 
 /// Resolve the symbol fact, and ONLY when a row declared it (CLOUD-760).
@@ -17803,11 +17804,19 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         let disk = memory;
-        let answer = captured_facts(&disk, &[row], &dir);
+        let answer = captured_facts(&crate::config::ParseCache::off(), &disk, &[row], &dir);
         assert!(answer.is_some(), "the store is addressable here");
-        assert_eq!(answer, crate::captured::reduce(&disk, &dir, &declared));
         assert_eq!(
-            captured_facts(&disk, &[blank("p", RuleKind::Policy)], &dir),
+            answer,
+            crate::captured::reduce(&crate::config::ParseCache::off(), &disk, &dir, &declared)
+        );
+        assert_eq!(
+            captured_facts(
+                &crate::config::ParseCache::off(),
+                &disk,
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
             None
         );
     }

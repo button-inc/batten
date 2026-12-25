@@ -3068,6 +3068,7 @@ pub fn verify(
                     // STORED AND POINTED AT, as the spawned gate's output is
                     // (CLOUD-2223): an in-process graph named no log (#1276).
                     if let Ok(capture) = crate::capture::store(
+                        cache,
                         cache.files(),
                         &started,
                         crate::capture::Stream::Stderr,

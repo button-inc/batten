@@ -5479,7 +5479,12 @@ pub(crate) fn permission_granted_with_config(config: fn() -> String, raw: &str) 
     let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
     let policy = policy_with_config(config);
     let host = policy.host_on(&batten_ambient::host::HostEnv::default());
-    batten::hook::permission_grant(policy, &envelope, host)
+    batten::hook::permission_grant(
+        &batten::loader::config::ParseCache::off(),
+        policy,
+        &envelope,
+        host,
+    )
 }
 
 /// The policy `config` loads over the checkout's own modules, once per process.

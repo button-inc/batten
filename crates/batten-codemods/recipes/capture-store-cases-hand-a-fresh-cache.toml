@@ -1,0 +1,27 @@
+requires = "^1.21"
+summary = "An integration case reaching the capture store through the public path hands a fresh parse cache of its own (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/tests/it/mcp_dispatch.rs", "crates/batten/tests/it/result_bound.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::capture::store",
+    "batten::capture::view",
+    "batten::capture::read",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn a_case() {
+    let note = "batten::capture::read(&files, dir, &record)";
+    let _ = batten::capture::read(&files, dir, &record);
+    let _ = x::batten::capture::read(&files, dir, &record);
+}
+"""
+after = """
+fn a_case() {
+    let note = "batten::capture::read(&files, dir, &record)";
+    let _ = batten::capture::read(&batten::loader::config::ParseCache::off(), &files, dir, &record);
+    let _ = x::batten::capture::read(&files, dir, &record);
+}
+"""

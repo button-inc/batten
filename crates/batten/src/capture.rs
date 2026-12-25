@@ -511,8 +511,11 @@ impl Capture {
 /// # Errors
 ///
 /// When the state root cannot be resolved.
-pub(crate) fn captures_dir(repo_root: &Path) -> Result<PathBuf> {
-    Ok(state::repo_state_dir(&crate::git::state_checkout(repo_root))?.join("captures"))
+pub(crate) fn captures_dir(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+    Ok(
+        state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(repo_root))?
+            .join("captures"),
+    )
 }
 
 /// The capture store's mode: owner only (CLOUD-918).
@@ -881,12 +884,13 @@ impl Index {
 /// When the repository's capture directory cannot be resolved or written, as
 /// [`store_in`].
 pub fn store(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     stream: Stream,
     bytes: &[u8],
 ) -> Result<Capture> {
-    store_in(files, &captures_dir(repo_root)?, stream, bytes)
+    store_in(files, &captures_dir(cache, repo_root)?, stream, bytes)
 }
 
 /// [`store`] at a chosen [`crate::durable::Persist`] tier (CLOUD-2315): the
@@ -897,13 +901,20 @@ pub fn store(
 ///
 /// As [`store`].
 pub fn store_as(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     stream: Stream,
     bytes: &[u8],
     persist: crate::durable::Persist,
 ) -> Result<Capture> {
-    store_in_as(files, &captures_dir(repo_root)?, stream, bytes, persist)
+    store_in_as(
+        files,
+        &captures_dir(cache, repo_root)?,
+        stream,
+        bytes,
+        persist,
+    )
 }
 
 /// [`store`] into a store directory named outright — [`Spool::open_in`]'s seam,
@@ -1104,17 +1115,18 @@ pub fn store_file_in(
 ///
 /// As [`store_file_in`].
 pub fn store_file(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     stream: Stream,
     source: &Path,
 ) -> Result<Capture> {
-    store_file_in(files, &captures_dir(repo_root)?, stream, source)
+    store_file_in(files, &captures_dir(cache, repo_root)?, stream, source)
 }
 
 /// The directory a still-running capture spools into.
-fn live_dir(repo_root: &Path) -> Result<PathBuf> {
-    Ok(captures_dir(repo_root)?.join("live"))
+fn live_dir(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+    Ok(captures_dir(cache, repo_root)?.join("live"))
 }
 
 /// The handle a **live** capture is addressed by: `<stream>@<key>`.
@@ -1223,8 +1235,13 @@ impl Spool {
     ///
     /// Returns an error when the state root cannot be resolved or the spool
     /// cannot be created.
-    pub fn open(repo_root: &Path, stream: LiveStream, key: &str) -> Result<Self> {
-        Self::open_in(&live_dir(repo_root)?, stream, key)
+    pub fn open(
+        cache: &crate::config::ParseCache,
+        repo_root: &Path,
+        stream: LiveStream,
+        key: &str,
+    ) -> Result<Self> {
+        Self::open_in(&live_dir(cache, repo_root)?, stream, key)
     }
 
     /// [`Spool::open`] into a directory named outright.
@@ -1368,11 +1385,17 @@ impl Spool {
     /// # Errors
     ///
     /// Returns an error when the record cannot be stored.
-    pub fn seal(self, repo_root: &Path, stream: Stream, bytes: &[u8]) -> Result<Capture> {
+    pub fn seal(
+        self,
+        cache: &crate::config::ParseCache,
+        repo_root: &Path,
+        stream: Stream,
+        bytes: &[u8],
+    ) -> Result<Capture> {
         // THE LIVE SPOOL IS THE CHILD'S OUTPUT, written by `drive` as the
         // child runs: it seals onto the disk with the child-output slice
         // (CLOUD-2904 AU31), never half on the run's filesystem.
-        let capture = store(&crate::fsio::files::Disk, repo_root, stream, bytes)?;
+        let capture = store(cache, &crate::fsio::files::Disk, repo_root, stream, bytes)?;
         drop(self.data);
         // Best effort: a spool file left behind names a run that ended, and the
         // next run with the same key truncates it. Failing the command because
@@ -1396,13 +1419,14 @@ impl Spool {
 /// be read. A lock another party holds is [`LiveRead::Busy`], and an unopened or
 /// already-sealed handle is [`LiveRead::Absent`] — neither is an error.
 pub fn read_live(
+    cache: &crate::config::ParseCache,
     repo_root: &Path,
     stream: LiveStream,
     key: &str,
     from: u64,
     limit: usize,
 ) -> Result<LiveRead> {
-    read_live_in(&live_dir(repo_root)?, stream, key, from, limit)
+    read_live_in(&live_dir(cache, repo_root)?, stream, key, from, limit)
 }
 
 /// [`read_live`] from a directory named outright — [`Spool::open_in`]'s seam.
@@ -1470,8 +1494,13 @@ pub fn read_live_in(
 /// # Errors
 ///
 /// Returns an error when the state root cannot be resolved.
-pub fn live_watermark(repo_root: &Path, stream: LiveStream, key: &str) -> Result<Option<u64>> {
-    Ok(live_watermark_in(&live_dir(repo_root)?, stream, key))
+pub fn live_watermark(
+    cache: &crate::config::ParseCache,
+    repo_root: &Path,
+    stream: LiveStream,
+    key: &str,
+) -> Result<Option<u64>> {
+    Ok(live_watermark_in(&live_dir(cache, repo_root)?, stream, key))
 }
 
 /// [`live_watermark`] in a directory named outright — [`Spool::open_in`]'s seam.
@@ -1494,11 +1523,12 @@ pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u6
 /// Returns an error when the state root cannot be resolved or the record cannot
 /// be read.
 pub fn read(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
 ) -> Result<Vec<u8>> {
-    read_in(files, &captures_dir(repo_root)?, capture)
+    read_in(files, &captures_dir(cache, repo_root)?, capture)
 }
 
 /// [`read`] from the capture store at `dir`, as [`store_in`] writes one.
@@ -1533,12 +1563,13 @@ pub fn read_in(
 /// The state root cannot be resolved, the capture cannot be read, or `out`
 /// refuses a write.
 pub fn copy_to(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
     out: &mut dyn std::io::Write,
 ) -> Result<u64> {
-    copy_in(files, &captures_dir(repo_root)?, capture, out)
+    copy_in(files, &captures_dir(cache, repo_root)?, capture, out)
 }
 
 /// [`copy_to`] from the capture store at `dir`, as [`store_in`] writes one.
@@ -1577,11 +1608,12 @@ pub fn copy_in(
 ///
 /// The state root cannot be resolved, or the capture cannot be opened.
 pub fn open(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
 ) -> Result<Box<dyn std::io::Read + Send>> {
-    let path = path_of(repo_root, capture)?;
+    let path = path_of(cache, repo_root, capture)?;
     files
         .open(&path)
         .with_context(|| format!("read the capture {}", path.display()))
@@ -1593,8 +1625,12 @@ fn file_name(capture: &Capture) -> String {
 }
 
 /// Where the capture `capture` points at is stored.
-fn path_of(repo_root: &Path, capture: &Capture) -> Result<std::path::PathBuf> {
-    Ok(captures_dir(repo_root)?.join(file_name(capture)))
+fn path_of(
+    cache: &crate::config::ParseCache,
+    repo_root: &Path,
+    capture: &Capture,
+) -> Result<std::path::PathBuf> {
+    Ok(captures_dir(cache, repo_root)?.join(file_name(capture)))
 }
 
 /// The stored length of the capture `capture` points at, read from its file.
@@ -1603,11 +1639,12 @@ fn path_of(repo_root: &Path, capture: &Capture) -> Result<std::path::PathBuf> {
 ///
 /// The state root cannot be resolved, or the capture is not there.
 pub fn stored_len(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
 ) -> Result<u64> {
-    let path = path_of(repo_root, capture)?;
+    let path = path_of(cache, repo_root, capture)?;
     Ok(files
         .meta(&path)
         .with_context(|| format!("read the capture {}", path.display()))?
@@ -1650,6 +1687,7 @@ pub struct ViewField {
 ///
 /// When the state root cannot be resolved or the view cannot be written.
 pub fn view(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
@@ -1700,7 +1738,7 @@ pub fn view(
         text.push('\n');
         line += lines;
     }
-    let dir = captures_dir(repo_root)?;
+    let dir = captures_dir(cache, repo_root)?;
     let path = view_path_in(&dir, &capture.digest);
     if let Some(parent) = path.parent() {
         files
@@ -1725,12 +1763,13 @@ pub fn view(
 ///
 /// When the state root cannot be resolved or the view cannot be written.
 pub fn result_view(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
     result: &batten_facts::json::Value,
 ) -> Result<(PathBuf, Vec<ViewField>)> {
-    result_view_spilled(files, repo_root, capture, result, &[])
+    result_view_spilled(cache, files, repo_root, capture, result, &[])
 }
 
 /// THE ONE POINTER TO STORED OUTPUT (CLOUD-2284), and every site that stores
@@ -1841,13 +1880,14 @@ pub fn pointer_line(path: &Path, index: &[ViewField], stored: &[&Capture]) -> St
 /// not read, or every stream was empty.
 #[must_use]
 pub fn streams_pointer(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     captures: &[Capture],
 ) -> Option<String> {
     let mut document = batten_facts::json::Map::new();
     for capture in captures {
-        let bytes = read(files, repo_root, capture).ok()?;
+        let bytes = read(cache, files, repo_root, capture).ok()?;
         document.insert(
             capture.stream.to_owned(),
             batten_facts::json::Value::String(String::from_utf8_lossy(&bytes).into_owned()),
@@ -1855,6 +1895,7 @@ pub fn streams_pointer(
     }
     let key = captures.first()?;
     let (path, index) = result_view(
+        cache,
         files,
         repo_root,
         key,
@@ -1887,6 +1928,7 @@ impl From<Handle> for Capture {
 /// When the state root cannot be resolved, a spilled file cannot be read, or
 /// the view cannot be written.
 pub fn result_view_spilled(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
@@ -1963,7 +2005,7 @@ pub fn result_view_spilled(
         at.line += lines;
         Ok(())
     }
-    let dir = captures_dir(repo_root)?;
+    let dir = captures_dir(cache, repo_root)?;
     let path = view_path_in(&dir, &capture.digest);
     let parent = path
         .parent()
@@ -2013,6 +2055,7 @@ pub fn result_view_spilled(
 ///
 /// When the state root cannot be resolved or the index cannot be written.
 pub fn write_view_index(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     digest: &str,
@@ -2025,7 +2068,7 @@ pub fn write_view_index(
         .collect();
     let document =
         batten_facts::json::json!({ "view": view.display().to_string(), "fields": fields });
-    let path = captures_dir(repo_root)?
+    let path = captures_dir(cache, repo_root)?
         .join("views")
         .join(format!("{digest}.json"));
     files
@@ -2037,12 +2080,13 @@ pub fn write_view_index(
 /// view its index names (CLOUD-2284); `None` where no index names the field.
 #[must_use]
 pub fn view_field(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     digest: &str,
     pointer: &str,
 ) -> Option<Vec<u8>> {
-    let dir = captures_dir(repo_root).ok()?.join("views");
+    let dir = captures_dir(cache, repo_root).ok()?.join("views");
     let raw = files.open(&dir.join(format!("{digest}.json"))).ok()?;
     let document: batten_facts::json::Value =
         batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
@@ -2064,12 +2108,13 @@ pub fn view_field(
 /// the field.
 #[must_use]
 pub fn view_range(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     digest: &str,
     pointer: &str,
 ) -> Option<(u64, u64)> {
-    let dir = captures_dir(repo_root).ok()?.join("views");
+    let dir = captures_dir(cache, repo_root).ok()?.join("views");
     let raw = files.open(&dir.join(format!("{digest}.json"))).ok()?;
     let document: batten_facts::json::Value =
         batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
@@ -2167,8 +2212,13 @@ fn view_path_in(dir: &Path, digest: &str) -> PathBuf {
 /// process's directory, and both sides are compared canonical where they
 /// exist, so `/tmp` and its resolved spelling are one store.
 #[must_use]
-pub fn is_view(files: &dyn crate::fsio::files::Files, repo_root: &Path, path: &Path) -> bool {
-    let Ok(dir) = captures_dir(repo_root) else {
+pub fn is_view(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    path: &Path,
+) -> bool {
+    let Ok(dir) = captures_dir(cache, repo_root) else {
         return false;
     };
     let absolute = if path.is_absolute() {
@@ -2470,8 +2520,12 @@ pub fn select(handle: &Handle, bytes: &[u8], selection: &Selection) -> Selected 
 ///
 /// Returns an error when the state root cannot be resolved, or when the store
 /// exists and cannot be read.
-pub fn list(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Vec<Capture>> {
-    list_in(files, &captures_dir(repo_root)?)
+pub fn list(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<Vec<Capture>> {
+    list_in(files, &captures_dir(cache, repo_root)?)
 }
 
 /// [`list`] over a store directory named outright — [`store_in`]'s seam.
@@ -3400,11 +3454,12 @@ pub const DEFAULT_RESPONSE_MAX_RECORDS: u64 = 1024;
 ///
 /// Returns an error when the store cannot be read or a record cannot be removed.
 pub fn evict_to_budget(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     config: Option<&CaptureConfig>,
 ) -> Result<usize> {
-    evict_to_budget_in(files, &captures_dir(repo_root)?, config)
+    evict_to_budget_in(files, &captures_dir(cache, repo_root)?, config)
 }
 
 /// [`evict_to_budget`] over a store directory named outright — [`store_in`]'s
@@ -3614,6 +3669,7 @@ pub const RAW_ESCAPE: &str = "raw-escape";
 ///
 /// As [`record_call`] — the caller is expected to report rather than raise.
 pub fn record_escape(
+    cache: &crate::config::ParseCache,
     env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
@@ -3621,6 +3677,7 @@ pub fn record_escape(
     selected: usize,
 ) -> Result<()> {
     record_call(
+        cache,
         files,
         repo_root,
         &CallRow {
@@ -3668,11 +3725,12 @@ const CALL_LOCK_BACKOFF: std::time::Duration = std::time::Duration::from_millis(
 /// appended to. The mediated caller does not propagate it: on that surface a
 /// storage failure is recorded and reported, never raised.
 pub fn record_call(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     row: &CallRow,
 ) -> Result<()> {
-    record_call_in(files, &captures_dir(repo_root)?, row)
+    record_call_in(files, &captures_dir(cache, repo_root)?, row)
 }
 
 /// [`record_call`] at a chosen [`crate::durable::Persist`] tier (CLOUD-2315):
@@ -3682,12 +3740,13 @@ pub fn record_call(
 ///
 /// As [`record_call`].
 pub fn record_call_as(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     row: &CallRow,
     persist: crate::durable::Persist,
 ) -> Result<()> {
-    record_call_in_as(files, &captures_dir(repo_root)?, row, persist)
+    record_call_in_as(files, &captures_dir(cache, repo_root)?, row, persist)
 }
 
 /// [`record_call`] into a store directory named outright — [`store_in`]'s seam.
@@ -3949,8 +4008,12 @@ fn read_calls(files: &dyn crate::fsio::files::Files, path: &Path) -> Vec<CallRow
 /// # Errors
 ///
 /// Returns an error when the state root cannot be resolved.
-pub fn calls(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Vec<CallRow>> {
-    calls_in(files, &captures_dir(repo_root)?)
+pub fn calls(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<Vec<CallRow>> {
+    calls_in(files, &captures_dir(cache, repo_root)?)
 }
 
 /// [`calls`] over a store directory named outright — [`store_in`]'s seam.
@@ -4033,11 +4096,12 @@ fn token_is_complete(token: &str) -> bool {
 /// Returns an error when the state root cannot be resolved, or when the store
 /// exists and cannot be read.
 pub fn find(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     selector: &Selector<'_>,
 ) -> Result<Option<Resolved>> {
-    find_in(files, &captures_dir(repo_root)?, selector)
+    find_in(files, &captures_dir(cache, repo_root)?, selector)
 }
 
 /// [`find`] over a store directory named outright — [`store_in`]'s seam.
@@ -4076,13 +4140,14 @@ pub fn find_in(
 ///
 /// As [`find`].
 pub fn find_any_tool(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     selector: &Selector<'_>,
 ) -> Result<Option<Resolved>> {
     Ok(find_in_filtered(
         files,
-        &captures_dir(repo_root)?,
+        &captures_dir(cache, repo_root)?,
         selector,
         false,
     ))
@@ -4157,10 +4222,14 @@ fn find_in_filtered(
 ///
 /// Returns an error when the state root cannot be resolved or a record cannot be
 /// removed. A store that does not exist removes nothing and is not an error.
-pub fn prune(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<usize> {
-    let dir = captures_dir(repo_root)?;
+pub fn prune(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<usize> {
+    let dir = captures_dir(cache, repo_root)?;
     let mut removed = 0;
-    for capture in list(files, repo_root)? {
+    for capture in list(cache, files, repo_root)? {
         let path = dir.join(format!("{}-{}", capture.stream, capture.digest));
         files
             .remove_file(&path)
@@ -5437,7 +5506,7 @@ mod tests {
     fn a_live_capture_reads_from_its_offset_under_its_repository() {
         let repo = contained_repo("capture-live");
         let stream = LiveStream::new(Stream::Stdout).unwrap();
-        let mut spool = Spool::open(&repo, stream, "k").unwrap();
+        let mut spool = Spool::open(&crate::config::ParseCache::off(), &repo, stream, "k").unwrap();
         spool.commit(b"hello").unwrap();
         let live = state::repo_state_dir(&repo)
             .unwrap()
@@ -5447,9 +5516,15 @@ mod tests {
             read_live_in(&live, stream, "k", 2, 100).unwrap(),
             LiveRead::Bytes(b"llo".to_vec())
         );
-        assert_eq!(live_watermark(&repo, stream, "k").unwrap(), Some(5));
+        assert_eq!(
+            live_watermark(&crate::config::ParseCache::off(), &repo, stream, "k").unwrap(),
+            Some(5)
+        );
         assert_eq!(live_watermark_in(&live, stream, "k"), Some(5));
-        assert_eq!(live_watermark(&repo, stream, "other").unwrap(), None);
+        assert_eq!(
+            live_watermark(&crate::config::ParseCache::off(), &repo, stream, "other").unwrap(),
+            None
+        );
     }
 
     /// Fails by: a field with no content indexed as one, or one with content
@@ -5461,6 +5536,7 @@ mod tests {
             "a": "", "b": [], "c": {}, "d": "x\ny", "e": null, "f": 1
         });
         let (_, index) = view(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &pointer("v1"),
@@ -5490,6 +5566,7 @@ mod tests {
         });
         let spills = [("OTHER".to_owned(), decoy), ("MARK".to_owned(), spill)];
         let (path, index) = result_view_spilled(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &pointer("r1"),
@@ -5526,6 +5603,7 @@ mod tests {
         let repo = contained_repo("capture-result-view-array");
         let result = batten_facts::json::json!({"c": ["one", {"y": "two"}]});
         let (path, _) = result_view_spilled(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &pointer("r1"),
@@ -5559,24 +5637,33 @@ mod tests {
     #[test]
     fn every_file_in_the_capture_store_is_a_pointer_target() {
         let repo = contained_repo("capture-is-view");
-        let dir = captures_dir(&repo).unwrap();
+        let dir = captures_dir(&crate::config::ParseCache::off(), &repo).unwrap();
         assert!(is_view(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &dir.join("views").join("x.md")
         ));
         assert!(is_view(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &dir.join("response-abc123")
         ));
-        assert!(is_view(&crate::fsio::files::Disk, &repo, &dir));
+        assert!(is_view(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+            &dir
+        ));
         assert!(!is_view(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &repo.join("x.md")
         ));
         assert!(!is_view(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &dir.with_file_name("captures-not").join("x.md")
@@ -5590,7 +5677,7 @@ mod tests {
     #[test]
     fn a_store_path_spelled_through_a_detour_is_still_the_store() {
         let repo = contained_repo("capture-is-view-detour");
-        let dir = captures_dir(&repo).unwrap();
+        let dir = captures_dir(&crate::config::ParseCache::off(), &repo).unwrap();
         std::fs::create_dir_all(dir.join("views")).unwrap();
         std::fs::write(dir.join("views").join("x.md"), "x").unwrap();
         let sibling = dir.with_file_name("captures-sibling");
@@ -5601,7 +5688,12 @@ mod tests {
             .join("views")
             .join("x.md");
         assert!(!detour.starts_with(&dir), "the premise: spelled apart");
-        assert!(is_view(&crate::fsio::files::Disk, &repo, &detour));
+        assert!(is_view(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+            &detour
+        ));
     }
 
     /// Fails by: a listing that misses a stored capture, or a prune that
@@ -5609,11 +5701,50 @@ mod tests {
     #[test]
     fn a_prune_removes_and_counts_every_listed_capture() {
         let repo = contained_repo("capture-prune");
-        store(&crate::fsio::files::Disk, &repo, Stream::Stdout, b"a").unwrap();
-        store(&crate::fsio::files::Disk, &repo, Stream::Stderr, b"b").unwrap();
-        assert_eq!(list(&crate::fsio::files::Disk, &repo).unwrap().len(), 2);
-        assert_eq!(prune(&crate::fsio::files::Disk, &repo).unwrap(), 2);
-        assert!(list(&crate::fsio::files::Disk, &repo).unwrap().is_empty());
+        store(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+            Stream::Stdout,
+            b"a",
+        )
+        .unwrap();
+        store(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+            Stream::Stderr,
+            b"b",
+        )
+        .unwrap();
+        assert_eq!(
+            list(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &repo
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+        assert_eq!(
+            prune(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &repo
+            )
+            .unwrap(),
+            2
+        );
+        assert!(
+            list(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &repo
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     /// Fails by: a chunk that is not cut at its last newline when the text runs
@@ -5724,6 +5855,7 @@ mod tests {
         let repo = contained_repo("capture-evict-repo");
         for byte in 0..3_u8 {
             store(
+                &crate::config::ParseCache::off(),
                 &crate::fsio::files::Disk,
                 &repo,
                 Stream::Response,
@@ -5733,6 +5865,7 @@ mod tests {
         }
         assert_eq!(
             evict_to_budget(
+                &crate::config::ParseCache::off(),
                 &crate::fsio::files::Disk,
                 &repo,
                 Some(&config(None, Some(1)))
@@ -5747,6 +5880,7 @@ mod tests {
     fn a_call_and_an_escape_each_leave_their_row() {
         let repo = contained_repo("capture-record-call");
         record_call(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &row("s", Some("d1"), None),
@@ -5757,6 +5891,7 @@ mod tests {
             digest: "d2".to_owned(),
         };
         record_escape(
+            &crate::config::ParseCache::off(),
             &batten_ambient::host::HostEnv::default(),
             &crate::fsio::files::Disk,
             &repo,
@@ -5764,7 +5899,12 @@ mod tests {
             7,
         )
         .unwrap();
-        let rows = calls(&crate::fsio::files::Disk, &repo).unwrap();
+        let rows = calls(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+        )
+        .unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().any(|it| it.source == RAW_ESCAPE
             && it.tool == "7"
@@ -5815,6 +5955,7 @@ mod tests {
     fn a_tool_less_lookup_finds_the_keyed_response() {
         let repo = contained_repo("capture-find-any");
         let capture = store(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             Stream::Response,
@@ -5822,12 +5963,14 @@ mod tests {
         )
         .unwrap();
         record_call(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &row("s", Some(&capture.digest), None),
         )
         .unwrap();
         let found = find_any_tool(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &repo,
             &Selector {

@@ -7276,7 +7276,14 @@ async fn run_node(
     // graph line points at them, where the lap's reader finds the step's own
     // words; echoed only, a red read `-` and named no cause.
     let stored = crate::git::repo_root(root).ok().and_then(|root| {
-        crate::capture::store(cache.files(), &root, crate::capture::Stream::Stderr, &lines).ok()
+        crate::capture::store(
+            cache,
+            cache.files(),
+            &root,
+            crate::capture::Stream::Stderr,
+            &lines,
+        )
+        .ok()
     });
     if let Some(capture) = stored {
         let _ = writeln!(
