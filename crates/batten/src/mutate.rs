@@ -6753,9 +6753,9 @@ impl Machine {
     /// # Errors
     ///
     /// The temp volume's free space cannot be read.
-    pub fn probe(floor_mb: u64) -> Result<Self> {
+    pub fn probe(host_env: &batten_ambient::host::HostEnv, floor_mb: u64) -> Result<Self> {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        let free_mb = crate::prune::sampler(std::env::temp_dir(), None)?()?;
+        let free_mb = crate::prune::sampler(host_env, std::env::temp_dir(), None)?()?;
         let meminfo = crate::fsio::stream::whole_text("/proc/meminfo").unwrap_or_default();
         let available = mem_available_mb(&meminfo);
         let own = crate::fsio::stream::whole_text("/proc/self/cgroup").unwrap_or_default();
@@ -7206,8 +7206,13 @@ pub fn job_count(machine: Machine, cost: JobCost) -> Option<usize> {
 /// # Errors
 ///
 /// The volume's free space cannot be read.
-pub fn disk_short(at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>> {
-    let free_mb = crate::prune::sampler(at.to_path_buf(), None)?()?;
+pub fn disk_short(
+    host_env: &batten_ambient::host::HostEnv,
+    at: &Path,
+    disk_mb: u64,
+    floor_mb: u64,
+) -> Result<Option<u64>> {
+    let free_mb = crate::prune::sampler(host_env, at.to_path_buf(), None)?()?;
     let headroom = free_mb.saturating_sub(floor_mb);
     let one = Machine {
         cores: 1,
@@ -7773,9 +7778,36 @@ mod tests {
     #[test]
     fn a_disk_too_small_for_one_job_is_short() {
         let here = std::env::temp_dir();
-        assert_eq!(disk_short(&here, 0, 0).unwrap(), None);
-        assert!(disk_short(&here, u64::MAX, 0).unwrap().is_some());
-        assert_eq!(disk_short(&here, 1, u64::MAX).unwrap(), Some(0));
+        assert_eq!(
+            disk_short(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &here,
+                0,
+                0
+            )
+            .unwrap(),
+            None
+        );
+        assert!(
+            disk_short(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &here,
+                u64::MAX,
+                0
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(
+            disk_short(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &here,
+                1,
+                u64::MAX
+            )
+            .unwrap(),
+            Some(0)
+        );
     }
 
     /// Fails by: a source outside the root, or the root itself, given an overlay

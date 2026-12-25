@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "53effa382a650e5522ee7d00cec222b217cb2d0ca4392b9f5a1e71d7195610a3" }
+engine = { source = "7d73d2c17830290345cd4cb2f2fa5b2e3a85ddaf21fc278ba57669b241f7d4f7" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23571,3 +23571,27 @@ file = "crates/batten-codemods/recipes/trust-pin-callers-hand-the-runs-cache.tom
 [[codemod]]
 name = "epoch-state-takes-the-runs-cache"
 file = "crates/batten-codemods/recipes/epoch-state-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "perf-tools-spawn-under-the-runs-environment"
+file = "crates/batten-codemods/recipes/perf-tools-spawn-under-the-runs-environment.toml"
+
+[[codemod]]
+name = "free-space-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/free-space-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "handback-room-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/handback-room-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "session-setup-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/session-setup-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "session-setup-callers-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/session-setup-callers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "session-setup-cases-read-the-doors-environment"
+file = "crates/batten-codemods/recipes/session-setup-cases-read-the-doors-environment.toml"

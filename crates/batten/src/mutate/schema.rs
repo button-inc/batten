@@ -14091,6 +14091,9 @@ pub struct Handback<'a> {
     /// The megabytes one hand-back's build reaches (`MUTANT_JOB_DISK_MB`) and
     /// the collector's floor it may not spend; `None` checks no room.
     pub disk: Option<(u64, u64)>,
+    /// The run's environment, where a stated free-space reading wins
+    /// (CLOUD-2904 AU30).
+    pub host_env: &'a batten_ambient::host::HostEnv,
 }
 
 /// The bare identifier a cargo-mutants function name ends in: `bar` of
@@ -14360,7 +14363,7 @@ fn handback_room(handback: &Handback<'_>, tree: &std::path::Path) -> anyhow::Res
     // THE MIRROR'S OWN VOLUME, its nearest existing ancestor before its
     // first sync creates it.
     let at = tree.ancestors().find(|dir| dir.exists()).unwrap_or(tree);
-    if let Some(headroom) = super::disk_short(at, need_mb, floor_mb)? {
+    if let Some(headroom) = super::disk_short(handback.host_env, at, need_mb, floor_mb)? {
         anyhow::bail!(
             "no room: its build needs {need_mb} MB and {} has {headroom} MB above the collector's floor",
             at.display()
@@ -21130,6 +21133,7 @@ mod tests {
             runner: &missing,
             diff: Some(&diff),
             disk: None,
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         let refused = sweep(
             (
@@ -21382,6 +21386,7 @@ mod tests {
             runner: &nowhere,
             diff: Some(&nowhere),
             disk: None,
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         let mut out = Vec::new();
         let (verdicts, unviable) = judge_handbacks(
@@ -21447,6 +21452,7 @@ mod tests {
             runner: &nowhere,
             diff: None,
             disk: Some((u64::MAX, 0)),
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         // ITS OWN STATE, so the mirror is not inside the tree it copies.
         let state = crate::scratch::scratch(&format!("{name}-state"));
@@ -21656,6 +21662,7 @@ mod tests {
             runner: &nowhere,
             diff: None,
             disk: None,
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         handback_room(&handback, &tree).expect("no declared cost");
         assert!(
@@ -21755,6 +21762,7 @@ mod tests {
             runner: &nowhere,
             diff: Some(&nowhere),
             disk: None,
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         let mut out = Vec::new();
         let (verdicts, unviable) = judge_handbacks(
@@ -21832,6 +21840,7 @@ mod tests {
             runner: &nowhere,
             diff: Some(&nowhere),
             disk: None,
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         let state = base.join("state");
         let mut out = Vec::new();
@@ -21912,6 +21921,7 @@ mod tests {
             runner: &nowhere,
             diff: Some(&nowhere),
             disk: None,
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         let state = base.join("state");
         let mut out = Vec::new();
@@ -21985,6 +21995,7 @@ mod tests {
             runner: &nowhere,
             diff: Some(&nowhere),
             disk: None,
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         let state = base.join("state");
         let mut out = Vec::new();
@@ -34339,6 +34350,7 @@ pub fn repo() -> u8 {{ scratch() }}
             runner: &nowhere,
             diff: Some(&nowhere),
             disk: None,
+            host_env: &batten_ambient::host::HostEnv::default().sealed(),
         };
         let mut out = Vec::new();
         let (verdicts, unviable) = judge_handbacks(

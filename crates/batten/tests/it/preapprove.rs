@@ -1512,7 +1512,7 @@ fn a_plan_mode_session_dispatches_its_setup() {
     );
     // SETUP SAID `ok`, the way a finished task leaves it.
     let git_dir = batten::git::git_dir(&dir).expect("the fixture has a git dir");
-    let setup = batten::session_setup::dir_of(&git_dir);
+    let setup = batten::session_setup::dir_of(&common::case_env(), &git_dir);
     let pid = "4194305";
     std::fs::write(setup.join("began"), format!("\t{pid}")).expect("the start");
     std::fs::write(setup.join("done"), format!("\tok\t{pid}")).expect("the finish");

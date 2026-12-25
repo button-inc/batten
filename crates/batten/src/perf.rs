@@ -539,6 +539,7 @@ enum Tool {
 /// inherits. The instruction counter's own output is discarded: the measured
 /// binary's stdout would otherwise land in `perf pair`'s record stream.
 fn run(
+    cache: &crate::config::ParseCache,
     dir: &Path,
     tool: Tool,
     args: &[String],
@@ -550,7 +551,7 @@ fn run(
         Tool::Hyperfine => "hyperfine",
         Tool::Valgrind => "valgrind",
     };
-    let mut command = batten_ambient::process::declared(program);
+    let mut command = batten_ambient::process::declared_in(&cache.env(), program);
     command.args(args).current_dir(dir);
     for (key, value) in env {
         command.env(key, value);
@@ -1089,7 +1090,13 @@ fn out_dir(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
 ///
 /// Returns whether it dropped the other arm's `batten` units first, which is
 /// what lets [`arms_suspect`] tell a clean head from an inherited one.
-fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Result<bool> {
+fn build(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    target_dir: Option<&Path>,
+    what: &str,
+    profile: &str,
+) -> Result<bool> {
     let args = build_args(profile, dir);
     let mut env: Vec<(String, String)> = target_dir.map_or_default(|dir| {
         vec![(
@@ -1126,7 +1133,7 @@ fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Re
         // workspace units and, between arms, the base's.
         if switches_arm(last.as_deref(), what) {
             let clean = clean_args(profile, dir);
-            if !run(dir, Tool::Cargo, &clean, &env, None)?.success() {
+            if !run(cache, dir, Tool::Cargo, &clean, &env, None)?.success() {
                 bail!(
                     "perf-pair: could not drop the other arm's `batten` units before the {what} build. No measurement."
                 );
@@ -1134,7 +1141,7 @@ fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Re
             cleaned = true;
         }
     }
-    if !run(dir, Tool::Cargo, &args, &env, None)?.success() {
+    if !run(cache, dir, Tool::Cargo, &args, &env, None)?.success() {
         bail!(
             "perf-pair: the {what} release build failed, so there is nothing to compare. No measurement."
         );
@@ -1497,6 +1504,7 @@ struct CountedArm<'a> {
 ///
 /// The counter cannot be run, or the counted program is not the arm's binary.
 fn count(
+    cache: &crate::config::ParseCache,
     dir: &Path,
     out: &Path,
     arm: &CountedArm<'_>,
@@ -1528,6 +1536,7 @@ fn count(
         }
         let _ = std::fs::remove_file(target);
         status = Some(run(
+            cache,
             at,
             Tool::Valgrind,
             &cachegrind_argv(target, invocation),
@@ -1680,7 +1689,7 @@ fn measure(
         seed_base_target_dir(&perf, &key)?;
         if !base_arm_is_built(&perf, &key) {
             base_built_now = true;
-            build(&base_tree, Some(&shared), "base", PAIR_PROFILE)?;
+            build(cache, &base_tree, Some(&shared), "base", PAIR_PROFILE)?;
             // A cargo that exits 0 without leaving the binary is could-not-look,
             // never a measurement: hyperfine would report the missing path as a
             // failed command and `perf-compare` would read the gap as a verdict.
@@ -1699,7 +1708,7 @@ fn measure(
     // dependency artifacts; each binary is copied out before the next build
     // overwrites it.
     let head_bin = out.join("batten-head");
-    let head_cleaned = build(repo, Some(&shared), "head", PAIR_PROFILE)?;
+    let head_cleaned = build(cache, repo, Some(&shared), "head", PAIR_PROFILE)?;
     take_arm(&shared, &head_bin, "head")?;
     // THE HEAD IS THE NEXT LAP'S BASE once it lands (CLOUD-2097), so a clean
     // checkout files this binary under its own tree key. Best-effort: a failure
@@ -2053,7 +2062,7 @@ fn release_head(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBu
     // install. A debug build's startup is dominated by unoptimised code and is
     // not the number being defended, so measuring one would publish a claim
     // about an artifact that ships nowhere.
-    build(repo, None, "head", "release")?;
+    build(cache, repo, None, "head", "release")?;
     // THE SAME NAMER THE BUILD OBEYED (CLOUD-2376). `build(repo, None, …)`
     // publishes no target directory, so the cargo child inherits this
     // process's `CARGO_TARGET_DIR` — and a literal here would read where cargo
@@ -2459,7 +2468,7 @@ fn measured(
     repo: &Path,
     binaries: Option<&(String, String)>,
     id: &str,
-    run: impl FnOnce() -> Result<Vec<Record>>,
+    measure: impl FnOnce() -> Result<Vec<Record>>,
 ) -> Result<Vec<Record>> {
     let table = batten_facts::unit_store::PERF;
     let key = binaries.map(|(base, head)| {
@@ -2474,7 +2483,7 @@ fn measured(
     {
         return Ok(records);
     }
-    let records = run()?;
+    let records = measure()?;
     if let (Some(units), Some(key)) = (&units, &key) {
         let _ = units.put(
             table,
@@ -2717,7 +2726,7 @@ fn bench(
     let shared = env.clone();
     // After the defaults, so a single arm's own root wins over them.
     env.extend(arm_env);
-    if !run(dir, Tool::Hyperfine, &args, &env, None)?.success() {
+    if !run(cache, dir, Tool::Hyperfine, &args, &env, None)?.success() {
         bail!("perf-pair: measuring the {id} pair failed. No measurement.");
     }
 
@@ -2748,7 +2757,7 @@ fn bench(
                     invocation: &invocation,
                     store: arm_stores.get(index).map(PathBuf::as_path),
                 };
-                measured.ir = self::count(dir, out, &arm, &shared)?;
+                measured.ir = self::count(cache, dir, out, &arm, &shared)?;
             }
             Ok(measured)
         })
@@ -4800,8 +4809,20 @@ mod tests {
                 file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))?;
             }
         }
-        build(&base, Some(&shared), "base", PAIR_PROFILE)?;
-        assert!(build(&head, Some(&shared), "head", PAIR_PROFILE)?);
+        build(
+            &crate::config::ParseCache::off(),
+            &base,
+            Some(&shared),
+            "base",
+            PAIR_PROFILE,
+        )?;
+        assert!(build(
+            &crate::config::ParseCache::off(),
+            &head,
+            Some(&shared),
+            "head",
+            PAIR_PROFILE
+        )?);
         let binary = shared.join(PAIR_PROFILE_DIR).join("batten");
         let argv = vec![binary.to_string_lossy().into_owned()];
         let printed = crate::exec::piped_argv(

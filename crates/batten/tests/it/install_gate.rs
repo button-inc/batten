@@ -54,7 +54,7 @@ fn setup(dir: &Path, pid: &str, phase: &str) {
     // THE SETUP DIRECTORY `SessionStart` PREPARES, with what a task leaves in
     // it for the session it ran for: its start, and its finish once its phase
     // is terminal. The gate reads no registry where no setup was prepared.
-    let setup = batten::session_setup::dir_of(&git_dir);
+    let setup = batten::session_setup::dir_of(&common::case_env(), &git_dir);
     std::fs::create_dir_all(&setup).expect("the setup dir");
     std::fs::write(setup.join("session"), "").expect("the session");
     std::fs::write(setup.join("began"), format!("\t{pid}")).expect("the start");
@@ -813,7 +813,7 @@ fn a_finished_setup_survives_the_reap() {
 /// Record how the install phase ended for the session `setup` left (#1276).
 fn installed(dir: &Path, outcome: &str) {
     let git_dir = batten::git::git_dir(dir).expect("the bench has a git dir");
-    let setup = batten::session_setup::dir_of(&git_dir);
+    let setup = batten::session_setup::dir_of(&common::case_env(), &git_dir);
     std::fs::write(setup.join("installed"), format!("\t{outcome}")).expect("the install outcome");
 }
 
@@ -828,7 +828,7 @@ fn a_handler_failure_after_a_clean_install_holds_nothing() {
     installed(&dir, "ok");
     let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
     std::fs::write(
-        batten::session_setup::dir_of(&git_dir).join("outcome"),
+        batten::session_setup::dir_of(&common::case_env(), &git_dir).join("outcome"),
         "{\"report\":{\"id\":\"session-container-preflight\",\"text\":\"egress failed\"}}\n",
     )
     .expect("the outcome");
@@ -916,9 +916,10 @@ fn setup_from_outside_the_checkout_sets_up_the_prepared_one() {
         common::stderr(&ran)
     );
     let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
-    let done =
-        batten::fsio::stream::source_text(batten::session_setup::dir_of(&git_dir).join("done"))
-            .unwrap_or_default();
+    let done = batten::fsio::stream::source_text(
+        batten::session_setup::dir_of(&common::case_env(), &git_dir).join("done"),
+    )
+    .unwrap_or_default();
     assert!(
         done.contains("\tok\t"),
         "the checkout's setup finished ok: {done:?}"

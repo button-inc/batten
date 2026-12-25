@@ -1,0 +1,48 @@
+requires = "^1.21"
+summary = "A perf measurement's tools (cargo, hyperfine, valgrind) start under the run's environment, never the process's (CLOUD-2904 AU30): `perf::run`, `build` and `count` take the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/perf.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run",
+    "build",
+    "count",
+    "self::count",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn measure(cache: &ParseCache, dir: &Path) -> Result<()> {
+    let note = "build(dir, None)";
+    build(dir, None)?;
+    measured.ir = self::count(dir, out)?;
+    Ok(())
+}
+fn build(dir: &Path, target: Option<&Path>) -> Result<bool> {
+    run(dir, Tool::Cargo)
+}
+fn count(dir: &Path, out: &Path) -> Result<Option<u64>> {
+    run(dir, Tool::Valgrind)
+}
+fn run(dir: &Path, tool: Tool) -> Result<bool> {
+    Ok(true)
+}
+"""
+after = """
+fn measure(cache: &ParseCache, dir: &Path) -> Result<()> {
+    let note = "build(dir, None)";
+    build(cache, dir, None)?;
+    measured.ir = self::count(cache, dir, out)?;
+    Ok(())
+}
+fn build(cache: &crate::config::ParseCache, dir: &Path, target: Option<&Path>) -> Result<bool> {
+    run(cache, dir, Tool::Cargo)
+}
+fn count(cache: &crate::config::ParseCache, dir: &Path, out: &Path) -> Result<Option<u64>> {
+    run(cache, dir, Tool::Valgrind)
+}
+fn run(cache: &crate::config::ParseCache, dir: &Path, tool: Tool) -> Result<bool> {
+    Ok(true)
+}
+"""

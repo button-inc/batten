@@ -145,11 +145,12 @@ struct Readings {
 }
 
 impl Readings {
-    /// Read the declaration, or defer to the volume.
-    fn declare(scoped: Option<&str>) -> Result<Self> {
+    /// Read the declaration — handed in, else stated on the run's environment —
+    /// or defer to the volume.
+    fn declare(host_env: &batten_ambient::host::HostEnv, scoped: Option<&str>) -> Result<Self> {
         let Some(raw) = scoped
             .map(str::to_owned)
-            .or_else(|| batten_ambient::host::var(FREE_MB_VAR))
+            .or_else(|| host_env.var(FREE_MB_VAR))
         else {
             return Ok(Readings {
                 declared: None,
@@ -990,10 +991,13 @@ fn is_executable(meta: &std::fs::Metadata) -> bool {
 ///
 /// A `TARGET_PRUNE_FREE_MB` that is not a comma-separated list of numbers.
 pub fn sampler(
+    host_env: &batten_ambient::host::HostEnv,
     path: PathBuf,
     declared: Option<&str>,
-) -> Result<impl FnMut() -> Result<u64> + Send> {
-    let mut readings = Readings::declare(declared)?;
+) -> Result<impl FnMut() -> Result<u64> + Send + use<>> {
+    // `use<>`: the reader owns its readings and its path, and borrows neither
+    // the environment nor the declaration it was built from.
+    let mut readings = Readings::declare(host_env, declared)?;
     Ok(move || readings.take(&path))
 }
 
@@ -1622,6 +1626,25 @@ mod tests {
             })
             .collect();
         assert_eq!(taken, [5, 3, 3]);
+    }
+
+    /// Fails by: the declared reading taken from the process's environment
+    /// rather than the run's (CLOUD-2904 AU30) — the process states none, so
+    /// the volume's real free space would answer instead of the stated 7.
+    #[test]
+    fn a_declared_reading_is_read_from_the_environment_handed_in() {
+        let env = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set(FREE_MB_VAR, "7,2");
+        let path = crate::fixture_root::fixture_root(
+            "a_declared_reading_is_read_from_the_environment_handed_in",
+        );
+        let mut free = match sampler(&env, path, None) {
+            Ok(free) => free,
+            Err(why) => panic!("a stated reading declares: {why}"),
+        };
+        let taken: Vec<u64> = (0..3).map(|_| free().unwrap_or(0)).collect();
+        assert_eq!(taken, [7, 2, 2]);
     }
 
     /// Fails by: an empty table not defaulting its root and its retention, or

@@ -130,8 +130,8 @@ pub fn instruction(backgrounds: bool) -> String {
     )
 }
 
-fn dir(git_dir: &Path) -> PathBuf {
-    dir_of(git_dir)
+fn dir(host_env: &batten_ambient::host::HostEnv, git_dir: &Path) -> PathBuf {
+    dir_of(host_env, git_dir)
 }
 
 /// The setup record for the repository whose git dir is `git_dir`: under the
@@ -151,12 +151,12 @@ fn dir(git_dir: &Path) -> PathBuf {
 /// beside the repository's other state; a linked worktree's git dir keys its
 /// own. Where no state root resolves, the git dir is the one place left.
 #[must_use]
-pub fn dir_of(git_dir: &Path) -> PathBuf {
+pub fn dir_of(host_env: &batten_ambient::host::HostEnv, git_dir: &Path) -> PathBuf {
     let anchor = match git_dir.parent() {
         Some(tree) if git_dir.file_name() == Some(std::ffi::OsStr::new(".git")) => tree,
         _ => git_dir,
     };
-    crate::state::repo_state_dir(&crate::git::state_checkout(anchor))
+    crate::state::repo_state_dir_in(host_env, &crate::git::state_checkout(anchor))
         .map_or_else(|_| git_dir.join(DIR), |state| state.join(DIR))
 }
 
@@ -186,8 +186,12 @@ pub fn git_dir_of(root: &Path) -> Option<PathBuf> {
 /// reader with nothing to read opens no registry. Prepared is not dispatched:
 /// [`state`] answers that.
 #[must_use]
-pub fn started(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
-    files.exists(&dir(git_dir))
+pub fn started(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+) -> bool {
+    files.exists(&dir(host_env, git_dir))
 }
 
 /// Whether [`DISPATCH`], run now for the repository at `git_dir`, is this
@@ -201,14 +205,22 @@ pub fn started(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
 /// `startup --repair` is the plain repair it always was, and so is every one
 /// after the task says `ok`.
 #[must_use]
-pub fn owes_task(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
-    started(files, git_dir) && !matches!(state(files, git_dir), State::Ok(_) | State::Running(_))
+pub fn owes_task(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+) -> bool {
+    started(host_env, files, git_dir)
+        && !matches!(
+            state(host_env, files, git_dir),
+            State::Ok(_) | State::Running(_)
+        )
 }
 
 /// The spooled payload the task's handlers read.
 #[must_use]
-pub fn payload_path(git_dir: &Path) -> PathBuf {
-    dir(git_dir).join(PAYLOAD)
+pub fn payload_path(host_env: &batten_ambient::host::HostEnv, git_dir: &Path) -> PathBuf {
+    dir(host_env, git_dir).join(PAYLOAD)
 }
 
 /// Whether `command` is the dispatch itself: [`DISPATCH`], its program reached
@@ -283,19 +295,20 @@ pub fn is_dispatch_at(command: &str, root: &Path) -> bool {
 /// this boundary is.
 #[must_use]
 pub fn prepare(
+    host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     raw: &str,
     session: &str,
 ) -> bool {
-    let here = dir(git_dir);
+    let here = dir(host_env, git_dir);
     if files.create_dir_all(&here).is_err() {
         return false;
     }
     let _ = files.replace(&here.join(PAYLOAD), raw.as_bytes());
     let _ = files.replace(&here.join(SESSION), session.as_bytes());
     matches!(
-        state(files, git_dir),
+        state(host_env, files, git_dir),
         State::Undispatched | State::Crashed(_)
     )
 }
@@ -342,11 +355,12 @@ impl State {
 
 /// One tab-separated record file under the setup directory, split.
 fn fields(
+    host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     name: &str,
 ) -> Option<Vec<String>> {
-    let body = files.source_text(&dir(git_dir).join(name)).ok()?;
+    let body = files.source_text(&dir(host_env, git_dir).join(name)).ok()?;
     Some(
         body.trim_end_matches('\n')
             .split('\t')
@@ -358,9 +372,13 @@ fn fields(
 /// This session's setup state: a running task first (whichever session
 /// dispatched it), then this session's finished or begun task, else none.
 #[must_use]
-pub fn state(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> State {
+pub fn state(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+) -> State {
     let session = files
-        .source_text(&dir(git_dir).join(SESSION))
+        .source_text(&dir(host_env, git_dir).join(SESSION))
         .unwrap_or_default();
     let (running, _) = task::partition(git_dir);
     if let Some(live) = running
@@ -369,7 +387,7 @@ pub fn state(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> State {
     {
         return State::Running(live.pid);
     }
-    if let Some([ran_for, phase, pid]) = fields(files, git_dir, DONE).as_deref()
+    if let Some([ran_for, phase, pid]) = fields(host_env, files, git_dir, DONE).as_deref()
         && *ran_for == session
     {
         return if phase == task::OK {
@@ -378,7 +396,7 @@ pub fn state(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> State {
             State::Failed(pid.clone())
         };
     }
-    if let Some([ran_for, pid]) = fields(files, git_dir, BEGAN).as_deref()
+    if let Some([ran_for, pid]) = fields(host_env, files, git_dir, BEGAN).as_deref()
         && *ran_for == session
     {
         return State::Crashed(pid.clone());
@@ -389,12 +407,16 @@ pub fn state(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> State {
 /// Whether this session's setup task finished its INSTALL phase `ok`, whatever
 /// came after it: the one reading the install gate's hold keys on.
 #[must_use]
-pub fn installed(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
+pub fn installed(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+) -> bool {
     let session = files
-        .source_text(&dir(git_dir).join(SESSION))
+        .source_text(&dir(host_env, git_dir).join(SESSION))
         .unwrap_or_default();
     matches!(
-        fields(files, git_dir, INSTALLED).as_deref(),
+        fields(host_env, files, git_dir, INSTALLED).as_deref(),
         Some([ran_for, outcome]) if *ran_for == session && outcome == task::OK
     )
 }
@@ -431,18 +453,27 @@ pub trait Steps {
 /// Read this session's parent ([`Steps::read_parent`]) and record it
 /// (CLOUD-2888). Silent on every failure: no record is the `unverified`
 /// verdict, the safe direction. [`record_parent`] is the part a case drives.
-fn read_parent(files: &dyn crate::fsio::files::Files, git_dir: &Path, steps: &mut dyn Steps) {
-    let Some(session) = spooled_session(files, git_dir) else {
+fn read_parent(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    steps: &mut dyn Steps,
+) {
+    let Some(session) = spooled_session(host_env, files, git_dir) else {
         return;
     };
     if let Some(payload) = steps.read_parent() {
-        let _ = record_parent(files, git_dir, &session, &payload);
+        let _ = record_parent(host_env, files, git_dir, &session, &payload);
     }
 }
 
 /// The `session_id` of the `SessionStart` payload the hook spooled.
-fn spooled_session(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Option<String> {
-    let raw = files.open(&payload_path(git_dir)).ok()?;
+fn spooled_session(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+) -> Option<String> {
+    let raw = files.open(&payload_path(host_env, git_dir)).ok()?;
     let payload: batten_facts::json::Value =
         batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
     payload
@@ -457,6 +488,7 @@ fn spooled_session(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Opt
 /// nothing, and that is the return: whether a record was written.
 #[must_use]
 pub fn record_parent(
+    host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     session: &str,
@@ -470,7 +502,7 @@ pub fn record_parent(
         }
     };
     let record = batten_facts::json::json!({ "session": session, "ccr": ccr });
-    let here = dir(git_dir);
+    let here = dir(host_env, git_dir);
     files.create_dir_all(&here).is_ok()
         && files
             .replace(&here.join(PARENT), record.to_string().as_bytes())
@@ -482,11 +514,12 @@ pub fn record_parent(
 /// can never yield a `parent` verdict.
 #[must_use]
 pub fn parent_record(
+    host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     session: &str,
 ) -> Option<batten_facts::json::Value> {
-    let raw = files.open(&dir(git_dir).join(PARENT)).ok()?;
+    let raw = files.open(&dir(host_env, git_dir).join(PARENT)).ok()?;
     let record: batten_facts::json::Value =
         batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
     (record
@@ -522,6 +555,7 @@ pub enum Finding {
 /// Returns whether every step passed — the phase the task leaves behind.
 #[must_use]
 pub fn run(
+    host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     rows: &[crate::config_model::Startup],
@@ -536,7 +570,7 @@ pub fn run(
     ) {
         return true;
     }
-    let here = dir(git_dir);
+    let here = dir(host_env, git_dir);
     let _ = files.create_dir_all(&here);
     // A NEW RUN'S OUTCOME REPLACES THE LAST ONE'S, surfaced or not.
     let _ = files.remove_file(&here.join(OUTCOME));
@@ -560,7 +594,7 @@ pub fn run(
         PARENT_PHASE,
         crate::clock::now_unix(),
     );
-    read_parent(files, git_dir, steps);
+    read_parent(host_env, files, git_dir, steps);
 
     // THE ENVIRONMENT MANAGER'S INSTALL FIRST (CLOUD-2840). A `[[startup]]` row
     // naming a `preset` runs that preset's declared install, and every later
@@ -575,7 +609,7 @@ pub fn run(
         "install",
         crate::clock::now_unix(),
     );
-    install(files, git_dir, &installs, &session, steps);
+    install(host_env, files, git_dir, &installs, &session, steps);
 
     task::push(
         git_dir,
@@ -584,7 +618,7 @@ pub fn run(
         "handlers",
         crate::clock::now_unix(),
     );
-    let (said, handlers_passed) = steps.handlers(&payload_path(git_dir));
+    let (said, handlers_passed) = steps.handlers(&payload_path(host_env, git_dir));
     findings.extend(said);
     // THE SESSION-START ACTIONS, which the hook used to fire inline: fire and
     // forget, as they always were, but from this task (CLOUD-2840).
@@ -634,6 +668,7 @@ pub fn run(
 /// Run the install rows and record how the install phase ended for `session`
 /// ([`INSTALLED`]): the one outcome the install gate's hold keys on.
 fn install(
+    host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     installs: &[crate::config_model::Startup],
@@ -646,7 +681,7 @@ fn install(
         task::FAILED
     };
     let _ = files.replace(
-        &dir(git_dir).join(INSTALLED),
+        &dir(host_env, git_dir).join(INSTALLED),
         format!("{session}\t{outcome}").as_bytes(),
     );
 }
@@ -658,8 +693,12 @@ fn install(
 /// been surfaced, and where nothing was recorded. A task that died without
 /// recording is itself a finding, said once too.
 #[must_use]
-pub fn surface(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Vec<Finding> {
-    let here = dir(git_dir);
+pub fn surface(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+) -> Vec<Finding> {
+    let here = dir(host_env, git_dir);
     let outcome = here.join(OUTCOME);
     let surfaced = here.join(SURFACED);
     // THE STEADY STATE, AND IT IS EVERY CALL OF A SESSION BUT ONE: already said,
@@ -669,7 +708,7 @@ pub fn surface(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Vec<Fin
     }
     // THIS SESSION'S STATE, the gate's own reading: a record `land`'s reap
     // removed cannot hide an outcome nobody has said yet.
-    let crashed = match state(files, git_dir) {
+    let crashed = match state(host_env, files, git_dir) {
         State::Ok(_) | State::Failed(_) => false,
         State::Crashed(_) => true,
         // Running, or never dispatched: nothing is a state yet.
@@ -726,13 +765,16 @@ mod tests {
             panic!("premise: a state root resolves for the case's tree");
         };
         assert_eq!(
-            dir_of(&base.join(".git")),
+            dir_of(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &base.join(".git")
+            ),
             tree_state.join(DIR),
             "a .git keys its tree"
         );
         assert_ne!(
-            dir_of(&one),
-            dir_of(&two),
+            dir_of(&batten_ambient::host::HostEnv::default().sealed(), &one),
+            dir_of(&batten_ambient::host::HostEnv::default().sealed(), &two),
             "each worktree's git dir keys its own"
         );
     }
@@ -795,12 +837,16 @@ mod tests {
             panic!("a state root resolves here");
         };
         assert_eq!(
-            payload_path(git_dir),
+            payload_path(&batten_ambient::host::HostEnv::default().sealed(), git_dir),
             state.join("batten-session-setup").join("payload")
         );
-        assert_eq!(payload_path(git_dir), dir(git_dir).join(PAYLOAD));
+        assert_eq!(
+            payload_path(&batten_ambient::host::HostEnv::default().sealed(), git_dir),
+            dir(&batten_ambient::host::HostEnv::default().sealed(), git_dir).join(PAYLOAD)
+        );
         assert!(
-            !payload_path(git_dir).starts_with(git_dir),
+            !payload_path(&batten_ambient::host::HostEnv::default().sealed(), git_dir)
+                .starts_with(git_dir),
             "the record is the state root's, never the repository's"
         );
     }
@@ -844,24 +890,30 @@ mod tests {
     /// Write what a task leaves for `session` under `git_dir`: the session
     /// prepared, the task's start, and its finish when `phase` is given.
     fn left(
+        host_env: &batten_ambient::host::HostEnv,
         files: &dyn crate::fsio::files::Files,
         git_dir: &Path,
         session: &str,
         pid: &str,
         phase: Option<&str>,
     ) {
-        files.create_dir_all_at(dir(git_dir)).unwrap_or_default();
         files
-            .replace_at(dir(git_dir).join(SESSION), session)
+            .create_dir_all_at(dir(host_env, git_dir))
             .unwrap_or_default();
         files
-            .replace_at(dir(git_dir).join(BEGAN), format!("{session}\t{pid}"))
+            .replace_at(dir(host_env, git_dir).join(SESSION), session)
             .unwrap_or_default();
-        let _ = files.remove_file_at(dir(git_dir).join(DONE));
+        files
+            .replace_at(
+                dir(host_env, git_dir).join(BEGAN),
+                format!("{session}\t{pid}"),
+            )
+            .unwrap_or_default();
+        let _ = files.remove_file_at(dir(host_env, git_dir).join(DONE));
         if let Some(phase) = phase {
             files
                 .replace_at(
-                    dir(git_dir).join(DONE),
+                    dir(host_env, git_dir).join(DONE),
                     format!("{session}\t{phase}\t{pid}"),
                 )
                 .unwrap_or_default();
@@ -875,23 +927,64 @@ mod tests {
     fn the_install_outcome_is_this_sessions() {
         let files = crate::fsio::files::Memory::new();
         let git_dir = files.scratch("session-setup-installed");
-        left(&files, &git_dir, "s1", "1", Some("failed"));
-        assert!(!installed(&files, &git_dir), "no install recorded");
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "1",
+            Some("failed"),
+        );
+        assert!(
+            !installed(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            "no install recorded"
+        );
         files
-            .replace_at(dir(&git_dir).join(INSTALLED), "s1\tok")
+            .replace_at(
+                dir(&batten_ambient::host::HostEnv::default().sealed(), &git_dir).join(INSTALLED),
+                "s1\tok",
+            )
             .unwrap_or_default();
         assert!(
-            installed(&files, &git_dir),
+            installed(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
             "this session's install ended ok"
         );
         files
-            .replace_at(dir(&git_dir).join(SESSION), "s2")
+            .replace_at(
+                dir(&batten_ambient::host::HostEnv::default().sealed(), &git_dir).join(SESSION),
+                "s2",
+            )
             .unwrap_or_default();
-        assert!(!installed(&files, &git_dir), "another session's install");
+        assert!(
+            !installed(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            "another session's install"
+        );
         files
-            .replace_at(dir(&git_dir).join(INSTALLED), "s2\tfailed")
+            .replace_at(
+                dir(&batten_ambient::host::HostEnv::default().sealed(), &git_dir).join(INSTALLED),
+                "s2\tfailed",
+            )
             .unwrap_or_default();
-        assert!(!installed(&files, &git_dir), "a failed install");
+        assert!(
+            !installed(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            "a failed install"
+        );
     }
 
     /// Fails by: a finished task read from the registry alone, so `land`'s reap
@@ -903,23 +996,86 @@ mod tests {
     fn the_state_is_this_sessions_and_survives_the_reap() {
         let files = crate::fsio::files::Memory::new();
         let git_dir = files.scratch("session-setup-state");
-        assert_eq!(state(&files, &git_dir), State::Undispatched);
-        // FINISHED, AND NO REGISTRY RECORD AT ALL: what a reap leaves.
-        left(&files, &git_dir, "s1", "4194305", Some(task::OK));
-        assert_eq!(state(&files, &git_dir), State::Ok("4194305".to_owned()));
-        left(&files, &git_dir, "s1", "4194305", Some(task::FAILED));
-        assert_eq!(state(&files, &git_dir), State::Failed("4194305".to_owned()));
-        left(&files, &git_dir, "s1", "4194305", None);
         assert_eq!(
-            state(&files, &git_dir),
+            state(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            State::Undispatched
+        );
+        // FINISHED, AND NO REGISTRY RECORD AT ALL: what a reap leaves.
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            Some(task::OK),
+        );
+        assert_eq!(
+            state(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            State::Ok("4194305".to_owned())
+        );
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            Some(task::FAILED),
+        );
+        assert_eq!(
+            state(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            State::Failed("4194305".to_owned())
+        );
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            None,
+        );
+        assert_eq!(
+            state(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
             State::Crashed("4194305".to_owned())
         );
         // A NEW SESSION IN THE SAME CLONE owes its own dispatch.
-        left(&files, &git_dir, "s1", "4194305", Some(task::OK));
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            Some(task::OK),
+        );
         files
-            .replace_at(dir(&git_dir).join(SESSION), "s2")
+            .replace_at(
+                dir(&batten_ambient::host::HostEnv::default().sealed(), &git_dir).join(SESSION),
+                "s2",
+            )
             .unwrap_or_default();
-        assert_eq!(state(&files, &git_dir), State::Undispatched);
+        assert_eq!(
+            state(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            State::Undispatched
+        );
         assert_eq!(State::Undispatched.pid(), None);
         assert_eq!(State::Ok("7".to_owned()).pid(), Some("7"));
     }
@@ -935,24 +1091,86 @@ mod tests {
     fn the_repair_is_the_task_only_where_one_is_owed() {
         let files = crate::fsio::files::Memory::new();
         let git_dir = files.scratch("session-setup-owes");
-        assert!(!owes_task(&files, &git_dir), "nothing was prepared here");
-        assert!(prepare(&files, &git_dir, "{}", "s1"));
-        assert!(owes_task(&files, &git_dir), "prepared and undispatched");
-        left(&files, &git_dir, "s1", "4194305", None);
         assert!(
-            owes_task(&files, &git_dir),
+            !owes_task(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            "nothing was prepared here"
+        );
+        assert!(prepare(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "{}",
+            "s1"
+        ));
+        assert!(
+            owes_task(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            "prepared and undispatched"
+        );
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            None,
+        );
+        assert!(
+            owes_task(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
             "a crashed task owes a re-dispatch"
         );
-        left(&files, &git_dir, "s1", "4194305", Some(task::FAILED));
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            Some(task::FAILED),
+        );
         assert!(
-            owes_task(&files, &git_dir),
+            owes_task(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
             "a failed task owes a re-dispatch"
         );
-        left(&files, &git_dir, "s1", "4194305", Some(task::OK));
-        assert!(!owes_task(&files, &git_dir), "a finished task owes nothing");
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            Some(task::OK),
+        );
+        assert!(
+            !owes_task(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            "a finished task owes nothing"
+        );
         if cfg!(unix) {
             let live = files.scratch("session-setup-owes-live");
-            assert!(prepare(&files, &live, "{}", "s1"));
+            assert!(prepare(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &live,
+                "{}",
+                "s1"
+            ));
             task::register(
                 &live,
                 TASK,
@@ -961,7 +1179,11 @@ mod tests {
                 100,
             );
             assert!(
-                !owes_task(&files, &live),
+                !owes_task(
+                    &batten_ambient::host::HostEnv::default().sealed(),
+                    &files,
+                    &live
+                ),
                 "a running task is not owed again"
             );
         }
@@ -976,7 +1198,14 @@ mod tests {
         let own = std::process::id().to_string();
         task::register(&git_dir, TASK, &own, "handlers", 100);
         if cfg!(unix) {
-            assert_eq!(state(&files, &git_dir), State::Running(own));
+            assert_eq!(
+                state(
+                    &batten_ambient::host::HostEnv::default().sealed(),
+                    &files,
+                    &git_dir
+                ),
+                State::Running(own)
+            );
         }
         let other = files.scratch("session-setup-live-other");
         task::register(
@@ -987,7 +1216,11 @@ mod tests {
             100,
         );
         assert_eq!(
-            state(&files, &other),
+            state(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &other
+            ),
             State::Undispatched,
             "another task is not setup"
         );
@@ -1052,9 +1285,20 @@ mod tests {
     fn a_task_is_started_only_once_its_directory_exists() -> std::io::Result<()> {
         let files = crate::fsio::files::Memory::new();
         let git_dir = files.scratch("session-setup-started");
-        assert!(!started(&files, &git_dir));
-        files.create_dir_all_at(dir(&git_dir))?;
-        assert!(started(&files, &git_dir));
+        assert!(!started(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir
+        ));
+        files.create_dir_all_at(dir(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &git_dir,
+        ))?;
+        assert!(started(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir
+        ));
         Ok(())
     }
 
@@ -1068,11 +1312,23 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let git_dir = files.scratch("session-setup-prepare");
         assert!(
-            prepare(&files, &git_dir, "{}", "s1"),
+            prepare(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir,
+                "{}",
+                "s1"
+            ),
             "never dispatched: owed"
         );
         assert_eq!(
-            files.source_text_at(payload_path(&git_dir)).ok().as_deref(),
+            files
+                .source_text_at(payload_path(
+                    &batten_ambient::host::HostEnv::default().sealed(),
+                    &git_dir
+                ))
+                .ok()
+                .as_deref(),
             Some("{}"),
             "the payload is spooled for the task"
         );
@@ -1080,18 +1336,50 @@ mod tests {
             task::partition(&git_dir).0.is_empty(),
             "prepare registers nothing"
         );
-        left(&files, &git_dir, "s1", "4194305", Some(task::OK));
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            Some(task::OK),
+        );
         assert!(
-            !prepare(&files, &git_dir, "{}", "s1"),
+            !prepare(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir,
+                "{}",
+                "s1"
+            ),
             "a finished session owes nothing"
         );
         assert!(
-            prepare(&files, &git_dir, "{}", "s2"),
+            prepare(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir,
+                "{}",
+                "s2"
+            ),
             "a new session owes its own"
         );
-        left(&files, &git_dir, "s3", "4194305", None);
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s3",
+            "4194305",
+            None,
+        );
         assert!(
-            prepare(&files, &git_dir, "{}", "s3"),
+            prepare(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir,
+                "{}",
+                "s3"
+            ),
             "a crash owes a re-dispatch"
         );
     }
@@ -1102,17 +1390,39 @@ mod tests {
     fn a_task_gone_without_an_outcome_is_surfaced_once_as_a_crash() -> std::io::Result<()> {
         let files = crate::fsio::files::Memory::new();
         let git_dir = files.scratch("session-setup-crashed");
-        files.create_dir_all_at(dir(&git_dir))?;
-        left(&files, &git_dir, "s1", "999999999", None);
+        files.create_dir_all_at(dir(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &git_dir,
+        ))?;
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "999999999",
+            None,
+        );
         assert_eq!(
-            surface(&files, &git_dir),
+            surface(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
             vec![Finding::Workspace {
                 name: TASK.to_owned(),
                 reason: "crashed".to_owned(),
                 subjects: Vec::new(),
             }]
         );
-        assert!(surface(&files, &git_dir).is_empty(), "said once");
+        assert!(
+            surface(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            )
+            .is_empty(),
+            "said once"
+        );
         Ok(())
     }
 
@@ -1123,17 +1433,59 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         for phase in [task::OK, task::FAILED] {
             let git_dir = files.scratch(&format!("session-setup-ended-{phase}"));
-            left(&files, &git_dir, "s1", "4194305", Some(phase));
-            assert!(surface(&files, &git_dir).is_empty(), "{phase}");
+            left(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir,
+                "s1",
+                "4194305",
+                Some(phase),
+            );
             assert!(
-                !crate::fsio::files::Files::exists(&files, &dir(&git_dir).join(SURFACED)),
+                surface(
+                    &batten_ambient::host::HostEnv::default().sealed(),
+                    &files,
+                    &git_dir
+                )
+                .is_empty(),
+                "{phase}"
+            );
+            assert!(
+                !crate::fsio::files::Files::exists(
+                    &files,
+                    &dir(&batten_ambient::host::HostEnv::default().sealed(), &git_dir)
+                        .join(SURFACED)
+                ),
                 "{phase}"
             );
         }
         let git_dir = files.scratch("session-setup-ended-crashed");
-        left(&files, &git_dir, "s1", "4194305", None);
-        assert_eq!(surface(&files, &git_dir).len(), 1);
-        assert!(surface(&files, &git_dir).is_empty(), "said once");
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            None,
+        );
+        assert_eq!(
+            surface(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            )
+            .len(),
+            1
+        );
+        assert!(
+            surface(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            )
+            .is_empty(),
+            "said once"
+        );
     }
 
     /// Fails by: an outcome on disk skipped because a crash marker is already
@@ -1143,16 +1495,44 @@ mod tests {
     fn an_outcome_beside_a_spent_crash_marker_is_still_surfaced() -> std::io::Result<()> {
         let files = crate::fsio::files::Memory::new();
         let git_dir = files.scratch("session-setup-outcome-after-crash");
-        left(&files, &git_dir, "s1", "4194305", Some(task::FAILED));
+        left(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            &git_dir,
+            "s1",
+            "4194305",
+            Some(task::FAILED),
+        );
         let report = Finding::Report {
             id: "step".to_owned(),
             text: "said".to_owned(),
         };
         let line = batten_facts::json::to_string(&report).unwrap_or_default();
-        files.replace_at(dir(&git_dir).join(OUTCOME), format!("{line}\n"))?;
-        files.replace_at(dir(&git_dir).join(SURFACED), "")?;
-        assert_eq!(surface(&files, &git_dir), vec![report]);
-        assert!(surface(&files, &git_dir).is_empty(), "said once");
+        files.replace_at(
+            dir(&batten_ambient::host::HostEnv::default().sealed(), &git_dir).join(OUTCOME),
+            format!("{line}\n"),
+        )?;
+        files.replace_at(
+            dir(&batten_ambient::host::HostEnv::default().sealed(), &git_dir).join(SURFACED),
+            "",
+        )?;
+        assert_eq!(
+            surface(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            ),
+            vec![report]
+        );
+        assert!(
+            surface(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &git_dir
+            )
+            .is_empty(),
+            "said once"
+        );
         Ok(())
     }
 
@@ -1213,6 +1593,7 @@ mod tests {
         let mut steps =
             |root: &std::path::PathBuf, git_dir: &Path, rows: &[crate::config_model::Startup]| {
                 run(
+                    &batten_ambient::host::HostEnv::default().sealed(),
                     &crate::fsio::files::Disk,
                     git_dir,
                     rows,
@@ -1244,32 +1625,83 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let git_dir = Path::new("/repo/.git");
         let child = batten_facts::json::json!({"ccr": {"id": "c", "parent_session_id": "p"}, "lineage": {}});
-        assert!(record_parent(&files, git_dir, "s1", &child));
-        let believed = parent_record(&files, git_dir, "s1");
+        assert!(record_parent(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            git_dir,
+            "s1",
+            &child
+        ));
+        let believed = parent_record(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            git_dir,
+            "s1",
+        );
         assert_eq!(
             believed.as_ref().map(batten_facts::dispatch::parent_of),
             Some(batten_facts::dispatch::Parent::Is("p"))
         );
-        assert_eq!(parent_record(&files, git_dir, "s2"), None);
         assert_eq!(
-            parent_record(&crate::fsio::files::Disk, git_dir, "s1"),
+            parent_record(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                git_dir,
+                "s2"
+            ),
+            None
+        );
+        assert_eq!(
+            parent_record(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &crate::fsio::files::Disk,
+                git_dir,
+                "s1"
+            ),
             None,
             "the record went to the run's filesystem, not the disk"
         );
 
         let orphan = batten_facts::json::json!({"ccr": {"id": "t"}, "lineage": {}});
-        assert!(record_parent(&files, git_dir, "s3", &orphan));
+        assert!(record_parent(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            git_dir,
+            "s3",
+            &orphan
+        ));
         assert_eq!(
-            parent_record(&files, git_dir, "s3")
-                .as_ref()
-                .map(batten_facts::dispatch::parent_of),
+            parent_record(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                git_dir,
+                "s3"
+            )
+            .as_ref()
+            .map(batten_facts::dispatch::parent_of),
             Some(batten_facts::dispatch::Parent::Orphan)
         );
 
         let fresh = crate::fsio::files::Memory::new();
         let unread = batten_facts::json::json!({"content": [{"type": "text", "text": "x"}]});
-        assert!(!record_parent(&fresh, git_dir, "s1", &unread));
-        assert!(!fresh.exists(&dir(git_dir).join(PARENT)));
-        assert_eq!(parent_record(&fresh, git_dir, "s1"), None);
+        assert!(!record_parent(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &fresh,
+            git_dir,
+            "s1",
+            &unread
+        ));
+        assert!(!fresh.exists(
+            &dir(&batten_ambient::host::HostEnv::default().sealed(), git_dir).join(PARENT)
+        ));
+        assert_eq!(
+            parent_record(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &fresh,
+                git_dir,
+                "s1"
+            ),
+            None
+        );
     }
 }

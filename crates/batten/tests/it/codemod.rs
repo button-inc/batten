@@ -1015,6 +1015,36 @@ fn a_production_call_passing_the_test_argument_is_already_threaded() {
     );
 }
 
+/// A call in test code inside a helper that is handed the parameter forwards
+/// the helper's own, parsed or in a macro's tokens — never the test argument,
+/// which would leave the parameter unused and the helper reading a value its
+/// caller never gave it — while a bare test case still passes the test
+/// argument and production still passes `arg`.
+#[test]
+fn a_test_helper_handed_the_parameter_forwards_its_own() {
+    const SOURCE: &str = "fn p(cache: &C) { dir(git); }\n#[cfg(test)]\nmod tests {\n    fn left(host_env: &HostEnv, git: &Path) { let a = dir(git); assert!(dir(git).exists()); }\n    #[test]\n    fn case() { dir(git); }\n}\n";
+    let thread = |source: &str| {
+        codemod::add_leading_argument(
+            source,
+            Edition::E2024,
+            "dir",
+            ("host_env: &HostEnv", "&cache.env()", "&HostEnv::sealed()"),
+        )
+        .expect("parses")
+    };
+    let threaded = thread(SOURCE);
+    assert_eq!(
+        threaded,
+        "fn p(cache: &C) { dir(&cache.env(), git); }\n#[cfg(test)]\nmod tests {\n    fn left(host_env: &HostEnv, git: &Path) { let a = dir(host_env, git); assert!(dir(host_env, git).exists()); }\n    #[test]\n    fn case() { dir(&HostEnv::sealed(), git); }\n}\n",
+        "production passes `arg`, the helper its own parameter, the bare case the test argument"
+    );
+    assert_eq!(
+        thread(&threaded),
+        threaded,
+        "and a second run rewrites nothing"
+    );
+}
+
 /// The same inside a macro's tokens, where the call is not parsed: a call
 /// passing the other spelling or its own double (`&files`) is left, a bare one
 /// gains the argument, and a second run rewrites nothing.

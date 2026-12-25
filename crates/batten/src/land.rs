@@ -4055,12 +4055,15 @@ pub struct Stall {
 /// 15 GB free, the collector freed less each pass as the lap's own live build
 /// grew, and the lap died at `No space left on device`, exit 3. Below this
 /// floor the gate is cancelled and the lap answers a refusal naming the disk.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DiskFloor {
     /// The floor, in MiB.
     pub floor_mb: u64,
-    /// The volume's free MiB at the clone's git directory, or `None` unread.
-    pub free_mb: fn(&std::path::Path) -> Option<u64>,
+    /// The volume's free MiB at the clone's git directory, read under the
+    /// run's environment (a stated reading wins), or `None` unread.
+    pub free_mb: fn(&batten_ambient::host::HostEnv, &std::path::Path) -> Option<u64>,
+    /// The environment the run that armed this floor states (CLOUD-2904 AU30).
+    pub host_env: batten_ambient::host::HostEnv,
 }
 
 /// Which arm of a raced gate answered. The gate's `Result` travels whole so a
@@ -4386,8 +4389,11 @@ async fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<
         // BELOW THE DISK FLOOR THE GATE STOPS WITH A VERDICT (CLOUD-3018),
         // rather than writing on until the volume is full and the lap dies
         // with none.
-        if let Some(floor) = stall.disk
-            && let Some(free) = below_floor((floor.free_mb)(&stall.git_dir), floor.floor_mb)
+        if let Some(floor) = &stall.disk
+            && let Some(free) = below_floor(
+                (floor.free_mb)(&floor.host_env, &stall.git_dir),
+                floor.floor_mb,
+            )
         {
             win(root, arms, Raced::Disk(free, floor.floor_mb));
             return;
@@ -6656,7 +6662,8 @@ mod forge_tests {
             red: |_, _| None,
             disk: Some(DiskFloor {
                 floor_mb: 1000,
-                free_mb: |_| Some(500),
+                free_mb: |_, _| Some(500),
+                host_env: batten_ambient::host::HostEnv::default().sealed(),
             }),
         };
         let stop = std::sync::atomic::AtomicBool::new(false);

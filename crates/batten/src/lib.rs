@@ -4798,7 +4798,7 @@ fn session_setup_owed(cache: &config::ParseCache, root: &Path) -> bool {
     let here = recorded.as_deref().unwrap_or(root);
     session_setup::git_dir_of(here)
         .or_else(|| crate::git::store_git_dir(here).ok())
-        .is_some_and(|git_dir| session_setup::owes_task(cache.files(), &git_dir))
+        .is_some_and(|git_dir| session_setup::owes_task(&cache.env(), cache.files(), &git_dir))
 }
 
 /// The session's setup task (CLOUD-2840), which the agent dispatches as a
@@ -4849,6 +4849,7 @@ fn run_session_setup(
     };
     Ok(
         if session_setup::run(
+            &cache.env(),
             cache.files(),
             &git_dir,
             &resolved.startup,
@@ -7355,7 +7356,11 @@ fn collect_on_demand(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let mut free = prune::sampler(here.join(&declared.root), disk.map(|(free, _)| free))?;
+    let mut free = prune::sampler(
+        &cache.env(),
+        here.join(&declared.root),
+        disk.map(|(free, _)| free),
+    )?;
     let now = free()?;
     let kept = collect::engine_kept(cache);
     let temp = disk.map_or_else(std::env::temp_dir, |(_, temp)| temp.to_path_buf());
@@ -17402,7 +17407,7 @@ fn room_for_a_lap(cache: &config::ParseCache, owner: &Path, out: &mut dyn Write)
         .as_ref()
         .and_then(crate::config_model::Prune::free_band)
         .unwrap_or(crate::prune::DEFAULT_FREE_BAND);
-    let Ok(mut free) = crate::prune::sampler(owner.to_path_buf(), None) else {
+    let Ok(mut free) = crate::prune::sampler(&cache.env(), owner.to_path_buf(), None) else {
         return Ok(());
     };
     let Ok(before) = free() else {
@@ -19345,7 +19350,7 @@ fn disk_watcher<'a>(
     config: Option<&'a crate::config_model::Prune>,
 ) -> Option<disk_watch::DiskWatch<'a>> {
     let config = config.filter(|config| config.free_band().is_some())?;
-    let free_mb = prune::sampler(root.join(&config.root), None).ok()?;
+    let free_mb = prune::sampler(&cache.env(), root.join(&config.root), None).ok()?;
     Some(disk_watch::DiskWatch {
         repo: root.to_path_buf(),
         config,
@@ -19772,7 +19777,7 @@ fn guard_compile(cache: &config::ParseCache, rustc_args: &[std::ffi::OsString]) 
     else {
         return;
     };
-    let Ok(mut free) = prune::sampler(out_dir.clone(), None) else {
+    let Ok(mut free) = prune::sampler(&cache.env(), out_dir.clone(), None) else {
         return;
     };
     // The FLOOR, not the target: between the two there is nothing to do, and
@@ -19958,6 +19963,7 @@ fn verify_stall(
         disk: Some(land::DiskFloor {
             floor_mb: lap_disk_floor(cache, root),
             free_mb: volume_free_mb,
+            host_env: cache.env().into_owned(),
         }),
     })
 }
@@ -19978,8 +19984,8 @@ fn lap_disk_floor(cache: &config::ParseCache, root: &Path) -> u64 {
 }
 
 /// The free MiB on the volume holding `path`, or `None` where it cannot be read.
-fn volume_free_mb(path: &Path) -> Option<u64> {
-    crate::prune::sampler(path.to_path_buf(), None)
+fn volume_free_mb(host_env: &batten_ambient::host::HostEnv, path: &Path) -> Option<u64> {
+    crate::prune::sampler(host_env, path.to_path_buf(), None)
         .ok()
         .and_then(|mut free| free().ok())
 }
@@ -24126,7 +24132,7 @@ fn run_mutate_cargo(
         .and_then(|declared| declared.free_band())
         .unwrap_or(prune::DEFAULT_FREE_BAND)
         .0;
-    let machine = mutate::Machine::probe(floor)?;
+    let machine = mutate::Machine::probe(&cache.env(), floor)?;
     let diff = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?
         .join("mutate")
         .join("change.diff");
@@ -24194,6 +24200,7 @@ fn run_mutate_cargo(
         runner: &runner,
         diff: listing,
         disk: Some((mutate::JobCost::declared_disk_mb(cache)?, floor)),
+        host_env: &cache.env(),
     };
     let swept = mutate::schema::sweep(
         (cache, run_suite, &git::WorktreeRoot::at(root)?),
@@ -24664,7 +24671,7 @@ fn disk_admits(
     let Some((min, _)) = prune.free_band() else {
         return Ok(true);
     };
-    let Ok(mut free) = prune::sampler(root.join(&prune.root), None) else {
+    let Ok(mut free) = prune::sampler(&cache.env(), root.join(&prune.root), None) else {
         return Ok(true);
     };
     let Ok(now) = free() else {
@@ -26613,6 +26620,7 @@ fn live_lap_outside_its_gate(holder: Option<String>, ours: Option<&str>) -> Opti
 /// another session left in the checkout never answers. `None` with no record,
 /// or no session id on the envelope.
 fn session_parent_for(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     rules: &hook::Policy,
     envelope: &hook::Envelope,
@@ -26622,7 +26630,7 @@ fn session_parent_for(
     }
     let session = envelope.session.as_deref()?;
     let git_dir = session_setup::git_dir_of(hook_authority_root())?;
-    let record = session_setup::parent_record(files, &git_dir, session)?;
+    let record = session_setup::parent_record(&cache.env(), files, &git_dir, session)?;
     let parent = matches!(dispatch::parent_of(&record), dispatch::Parent::Is(_));
     Some(batten_facts::json::json!({ "parent": parent }))
 }
@@ -26650,19 +26658,19 @@ fn install_pending_for(
         return None;
     }
     let git_dir = session_setup::git_dir_of(hook_authority_root())?;
-    if !session_setup::started(files, &git_dir) {
+    if !session_setup::started(&cache.env(), files, &git_dir) {
         return None;
     }
     let dispatching = session_setup::is_dispatch_at(&envelope.command, hook_authority_root());
-    let setup = session_setup::state(files, &git_dir);
+    let setup = session_setup::state(&cache.env(), files, &git_dir);
     let state = setup.token();
     // NOTHING IS PENDING ONCE THE INSTALL PHASE ENDED `ok` (#1276): a handler or
     // health row failing after it is a finding said once, not a hold on
     // programs it has already installed. BEFORE THE DISPATCH IT IS RESOLVED TOO
     // (CLOUD-2840 r5): the gate admits a read there, and a reader that resolves
     // to a manager's shim would run the manager's auto-install before setup.
-    let ended =
-        matches!(setup, session_setup::State::Ok(_)) || session_setup::installed(files, &git_dir);
+    let ended = matches!(setup, session_setup::State::Ok(_))
+        || session_setup::installed(&cache.env(), files, &git_dir);
     let pending: Vec<String> = if ended {
         Vec::new()
     } else {
@@ -26928,7 +26936,7 @@ fn call_facts(
         singleton,
         land_live,
         install_pending: install_pending_for(cache, cache.files(), policy, envelope, harness),
-        session_parent: session_parent_for(cache.files(), policy, envelope),
+        session_parent: session_parent_for(cache, cache.files(), policy, envelope),
         state_repo: state_repo_for(cache, cache.files(), fixture, policy, envelope),
         lap_held,
         commit_stamp: commit_stamp_for(cache, policy, envelope),
@@ -30326,7 +30334,7 @@ fn collect_batch_advice(
     // THE PIN RECORD, THE REPAIRS AND THE HEALTH REPORT ARE THE SETUP TASK'S
     // (CLOUD-2840), in that order, and their findings arrive here on the next
     // call: each spawns, and a spawn at `SessionStart` held the first response.
-    surface_session_setup(cache.files(), envelope, advice);
+    surface_session_setup(cache, cache.files(), envelope, advice);
     // EXPIRY BEFORE REPAIR, and the order is the whole of the race argument
     // `expire_wiring_record` used to give for the repair living elsewhere: in one
     // process, in this order, the record describing what this session LOADED is
@@ -30612,6 +30620,7 @@ fn rewrite_post_tool(
     // THE CROSS-SESSION ANNOTATION LAST (CLOUD-2888), over whatever the
     // rewrites above left, so it joins the one document the host reads.
     let annotated = annotate_peer_messages(
+        cache,
         cache.files(),
         harness,
         envelope,
@@ -30650,6 +30659,7 @@ const PEER_MESSAGE_ORIGIN: &str = "mcp_send_message";
 /// leaf is a marker there, which reads no sender and so is `unverified`. The
 /// parent record is one file, read only when a peer message exists.
 fn annotate_peer_messages(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -30683,8 +30693,9 @@ fn annotate_peer_messages(
         return None;
     }
     let record = envelope.session.as_deref().and_then(|session| {
-        session_setup::git_dir_of(hook_authority_root())
-            .and_then(|git_dir| session_setup::parent_record(files, &git_dir, session))
+        session_setup::git_dir_of(hook_authority_root()).and_then(|git_dir| {
+            session_setup::parent_record(&cache.env(), files, &git_dir, session)
+        })
     });
     let parent = record
         .as_ref()
@@ -31155,6 +31166,7 @@ fn mediated_payload(raw: &str, tool: &str, params: &batten_facts::json::Value) -
 /// install gate holds its calls until it does. Silent on failure, like every
 /// side effect at this boundary.
 fn prepare_session_setup(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     raw: &str,
     envelope: &hook::Envelope,
@@ -31172,7 +31184,7 @@ fn prepare_session_setup(
         return;
     };
     let session = envelope.session.as_deref().unwrap_or_default();
-    if session_setup::prepare(files, &git_dir, raw, session) {
+    if session_setup::prepare(&cache.env(), files, &git_dir, raw, session) {
         // A DECLARED CLASS, NOT PROSE (CLOUD-2633): `setup run missing`
         // carries the dispatch command as its route and the harness guidance
         // in its class text.
@@ -31191,6 +31203,7 @@ fn prepare_session_setup(
 /// (CLOUD-2840): a `PreToolUse` or a `UserPromptSubmit`, the two moments that
 /// reach the agent before it acts.
 fn surface_session_setup(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
     advice: &mut Vec<advisory::Advice>,
@@ -31204,7 +31217,7 @@ fn surface_session_setup(
     let Some(git_dir) = session_setup::git_dir_of(hook_authority_root()) else {
         return;
     };
-    for finding in session_setup::surface(files, &git_dir) {
+    for finding in session_setup::surface(&cache.env(), files, &git_dir) {
         push_finding(
             advice,
             severity::AdvisoryTier::Warning,
@@ -31379,7 +31392,7 @@ fn dispatch_handlers(
     // the next call. The host's bytes are spooled here because this is where
     // they are in hand, and they are what each row reads on stdin.
     if session_setup::detaches(envelope.event) {
-        prepare_session_setup(cache.files(), raw, envelope, advice);
+        prepare_session_setup(cache, cache.files(), raw, envelope, advice);
         return None;
     }
     let hook_config = hook_table(cache, loads, overrides)?;
@@ -33634,7 +33647,9 @@ fn filed_rows_rung(
     let parent = envelope
         .session
         .as_deref()
-        .and_then(|session| session_setup::parent_record(cache.files(), &git_dir, session))
+        .and_then(|session| {
+            session_setup::parent_record(&cache.env(), cache.files(), &git_dir, session)
+        })
         .and_then(|record| {
             record
                 .pointer("/ccr/parent_session_id")
@@ -37541,7 +37556,7 @@ fn collect_before_admitting(
     if band.is_none() && !trace {
         return;
     }
-    let Ok(mut free) = prune::sampler(repo.join(root), None) else {
+    let Ok(mut free) = prune::sampler(&cache.env(), repo.join(root), None) else {
         return;
     };
     let before = if trace { free().unwrap_or(0) } else { 0 };

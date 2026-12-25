@@ -403,6 +403,25 @@ pub fn add_leading_argument_beside(
     (param, arg, test_arg): (&str, &str, &str),
     also: &[&str],
 ) -> Result<String, CouldNotLook> {
+    add_leading_argument_among(source, edition, function, (param, arg, test_arg), also, &[])
+}
+
+/// [`add_leading_argument_beside`], where `among` names every function the
+/// same step threads: a call in test code inside one of them forwards the
+/// parameter that function is given in the same pass, as it does inside a
+/// function that takes it already ([`held_param`]).
+///
+/// # Errors
+///
+/// As [`add_leading_argument`].
+pub fn add_leading_argument_among(
+    source: &str,
+    edition: Edition,
+    function: &str,
+    (param, arg, test_arg): (&str, &str, &str),
+    also: &[&str],
+    among: &[&str],
+) -> Result<String, CouldNotLook> {
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
     if !errors.is_empty() {
@@ -413,17 +432,6 @@ pub fn add_leading_argument_beside(
     let root = parse.syntax_node();
     // (offset just past the `(`, text to insert there).
     let mut inserts: Vec<(usize, String)> = Vec::new();
-    let after_open = |list: &ra_ap_syntax::SyntaxNode, text: &str, empty: bool| {
-        list.first_token().map(|open| {
-            let at = usize::from(open.text_range().end());
-            let text = if empty {
-                text.to_owned()
-            } else {
-                format!("{text}, ")
-            };
-            (at, text)
-        })
-    };
     let defined = function.rsplit("::").next().unwrap_or(function);
     // A QUALIFIED NAME (`step::run_config`) names another module's function:
     // only its calls here are threaded, never a same-named definition here
@@ -495,11 +503,8 @@ pub fn add_leading_argument_beside(
         }
         if let Some(args) = call.arg_list() {
             let empty = args.args().next().is_none();
-            let (passed, other) = if in_test_code(call.syntax()) {
-                (test_arg, arg)
-            } else {
-                (arg, test_arg)
-            };
+            let (passed, other) = spellings(call.syntax(), param, (arg, test_arg), among);
+            let (passed, other) = (passed.as_str(), other.as_str());
             // IDEMPOTENT: a call that already passes it first is left too,
             // spelled as the argument or as the parameter's own name (a later
             // `here-to-param` respells the one into the other) — or as the
@@ -521,7 +526,13 @@ pub fn add_leading_argument_beside(
             }
         }
     }
-    inserts.extend(macro_calls(&root, function, param, (arg, test_arg), also));
+    inserts.extend(macro_calls(
+        &root,
+        function,
+        param,
+        (arg, test_arg),
+        (also, among),
+    ));
     // Spliced from the end, so each offset still holds when it is used.
     inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     inserts.dedup();
@@ -806,7 +817,7 @@ fn macro_calls(
     function: &str,
     param: &str,
     (arg, test_arg): (&str, &str),
-    also: &[&str],
+    (also, among): (&[&str], &[&str]),
 ) -> Vec<(usize, String)> {
     use ra_ap_syntax::SyntaxKind;
     let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
@@ -840,11 +851,8 @@ fn macro_calls(
                 .filter(|inner| !trivia(inner.kind()))
                 .count()
                 == 2;
-            let (passed, other) = if in_test_code(args) {
-                (test_arg, arg)
-            } else {
-                (arg, test_arg)
-            };
+            let (passed, other) = spellings(args, param, (arg, test_arg), among);
+            let (passed, other) = (passed.as_str(), other.as_str());
             // IDEMPOTENT, as a parsed call is ([`leads_with`]): a first argument
             // spelled as either argument, the parameter's own name, or a borrow
             // of a binding of that name, alone or leading a tuple, is skipped.
@@ -909,6 +917,63 @@ fn names_function(path: &ast::Path, function: &str) -> bool {
 /// argument compare equal however they are spaced.
 fn spelled(text: &str) -> String {
     text.split_whitespace().collect()
+}
+
+/// The insert putting `text` first inside the delimited `list`: the offset just
+/// past its opening token, and `text` followed by `, ` unless the list is
+/// `empty`.
+fn after_open(list: &ra_ap_syntax::SyntaxNode, text: &str, empty: bool) -> Option<(usize, String)> {
+    list.first_token().map(|open| {
+        let at = usize::from(open.text_range().end());
+        let text = if empty {
+            text.to_owned()
+        } else {
+            format!("{text}, ")
+        };
+        (at, text)
+    })
+}
+
+/// The name a call at `node` passes when its enclosing function takes `param`
+/// (spelled alike) or is one of `among`, the functions the same step gives it:
+/// a test helper handed the value, which its calls forward exactly as a
+/// production caller holding it would. `None` otherwise, so a test case passes
+/// `test_arg`.
+fn held_param(node: &ra_ap_syntax::SyntaxNode, param: &str, among: &[&str]) -> Option<String> {
+    let enclosing = node.ancestors().find_map(ast::Fn::cast)?;
+    let wanted = spelled(param);
+    let takes = enclosing.param_list().is_some_and(|params| {
+        params
+            .params()
+            .any(|held| spelled(&held.syntax().to_string()) == wanted)
+    });
+    let given = ast::HasName::name(&enclosing).is_some_and(|name| {
+        among.iter().any(|one| {
+            one.rsplit("::")
+                .next()
+                .is_some_and(|last| name.text() == last)
+        })
+    });
+    (takes || given).then(|| param.split(':').next().unwrap_or(param).trim().to_owned())
+}
+
+/// What a call at `node` passes, and the other spelling a call already
+/// carrying either is left alone for: in test code the enclosing function's
+/// own parameter where it takes one ([`held_param`]), else `test_arg`; in
+/// production `arg`.
+fn spellings(
+    node: &ra_ap_syntax::SyntaxNode,
+    param: &str,
+    (arg, test_arg): (&str, &str),
+    among: &[&str],
+) -> (String, String) {
+    if !in_test_code(node) {
+        return (arg.to_owned(), test_arg.to_owned());
+    }
+    match held_param(node, param, among) {
+        Some(name) => (name, test_arg.to_owned()),
+        None => (test_arg.to_owned(), arg.to_owned()),
+    }
 }
 
 /// Whether `node` sits in test code: under a function carrying `#[test]`, or a

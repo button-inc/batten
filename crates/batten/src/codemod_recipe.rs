@@ -1050,13 +1050,15 @@ fn threaded(
     also: &[&str],
 ) -> Result<String, crate::codemod::CouldNotLook> {
     let mut text = source.to_owned();
+    let among: Vec<&str> = functions.iter().map(String::as_str).collect();
     for function in functions {
-        text = crate::codemod::add_leading_argument_beside(
+        text = crate::codemod::add_leading_argument_among(
             &text,
             edition,
             function,
             (param, arg, test_arg),
             also,
+            &among,
         )?;
     }
     Ok(text)
