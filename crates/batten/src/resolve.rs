@@ -1229,6 +1229,7 @@ fn authority(
     // still requires a pin that verifies and a pinned config whose own
     // `[trust] offline_fallback` is on, so passing it here widens nothing.
     match crate::trust_pin::load(
+        cache,
         cache.files(),
         dir,
         reference,

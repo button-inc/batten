@@ -144,7 +144,7 @@ pub fn describe_cached(
     // shortcut rather than by a skip.
     let stamps = stamp_tracked(dir, &tracked);
     // Resolved once for the read and the write.
-    let state = state_dir(cache.files(), dir);
+    let state = state_dir(cache, cache.files(), dir);
     let path = state.as_deref().and_then(cache_path);
 
     if let Some(stamps) = stamps.as_ref()
@@ -247,9 +247,13 @@ fn cache_key(tracked: &[String], stamps: &[crate::cache::Stamp]) -> String {
 /// [`crate::state::derive_repo_name`] refuses it and every run would silently
 /// take the no-cache path. A cache that is never written is not a safe default —
 /// it is a feature that reports success and does nothing.
-fn state_dir(files: &dyn crate::fsio::files::Files, dir: &Path) -> Option<PathBuf> {
+fn state_dir(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> Option<PathBuf> {
     let absolute = files.canonicalize(dir).ok()?;
-    crate::state::repo_state_dir(&crate::git::state_checkout(&absolute)).ok()
+    crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&absolute)).ok()
 }
 
 /// The entry under the repository's state directory `state`.
@@ -315,9 +319,11 @@ fn authority(
     base_ref: Option<&str>,
 ) -> Result<Config> {
     match base_ref {
-        Some(reference) => trust_pin::load_base(cache.files(), dir, reference, &|text, source| {
-            crate::config::parse_base(cache, text, source)
-        }),
+        Some(reference) => {
+            trust_pin::load_base(cache, cache.files(), dir, reference, &|text, source| {
+                crate::config::parse_base(cache, text, source)
+            })
+        }
         None => crate::config::load(cache, &dir.join(crate::config_model::CONFIG_FILE)),
     }
 }
@@ -561,7 +567,7 @@ pub fn for_rule_cached(
         return for_rule(cache, dir, base_ref, rule, verdict);
     }
     let (surface, _) = describe_cached(cache, dir, None)?;
-    let entry = state_dir(cache.files(), dir)
+    let entry = state_dir(cache, cache.files(), dir)
         .as_deref()
         .and_then(crate::cache::root_under)
         .map(|root| {
@@ -1243,7 +1249,15 @@ mod tests {
         let dir = repo_on_disk("cache-written", "version = 1\n");
         crate::testing::contain_state(&dir.join("state"));
         describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap();
-        let entry = cache_path(&state_dir(&crate::fsio::files::Disk, &dir).unwrap()).unwrap();
+        let entry = cache_path(
+            &state_dir(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &dir,
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert!(
             crate::cache::held(&batten_facts::unit_store::OnDisk, &entry),
             "{}",
@@ -1593,11 +1607,15 @@ mod rule_surface_tests {
             epoch_on_disk(&dir),
             "the cache answers what `for_rule` does"
         );
-        let root = super::state_dir(&crate::fsio::files::Disk, &dir)
-            .as_deref()
-            .and_then(crate::cache::root_under)
-            .unwrap()
-            .join("epoch-rule");
+        let root = super::state_dir(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &dir,
+        )
+        .as_deref()
+        .and_then(crate::cache::root_under)
+        .unwrap()
+        .join("epoch-rule");
         let entries: Vec<PathBuf> = fs::read_dir(&root)
             .unwrap()
             .map(|entry| entry.unwrap().path())

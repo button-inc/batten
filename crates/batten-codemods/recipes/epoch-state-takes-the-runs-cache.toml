@@ -1,0 +1,29 @@
+requires = "^1.21"
+summary = "The config epoch cache lives under the run's state root, never the process's (CLOUD-2904 AU30): `epoch::state_dir` takes the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/epoch.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "state_dir",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn describe_cached(cache: &ParseCache, files: &dyn Files, dir: &Path) -> Option<PathBuf> {
+    let note = "state_dir(files, dir)";
+    state_dir(files, dir)
+}
+fn state_dir(files: &dyn Files, dir: &Path) -> Option<PathBuf> {
+    None
+}
+"""
+after = """
+fn describe_cached(cache: &ParseCache, files: &dyn Files, dir: &Path) -> Option<PathBuf> {
+    let note = "state_dir(files, dir)";
+    state_dir(cache, files, dir)
+}
+fn state_dir(cache: &crate::config::ParseCache, files: &dyn Files, dir: &Path) -> Option<PathBuf> {
+    None
+}
+"""

@@ -846,6 +846,10 @@ local gate = new Mapping<String, Step> {
         "Cargo.toml",
         "Cargo.lock",
         "mise.toml",
+        // CLOUD-2904's `output read broken` row forbids forced colour in the
+        // shared environment, so `.cargo/config.toml` is a `check` input too:
+        // `glob-containment` refused the row until its glob followed it here.
+        "{mise.toml,.cargo/config.toml}",
         ".github/workflows/*.yml",
         // CLOUD-1709's two workflow shell-step ratchet rows (`workflow add other`, `step add other`) glob
         // `.github/workflows/**`, which is BROADER than the `*.yml` entry above

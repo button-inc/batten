@@ -41845,7 +41845,7 @@ fn run_rules(
     // THE PIN IS MINTED HERE, and the position is the meaning (CLOUD-720):
     // "validated" is scoped to what this run already proved.
     if let Some(loaded) = config.base.as_ref() {
-        trust_pin::record_pin(cache.files(), &root, loaded);
+        trust_pin::record_pin(cache, cache.files(), &root, loaded);
     }
     // The severity axis reaches the exit contract exactly here: blocking is
     // derived through the taxonomy table, never name-matched (CLOUD-168), and

@@ -1,0 +1,35 @@
+requires = "^1.21"
+summary = "Every caller of the config pin hands it the run's parse cache (CLOUD-2904 AU30), named by its qualified path so no other module's `load` is touched"
+edition = "2024"
+roots = [
+  "crates/batten/src/resolve.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/epoch.rs",
+  "crates/batten/src/lint.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::trust_pin::load",
+    "trust_pin::load",
+    "trust_pin::load_base",
+    "crate::trust_pin::load_base",
+    "trust_pin::record_pin",
+    "crate::trust_pin::record_pin",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn run_rules(cache: &ParseCache, root: &Path) {
+    let note = "trust_pin::record_pin(cache.files(), &root, loaded)";
+    trust_pin::record_pin(cache.files(), &root, loaded);
+    let _ = load(cache.files(), root);
+}
+"""
+after = """
+fn run_rules(cache: &ParseCache, root: &Path) {
+    let note = "trust_pin::record_pin(cache.files(), &root, loaded)";
+    trust_pin::record_pin(cache, cache.files(), &root, loaded);
+    let _ = load(cache.files(), root);
+}
+"""

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "0c620503d035338053c335b0bdac4666d540277d8898c1eb8f5e5cdff60550fd" }
+engine = { source = "53effa382a650e5522ee7d00cec222b217cb2d0ca4392b9f5a1e71d7195610a3" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23559,3 +23559,15 @@ file = "crates/batten-codemods/recipes/real-suite-spawns-under-its-runs-environm
 [[codemod]]
 name = "real-suite-is-a-value"
 file = "crates/batten-codemods/recipes/real-suite-is-a-value.toml"
+
+[[codemod]]
+name = "trust-pin-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/trust-pin-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "trust-pin-callers-hand-the-runs-cache"
+file = "crates/batten-codemods/recipes/trust-pin-callers-hand-the-runs-cache.toml"
+
+[[codemod]]
+name = "epoch-state-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/epoch-state-takes-the-runs-cache.toml"

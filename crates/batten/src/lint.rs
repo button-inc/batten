@@ -751,7 +751,7 @@ pub fn run(
     // working file's absence can route anywhere.
     let base = base_ref
         .map(|reference| {
-            trust_pin::load_base(cache.files(), dir, reference, &|text, source| {
+            trust_pin::load_base(cache, cache.files(), dir, reference, &|text, source| {
                 crate::config::parse_base(cache, text, source)
             })
         })
