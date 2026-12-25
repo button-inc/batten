@@ -963,8 +963,7 @@ fn run_over(
         )?);
     }
 
-    let files = cache.files();
-    admit(files, root, base, &findings, (json, structural), out)
+    admit(cache, root, base, &findings, (json, structural), out)
 }
 
 /// `findings` written with what the `asked` ledger since `base` admits of
@@ -975,7 +974,7 @@ fn run_over(
 ///
 /// The ledger or the state directory cannot be read, or `out` written.
 fn admit(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     root: &Path,
     base: &str,
     findings: &[Finding],
@@ -989,11 +988,13 @@ fn admit(
             id: finding.id,
         })
         .collect();
-    let ledger = crate::asked::added_since(files, root, base)?;
+    let ledger = crate::asked::added_since(cache.files(), root, base)?;
     let admitted = crate::lint::admissions(&smells, &ledger);
     let verdicts: Vec<crate::lint::Admission> = admitted.iter().map(|(_, a)| *a).collect();
     write_rows(findings, &verdicts, json, out)?;
-    let kept = crate::state::repo_state_dir(&crate::git::state_checkout(root))?
+    // UNDER THE RUN'S STATE ROOT, WHERE THE BUILD KEPT IT (AU30): read from the
+    // process's, an in-process run stating its own home named no kept log.
+    let kept = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?
         .join("replay")
         .join(BUILD_LOG);
     if !json && !structural && kept.is_file() {
@@ -2566,7 +2567,7 @@ mod tests {
         let said = |json: bool| {
             let mut out = Vec::new();
             admit(
-                &crate::fsio::files::Disk,
+                &crate::config::ParseCache::off(),
                 &root,
                 "HEAD",
                 &[],
@@ -3703,7 +3704,7 @@ mod tests {
         let said = |structural: bool| {
             let mut out = Vec::new();
             admit(
-                &crate::fsio::files::Disk,
+                &crate::config::ParseCache::off(),
                 &root,
                 "HEAD",
                 &[],
