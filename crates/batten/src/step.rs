@@ -4377,7 +4377,7 @@ async fn archive_suite(
         // archive where each kept its own ~400 MB copy. Its run's filters and
         // a row's own name (`BATTEN_ARCHIVE_ROW`) select nothing the build
         // produces.
-        let dir = crate::state::repo_state_dir(&crate::git::state_checkout(&root))
+        let dir = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&root))
             .ok()?
             .join(crate::state::ARCHIVE_STORE)
             .join(crate::tools::digest(

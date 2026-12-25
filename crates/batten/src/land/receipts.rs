@@ -2046,7 +2046,10 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     // hook-never-waits case): inside a lap its graph exports after each group,
     // and under a git hook (the hook manager marks every hook step a node) its rows
     // stay local for the next lap's start, as `joins_at_exit` already says.
-    let node = batten_ambient::host::var(crate::step::GRAPH_NODE).is_some();
+    // THE RUN'S ENVIRONMENT, CARRIED BY ITS FORGE (CLOUD-2904 AU30): the
+    // store's open arms with no run to hand, so the node mark and the state
+    // repository are read from the environment `serve` gave this run.
+    let node = fixture.answering().var(crate::step::GRAPH_NODE).is_some();
     let lapping = lapping(
         in_lap() || node,
         crate::lap_tree::live_target(root).is_some(),
@@ -2057,7 +2060,7 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     ) {
         return;
     }
-    let value = batten_ambient::host::var(crate::session::STATE_REPO_ENV);
+    let value = fixture.answering().var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
         .into_iter()

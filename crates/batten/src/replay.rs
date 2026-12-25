@@ -1081,7 +1081,8 @@ fn replay(
     runners: Option<(Runner<'_>, Runner<'_>)>,
 ) -> Result<Vec<Finding>> {
     let root = worktree.path();
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("replay");
+    let state = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?
+        .join("replay");
     let tree = state.join("tree");
     let head =
         crate::git::resolve_ref(root, "HEAD^{tree}")?.context("test replay: HEAD names no tree")?;

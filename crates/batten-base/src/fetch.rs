@@ -706,7 +706,8 @@ impl Answering {
     }
 
     /// `$name` as this route's run states it.
-    pub(crate) fn var(&self, name: &str) -> Option<String> {
+    #[must_use]
+    pub fn var(&self, name: &str) -> Option<String> {
         self.env
             .as_ref()
             .map_or_else(|| batten_ambient::host::var(name), |env| env.var(name))

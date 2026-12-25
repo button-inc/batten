@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "58f0f497c18b6c66907aba6ee77017fd3439da60d0daa2ebf6e4ab6348a342a6" }
+engine = { source = "ed14ee3efc183a95b1412ad15bcc39663a0804ee059d6114da297b4c61e3e985" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23499,3 +23499,11 @@ file = "crates/batten-codemods/recipes/sweep-children-take-the-runs-environment.
 [[codemod]]
 name = "sweep-registered-runner-hands-the-runs-environment"
 file = "crates/batten-codemods/recipes/sweep-registered-runner-hands-the-runs-environment.toml"
+
+[[codemod]]
+name = "state-root-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/state-root-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "receipt-paths-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/receipt-paths-take-the-runs-cache.toml"

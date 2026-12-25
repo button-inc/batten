@@ -560,13 +560,18 @@ fn repo_facts(cache: &crate::config::ParseCache, root: &Path) -> Result<RepoFact
 }
 
 /// The canonical receipt path for a check: `<state>/receipts/<fingerprint>.json`.
-fn receipt_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
+fn receipt_path(
+    cache: &crate::config::ParseCache,
+    repo_root: &str,
+    check: &str,
+) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(
-        state::repo_state_dir(&crate::git::state_checkout(Path::new(repo_root)))?
-            .join("receipts")
-            .join(format!("{}.json", fingerprint.to_hex())),
-    )
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(Path::new(repo_root)),
+    )?
+    .join("receipts")
+    .join(format!("{}.json", fingerprint.to_hex())))
 }
 
 /// One (head, base) slot's row key in the `check_slot` table (CLOUD-2979):
@@ -624,14 +629,19 @@ fn judged_base(cache: &crate::config::ParseCache, root: &Path, facts: &RepoFacts
 pub const PUBLISHED_DIR: &str = "published";
 
 /// Where a published receipt for `check` is materialised.
-fn published_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
+fn published_path(
+    cache: &crate::config::ParseCache,
+    repo_root: &str,
+    check: &str,
+) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(
-        state::repo_state_dir(&crate::git::state_checkout(Path::new(repo_root)))?
-            .join("receipts")
-            .join(PUBLISHED_DIR)
-            .join(format!("{}.json", fingerprint.to_hex())),
-    )
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(Path::new(repo_root)),
+    )?
+    .join("receipts")
+    .join(PUBLISHED_DIR)
+    .join(format!("{}.json", fingerprint.to_hex())))
 }
 
 /// The [`Bound`] HEAD carries here, resolved as [`run_record`] resolves it.
@@ -659,12 +669,13 @@ fn head_bound(cache: &crate::config::ParseCache, root: &Path) -> Result<Bound> {
 /// The mediated path reads this half only: it computes no config epoch, so the
 /// published fallback below stays off the hot path.
 fn local_head_validity(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     facts: &RepoFacts,
     check: &str,
 ) -> Validity {
-    let canonical = receipt_path(&facts.repo_root, check)
+    let canonical = receipt_path(cache, &facts.repo_root, check)
         .ok()
         .and_then(|path| load_statement(files, &path));
     let verdict = validity(
@@ -702,7 +713,7 @@ fn head_validity(
     check: &str,
 ) -> Result<Validity> {
     let files = cache.files();
-    let local = local_head_validity(cache.stores(), files, facts, check);
+    let local = local_head_validity(cache, cache.stores(), files, facts, check);
     if local != Validity::Missing {
         return Ok(local);
     }
@@ -718,7 +729,7 @@ fn head_validity(
         &facts.main,
     )
     .or_else(|| {
-        published_path(&facts.repo_root, check)
+        published_path(cache, &facts.repo_root, check)
             .ok()
             .and_then(|path| load_statement(files, &path))
     }) else {
@@ -1043,6 +1054,7 @@ fn delta_subject(repo_root: &str, base: &str) -> Option<String> {
 /// would resolve itself (CLOUD-1547): the caller has it, and re-deriving it here
 /// would be a second reading of the one identity the mint filed under.
 fn receipt_file(
+    cache: &crate::config::ParseCache,
     facts: &RepoFacts,
     check: &str,
     key: ReceiptKey,
@@ -1052,7 +1064,7 @@ fn receipt_file(
 ) -> Option<std::path::PathBuf> {
     let store = Path::new(&facts.git_dir).join("batten-receipts");
     match key {
-        ReceiptKey::Head => receipt_path(&facts.repo_root, check).ok(),
+        ReceiptKey::Head => receipt_path(cache, &facts.repo_root, check).ok(),
         ReceiptKey::Branch => branch.map(|branch| store.join(branch_receipt_name(check, branch))),
         // One filename shape for both, deliberately: a `delta` subject is a
         // patch identity and a `named` subject is a value the call supplied, and
@@ -1166,7 +1178,9 @@ pub(crate) fn verdicts(
                     None
                 };
                 let verdict = match key {
-                    ReceiptKey::Head => local_head_validity(cache.stores(), files, &facts, check),
+                    ReceiptKey::Head => {
+                        local_head_validity(cache, cache.stores(), files, &facts, check)
+                    }
                     // `None` above is could-not-look for this check: allow it.
                     ReceiptKey::Branch => {
                         branch.as_ref().map_or(Validity::Valid, |(branch, own)| {
@@ -1214,6 +1228,7 @@ pub(crate) fn verdicts(
                 // — CLOUD-460's cheap-when-irrelevant, applied to the column.
                 let verdict = match (verdict, max_ages.get(check)) {
                     (Validity::Valid, Some(&max_age)) => receipt_file(
+                        cache,
                         &facts,
                         check,
                         *key,
@@ -1234,6 +1249,7 @@ pub(crate) fn verdicts(
                 // no bound opens no receipt at all.
                 let verdict = match (verdict, field_bounds.get(check)) {
                     (Validity::Valid, Some(bound)) => receipt_file(
+                        cache,
                         &facts,
                         check,
                         *key,
@@ -1909,7 +1925,7 @@ pub fn run_record(
         },
     };
 
-    let canonical = receipt_path(&facts.repo_root, check)?;
+    let canonical = receipt_path(cache, &facts.repo_root, check)?;
     let receipts_dir = canonical.parent().map_or_default(Path::to_path_buf);
     let files = cache.files();
     files
@@ -2093,7 +2109,7 @@ fn record_agent_context(
     // without its bound is one a reader can already act on.
     validate_agent(&statement)?;
 
-    let path = agent_path(&facts.repo_root, check)?;
+    let path = agent_path(cache, &facts.repo_root, check)?;
     let json = batten_facts::json::to_string_pretty(&statement)?;
     crate::durable::replace(&path, format!("{json}\n"))
         .with_context(|| format!("write the agent-context statement {}", path.display()))?;
@@ -2102,13 +2118,18 @@ fn record_agent_context(
 
 /// The agent-context statement's path: the receipt's own, with a second
 /// extension, so the pair sits together and neither can overwrite the other.
-fn agent_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
+fn agent_path(
+    cache: &crate::config::ParseCache,
+    repo_root: &str,
+    check: &str,
+) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(
-        state::repo_state_dir(&crate::git::state_checkout(Path::new(repo_root)))?
-            .join("receipts")
-            .join(format!("{}.agent-context.json", fingerprint.to_hex())),
-    )
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(Path::new(repo_root)),
+    )?
+    .join("receipts")
+    .join(format!("{}.agent-context.json", fingerprint.to_hex())))
 }
 
 /// The `receipt status -J` document: the pointer line's tokens, named.
@@ -2699,7 +2720,12 @@ mod tests {
 
     #[test]
     fn a_receipt_path_is_the_check_s_fingerprint_under_the_receipt_store() {
-        let path = receipt_path("/home/user/repo", "verify").unwrap();
+        let path = receipt_path(
+            &crate::config::ParseCache::off(),
+            "/home/user/repo",
+            "verify",
+        )
+        .unwrap();
         let fingerprint = identity::scope_fingerprint("verify", RECEIPT_SCOPE_KEY).to_hex();
         assert_eq!(
             path.file_name().and_then(|name| name.to_str()),
@@ -3890,15 +3916,32 @@ mod tests {
         };
         let store = Path::new("/repo/.git/batten-receipts");
         assert_eq!(
-            receipt_file(&facts, "fmt", ReceiptKey::Head, None, None, None),
-            receipt_path("/repo", "fmt").ok()
+            receipt_file(
+                &crate::config::ParseCache::off(),
+                &facts,
+                "fmt",
+                ReceiptKey::Head,
+                None,
+                None,
+                None
+            ),
+            receipt_path(&crate::config::ParseCache::off(), "/repo", "fmt").ok()
         );
         assert_eq!(
-            receipt_file(&facts, "fmt", ReceiptKey::Branch, Some("a/b"), None, None),
+            receipt_file(
+                &crate::config::ParseCache::off(),
+                &facts,
+                "fmt",
+                ReceiptKey::Branch,
+                Some("a/b"),
+                None,
+                None
+            ),
             Some(store.join("fmt.a-b"))
         );
         assert_eq!(
             receipt_file(
+                &crate::config::ParseCache::off(),
                 &facts,
                 "fmt",
                 ReceiptKey::Named,
@@ -3909,11 +3952,27 @@ mod tests {
             Some(store.join("fmt.CLOUD-1"))
         );
         assert_eq!(
-            receipt_file(&facts, "fmt", ReceiptKey::Delta, None, None, Some("abc")),
+            receipt_file(
+                &crate::config::ParseCache::off(),
+                &facts,
+                "fmt",
+                ReceiptKey::Delta,
+                None,
+                None,
+                Some("abc")
+            ),
             Some(store.join("fmt.abc"))
         );
         assert_eq!(
-            receipt_file(&facts, "fmt", ReceiptKey::Named, None, None, None),
+            receipt_file(
+                &crate::config::ParseCache::off(),
+                &facts,
+                "fmt",
+                ReceiptKey::Named,
+                None,
+                None,
+                None
+            ),
             None
         );
     }

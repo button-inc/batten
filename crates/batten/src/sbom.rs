@@ -1591,7 +1591,7 @@ fn kept_document(
     let tree = crate::git::tree_of(root, "HEAD").ok()?;
     let name = derived.file_name()?;
     Some(
-        crate::state::repo_state_dir(root)
+        crate::state::repo_state_dir_in(env, root)
             .ok()?
             .join("sbom-kept")
             .join(tree)

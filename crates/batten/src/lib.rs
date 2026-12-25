@@ -2153,7 +2153,8 @@ fn follow_pin(
     let engine = match (pin.release.as_deref(), pin.source.as_deref()) {
         (Some(tag), None) => {
             let repository = releases_repository(cache);
-            let cache = state::repo_state_dir(&crate::git::state_checkout(&root))?;
+            let cache =
+                crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&root))?;
             // `releases_repository()`, NOT THE BAKED LITERAL (CLOUD-2376). Every
             // other release fetch in this binary reads that seam; this one spelled
             // the repository itself, so no fixture could point it anywhere and the
@@ -2448,7 +2449,8 @@ fn engine_update(
     let moving = target != current;
     // ONE FETCH OF THE MANIFEST, AND ONLY WHEN A COPY NEEDS A DIGEST: the copy
     // cached beside the release, which `engine gate` judges by too.
-    let sums_dir = state::repo_state_dir(&crate::git::state_checkout(&root))?;
+    let sums_dir =
+        crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&root))?;
     let sums = || engine::pinned_sums(answering, &sums_dir, &repository, &target);
     let synced = sync_declarations(&text, &target, &sums)?;
     let mut published = std::collections::BTreeSet::new();
@@ -3583,7 +3585,7 @@ fn engine_path(
         return Ok(ExitCode::Usage);
     };
     let repository = releases_repository(cache);
-    let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let cache = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?;
     let path = engine::pinned_release(answering, &cache, &repository, &tag)?;
     writeln!(out, "{}", path.display())?;
     Ok(ExitCode::Success)
@@ -3997,7 +3999,8 @@ fn engine_gate(
     // built, so this gate waited out the build. The release path closes that
     // window: `land` moves `main` only after it published and verified vX, so a
     // pin naming a draft is a defect the fetch below reports, never a wait.
-    let sums_dir = state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let sums_dir =
+        crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?;
     let repository = releases_repository(cache);
     // EVERY ARTIFACT IS THE PINNED RELEASE'S OWN (CLOUD-2418): a batten
     // provision row can name the pin and still fetch another release's url or
@@ -8989,7 +8992,7 @@ fn carry(
     let name = land::receipts::reference(&branch)?;
     let mutate_name = land::receipts::MUTATE_SHARED;
     let stores = receipt_stores(
-        &state::repo_state_dir(&crate::git::state_checkout(&repo_root))?,
+        &crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&repo_root))?,
         &git_dir,
     );
     let moved = if publish {
@@ -24105,7 +24108,7 @@ fn run_mutate_cargo(
         .unwrap_or(prune::DEFAULT_FREE_BAND)
         .0;
     let machine = mutate::Machine::probe(floor)?;
-    let diff = state::repo_state_dir(&crate::git::state_checkout(root))?
+    let diff = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?
         .join("mutate")
         .join("change.diff");
     // THE TREE THE LISTING READS, fixed before the change is written: the
@@ -30414,7 +30417,8 @@ fn adopt_engine_key(
     if !adoptable(&tag) {
         return Ok(None);
     }
-    let state_dir = state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let state_dir =
+        crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?;
     let repository = releases_repository(cache);
     if engine::pinned_sums(answering, &state_dir, &repository, &tag).is_err() {
         return Ok(None);
@@ -35304,7 +35308,7 @@ fn closed_by_branch(
                 .and_then(|ids| ids.into_iter().next().flatten()),
         )
         .and_then(|(grammar, base)| {
-            let cache = crate::state::state_root()
+            let cache = crate::state::state_root_in(&cache.env())
                 .ok()
                 .and_then(|state| crate::cache::root_under(&state));
             let label = root.to_string_lossy();
@@ -35361,7 +35365,7 @@ fn filed_scan(
     config: &resolve::Resolved,
     work: &mut hook_work::Work,
 ) -> FiledScan {
-    let cache = crate::state::state_root()
+    let cache = crate::state::state_root_in(env)
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
     let label = root.to_string_lossy().into_owned();

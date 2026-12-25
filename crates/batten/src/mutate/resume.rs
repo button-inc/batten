@@ -1386,7 +1386,7 @@ pub fn held_census_with(
     env: &str,
     build: impl FnOnce() -> Result<String>,
 ) -> Result<Judged> {
-    let base = crate::state::repo_state_dir(&crate::git::state_checkout(root))?
+    let base = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?
         .join("mutate")
         .join("schema")
         .join("reach");
@@ -2969,7 +2969,7 @@ pub fn lap_live(root: &Path) -> bool {
 /// the seed a run during it left owed. `None` when none was owed.
 #[must_use]
 pub fn lap_ended(cache: &crate::config::ParseCache, root: &Path) -> Option<Seeded> {
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))
+    let state = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))
         .ok()?
         .join("test-run");
     std::fs::remove_file(state.join(SEED_PENDING)).ok()?;
@@ -3077,7 +3077,7 @@ pub fn config_text(
         .get("store")
         .and_then(|store| store.get("dir"))
         .is_none()
-        && let Ok(state) = crate::state::repo_state_dir(root)
+        && let Ok(state) = crate::state::repo_state_dir_in(&cache.env(), root)
     {
         doc["store"]["dir"] = toml_edit::value(state.join("nextest-store").display().to_string());
     }

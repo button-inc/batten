@@ -89,6 +89,15 @@ pub fn state_root() -> Result<PathBuf> {
     Ok(data_dir()?.join(APP_NAMESPACE))
 }
 
+/// [`state_root`] under the run's environment `env` (CLOUD-2904 AU30).
+///
+/// # Errors
+///
+/// As [`state_root`].
+pub fn state_root_in(env: &batten_ambient::host::HostEnv) -> Result<PathBuf> {
+    Ok(data_dir_in(env)?.join(APP_NAMESPACE))
+}
+
 /// The OS data directory this process resolves, per the CLOUD-23 per-OS rule —
 /// the directory [`state_root`] places `<app>` under.
 ///
@@ -100,11 +109,24 @@ pub fn state_root() -> Result<PathBuf> {
 ///
 /// Returns an error when the platform's base directories cannot be resolved.
 pub fn data_dir() -> Result<PathBuf> {
-    // A SCOPED DATA HOME FIRST (#1276): an in-process lap given its own state,
-    // as a spawned one is by its environment, reads and writes there; outside
-    // a scope this is the process's environment, as `os_data_dir` reads it.
-    if let Some(Some(scoped)) = batten_ambient::host::scoped("XDG_DATA_HOME") {
-        return Ok(PathBuf::from(scoped));
+    data_dir_in(
+        &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+    )
+}
+
+/// [`data_dir`] under the run's environment `env` (CLOUD-2904 AU30).
+///
+/// A DATA HOME THE RUN STATES FIRST (#1276): an in-process lap given its own
+/// state, as a spawned one is by its environment, reads and writes there; a
+/// run stating none answers as the host's environment does, as `os_data_dir`
+/// reads it.
+///
+/// # Errors
+///
+/// As [`data_dir`].
+pub fn data_dir_in(env: &batten_ambient::host::HostEnv) -> Result<PathBuf> {
+    if let Some(Some(stated)) = env.answer("XDG_DATA_HOME") {
+        return Ok(PathBuf::from(stated));
     }
     if let Some(contained) = crate::testing::contained_data_dir() {
         return Ok(contained.to_path_buf());
@@ -141,6 +163,16 @@ pub const ARCHIVE_STORE: &str = "test-archive";
 pub fn repo_state_dir(repo_root: &Path) -> Result<PathBuf> {
     let name = derive_repo_name(repo_root)?;
     Ok(state_root()?.join(name))
+}
+
+/// [`repo_state_dir`] under the run's environment `env` (CLOUD-2904 AU30).
+///
+/// # Errors
+///
+/// As [`repo_state_dir`].
+pub fn repo_state_dir_in(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<PathBuf> {
+    let name = derive_repo_name(repo_root)?;
+    Ok(state_root_in(env)?.join(name))
 }
 
 /// [`repo_state_dir`] under a data directory named outright rather than the one
@@ -364,6 +396,30 @@ mod tests {
         assert_eq!(
             derive_repo_name(Path::new("/a/repo")).unwrap(),
             derive_repo_name(Path::new("/a/repo/")).unwrap()
+        );
+    }
+
+    /// Fails by: the state root read from the process's scope, so a run given
+    /// its own data home writes under whatever the process states (CLOUD-2904
+    /// AU30: `receipt record` filed its receipt outside the case's state).
+    #[test]
+    fn a_runs_state_root_is_placed_by_the_environment_it_is_handed() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let (root, repo) = batten_ambient::host::with_env(process, || {
+            (
+                state_root_in(&run).unwrap(),
+                repo_state_dir_in(&run, Path::new("/a/repo")).unwrap(),
+            )
+        });
+        assert_eq!(root, Path::new("/run/data").join(APP_NAMESPACE));
+        assert!(
+            repo.starts_with(Path::new("/run/data").join(APP_NAMESPACE)),
+            "the repository's directory is under the run's: {}",
+            repo.display()
         );
     }
 
