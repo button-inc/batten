@@ -957,8 +957,8 @@ pub(crate) fn wired_in_process_on(
         .iter()
         .find(|(name, _)| *name == "LAND_ENTRY_GATES")
         .map_or_else(String::new, |(_, value)| (*value).to_owned());
-    // THE HOST SCOPE TOO: `step run` builds its lap from the host
-    // (`LapEnv::from_host`), which read this repository's gates.
+    // THE HOST SCOPE TOO: `step run` builds its lap from the run's
+    // environment (`lap_env::from_env`), which held this repository's gates.
     hosted = hosted.set("LAND_ENTRY_GATES", entry_gates.clone());
     let lap = batten::lap_env::LapEnv {
         verify: Some(verify),

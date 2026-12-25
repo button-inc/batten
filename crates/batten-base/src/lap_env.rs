@@ -85,14 +85,14 @@ impl LapEnv {
     }
 }
 
-/// The lap's settings as the environment answers them now
-/// ([`batten_ambient::host::var`], a scoped environment included), nothing
-/// published: what an in-process caller with no lap of its own scopes, so the
-/// engine knows it runs in process and runs its graph here rather than
-/// spawning `batten` by name (#1276).
+/// The lap's settings as `env` answers them — the run's environment, never
+/// the process slot (CLOUD-2904 AU30) — nothing published: what an
+/// in-process caller with no lap of its own scopes, so the engine knows it
+/// runs in process and runs its graph here rather than spawning `batten` by
+/// name (#1276).
 #[must_use]
-pub fn from_host() -> LapEnv {
-    let var = batten_ambient::host::var;
+pub fn from_env(env: &batten_ambient::host::HostEnv) -> LapEnv {
+    let var = |name: &str| env.var(name);
     LapEnv {
         verify: var(VERIFY),
         workflow: var(WORKFLOW),
@@ -209,6 +209,27 @@ mod tests {
             assert_eq!(current(), Some(env.clone()));
             assert_eq!(published(), vec![("K".to_owned(), "V".to_owned())]);
         });
+    }
+
+    /// A LAP'S SETTINGS ARE READ FROM THE ENVIRONMENT HANDED IN (CLOUD-2904
+    /// AU30), never the process slot: the in-process door scopes this around
+    /// every run, so a slot read here hid each run's own `GH_REPO`.
+    ///
+    /// Fails by: `from_env` reading `batten_ambient::host::var`.
+    #[test]
+    fn a_laps_settings_are_read_from_the_environment_handed_in() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set(REPO, "run/repo");
+        let process = batten_ambient::host::HostEnv::default()
+            .set(REPO, "process/repo")
+            .set(VERIFY, "process-verify");
+        let settings = batten_ambient::host::with_env(process, || from_env(&run));
+        assert_eq!(settings.repo.as_deref(), Some("run/repo"));
+        assert_eq!(
+            settings.verify, None,
+            "a setting only the process states is unset"
+        );
     }
 
     /// Fails by: a scoped setting losing to the host's environment, or an

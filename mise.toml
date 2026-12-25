@@ -353,7 +353,20 @@ uv = "0.13.10"                    # the installer the pipx: backend runs; ntia-c
 "pipx:ntia-conformance-checker" = "6.1.0"
 
 [env]
-CARGO_TERM_COLOR = "always"
+# NO `CARGO_TERM_COLOR`: cargo's own `auto` colours a terminal and leaves a
+# captured log plain, here and on CI alike. Forced `always`, the escape
+# sequences sat inside every captured line, so each reader matching text failed
+# silently: the cross-turn extractor three times (5f8ed2927), four rustdoc and
+# toolchain children (`semver.rs` sets `never`), and an agent's waits on a
+# background test run, which never matched its summary and ran to their own
+# timeout an hour after the run finished (CLOUD-2904). Gated by the
+# `output read broken` row in `batten.toml`.
+# A FAILING SNAPSHOT CASE WRITES NO `.snap.new`, as in every lap step: insta's
+# default writes one beside the snapshot, `engine pin source` then refuses the
+# tree for an untracked engine input, and the file is a failure's output, never
+# an expected value (CLOUD-2904). `snapshots-accept` sets `always` in its own
+# task `env`, which outranks this.
+INSTA_UPDATE = "no"
 # NO BACKTRACE CAPTURED INTO AN ERROR VALUE (CLOUD-2904). A session that sets
 # `RUST_BACKTRACE=1` also turns on `std::backtrace` capture for every error a
 # library builds, and regorus's interpreter builds one on each undefined lookup

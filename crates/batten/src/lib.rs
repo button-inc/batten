@@ -19613,7 +19613,7 @@ fn step_run_as_lap(
 ) -> Result<ExitCode> {
     let env = lap_env::LapEnv {
         verify: Some(format!("batten step graph run {step}")),
-        ..lap_env::from_host()
+        ..lap_env::from_env(&cache.env())
     };
     lap_env::with_env(env, || {
         run_land(

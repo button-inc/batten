@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "1a7cd7c58b4e4568d506053c1951b602b202c129aab33ff256aded9f4089c892" }
+engine = { source = "58f0f497c18b6c66907aba6ee77017fd3439da60d0daa2ebf6e4ab6348a342a6" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -4399,6 +4399,23 @@ exclude = '"[^"]*#!?\[allow'
 severity = "deny"
 scope = "tree"
 no_fix_reason = "class 3 (a design change): annotate the spawn with `#[expect(clippy::disallowed_types, reason = \"stays: ...\")]` or `GOES`, never an allow (crates/batten/tests/it/spawn_census.rs)"
+
+# A CAPTURED LOG STAYS PLAIN TEXT (CLOUD-2904). Colour forced in the shared
+# environment puts escape sequences inside every line a tool writes to a file
+# or pipe, and every reader matching that text then fails silently: the
+# cross-turn extractor three times (5f8ed2927), four rustdoc and toolchain
+# children (`semver.rs` sets `never` on each), and an agent's waits on a
+# background test run, which never matched its summary line and ran an hour
+# past the run's end. The tools' own `auto` colours a terminal and nothing
+# else; a workflow wanting colour in its own log sets it in its own `env:`.
+[[rule]]
+id = "output read broken"
+kind = "forbid"
+glob = "{mise.toml,.cargo/config.toml}"
+regex = '^\s*(CARGO_TERM_COLOR|NEXTEST_COLOR|CLICOLOR_FORCE|FORCE_COLOR)\s*='
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design change): leave colour to each tool's `auto`; a workflow wanting coloured logs sets it in that workflow's own `env:`"
 
 [[rule]]
 id = "prose point other"

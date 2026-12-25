@@ -7198,7 +7198,12 @@ fn run_entered(
             let answered = if batten::lap_env::current().is_some() {
                 batten::run(cli, entry, mode, &mut out, &mut err)
             } else {
-                batten_base::lap_env::with_env(batten_base::lap_env::from_host(), || {
+                let run_env = tail_cache
+                    .as_deref()
+                    .unwrap_or_else(|| batten::loader::config::ParseCache::process())
+                    .env()
+                    .into_owned();
+                batten_base::lap_env::with_env(batten_base::lap_env::from_env(&run_env), || {
                     batten::run(cli, entry, mode, &mut out, &mut err)
                 })
             };
