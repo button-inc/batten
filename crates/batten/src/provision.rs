@@ -312,8 +312,8 @@ pub fn entry_dir(cache_root: &Path, entry: &Provision) -> PathBuf {
 /// # Errors
 ///
 /// Propagates [`crate::state::repo_state_dir`]'s failures.
-pub fn cache_root(repo_root: &Path) -> Result<PathBuf> {
-    crate::state::repo_state_dir(&crate::git::state_checkout(repo_root))
+pub fn cache_root(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+    crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(repo_root))
 }
 
 /// Judge every entry against the cache under `cache_root`.
@@ -2540,9 +2540,13 @@ fn body_of(url: &str, response: crate::fetch::Response) -> Result<Vec<u8>> {
 ///
 /// Propagates [`cache_root`]'s failure to resolve the out-of-tree state
 /// directory.
-pub fn binary_path(repo_root: &Path, entry: &Provision) -> Result<PathBuf> {
+pub fn binary_path(
+    cache: &crate::config::ParseCache,
+    repo_root: &Path,
+    entry: &Provision,
+) -> Result<PathBuf> {
     Ok(cached_binary(
-        &entry_dir(&cache_root(repo_root)?, entry),
+        &entry_dir(&cache_root(cache, repo_root)?, entry),
         entry,
     ))
 }
@@ -3427,7 +3431,12 @@ mod tests {
         // A resolver, not a probe: it answers "where would it be", and whether
         // it is there is `status`'s question.
         let entry = entry("tool", &"a".repeat(64));
-        let path = binary_path(Path::new("/nowhere/repo"), &entry).unwrap();
+        let path = binary_path(
+            &crate::config::ParseCache::off(),
+            Path::new("/nowhere/repo"),
+            &entry,
+        )
+        .unwrap();
         assert!(path.ends_with("provision/tool/1.2.3/bin/tool"), "{path:?}");
         assert!(!path.exists(), "resolution must not depend on existence");
     }

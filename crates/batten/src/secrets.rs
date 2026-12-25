@@ -1094,7 +1094,7 @@ pub fn scan(
     matched: &[&String],
     findings: &mut Vec<Finding>,
 ) -> Result<()> {
-    let binary = resolve_scanner(provisions, root)?;
+    let binary = resolve_scanner(cache, provisions, root)?;
     // Same resolution as the scanner's cache, and for the same reason: the key
     // lives under the repository's state directory, which cannot be named from a
     // relative anchor.
@@ -1177,7 +1177,11 @@ fn discriminated(fingerprint: Fingerprint, rule: &Rule) -> Fingerprint {
 }
 
 /// Where the scanner binary is, or a refusal naming the verb that installs it.
-fn resolve_scanner(provisions: &[Provision], root: &Path) -> Result<PathBuf> {
+fn resolve_scanner(
+    cache: &crate::config::ParseCache,
+    provisions: &[Provision],
+    root: &Path,
+) -> Result<PathBuf> {
     let Some(entry) = provisions.iter().find(|entry| entry.name == SCANNER) else {
         return Err(UsageError::raise(
             Refusal::declared(
@@ -1203,7 +1207,7 @@ fn resolve_scanner(provisions: &[Provision], root: &Path) -> Result<PathBuf> {
     let repo = root
         .canonicalize()
         .with_context(|| format!("resolve the repository root at {}", root.display()))?;
-    let path = crate::provision::binary_path(&repo, entry)?;
+    let path = crate::provision::binary_path(cache, &repo, entry)?;
     if !path.is_file() {
         // Never a silent pass — the missing-binary posture the command kind
         // already holds, with the verb named because a refusal that says only
@@ -1744,9 +1748,13 @@ severity = "deny"
                 .to_string(),
             cross_check(&rule(), Some(2), 0).unwrap_err().to_string(),
             cross_check(&rule(), None, 0).unwrap_err().to_string(),
-            resolve_scanner(&[], Path::new("/nowhere"))
-                .unwrap_err()
-                .to_string(),
+            resolve_scanner(
+                &crate::config::ParseCache::off(),
+                &[],
+                Path::new("/nowhere"),
+            )
+            .unwrap_err()
+            .to_string(),
         ];
         for message in &rendered {
             assert!(
@@ -1773,7 +1781,12 @@ sha256 = "00"
 "#,
         )
         .expect("the fixture row loads");
-        let err = resolve_scanner(&[other], Path::new("/nowhere")).unwrap_err();
+        let err = resolve_scanner(
+            &crate::config::ParseCache::off(),
+            &[other],
+            Path::new("/nowhere"),
+        )
+        .unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some(), "{err}");
         let text = err.to_string();
         assert!(
@@ -1800,7 +1813,12 @@ sha256 = "00"
 
     #[test]
     fn a_missing_scanner_entry_names_the_verb_that_installs_it() {
-        let err = resolve_scanner(&[], Path::new("/nowhere")).unwrap_err();
+        let err = resolve_scanner(
+            &crate::config::ParseCache::off(),
+            &[],
+            Path::new("/nowhere"),
+        )
+        .unwrap_err();
         assert!(
             err.downcast_ref::<UsageError>().is_some(),
             "a config that cannot run its own gate is exit 1"

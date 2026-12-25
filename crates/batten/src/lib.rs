@@ -5006,7 +5006,7 @@ fn provision_site(
     let on_path = path_dirs(cache);
     let home = cache.env().var("HOME").map(PathBuf::from);
     let repo = git::repo_root(root)?;
-    let cache = provision::cache_root(&repo)?;
+    let cache = provision::cache_root(cache, &repo)?;
     // ONLY AN INSTALLED ENGINE PROVISIONS THE HOST (CLOUD-2124): a build of
     // this checkout fills the repository's cache and leaves the host's links
     // to the binary that owns them.
@@ -6478,7 +6478,7 @@ fn provisioned_binary(
         .iter()
         .find(|entry| entry.binary == binary)?;
     provision::apply_on(answering, entry, &site.cache, false, site.write_host()).ok()?;
-    provision::binary_path(&site.repo, entry).ok()
+    provision::binary_path(cache, &site.repo, entry).ok()
 }
 
 /// `batten mcp call` (CLOUD-1260).
