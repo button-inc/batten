@@ -2579,7 +2579,7 @@ fn run(
     let state = if tree_half || declared_state.is_empty() {
         None
     } else {
-        crate::store::resolve(cache.files(), root)
+        crate::store::resolve(cache, cache.files(), root)
             .ok()
             .and_then(|opened| crate::store::bound_dir(&opened))
             .and_then(|dir| crate::findings::load_all(cache, &dir).ok())

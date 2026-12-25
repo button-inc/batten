@@ -1301,7 +1301,9 @@ pub fn run(
         // config chain does not apply, because which store a checkout owns is
         // not a policy question and no `batten.toml` may answer it.
         Some(Command::State { command }) => match command {
-            StateCommand::Adopt { store } => store::run_adopt(cache.files(), store.as_deref(), err),
+            StateCommand::Adopt { store } => {
+                store::run_adopt(cache, cache.files(), store.as_deref(), err)
+            }
             StateCommand::Record => run_state_record(
                 (cache, Path::new(".")),
                 &overrides,
@@ -2035,7 +2037,7 @@ fn record_forge_refusal(
     let key = envelope.forge.as_ref().map(|forge| forge.key.as_str());
     // BOUND HERE, unlike the ripcord's read: `forge intake` is a write verb,
     // and a refusal no store holds is one the drain can never deliver.
-    let recorded = store::resolve(cache.files(), root)
+    let recorded = store::resolve(cache, cache.files(), root)
         .ok()
         .and_then(|opened| store::commit(cache.files(), opened).ok())
         .map(|bound| bound.dir)
@@ -5379,7 +5381,7 @@ fn run_baseline(
     )?;
 
     if prune {
-        let Some(existing) = baseline::load(cache.files(), &root)? else {
+        let Some(existing) = baseline::load(cache, cache.files(), &root)? else {
             output::verdict(
                 err,
                 "baseline --prune: no baseline is recorded for this checkout",
@@ -5400,7 +5402,7 @@ fn run_baseline(
             )?;
             return Ok(ExitCode::Success);
         }
-        let file = baseline::save(cache.files(), &root, &pruned)?;
+        let file = baseline::save(cache, cache.files(), &root, &pruned)?;
         output::message(
             mode,
             Verbosity::Normal,
@@ -5447,7 +5449,7 @@ fn run_baseline(
         )?;
         return Ok(ExitCode::Success);
     }
-    let file = baseline::save(cache.files(), &root, &minted)?;
+    let file = baseline::save(cache, cache.files(), &root, &minted)?;
     // The audit line every mint owes, unconditional at `Normal` for the same
     // reason a waiver's is: a suppression this size must not be a detail a
     // default run has to ask for. Pointer-only — a ref, a sha and a count.
@@ -6011,7 +6013,7 @@ fn run_state_record(
     let write_lock = take_write_lock(cache, &git_dir.join(DRAIN_LOCK), surface)?;
     let holds_lock = write_lock.is_some();
 
-    let bound = store::commit(cache.files(), store::resolve(cache.files(), &repo)?)?;
+    let bound = store::commit(cache.files(), store::resolve(cache, cache.files(), &repo)?)?;
     if let Some(note) = &bound.note {
         writeln!(err, "batten: {note}")?;
     }
@@ -6198,7 +6200,7 @@ fn run_state_migrate(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
-    let opened = store::resolve(cache.files(), &repo)?;
+    let opened = store::resolve(cache, cache.files(), &repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         return Err(UsageError::raise(
             "no store is bound to this repository; run `batten state adopt` first",
@@ -6261,7 +6263,7 @@ fn run_state_settle(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
-    let opened = store::resolve(cache.files(), &repo)?;
+    let opened = store::resolve(cache, cache.files(), &repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         return Err(UsageError::raise(
             "no store is bound to this repository; run `batten state adopt` first",
@@ -12916,7 +12918,7 @@ fn run_state_list(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let repo = git::repo_root(root)?;
-    let opened = store::resolve(cache.files(), &repo)?;
+    let opened = store::resolve(cache, cache.files(), &repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         // Nothing bound yet: an empty listing, not an error. The note rides the
         // §3 ladder above `normal` rather than being written directly — an
@@ -29876,7 +29878,7 @@ fn record_ripcord(
     envelope: &hook::Envelope,
     err: &mut dyn Write,
 ) {
-    let recorded = store::resolve(cache.files(), root)
+    let recorded = store::resolve(cache, cache.files(), root)
         .ok()
         .and_then(|opened| store::bound_dir(&opened))
         .zip(git::head_commit(root).ok())
@@ -30002,7 +30004,7 @@ fn record_findings(
         );
     };
     let root = hook_authority_root();
-    let Some((dir, head)) = store::resolve(cache.files(), root)
+    let Some((dir, head)) = store::resolve(cache, cache.files(), root)
         .ok()
         .and_then(|opened| store::bound_dir(&opened))
         .zip(git::head_commit(root).ok())
@@ -31075,7 +31077,7 @@ fn forget_drain_result(cache: &crate::config::ParseCache, envelope: &hook::Envel
     let Ok(repo) = git::repo_root(hook_session_home()) else {
         return;
     };
-    let Ok(resolved) = store::resolve(cache.files(), &repo) else {
+    let Ok(resolved) = store::resolve(cache, cache.files(), &repo) else {
         return;
     };
     let Some(dir) = store::bound_dir(&resolved) else {
@@ -31612,7 +31614,7 @@ fn stop_facts_at(
     // A store this checkout is not bound to yields no denials — an answer, not a
     // gap. `resolve` reads and never writes, which is what keeps the stop gate's
     // `read` effect honest.
-    let store_dir = store::bound_dir(&store::resolve(cache.files(), &repo)?);
+    let store_dir = store::bound_dir(&store::resolve(cache, cache.files(), &repo)?);
     stop::facts(cache, Some(&repo), target.as_deref(), store_dir.as_deref())
 }
 
@@ -32487,7 +32489,7 @@ fn drain_advisories(
     let Ok(repo) = git::repo_root(here) else {
         return Ok(());
     };
-    let Some(dir) = store::bound_dir(&store::resolve(cache.files(), &repo)?) else {
+    let Some(dir) = store::bound_dir(&store::resolve(cache, cache.files(), &repo)?) else {
         return Ok(());
     };
     let Some(session) = envelope.session.as_deref() else {
@@ -34966,7 +34968,7 @@ fn unlanded_claim(cache: &crate::config::ParseCache, root: &Path) -> Option<Unla
     // nothing wrote to and reports silence. Measured: the nudge went quiet over a
     // fixture whose `batten state list` showed the finding.
     let repo = git::repo_root(root).ok()?;
-    let opened = store::resolve(cache.files(), &repo).ok()?;
+    let opened = store::resolve(cache, cache.files(), &repo).ok()?;
     let dir = store::bound_dir(&opened)?;
     let records = findings::load_all(cache, &dir).ok()?;
     let (identity, count) = records
@@ -39047,7 +39049,7 @@ fn register_advisories(
     let context = findings::Context::new(format!("refs/heads/{branch}"));
     let commit = git::head_commit(root)?;
 
-    let bound = store::commit(cache.files(), store::resolve(cache.files(), &repo)?)?;
+    let bound = store::commit(cache.files(), store::resolve(cache, cache.files(), &repo)?)?;
     if let Some(note) = &bound.note {
         writeln!(err, "batten: {note}")?;
     }
@@ -39125,7 +39127,7 @@ fn register_enforce_findings(
     err: &mut dyn Write,
 ) -> Result<bool> {
     let repo = git::repo_root(root)?;
-    let opened = store::resolve(cache.files(), &repo)?;
+    let opened = store::resolve(cache, cache.files(), &repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         output::message(
             mode,
@@ -40241,6 +40243,7 @@ fn run_inputs_digest(
 }
 
 fn apply_baseline(
+    cache: &crate::config::ParseCache,
     findings: Vec<crate::findings::Finding>,
     scan: &rules::Scan,
     (files, root): (&dyn crate::fsio::files::Files, &Path),
@@ -40249,7 +40252,7 @@ fn apply_baseline(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<Vec<crate::findings::Finding>> {
-    let Some(mut recorded) = baseline::load(files, root)? else {
+    let Some(mut recorded) = baseline::load(cache, files, root)? else {
         return Ok(findings);
     };
     // A split `enforce` holds each half to its own rows' entries (step 13a).
@@ -41703,6 +41706,7 @@ fn run_rules(
             .collect()
     });
     let findings = apply_baseline(
+        cache,
         findings,
         &scan,
         (cache.files(), &root),
@@ -47499,7 +47503,12 @@ mod tests {
         let occurrences = || {
             let store = super::store::commit(
                 &crate::fsio::files::Disk,
-                super::store::resolve(&crate::fsio::files::Disk, &repo).unwrap(),
+                super::store::resolve(
+                    &crate::config::ParseCache::off(),
+                    &crate::fsio::files::Disk,
+                    &repo,
+                )
+                .unwrap(),
             )
             .unwrap()
             .dir;

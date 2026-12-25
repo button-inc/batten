@@ -1,0 +1,44 @@
+requires = "^1.21"
+summary = "Every caller of the store's identity and the baseline hands the run's parse cache (CLOUD-2904 AU30); the two readers between them and a holder take it"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "store::resolve",
+    "crate::store::resolve",
+    "super::store::resolve",
+    "baseline::load",
+    "baseline::save",
+    "crate::baseline::path",
+    "apply_baseline",
+    "run_state_record",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn record_findings(cache: &ParseCache, files: &dyn Files, root: &Path) -> Result<()> {
+    let note = "store::resolve(files, root)";
+    let opened = store::resolve(files, root)?;
+    apply_baseline(files, root)
+}
+fn apply_baseline(files: &dyn Files, root: &Path) -> Result<()> {
+    let _ = baseline::load(files, root)?;
+    Ok(())
+}
+"""
+after = """
+fn record_findings(cache: &ParseCache, files: &dyn Files, root: &Path) -> Result<()> {
+    let note = "store::resolve(files, root)";
+    let opened = store::resolve(cache, files, root)?;
+    apply_baseline(cache, files, root)
+}
+fn apply_baseline(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Result<()> {
+    let _ = baseline::load(cache, files, root)?;
+    Ok(())
+}
+"""

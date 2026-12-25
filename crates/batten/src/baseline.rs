@@ -249,8 +249,8 @@ impl Baseline {
 /// An unreadable or absent state root is `false` for the same reason: nothing has
 /// been recorded, so nothing can be suppressed. The direction is safe — findings
 /// report.
-fn any_baseline_exists(files: &dyn Files) -> bool {
-    let Ok(root) = state::state_root() else {
+fn any_baseline_exists(cache: &crate::config::ParseCache, files: &dyn Files) -> bool {
+    let Ok(root) = state::state_root_in(&cache.env()) else {
         return false;
     };
     let Ok(names) = files.list(&root) else {
@@ -280,11 +280,15 @@ fn any_baseline_exists(files: &dyn Files) -> bool {
 ///
 /// Propagates a store-resolution failure. Resolution **reads and never writes**,
 /// which is what keeps `check`'s declared `read` effect honest.
-pub fn path(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<Option<PathBuf>> {
+pub fn path(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> Result<Option<PathBuf>> {
     let Ok(repo) = crate::git::repo_root(root) else {
         return Ok(None);
     };
-    let opened = store::resolve(files, &repo)?;
+    let opened = store::resolve(cache, files, &repo)?;
     Ok(store::bound_dir(&opened).map(|dir| dir.join(BASELINE_FILE)))
 }
 
@@ -306,11 +310,15 @@ pub fn path(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<Option
 ///
 /// Raises when the file exists and cannot be read or parsed, or carries a schema
 /// outside this build's range.
-pub fn load(files: &dyn Files, root: &Path) -> Result<Option<Baseline>> {
-    if !any_baseline_exists(files) {
+pub fn load(
+    cache: &crate::config::ParseCache,
+    files: &dyn Files,
+    root: &Path,
+) -> Result<Option<Baseline>> {
+    if !any_baseline_exists(cache, files) {
         return Ok(None);
     }
-    let Some(file) = path(files, root)? else {
+    let Some(file) = path(cache, files, root)? else {
         return Ok(None);
     };
     if !files.exists(&file) {
@@ -341,8 +349,13 @@ pub fn load(files: &dyn Files, root: &Path) -> Result<Option<Baseline>> {
 ///
 /// Raises a [`crate::UsageError`] when no store is bound — there is nowhere
 /// honest to put it — and propagates an I/O failure otherwise.
-pub fn save(files: &dyn Files, root: &Path, baseline: &Baseline) -> Result<PathBuf> {
-    let file = path(files, root)?.ok_or_else(|| {
+pub fn save(
+    cache: &crate::config::ParseCache,
+    files: &dyn Files,
+    root: &Path,
+    baseline: &Baseline,
+) -> Result<PathBuf> {
+    let file = path(cache, files, root)?.ok_or_else(|| {
         UsageError::raise(
             "no findings store is bound to this checkout; run `batten state adopt` first"
                 .to_owned(),
@@ -991,7 +1004,11 @@ mod tests {
         files
             .create_dir_all(Path::new(&crate::git::common_dir(&repo).unwrap()))
             .unwrap();
-        store::commit(files, store::resolve(files, &repo).unwrap()).unwrap();
+        store::commit(
+            files,
+            store::resolve(&crate::config::ParseCache::off(), files, &repo).unwrap(),
+        )
+        .unwrap();
         repo
     }
 
@@ -1005,24 +1022,36 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let repo = bound_repository(&files, "baseline-round-trip");
         assert!(
-            !any_baseline_exists(&files),
+            !any_baseline_exists(&crate::config::ParseCache::off(), &files),
             "the premise: nothing minted yet"
         );
-        assert_eq!(load(&files, &repo).unwrap(), None);
+        assert_eq!(
+            load(&crate::config::ParseCache::off(), &files, &repo).unwrap(),
+            None
+        );
         let baseline = minted_over(vec![finding("no-todo", "lib.rs", "TODO old")]);
-        let file = save(&files, &repo, &baseline).unwrap();
-        assert_eq!(path(&files, &repo).unwrap(), Some(file.clone()));
+        let file = save(&crate::config::ParseCache::off(), &files, &repo, &baseline).unwrap();
+        assert_eq!(
+            path(&crate::config::ParseCache::off(), &files, &repo).unwrap(),
+            Some(file.clone())
+        );
         assert!(file.ends_with(BASELINE_FILE));
-        assert!(any_baseline_exists(&files));
+        assert!(any_baseline_exists(
+            &crate::config::ParseCache::off(),
+            &files
+        ));
         assert!(!file.exists(), "the disk was not written");
-        assert_eq!(load(&files, &repo).unwrap(), Some(baseline.clone()));
+        assert_eq!(
+            load(&crate::config::ParseCache::off(), &files, &repo).unwrap(),
+            Some(baseline.clone())
+        );
         let future = Baseline {
             schema: BASELINE_SCHEMA + 1,
             ..baseline
         };
-        save(&files, &repo, &future).unwrap();
+        save(&crate::config::ParseCache::off(), &files, &repo, &future).unwrap();
         assert!(
-            load(&files, &repo).is_err(),
+            load(&crate::config::ParseCache::off(), &files, &repo).is_err(),
             "an unknown schema is never empty"
         );
     }

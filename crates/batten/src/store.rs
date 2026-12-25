@@ -513,8 +513,11 @@ fn read_marker(files: &dyn crate::fsio::files::Files, common_dir: &str) -> Optio
 ///
 /// Sorted by path so a scan's answer — and any report derived from it — does not
 /// depend on filesystem `read_dir` order.
-fn scan_stores(files: &dyn crate::fsio::files::Files) -> Result<Vec<(PathBuf, StoreRecord)>> {
-    let root = state::state_root()?;
+fn scan_stores(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+) -> Result<Vec<(PathBuf, StoreRecord)>> {
+    let root = state::state_root_in(&cache.env())?;
     let Ok(names) = files.list(&root) else {
         // No state root yet is the ordinary first-run case, not a failure.
         return Ok(Vec::new());
@@ -543,9 +546,13 @@ fn scan_stores(files: &dyn crate::fsio::files::Files) -> Result<Vec<(PathBuf, St
 ///
 /// Returns an error when `repo_root` is not a readable git repository, or when
 /// the OS state directory cannot be resolved.
-pub fn resolve(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Opened> {
+pub fn resolve(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<Opened> {
     let mut observed = observe_cheap(repo_root)?;
-    let expected = state::repo_state_dir(&crate::git::state_checkout(repo_root))?;
+    let expected = state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(repo_root))?;
 
     // 1. The repository's own marker is the most direct answer there is.
     //
@@ -568,7 +575,7 @@ pub fn resolve(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Resul
             });
         }
         observed.root_commits = git::root_commits(repo_root)?;
-        if let Some((dir, record)) = scan_stores(files)?
+        if let Some((dir, record)) = scan_stores(cache, files)?
             .into_iter()
             .find(|(_, record)| record.id == marked)
         {
@@ -608,7 +615,7 @@ pub fn resolve(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Resul
 
     // 3. Nothing at the expected path. The repository may have moved, or been
     //    renamed: ask every other store whether it recognises this one.
-    let mut candidates: Vec<(PathBuf, StoreRecord, MatchCriterion)> = scan_stores(files)?
+    let mut candidates: Vec<(PathBuf, StoreRecord, MatchCriterion)> = scan_stores(cache, files)?
         .into_iter()
         .filter_map(|(dir, record)| {
             match_criterion(&record.key_material, &observed)
@@ -1138,23 +1145,25 @@ fn describe(migrations: &[Migration]) -> String {
 /// Returns a [`UsageError`] when the current directory is not a git repository,
 /// or when a named store does not exist.
 pub fn run_adopt(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     store: Option<&str>,
     err: &mut dyn std::io::Write,
 ) -> Result<ExitCode> {
     let root = git::repo_root(Path::new("."))?;
-    adopt_in(files, &root, store, err)
+    adopt_in(cache, files, &root, store, err)
 }
 
 /// [`run_adopt`] for the repository rooted at `root`, which a case names outright
 /// rather than through the process's working directory.
 fn adopt_in(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     store: Option<&str>,
     err: &mut dyn std::io::Write,
 ) -> Result<ExitCode> {
-    let opened = resolve(files, root)?;
+    let opened = resolve(cache, files, root)?;
 
     let opened = match store {
         None => match opened {
@@ -1179,7 +1188,7 @@ fn adopt_in(
         },
         Some(named) => {
             let observed = observe(root)?;
-            let Some((dir, record)) = scan_stores(files)?
+            let Some((dir, record)) = scan_stores(cache, files)?
                 .into_iter()
                 .find(|(_, record)| record.id.as_str() == named)
             else {
@@ -1686,7 +1695,12 @@ mod tests {
         assert_eq!(observed.root_commits.len(), 1);
         assert_eq!(observed.repo_name, state::derive_repo_name(&repo).unwrap());
 
-        let opened = resolve(&crate::fsio::files::Disk, &repo).unwrap();
+        let opened = resolve(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+        )
+        .unwrap();
         assert!(matches!(opened, Opened::Fresh { .. }), "{opened:?}");
         let minted = commit(&crate::fsio::files::Disk, opened).unwrap();
         let id = minted.record.id.clone();
@@ -1697,7 +1711,13 @@ mod tests {
         );
 
         // Found again at its own location, by its marker, with nothing moved.
-        match resolve(&crate::fsio::files::Disk, &repo).unwrap() {
+        match resolve(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+        )
+        .unwrap()
+        {
             Opened::Existing {
                 record,
                 dir: found,
@@ -1716,7 +1736,12 @@ mod tests {
         let mut text = crate::fsio::stream::source_text(&config).unwrap();
         text.push_str("[remote \"origin\"]\n\turl = https://h/o/r\n");
         std::fs::write(&config, text).unwrap();
-        let opened = resolve(&crate::fsio::files::Disk, &repo).unwrap();
+        let opened = resolve(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+        )
+        .unwrap();
         match &opened {
             Opened::Existing { migrations, .. } => {
                 assert_eq!(migrations.len(), 1);
@@ -1743,7 +1768,13 @@ mod tests {
         // Moved out of its expected directory: followed by the marker.
         let elsewhere = state::state_root().unwrap().join("elsewhere");
         std::fs::rename(&minted.dir, &elsewhere).unwrap();
-        match resolve(&crate::fsio::files::Disk, &repo).unwrap() {
+        match resolve(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+        )
+        .unwrap()
+        {
             Opened::Adopted {
                 record,
                 dir: found,
@@ -1767,7 +1798,12 @@ mod tests {
         let repo = repo_in(&dir, "proj");
         let minted = commit(
             &crate::fsio::files::Disk,
-            resolve(&crate::fsio::files::Disk, &repo).unwrap(),
+            resolve(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &repo,
+            )
+            .unwrap(),
         )
         .unwrap();
         let recorded = minted.record.key_material.root_commits.clone();
@@ -1782,7 +1818,13 @@ mod tests {
         std::fs::write(&head, was).unwrap();
         assert_eq!(observe(&repo).unwrap().root_commits.len(), 2, "the premise");
 
-        match resolve(&crate::fsio::files::Disk, &repo).unwrap() {
+        match resolve(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &repo,
+        )
+        .unwrap()
+        {
             Opened::Existing {
                 observed,
                 migrations,
@@ -1805,12 +1847,22 @@ mod tests {
         let two = repo_in(&dir, "two");
         let first = commit(
             &crate::fsio::files::Disk,
-            resolve(&crate::fsio::files::Disk, &one).unwrap(),
+            resolve(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &one,
+            )
+            .unwrap(),
         )
         .unwrap();
         let second = commit(
             &crate::fsio::files::Disk,
-            resolve(&crate::fsio::files::Disk, &two).unwrap(),
+            resolve(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &two,
+            )
+            .unwrap(),
         )
         .unwrap();
         let common = observe(&one).unwrap().common_dir;
@@ -1825,11 +1877,18 @@ mod tests {
         write_record(&crate::fsio::files::Disk, &moved, &record).unwrap();
         // `two`'s store shares nothing with `one`, so it cannot be the match.
         assert!(matches!(
-            resolve(&crate::fsio::files::Disk, &one).unwrap(),
+            resolve(&crate::config::ParseCache::off(), &crate::fsio::files::Disk, &one).unwrap(),
             Opened::Candidate { ref id, .. } if *id == record.id
         ));
         let mut err = Vec::new();
-        adopt_in(&crate::fsio::files::Disk, &one, None, &mut err).unwrap();
+        adopt_in(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
+            &one,
+            None,
+            &mut err,
+        )
+        .unwrap();
         assert_eq!(
             read_marker(&crate::fsio::files::Disk, &common),
             Some(record.id.clone())
@@ -1839,6 +1898,7 @@ mod tests {
         // store is a readable record the lookup would otherwise land on.
         let mut err = Vec::new();
         adopt_in(
+            &crate::config::ParseCache::off(),
             &crate::fsio::files::Disk,
             &one,
             Some(second.record.id.as_str()),
