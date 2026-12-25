@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "08fcfb226a8b4a82b6583d0680f2617f0a008dacc3883703e3a636d512c20995" }
+engine = { source = "81a1410fd0b504c041496215539a80bf7fe8ee656400ab0fa4a3d05a6567b55b" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23531,3 +23531,15 @@ file = "crates/batten-codemods/recipes/capture-store-cases-hand-a-fresh-cache.to
 [[codemod]]
 name = "capture-verbs-read-their-seams-from-the-cache"
 file = "crates/batten-codemods/recipes/capture-verbs-read-their-seams-from-the-cache.toml"
+
+[[codemod]]
+name = "secret-key-store-takes-the-runs-cache"
+file = "crates/batten-codemods/recipes/secret-key-store-takes-the-runs-cache.toml"
+
+[[codemod]]
+name = "session-authority-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/session-authority-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "session-home-hands-the-runs-environment"
+file = "crates/batten-codemods/recipes/session-home-hands-the-runs-environment.toml"

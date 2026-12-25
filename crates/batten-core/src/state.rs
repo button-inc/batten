@@ -264,11 +264,12 @@ fn session_authority_file(state: &Path, session: &str) -> PathBuf {
 /// Returns an error when the state root cannot be resolved or the record cannot
 /// be written.
 pub fn record_session_authority(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     session: &str,
     root: &Path,
 ) -> Result<()> {
-    let path = session_authority_file(&state_root()?, session);
+    let path = session_authority_file(&state_root_in(env)?, session);
     let text = root.to_string_lossy();
     if files
         .open(&path)
@@ -289,11 +290,12 @@ pub fn record_session_authority(
 /// The authority root this session last resolved, if it still carries one.
 #[must_use]
 pub fn recorded_session_authority(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     session: &str,
     file: &str,
 ) -> Option<PathBuf> {
-    recorded_session_authority_in(files, &state_root().ok()?, session, file)
+    recorded_session_authority_in(files, &state_root_in(env).ok()?, session, file)
 }
 
 /// [`recorded_session_authority`] under the state root `state`.
@@ -625,16 +627,86 @@ mod tests {
             files.create_dir_all(root).unwrap();
             files.replace(&root.join("batten.toml"), b"").unwrap();
         }
-        assert_eq!(recorded_session_authority(&files, "s", "batten.toml"), None);
-        record_session_authority(&files, "s", &first).unwrap();
         assert_eq!(
-            recorded_session_authority(&files, "s", "batten.toml"),
+            recorded_session_authority(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                "s",
+                "batten.toml"
+            ),
+            None
+        );
+        record_session_authority(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            "s",
+            &first,
+        )
+        .unwrap();
+        assert_eq!(
+            recorded_session_authority(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                "s",
+                "batten.toml"
+            ),
             Some(first.clone())
         );
-        record_session_authority(&files, "s", &second).unwrap();
+        record_session_authority(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &files,
+            "s",
+            &second,
+        )
+        .unwrap();
         assert_eq!(
-            recorded_session_authority(&files, "s", "batten.toml"),
+            recorded_session_authority(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                "s",
+                "batten.toml"
+            ),
             Some(second)
         );
+    }
+
+    /// Two runs in one process sharing a session id each keep their own home:
+    /// the record is under the run's state root, never the process's
+    /// (CLOUD-2904 AU30). Fails by: the second run answered with the first's
+    /// repository, which is how one advisory drain judged another's store.
+    #[test]
+    fn a_session_authority_is_recorded_under_the_runs_own_state_root() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let (first, second) = (Path::new("/runs/first"), Path::new("/runs/second"));
+        for root in [first, second] {
+            files.create_dir_all(root).unwrap();
+            files.replace(&root.join("batten.toml"), b"").unwrap();
+        }
+        let run = |home: &str| {
+            batten_ambient::host::HostEnv::default()
+                .sealed()
+                .set("XDG_DATA_HOME", home)
+        };
+        let (one, two) = (run("/runs/one-data"), run("/runs/two-data"));
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/runs/process-data");
+        batten_ambient::host::with_env(process, || {
+            record_session_authority(&one, &files, "s", first).unwrap();
+            assert_eq!(
+                recorded_session_authority(&two, &files, "s", "batten.toml"),
+                None,
+                "the second run reads no record the first wrote"
+            );
+            record_session_authority(&two, &files, "s", second).unwrap();
+            assert_eq!(
+                recorded_session_authority(&one, &files, "s", "batten.toml"),
+                Some(first.to_path_buf())
+            );
+            assert_eq!(
+                recorded_session_authority(&two, &files, "s", "batten.toml"),
+                Some(second.to_path_buf())
+            );
+        });
     }
 }

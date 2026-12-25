@@ -1,0 +1,37 @@
+requires = "^1.21"
+summary = "The hook's session home is recorded and read under the run's state root (CLOUD-2904 AU30): `session_home` takes the run's parse cache and hands its environment to the session-authority record"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "session_home",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "add-leading-argument", functions = [
+    "state::recorded_session_authority",
+    "state::record_session_authority",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn seed(cache: &ParseCache, files: &dyn Files, session: Option<&str>) -> Option<PathBuf> {
+    let note = "session_home(files, session)";
+    session_home(files, session)
+}
+fn session_home(files: &dyn Files, session: Option<&str>) -> Option<PathBuf> {
+    let home = state::recorded_session_authority(files, session?, "batten.toml");
+    let _ = x::state::record_session_authority(files, session?, &root);
+    home
+}
+"""
+after = """
+fn seed(cache: &ParseCache, files: &dyn Files, session: Option<&str>) -> Option<PathBuf> {
+    let note = "session_home(files, session)";
+    session_home(cache, files, session)
+}
+fn session_home(cache: &crate::config::ParseCache, files: &dyn Files, session: Option<&str>) -> Option<PathBuf> {
+    let home = state::recorded_session_authority(&cache.env(), files, session?, "batten.toml");
+    let _ = x::state::record_session_authority(files, session?, &root);
+    home
+}
+"""

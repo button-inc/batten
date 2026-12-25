@@ -4778,6 +4778,7 @@ fn session_setup_home(cache: &config::ParseCache, root: &Path) -> Option<PathBuf
                 .filter_map(|name| env.var(name))
                 .find_map(|session| {
                     state::recorded_session_authority(
+                        &cache.env(),
                         cache.files(),
                         &session,
                         crate::config_model::CONFIG_FILE,
@@ -37808,6 +37809,7 @@ fn seed_hook_authority(
         .unwrap_or_else(|| PathBuf::from("."));
     let start_root = authority_placed(&start);
     let home = session_home(
+        cache,
         cache.files(),
         envelope.session.as_deref(),
         start_root.as_deref(),
@@ -37855,6 +37857,7 @@ fn authority_placed(dir: &Path) -> Option<PathBuf> {
 /// The session's home: recorded by the first call whose start directory places
 /// an authority, and moved only within the same repository or off a ghost.
 fn session_home(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     session: Option<&str>,
     start_root: Option<&Path>,
@@ -37862,11 +37865,16 @@ fn session_home(
     let Some(session) = session else {
         return start_root.map(Path::to_path_buf);
     };
-    let home = state::recorded_session_authority(files, session, crate::config_model::CONFIG_FILE);
+    let home = state::recorded_session_authority(
+        &cache.env(),
+        files,
+        session,
+        crate::config_model::CONFIG_FILE,
+    );
     if let Some(start_root) = start_root
         && (home.is_none() || same_repository(home.as_deref(), start_root))
     {
-        let _ = state::record_session_authority(files, session, start_root);
+        let _ = state::record_session_authority(&cache.env(), files, session, start_root);
         return Some(start_root.to_path_buf());
     }
     home
@@ -39331,8 +39339,8 @@ fn reconcile_secret_custody(
 ) -> Result<bool> {
     let files = cache.files();
     let today = waiver::today()?;
-    let key_file = secrets::key_path(repo)?;
-    let ledger = secrets::ledger_path(repo)?;
+    let key_file = secrets::key_path(cache, repo)?;
+    let ledger = secrets::ledger_path(cache, repo)?;
     // Nothing has ever scanned for a secret here, so there is no custody to
     // reconcile and — this is the load-bearing half — no key to mint either. A
     // reconciliation that minted a key would give every repository a key file for
@@ -39356,7 +39364,7 @@ fn reconcile_secret_custody(
         )?;
     }
 
-    let lost = secrets::orphaned_key_ids(files, repo, today)?;
+    let lost = secrets::orphaned_key_ids(cache, files, repo, today)?;
     let orphaned = !lost.is_empty();
     if orphaned {
         // Every secret-class record EXCEPT the ones a join has already moved onto a
@@ -39406,7 +39414,10 @@ fn reconcile_secret_custody(
     // open. A cleared-but-still-present record holds it open too, and that is the
     // safe direction: it costs a rotation that cannot start until ref-death GC
     // collects the record, where the other way costs a key.
-    if secrets::custody(files, repo, today)?.retired().is_some() {
+    if secrets::custody(cache, files, repo, today)?
+        .retired()
+        .is_some()
+    {
         let joined_new: std::collections::BTreeSet<String> =
             joined.iter().map(|(_, new)| new.to_hex()).collect();
         let outstanding = findings::load_all(cache, store_dir)?

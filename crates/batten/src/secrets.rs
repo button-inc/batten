@@ -135,9 +135,9 @@ const KEY_BYTES: usize = 32;
 ///
 /// Propagates [`crate::state::repo_state_dir`]'s failure to resolve the
 /// out-of-tree state directory.
-pub fn key_path(repo_root: &Path) -> Result<PathBuf> {
+pub fn key_path(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
     Ok(
-        crate::state::repo_state_dir(&crate::git::state_checkout(repo_root))?
+        crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(repo_root))?
             .join(KEY_DIR)
             .join(KEY_FILE),
     )
@@ -165,11 +165,12 @@ pub fn key_path(repo_root: &Path) -> Result<PathBuf> {
 /// the silent re-mint the custody contract forbids, so it is reported and the run
 /// stops.
 pub fn load_or_mint(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     today: Date,
 ) -> Result<IdentityKey> {
-    load_or_mint_at(files, &key_path(repo_root)?, today)
+    load_or_mint_at(files, &key_path(cache, repo_root)?, today)
 }
 
 /// [`load_or_mint`] against an explicit key path.
@@ -309,11 +310,12 @@ pub fn custody_at(
 ///
 /// As [`load_or_mint`].
 pub fn custody(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     today: Date,
 ) -> Result<Custody> {
-    custody_at(files, &key_path(repo_root)?, today)
+    custody_at(files, &key_path(cache, repo_root)?, today)
 }
 
 /// Read an existing key file, or `None` when there is none.
@@ -574,8 +576,8 @@ const LEDGER_FILE: &str = "custody.jsonl";
 /// # Errors
 ///
 /// Propagates [`key_path`]'s failure to resolve the state directory.
-pub fn ledger_path(repo_root: &Path) -> Result<PathBuf> {
-    Ok(ledger_beside(&key_path(repo_root)?))
+pub fn ledger_path(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+    Ok(ledger_beside(&key_path(cache, repo_root)?))
 }
 
 /// The ledger beside a key file.
@@ -710,8 +712,12 @@ fn append_event(files: &dyn crate::fsio::files::Files, key: &Path, event: &Event
 /// # Errors
 ///
 /// Returns an error when the ledger exists and cannot be read.
-pub fn events(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Vec<Event>> {
-    events_at(files, &ledger_path(repo_root)?)
+pub fn events(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<Vec<Event>> {
+    events_at(files, &ledger_path(cache, repo_root)?)
 }
 
 /// [`events`] against an explicit ledger path.
@@ -795,11 +801,12 @@ pub struct Rotation {
 ///   for twice on one date. The id is inside every preimage, so two generations
 ///   sharing an id are conflated and a join cannot name which is which.
 pub fn rotate(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     today: Date,
 ) -> Result<Rotation> {
-    rotate_at(files, &key_path(repo_root)?, today)
+    rotate_at(files, &key_path(cache, repo_root)?, today)
 }
 
 /// [`rotate`] against an explicit key path.
@@ -979,11 +986,12 @@ pub fn record_orphan(
 ///
 /// Returns an error when the ledger or the key file cannot be read.
 pub fn orphaned_key_ids(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     today: Date,
 ) -> Result<Vec<String>> {
-    let path = key_path(repo_root)?;
+    let path = key_path(cache, repo_root)?;
     let held = custody_at(files, &path, today)?.witnesses()?;
     Ok(lost_from(&events_at(files, &ledger_beside(&path))?, &held))
 }
@@ -1093,7 +1101,7 @@ pub fn scan(
     let canonical = root
         .canonicalize()
         .with_context(|| format!("resolve the repository root at {}", root.display()))?;
-    let key_file = key_path(&canonical)?;
+    let key_file = key_path(cache, &canonical)?;
     let held = custody_at(files, &key_file, crate::waiver::today()?)?;
     let key = held.current();
 
@@ -1541,24 +1549,27 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         crate::testing::contain_state(&crate::scratch::scratch("secrets-data"));
         let root = crate::scratch::scratch("secrets-repository-root");
-        let key = key_path(&root).unwrap();
+        let key = key_path(&crate::config::ParseCache::off(), &root).unwrap();
         assert!(
             key.ends_with(Path::new(KEY_DIR).join(KEY_FILE)),
             "{}",
             key.display()
         );
-        assert_eq!(ledger_path(&root).unwrap(), key.with_file_name(LEDGER_FILE));
-
-        let held = custody(&files, &root, date()).unwrap();
         assert_eq!(
-            events(&files, &root).unwrap(),
+            ledger_path(&crate::config::ParseCache::off(), &root).unwrap(),
+            key.with_file_name(LEDGER_FILE)
+        );
+
+        let held = custody(&crate::config::ParseCache::off(), &files, &root, date()).unwrap();
+        assert_eq!(
+            events(&crate::config::ParseCache::off(), &files, &root).unwrap(),
             vec![Event::Minted {
                 key_id: key_id(date()),
                 witness: held.witnesses().unwrap()[0].clone(),
             }]
         );
         assert_eq!(
-            orphaned_key_ids(&files, &root, date()).unwrap(),
+            orphaned_key_ids(&crate::config::ParseCache::off(), &files, &root, date()).unwrap(),
             Vec::<String>::new()
         );
 
@@ -1569,7 +1580,7 @@ mod tests {
             day: 1,
         };
         assert_eq!(
-            orphaned_key_ids(&files, &root, later).unwrap(),
+            orphaned_key_ids(&crate::config::ParseCache::off(), &files, &root, later).unwrap(),
             vec![key_id(date())]
         );
     }

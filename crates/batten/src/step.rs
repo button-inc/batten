@@ -7769,7 +7769,7 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
     frame(
         &mut hasher,
         "secret-key",
-        read(crate::secrets::key_path(root).ok()).as_deref(),
+        read(crate::secrets::key_path(cache, root).ok()).as_deref(),
     );
     frame(
         &mut hasher,
