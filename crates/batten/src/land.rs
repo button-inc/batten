@@ -3558,7 +3558,7 @@ pub fn verify_raced(
     let runtime = batten_ambient::runtime::shared().context("land: build the race's runtime")?;
     let raced = runtime.block_on(async {
         let gate_job = gate_on_pool(
-            run_suite,
+            (cache, run_suite),
             (root, branch, gate),
             (boundary, ceiling),
             (lap, host),
@@ -3664,7 +3664,7 @@ pub fn verify_raced(
 /// answer sent only if it claims the race first. It reads no forge: the run's
 /// forge value goes to the trunk watcher alone (AU19).
 fn gate_on_pool(
-    run_suite: &crate::mutate::schema::RunSuite,
+    (cache, run_suite): (&crate::config::ParseCache, &crate::mutate::schema::RunSuite),
     (root, branch, gate): (&Path, &str, Gate<'_>),
     (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
     (lap, host): (
@@ -3686,6 +3686,11 @@ fn gate_on_pool(
     let (boundary, ceiling) = (boundary.clone(), ceiling.cloned());
     // THE RUN'S SUITE IS OWNED ON THE POOL (AU15), as every argument beside it.
     let run_suite = run_suite.clone();
+    // AND THE RUN'S CACHE (AU30): a clone shares the run's counts and memos and
+    // carries its environment, so the gate on the pool's thread is this run's.
+    // The process default stood here, and an in-process lap keyed its steps on
+    // the process's environment, not the one the case stated.
+    let cache = cache.clone();
     compio::runtime::spawn_blocking(move || {
         {
             let gate = Gate {
@@ -3693,12 +3698,9 @@ fn gate_on_pool(
                 published: &published,
                 environment: &environment,
             };
-            // THE POOL'S THREAD OWNS ITS ARGUMENTS, and a borrowed cache does
-            // not cross `spawn_blocking`: the process default stands here until
-            // the run carries its cache owned (task 58), as the watched step's.
             let run = || {
                 verify_in_scope(
-                    crate::config::ParseCache::process(),
+                    &cache,
                     &run_suite,
                     lap,
                     (&root, &branch),

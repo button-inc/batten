@@ -1,0 +1,98 @@
+requires = "^1.22"
+summary = "A run's parse cache keeps its counters and memos in one shared value, so a clone handed across a blocking thread shares them rather than splitting them (CLOUD-2904 AU30): every read of a moved field goes through `state`"
+edition = "2024"
+roots = ["crates/batten/src/config.rs"]
+steps = [
+  { primitive = "route-field-access", fields = [
+    "on",
+    "parses",
+    "forge_slices",
+    "declares",
+    "last_parse",
+    "last_digest",
+    "last_text",
+    "last_canonical",
+    "findings",
+    "pins",
+    "census",
+    "rule_census",
+    "lap",
+    "steps",
+    "sweep",
+  ], via = "state", within = [
+    "declared_forge",
+    "cached_forge_slice",
+    "store_forge_slice",
+    "parse_remembered",
+    "remembered_as",
+    "remember_as",
+    "warm_config",
+    "census",
+    "rule_census",
+    "findings_memo",
+    "lap_memo",
+    "step_memo",
+    "sweep_memo",
+    "pins_memo",
+    "for_one_run",
+    "switch_on",
+    "parses",
+    "declares",
+    "forge_from_cache",
+    "held_digest",
+    "read_text",
+    "parse_ungated_with",
+    "canonical_source",
+    "forget_reads",
+    "planted_parse",
+    "an_unchanged_authority_is_sliced_for_its_forge_once",
+  ] },
+  { primitive = "drop-const-fn", functions = [
+    "rule_census",
+    "lap_memo",
+    "step_memo",
+    "sweep_memo",
+  ] },
+]
+
+[[fixtures]]
+before = """
+impl ParseCache {
+    pub fn parses(&self) -> usize {
+        self.parses.load(Ordering::Relaxed)
+    }
+    pub fn other(&self) -> usize {
+        self.parses.load(Ordering::Relaxed)
+    }
+    pub const fn lap_memo(&self) -> &LapMemo {
+        &self.lap
+    }
+    pub const fn keep(&self) -> u8 {
+        1
+    }
+}
+fn read_text(cache: &ParseCache) -> bool {
+    let note = "cache.on";
+    cache.on.load(Ordering::Relaxed) && cache.state.on.load(Ordering::Relaxed) && cache.parses() > 0
+}
+"""
+after = """
+impl ParseCache {
+    pub fn parses(&self) -> usize {
+        self.state.parses.load(Ordering::Relaxed)
+    }
+    pub fn other(&self) -> usize {
+        self.parses.load(Ordering::Relaxed)
+    }
+    pub fn lap_memo(&self) -> &LapMemo {
+        &self.state.lap
+    }
+    pub const fn keep(&self) -> u8 {
+        1
+    }
+}
+fn read_text(cache: &ParseCache) -> bool {
+    let note = "cache.on";
+    cache.state.on.load(Ordering::Relaxed) && cache.state.on.load(Ordering::Relaxed) && cache.parses() > 0
+}
+"""

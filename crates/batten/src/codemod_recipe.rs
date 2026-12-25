@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 21, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 22, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -305,6 +305,24 @@ pub enum Step {
         /// Only inside functions of these names; every function when empty.
         #[serde(default)]
         within: Vec<String>,
+    },
+    /// Each field access `<receiver>.<field>`, for a field in `fields`, reads
+    /// through `via` (schema 1.22): a struct's fields moved into one held
+    /// value, every read respelled.
+    RouteFieldAccess {
+        /// The fields routed, by name.
+        fields: Vec<String>,
+        /// The held value they now live in.
+        via: String,
+        /// Only inside functions of these names; every function when empty.
+        #[serde(default)]
+        within: Vec<String>,
+    },
+    /// Every function of these names loses its `const` qualifier (schema
+    /// 1.22): its body now reads through a smart pointer.
+    DropConstFn {
+        /// The functions, by name.
+        functions: Vec<String>,
     },
     /// The method `method` takes `param` right after its `self`, and every
     /// method call of that name passes `arg` first, `test_arg` in test code
@@ -825,7 +843,9 @@ fn door_step(
         | Step::AddStructField { .. }
         | Step::RemoveStructField { .. }
         | Step::AddPatternAlternative { .. }
-        | Step::ReplaceLetInitializer { .. }) => item_step(item, text, edition),
+        | Step::ReplaceLetInitializer { .. }
+        | Step::RouteFieldAccess { .. }
+        | Step::DropConstFn { .. }) => item_step(item, text, edition),
         Step::RedirectChainRoot {
             root,
             methods,
@@ -915,6 +935,14 @@ fn item_step(
             within,
         } => {
             crate::codemod::replace_let_initializer(text, edition, (name, from, to), &strs(within))
+        }
+        Step::RouteFieldAccess {
+            fields,
+            via,
+            within,
+        } => crate::codemod::route_field_access(text, edition, (&strs(fields), via), &strs(within)),
+        Step::DropConstFn { functions } => {
+            crate::codemod::drop_const_fn(text, edition, &strs(functions))
         }
         _ => Ok(text.to_owned()),
     }
@@ -1012,6 +1040,8 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::RemoveStructField { .. }
             | Step::AddPatternAlternative { .. }
             | Step::ReplaceLetInitializer { .. }
+            | Step::RouteFieldAccess { .. }
+            | Step::DropConstFn { .. }
             | Step::MethodToCall { .. }) => door_step(door, &text, edition)?,
         };
     }
@@ -1124,6 +1154,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::MethodToCall { methods, .. } => methods.clone(),
             Step::AddMethodArgument { method, .. } => vec![method.clone()],
             Step::ReplaceLetInitializer { name, .. } => vec![name.clone()],
+            Step::RouteFieldAccess { fields, .. } => fields.clone(),
             Step::RedirectSpawns { program, .. } => vec![program.clone()],
             Step::RespellConstructors { .. } => vec![String::from("Command")],
             Step::DropExpects { lint }
@@ -1139,6 +1170,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             | Step::JoinTupleArgument { functions, .. }
             | Step::RespellLeadingArgument { functions, .. }
             | Step::BindCalls { functions, .. }
+            | Step::DropConstFn { functions }
             | Step::BindAtEntry {
                 within: functions, ..
             } => functions.clone(),
@@ -1302,6 +1334,8 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::MethodToCall { .. }
         | Step::AddMethodArgument { .. }
         | Step::ReplaceLetInitializer { .. }
+        | Step::RouteFieldAccess { .. }
+        | Step::DropConstFn { .. }
         | Step::RemoveConstItems { .. }
         | Step::BindCalls { .. }
         | Step::DropCallStatements { .. }

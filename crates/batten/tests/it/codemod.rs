@@ -379,6 +379,77 @@ fn a_blocks_copies_become_its_helpers_call() {
     );
 }
 
+/// A FIELD ACCESS IS ROUTED THROUGH THE HELD VALUE, AND NOTHING ELSE (schema
+/// 1.22): `self.parses` and `cache.parses` read through `state`; a method of
+/// the same name, a declaration, a struct literal's field, a longer name, a
+/// string, a comment, an access already routed and one outside the functions
+/// named are kept, and a second run rewrites nothing.
+#[test]
+fn a_field_access_is_routed_through_the_held_value() {
+    const SOURCE: &str = "struct C { parses: u8, state: S }\n\
+                          impl C {\n\
+                          \x20   fn parses(&self) -> u8 { self.parses }\n\
+                          \x20   fn count(&self, cache: &C) -> u8 {\n\
+                          \x20       let s = \"self.parses\"; // self.parses\n\
+                          \x20       let c = C { parses: 1, state: S };\n\
+                          \x20       keep(self.parses_total, self.parses());\n\
+                          \x20       self.state.parses + cache.parses\n\
+                          \x20   }\n\
+                          }\n\
+                          fn other(c: &C) -> u8 { c.parses }\n";
+    let routed = |text: &str| {
+        codemod::route_field_access(
+            text,
+            Edition::E2021,
+            (&["parses"], "state"),
+            &["parses", "count"],
+        )
+        .unwrap()
+    };
+    let edited = routed(SOURCE);
+    assert_eq!(
+        edited,
+        "struct C { parses: u8, state: S }\n\
+         impl C {\n\
+         \x20   fn parses(&self) -> u8 { self.state.parses }\n\
+         \x20   fn count(&self, cache: &C) -> u8 {\n\
+         \x20       let s = \"self.parses\"; // self.parses\n\
+         \x20       let c = C { parses: 1, state: S };\n\
+         \x20       keep(self.parses_total, self.parses());\n\
+         \x20       self.state.parses + cache.state.parses\n\
+         \x20   }\n\
+         }\n\
+         fn other(c: &C) -> u8 { c.parses }\n"
+    );
+    assert_eq!(routed(&edited), edited, "a second run rewrites nothing");
+}
+
+/// A NAMED FUNCTION LOSES ITS `const`, AND NOTHING ELSE DOES (schema 1.22): a
+/// `const` item, a `const` block, another function's qualifier and a string
+/// are kept, and a second run rewrites nothing.
+#[test]
+fn a_named_function_loses_its_const_qualifier() {
+    const SOURCE: &str = "const LIMIT: u8 = 3;\n\
+                          impl C {\n\
+                          \x20   pub const fn memo(&self) -> &M { &self.state.memo }\n\
+                          \x20   pub const fn keep(&self) -> u8 { const { 1 } }\n\
+                          \x20   const fn census(&self) -> &R { let s = \"const fn census\"; &self.r }\n\
+                          }\n";
+    let dropped =
+        |text: &str| codemod::drop_const_fn(text, Edition::E2021, &["memo", "census"]).unwrap();
+    let edited = dropped(SOURCE);
+    assert_eq!(
+        edited,
+        "const LIMIT: u8 = 3;\n\
+         impl C {\n\
+         \x20   pub fn memo(&self) -> &M { &self.state.memo }\n\
+         \x20   pub const fn keep(&self) -> u8 { const { 1 } }\n\
+         \x20   fn census(&self) -> &R { let s = \"const fn census\"; &self.r }\n\
+         }\n"
+    );
+    assert_eq!(dropped(&edited), edited, "a second run rewrites nothing");
+}
+
 /// A BARE CALL AFTER AN OBJECT KEY IN A MACRO'S TOKENS IS THREADED
 /// (`json!({"k": f(x)})`): a lone `:` separates; only `::` qualifies, so a
 /// path's later segment of the same name is still kept.

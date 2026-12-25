@@ -19441,14 +19441,16 @@ async fn run_step_watched_on(
     // THE RUN'S SUITE CROSSES TO THE BLOCKING THREAD AS AN OWNED VALUE (AU15):
     // one `Arc` clone, as the root and argv beside it are owned copies.
     let owned_suite = run_suite.clone();
+    // THE RUN'S CACHE CROSSES, NOT THE PROCESS DEFAULT (AU30): a clone shares
+    // the run's counts and memos and carries its environment, filesystem and
+    // stores, so the step on the blocking thread is still this run's. The
+    // process default stood here, and a node of an in-process graph spawned
+    // its command under the process's environment, not the case's.
+    let owned_cache = cache.clone();
     let (ran, said) = compio::runtime::spawn_blocking(move || {
         let mut said = Vec::new();
-        // THE PROCESS DEFAULT CROSSES HERE (AU26): the run only borrows its
-        // parse cache, and the blocking thread needs an owned value; a clone
-        // would split its counters and memos. This is what `run_step_watched`
-        // read before the cache was threaded; the owned carrier is task 58's.
         let ran = run_step_watched(
-            crate::config::ParseCache::process(),
+            &owned_cache,
             &owned_suite,
             &owned_root,
             &step,

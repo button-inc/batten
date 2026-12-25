@@ -598,6 +598,115 @@ pub fn replace_let_initializer(
     Ok(edited)
 }
 
+/// Route each field access `<receiver>.<field>`, for a field in `fields`,
+/// through `via` (schema 1.22): `self.parses` becomes `self.state.parses`,
+/// so a struct's fields can move into one held value without a hand edit per
+/// read. Only a field expression is matched, inside a function named in
+/// `within` (every function when empty); a method call of the same name
+/// (`self.parses()`), a struct literal's or a declaration's field, a longer
+/// name, a string and a comment are kept, and an access already through `via`
+/// is left, so a second run rewrites nothing.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn route_field_access(
+    source: &str,
+    edition: Edition,
+    (fields, via): (&[&str], &str),
+    within: &[&str],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let mut inserts: Vec<usize> = Vec::new();
+    for access in root.descendants().filter_map(ast::FieldExpr::cast) {
+        let Some(name) = access.name_ref() else {
+            continue;
+        };
+        if !fields.contains(&name.text().to_string().as_str()) {
+            continue;
+        }
+        let routed = match access.expr() {
+            Some(ast::Expr::FieldExpr(receiver)) => receiver
+                .name_ref()
+                .is_some_and(|through| through.text() == via),
+            _ => false,
+        };
+        let inside = within.is_empty()
+            || access
+                .syntax()
+                .ancestors()
+                .find_map(ast::Fn::cast)
+                .and_then(|function| ast::HasName::name(&function))
+                .is_some_and(|function| within.contains(&function.text().to_string().as_str()));
+        if !routed && inside {
+            inserts.push(usize::from(name.syntax().text_range().start()));
+        }
+    }
+    inserts.sort_unstable_by_key(|at| std::cmp::Reverse(*at));
+    let mut edited = source.to_owned();
+    for at in inserts {
+        edited.insert_str(at, &format!("{via}."));
+    }
+    Ok(edited)
+}
+
+/// Drop the `const` qualifier from every function named in `functions`
+/// (schema 1.22): a function whose body now reads through a smart pointer, which
+/// a `const fn` cannot dereference. Only the qualifier of a definition of that
+/// name is removed, with the space after it; a `const` item, a `const` block,
+/// a function of another name and a string are kept, and a function already
+/// without it is left, so a second run rewrites nothing.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn drop_const_fn(
+    source: &str,
+    edition: Edition,
+    functions: &[&str],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let mut cuts: Vec<std::ops::Range<usize>> = root
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            ast::HasName::name(function)
+                .is_some_and(|name| functions.contains(&name.text().to_string().as_str()))
+        })
+        .filter_map(|function| function.const_token())
+        .map(|token| {
+            let range = token.text_range();
+            let after = token
+                .next_token()
+                .filter(|next| next.kind().is_trivia())
+                .map_or(range.end(), |space| space.text_range().end());
+            usize::from(range.start())..usize::from(after)
+        })
+        .collect();
+    cuts.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for range in cuts {
+        edited.replace_range(range, "");
+    }
+    Ok(edited)
+}
+
 /// Give the method `method` a new parameter `param` right after its `self`,
 /// and pass `arg` first at every call of it in `source` (schema 1.20): a run's
 /// value threaded into a method, as [`add_leading_argument`] threads it into a

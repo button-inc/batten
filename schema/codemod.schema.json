@@ -428,6 +428,63 @@
           ]
         },
         {
+          "description": "Each field access `<receiver>.<field>`, for a field in `fields`, reads\nthrough `via` (schema 1.22): a struct's fields moved into one held\nvalue, every read respelled.",
+          "type": "object",
+          "properties": {
+            "fields": {
+              "description": "The fields routed, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "route-field-access"
+            },
+            "via": {
+              "description": "The held value they now live in.",
+              "type": "string"
+            },
+            "within": {
+              "description": "Only inside functions of these names; every function when empty.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "fields",
+            "via"
+          ]
+        },
+        {
+          "description": "Every function of these names loses its `const` qualifier (schema\n1.22): its body now reads through a smart pointer.",
+          "type": "object",
+          "properties": {
+            "functions": {
+              "description": "The functions, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-const-fn"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions"
+          ]
+        },
+        {
           "description": "The method `method` takes `param` right after its `self`, and every\nmethod call of that name passes `arg` first, `test_arg` in test code\n(schema 1.20): a run's value threaded into a method.",
           "type": "object",
           "properties": {

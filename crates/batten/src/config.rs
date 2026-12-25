@@ -152,6 +152,7 @@ pub fn parse_shared(
 pub fn declared_forge(cache: &ParseCache, dir: &Path) -> Option<crate::rest::Forge> {
     #[cfg(test)]
     cache
+        .state
         .declares
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = dir.join(CONFIG_FILE);
@@ -215,7 +216,7 @@ const FORGE_SLICE_FORMAT: &str = "batten-forge-slice-1";
 /// The forge slice stored for `path`'s current bytes, when the parse cache is on
 /// and the stamp still names the digest it was recorded under.
 fn cached_forge_slice(cache: &ParseCache, path: &Path, named: &str) -> Option<String> {
-    if !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
+    if !cache.state.on.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     let stamp = crate::cache::stamp_in(cache.files(), path)?;
@@ -232,9 +233,10 @@ fn cached_forge_slice(cache: &ParseCache, path: &Path, named: &str) -> Option<St
 fn store_forge_slice(cache: &ParseCache, text: &str, named: &str, slice: &str) {
     #[cfg(test)]
     cache
+        .state
         .forge_slices
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
+    if !cache.state.on.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let (Some(digest), Some(entry)) = (
@@ -3427,7 +3429,7 @@ fn parse_remembered(
         cache,
         text,
         source,
-        cache.on.load(std::sync::atomic::Ordering::Relaxed),
+        cache.state.on.load(std::sync::atomic::Ordering::Relaxed),
     )
 }
 
@@ -3510,7 +3512,7 @@ fn remembered_as(
     named: &str,
     digest: &[u8; 32],
 ) -> Option<std::sync::Arc<Config>> {
-    let last = cache.last_parse.lock().ok()?;
+    let last = cache.state.last_parse.lock().ok()?;
     let (held_named, held_digest, config) = last.as_ref()?;
     let same = held_named == named && held_digest == digest;
     same.then(|| std::sync::Arc::clone(config))
@@ -3540,7 +3542,7 @@ fn remember_as(
     digest: [u8; 32],
     config: std::sync::Arc<Config>,
 ) {
-    if let Ok(mut last) = cache.last_parse.lock() {
+    if let Ok(mut last) = cache.state.last_parse.lock() {
         *last = Some((named, digest, config));
     }
 }
@@ -3557,7 +3559,7 @@ fn remember_as(
 /// change time past it. Unix only, for [`text_digest`]'s reason; off unless the
 /// parse cache is on. Anything not believed is `None`, and the caller reads.
 fn warm_config(cache: &ParseCache, path: &Path, source: &str) -> Option<std::sync::Arc<Config>> {
-    if !cfg!(unix) || !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
+    if !cfg!(unix) || !cache.state.on.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     let named = canonical_source(cache, source);
@@ -3644,12 +3646,14 @@ pub fn read_head_in(files: &dyn crate::fsio::files::Files, path: &Path) -> io::R
 /// entry as the static was. Carrying the run's own value from `run` to every
 /// loader is task 58's per-run carrier; until then the loaders' callers outside
 /// this module pass the default.
-#[derive(Debug)]
+///
+/// A CLONE IS THE SAME RUN (AU30): its configuration is copied and its
+/// counts and memos ([`State`]) are shared, so the run's cache handed across a
+/// blocking thread still counts into, and reads from, the run's own — where
+/// the process default stood in and a step there read the process's
+/// environment, not the case's.
+#[derive(Debug, Clone)]
 pub struct ParseCache {
-    /// Whether [`parse_remembered`] may answer from, and write to, the on-disk
-    /// parse cache (CLOUD-2315). Off unless a caller turns it on, so a library
-    /// caller and every unit test parse exactly as before and write nothing.
-    on: std::sync::atomic::AtomicBool,
     /// Where entries are filed: `None` resolves the state root (or a test's
     /// shared directory) per call, as the binary always did; `Some` is a
     /// directory one case owns.
@@ -3660,6 +3664,34 @@ pub struct ParseCache {
     /// the process: decided per process it let one case switch every other
     /// case's keys mid-run.
     shares: bool,
+    /// The filesystem [`read_text`] reads the authority from (CLOUD-2904
+    /// AU31): the run's, so a case hands it a fresh in-memory one; `None` is
+    /// the disk.
+    files: Option<std::sync::Arc<dyn crate::fsio::files::Files>>,
+    /// Where the run keeps its unit stores (CLOUD-2904 AU31): set when the
+    /// run is built, `None` being the disk; a case hands an in-memory one.
+    /// The parse cache files its own entries there too, so a case holding an
+    /// in-memory set caches no parse on the disk.
+    stores: Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
+    /// The run's clock (CLOUD-2904 AU30): set when the run is built, `None`
+    /// being the host's; a case hands a fake it moves, so no case moves
+    /// another's.
+    clock: Option<batten_ambient::clock::Clock>,
+    /// The run's host environment (CLOUD-2904 AU30): set when the run is
+    /// built; a case hands the scope it states, so no case reads another's.
+    env: Option<batten_ambient::host::HostEnv>,
+    /// What this run counts and remembers, shared by every clone of it.
+    state: std::sync::Arc<State>,
+}
+
+/// What one run's [`ParseCache`] counts and remembers between loads: one value
+/// behind an `Arc`, so every clone of the cache shares it, never a copy.
+#[derive(Debug)]
+struct State {
+    /// Whether [`parse_remembered`] may answer from, and write to, the on-disk
+    /// parse cache (CLOUD-2315). Off unless a caller turns it on, so a library
+    /// caller and every unit test parse exactly as before and write nothing.
+    on: std::sync::atomic::AtomicBool,
     /// Every full config load through this value (CLOUD-2095): a counter,
     /// never a clock, read as a delta around one call.
     parses: std::sync::atomic::AtomicUsize,
@@ -3677,26 +3709,10 @@ pub struct ParseCache {
     last_digest: std::sync::Mutex<HeldDigest>,
     /// What [`read_text`] last read, see [`HeldText`].
     last_text: std::sync::Mutex<HeldText>,
-    /// The filesystem [`read_text`] reads the authority from (CLOUD-2904
-    /// AU31): the run's, so a case hands it a fresh in-memory one; `None` is
-    /// the disk.
-    files: Option<std::sync::Arc<dyn crate::fsio::files::Files>>,
     /// The last spelling [`canonical_source`] resolved, and its answer: held on
     /// this value (AU26), so two readers in one process never answer from each
     /// other's working directory or filesystem.
     last_canonical: std::sync::Mutex<Option<(Asked, String)>>,
-    /// Where the run keeps its unit stores (CLOUD-2904 AU31): set when the
-    /// run is built, `None` being the disk; a case hands an in-memory one.
-    /// The parse cache files its own entries there too, so a case holding an
-    /// in-memory set caches no parse on the disk.
-    stores: Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
-    /// The run's clock (CLOUD-2904 AU30): set when the run is built, `None`
-    /// being the host's; a case hands a fake it moves, so no case moves
-    /// another's.
-    clock: Option<batten_ambient::clock::Clock>,
-    /// The run's host environment (CLOUD-2904 AU30): set when the run is
-    /// built; a case hands the scope it states, so no case reads another's.
-    env: Option<batten_ambient::host::HostEnv>,
     /// The findings store's records as last read, see [`crate::findings::Memo`]:
     /// held on this value (AU30, AU31), so two runs in one process never answer
     /// from each other's store.
@@ -3743,11 +3759,24 @@ type Asked = (String, Option<std::path::PathBuf>);
 impl ParseCache {
     /// A parse cache that is off, filing under the state root once switched on.
     #[must_use]
-    pub const fn off() -> Self {
+    pub fn off() -> Self {
         Self {
-            on: std::sync::atomic::AtomicBool::new(false),
             dir: None,
             shares: false,
+            files: None,
+            stores: None,
+            clock: None,
+            env: None,
+            state: std::sync::Arc::new(State::new(false)),
+        }
+    }
+}
+
+impl State {
+    /// Nothing counted or remembered yet, the on-disk cache switched `on`.
+    const fn new(on: bool) -> Self {
+        Self {
+            on: std::sync::atomic::AtomicBool::new(on),
             parses: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             forge_slices: std::sync::atomic::AtomicUsize::new(0),
@@ -3756,11 +3785,7 @@ impl ParseCache {
             last_parse: std::sync::Mutex::new(None),
             last_digest: std::sync::Mutex::new(None),
             last_text: std::sync::Mutex::new(None),
-            files: None,
             last_canonical: std::sync::Mutex::new(None),
-            stores: None,
-            clock: None,
-            env: None,
             findings: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             pins: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             census: std::sync::OnceLock::new(),
@@ -3770,17 +3795,19 @@ impl ParseCache {
             sweep: crate::mutate::SweepMemo::new(),
         }
     }
+}
 
+impl ParseCache {
     /// The policy evaluator census this run's loads count into.
     #[must_use]
     pub fn census(&self) -> &std::sync::Arc<crate::policy::Census> {
-        self.census.get_or_init(std::sync::Arc::default)
+        self.state.census.get_or_init(std::sync::Arc::default)
     }
 
     /// What this run's rules acquired and cost.
     #[must_use]
-    pub const fn rule_census(&self) -> &crate::rules::RuleCensus {
-        &self.rule_census
+    pub fn rule_census(&self) -> &crate::rules::RuleCensus {
+        &self.state.rule_census
     }
 
     /// This run keeping its unit stores in `stores` rather than on disk
@@ -3870,31 +3897,31 @@ impl ParseCache {
     /// The findings store's records as this run last read them.
     #[must_use]
     pub fn findings_memo(&self) -> &std::sync::Mutex<crate::findings::Memo> {
-        &self.findings
+        &self.state.findings
     }
 
     /// What this run's lap rows hand the rows after them.
     #[must_use]
-    pub const fn lap_memo(&self) -> &crate::land::LapMemo {
-        &self.lap
+    pub fn lap_memo(&self) -> &crate::land::LapMemo {
+        &self.state.lap
     }
 
     /// What this run's steps have counted and marked.
     #[must_use]
-    pub const fn step_memo(&self) -> &crate::step::StepMemo {
-        &self.steps
+    pub fn step_memo(&self) -> &crate::step::StepMemo {
+        &self.state.steps
     }
 
     /// What this run's mutation sweep has kept per root.
     #[must_use]
-    pub const fn sweep_memo(&self) -> &crate::mutate::SweepMemo {
-        &self.sweep
+    pub fn sweep_memo(&self) -> &crate::mutate::SweepMemo {
+        &self.state.sweep
     }
 
     /// The toolchain pin's answers as this run repaired them.
     #[must_use]
     pub fn pins_memo(&self) -> &std::sync::Mutex<crate::pinned::Memo> {
-        &self.pins
+        &self.state.pins
     }
 
     /// The binary's default: one per process, switched on by [`persist_parses`].
@@ -3927,8 +3954,8 @@ impl ParseCache {
     #[must_use]
     pub fn at(dir: &Path) -> Self {
         Self {
-            on: std::sync::atomic::AtomicBool::new(true),
             dir: Some(dir.to_path_buf()),
+            state: std::sync::Arc::new(State::new(true)),
             ..Self::off()
         }
     }
@@ -3941,34 +3968,37 @@ impl ParseCache {
     #[must_use]
     pub fn for_one_run(&self) -> Self {
         Self {
-            on: std::sync::atomic::AtomicBool::new(
-                self.on.load(std::sync::atomic::Ordering::Relaxed),
-            ),
             dir: self.dir.clone(),
             shares: self.shares,
             files: self.files.clone(),
             stores: self.stores.clone(),
             clock: self.clock.clone(),
             env: self.env.clone(),
-            ..Self::off()
+            state: std::sync::Arc::new(State::new(
+                self.state.on.load(std::sync::atomic::Ordering::Relaxed),
+            )),
         }
     }
 
     /// Answer from, and write to, the on-disk parse cache from now on.
     pub fn switch_on(&self) {
-        self.on.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.state
+            .on
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// How many full config loads went through this value. Monotonic.
     #[must_use]
     pub fn parses(&self) -> usize {
-        self.parses.load(std::sync::atomic::Ordering::Relaxed)
+        self.state.parses.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many times [`declared_forge`] read the authority through this value.
     #[cfg(test)]
     pub(crate) fn declares(&self) -> usize {
-        self.declares.load(std::sync::atomic::Ordering::Relaxed)
+        self.state
+            .declares
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -4073,7 +4103,7 @@ enum CachedForge {
 /// resolve that follows rather than cloned out to a caller that reads one
 /// table.
 fn forge_from_cache(cache: &ParseCache, text: &str, source: &str) -> CachedForge {
-    if !cache.on.load(std::sync::atomic::Ordering::Relaxed) {
+    if !cache.state.on.load(std::sync::atomic::Ordering::Relaxed) {
         return CachedForge::Missed;
     }
     with_remembered(cache, text, source, |config| config.forge_raw().clone())
@@ -4094,7 +4124,7 @@ fn forge_from_cache(cache: &ParseCache, text: &str, source: &str) -> CachedForge
 /// last handed out and it was read from `named` (CLOUD-2608) — so a digest is
 /// never lent to bytes it was not taken of.
 fn held_digest(cache: &ParseCache, text: &str, named: &str) -> Option<[u8; 32]> {
-    let last = cache.last_digest.lock().ok()?;
+    let last = cache.state.last_digest.lock().ok()?;
     let (path, digest, held) = last.as_ref()?;
     (path == named && same_allocation(held, text)).then_some(*digest)
 }
@@ -4223,7 +4253,7 @@ pub fn read_text(cache: &ParseCache, path: &Path) -> io::Result<std::sync::Arc<S
     let Some(stamp) = crate::cache::stamp_in(files, path) else {
         return files.source_text(path).map(std::sync::Arc::from);
     };
-    if let Ok(last) = cache.last_text.lock()
+    if let Ok(last) = cache.state.last_text.lock()
         && let Some((held, at, text)) = last.as_ref()
         && unchanged_since(held, *at, &stamp)
     {
@@ -4234,14 +4264,14 @@ pub fn read_text(cache: &ParseCache, path: &Path) -> io::Result<std::sync::Arc<S
     // THE DIGEST THE PARSE KEY TAKES, ONLY WHILE THE PARSE CACHE IS ON (CLOUD-2608):
     // the hook re-hashed this 956 KB text on every call to key its parse entry.
     // Off the cache, nothing here touches a cache directory.
-    if cache.on.load(std::sync::atomic::Ordering::Relaxed) {
+    if cache.state.on.load(std::sync::atomic::Ordering::Relaxed) {
         let named = canonical_source(cache, &path.to_string_lossy());
         let digest = text_digest(cache, path, &named, (&stamp, at), &text);
-        if let Ok(mut last) = cache.last_digest.lock() {
+        if let Ok(mut last) = cache.state.last_digest.lock() {
             *last = Some((named, digest, std::sync::Arc::clone(&text)));
         }
     }
-    if let Ok(mut last) = cache.last_text.lock() {
+    if let Ok(mut last) = cache.state.last_text.lock() {
         *last = Some((stamp.fields, at, std::sync::Arc::clone(&text)));
     }
     Ok(text)
@@ -4271,7 +4301,7 @@ fn canonical_source(cache: &ParseCache, source: &str) -> String {
             .then(|| std::env::current_dir().ok())
             .flatten(),
     );
-    if let Ok(last) = cache.last_canonical.lock()
+    if let Ok(last) = cache.state.last_canonical.lock()
         && let Some((held, answered)) = last.as_ref()
         && *held == asked
     {
@@ -4281,7 +4311,7 @@ fn canonical_source(cache: &ParseCache, source: &str) -> String {
         |_| source.to_owned(),
         |path| path.to_string_lossy().into_owned(),
     );
-    if let Ok(mut last) = cache.last_canonical.lock() {
+    if let Ok(mut last) = cache.state.last_canonical.lock() {
         *last = Some((asked, answered.clone()));
     }
     answered
@@ -4329,6 +4359,7 @@ fn parse_ungated_with(
     grammar: Grammar,
 ) -> Result<Config> {
     cache
+        .state
         .parses
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // THE COMMON CASE COSTS ONE PARSE, and it used to cost three.
@@ -5573,7 +5604,7 @@ mod tests {
         // The case's own value, filed in its own store and OFF until the case
         // switches it (AU26): no other case's switch reaches it.
         let cache = ParseCache {
-            on: std::sync::atomic::AtomicBool::new(false),
+            state: std::sync::Arc::new(State::new(false)),
             ..held_cache()
         };
         let entry = parse_cache_path(&cache, "batten.toml").expect("the case's own directory");
@@ -5691,8 +5722,8 @@ mod tests {
 
     /// Forget both of `cache`'s read memos, so the next read answers from disk.
     fn forget_reads(cache: &ParseCache) {
-        *cache.last_text.lock().unwrap() = None;
-        *cache.last_digest.lock().unwrap() = None;
+        *cache.state.last_text.lock().unwrap() = None;
+        *cache.state.last_digest.lock().unwrap() = None;
     }
 
     /// [`read_text`] with the clock reading `at`.
@@ -5715,6 +5746,7 @@ mod tests {
         let dir = path.parent().unwrap().to_path_buf();
         let slices = || {
             cache
+                .state
                 .forge_slices
                 .load(std::sync::atomic::Ordering::Relaxed)
         };
@@ -5776,7 +5808,7 @@ mod tests {
             &parse,
         );
         forget_reads(cache);
-        *cache.last_parse.lock().unwrap() = None;
+        *cache.state.last_parse.lock().unwrap() = None;
         path
     }
 
@@ -7409,6 +7441,30 @@ mod tests {
             declared.map(|forge| forge.credential_names),
             Some(vec![String::from("BATTEN_FORGE_ALONE")]),
             "the forge is still declared"
+        );
+    }
+
+    /// A CLONE IS THE SAME RUN (AU30): a parse through a clone counts into the
+    /// run's own count and is remembered for the run, and the clone reads the
+    /// environment the run states — what a blocking thread handed the run's
+    /// cache needs, where the process default read the process's.
+    #[test]
+    fn a_clone_counts_into_its_runs_parses_and_reads_its_environment() {
+        let cache = ParseCache::off().with_host_env(
+            batten_ambient::host::HostEnv::default()
+                .sealed()
+                .set("BATTEN_CLONE_CASE", "stated"),
+        );
+        let clone = cache.clone();
+        let text = "version = 1\n# a-clone-is-the-same-run\n";
+        let before = cache.parses();
+        parse_shared(&clone, text, "clone.toml").unwrap();
+        assert_eq!(cache.parses(), before + 1, "the clone's parse is the run's");
+        parse_shared(&cache, text, "clone.toml").unwrap();
+        assert_eq!(cache.parses(), before + 1, "and the run remembers it");
+        assert_eq!(
+            clone.env().var("BATTEN_CLONE_CASE").as_deref(),
+            Some("stated")
         );
     }
 
