@@ -23622,7 +23622,7 @@ fn run_registered_runner(
         }
         return Ok(ExitCode::Internal);
     }
-    let run = match mutate::run_registered(root, registry, &changed, kind, shard) {
+    let run = match mutate::run_registered(&cache.env(), root, registry, &changed, kind, shard) {
         Ok(run) => run,
         Err(reason) => {
             writeln!(err, "::error:: mutate: {reason}")?;

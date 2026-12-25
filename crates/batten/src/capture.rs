@@ -2859,17 +2859,16 @@ pub fn spawned<C>(
 /// are the caller's to set on the result.
 #[must_use]
 pub fn on_runtime(command: &std::process::Command) -> compio::process::Command {
-    let mut built = batten_ambient::process::compio_declared(command.get_program());
+    // THE COMMAND'S OWN ENVIRONMENT, AND ONLY IT (CLOUD-2904 AU30): the door
+    // that built `command` already stated its run's environment on it, a
+    // sealed one's host names removed one by one, so `get_envs` holds all of
+    // it. Re-reading the process slot here put another run's names on this
+    // run's child.
+    let mut built = batten_ambient::process::compio_declared_in(
+        &batten_ambient::host::HostEnv::open(),
+        command.get_program(),
+    );
     built.args(command.get_args());
-    // THE CALLER'S STATED HOST FIRST (CLOUD-2904), the command's own names
-    // over it: a scope answers only this process's reads, so a suite an
-    // in-process seed started recorded its reach under the real state home.
-    for (name, value) in batten_ambient::host::overrides() {
-        match value {
-            Some(value) => built.env(name, value),
-            None => built.env_remove(name),
-        };
-    }
     for (name, value) in command.get_envs() {
         match value {
             Some(value) => built.env(name, value),
@@ -4175,6 +4174,41 @@ pub fn prune(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A CHILD REBUILT ON THE RUNTIME KEEPS ITS RUN'S ENVIRONMENT (CLOUD-2904
+    /// AU30): the rebuilt command carries what the run's door stated, and
+    /// none of what the process slot states. Read off the builder, so nothing
+    /// runs.
+    ///
+    /// Fails by: `on_runtime` stating the process slot under the command's
+    /// own names, so a run's child took a name only another run stated.
+    #[test]
+    fn a_rebuilt_child_keeps_its_runs_environment_and_no_other() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("BATTEN_REBUILT_RUN", "run");
+        let process = batten_ambient::host::HostEnv::default()
+            .set("BATTEN_REBUILT_RUN", "process")
+            .set("BATTEN_REBUILT_PROCESS_ONLY", "process");
+        let envs = batten_ambient::host::with_env(process, || {
+            let command = batten_ambient::process::declared_in(&run, "true");
+            on_runtime(&command)
+                .get_envs()
+                .map(|(name, value)| {
+                    (
+                        name.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        });
+        assert_eq!(envs["BATTEN_REBUILT_RUN"].as_deref(), Some("run"));
+        assert_eq!(
+            envs.get("BATTEN_REBUILT_PROCESS_ONLY"),
+            None,
+            "a name only the process states never reaches the run's child"
+        );
+    }
 
     /// A STREAM PAST ITS PIPE'S CAPACITY BESIDE A QUIET ONE drains to the end:
     /// the writer holds the quiet pipe open until the loud one is written, as

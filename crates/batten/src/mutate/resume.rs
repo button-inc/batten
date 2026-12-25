@@ -4274,13 +4274,17 @@ fn dependency_key(
 /// Run one case: its exit code, and whether the case itself said it (an
 /// exit, never a signal or a timeout).
 fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
+    // THE RECORDER CHILD'S OWN PROCESS (CLOUD-2904 AU30): this runs inside
+    // the child a sweep started, whose environment is the one it was handed.
+    let own = batten_ambient::host::HostEnv::open();
     let ran = super::spawn_command(
+        &own,
         (
             &std::env::current_dir()?,
             super::Program::Test(program),
             rest,
         ),
-        case_plan(super::inherited()),
+        case_plan(super::inherited(&own)),
         super::runner_bound(),
         (super::Said::Streamed, None),
     )?;

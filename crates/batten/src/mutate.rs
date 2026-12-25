@@ -1822,12 +1822,24 @@ fn command_verdict(ran: &Ran) -> Verdict {
 /// The `command` runner (CLOUD-2211): the committed argv once, over every owned
 /// source, in the checkout. The tool owns its own staging, and `$MUTANT_SHARD`
 /// reaches it through the inherited environment unchanged.
-fn run_command(root: &Path, registry: &Registry, sources: &[String]) -> Result<Option<Finding>> {
+fn run_command(
+    host_env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    registry: &Registry,
+    sources: &[String],
+) -> Result<Option<Finding>> {
     let Some((program, args)) = registry.command.split_first() else {
         bail!("mutate: `command` is registered and `[mutate] command` declares no argv");
     };
     let args: Vec<String> = args.iter().chain(sources).cloned().collect();
-    let ran = spawn(root, Program::Command(program), &args, &[], runner_bound())?;
+    let ran = spawn(
+        host_env,
+        root,
+        Program::Command(program),
+        &args,
+        &[],
+        runner_bound(),
+    )?;
     let verdict = command_verdict(&ran);
     Ok(verdict.is_finding().then(|| Finding {
         gate: RunnerKind::Command.id().to_owned(),
@@ -1846,6 +1858,7 @@ fn run_command(root: &Path, registry: &Registry, sources: &[String]) -> Result<O
 /// The `command` runner cannot be spawned; a `shard` that is not `k/n` with
 /// `k < n`, which [`shard_parsed`] never yields.
 pub fn run_registered(
+    host_env: &batten_ambient::host::HostEnv,
     root: &Path,
     registry: &Registry,
     changed: &std::collections::BTreeSet<String>,
@@ -1876,7 +1889,7 @@ pub fn run_registered(
     if kind == RunnerKind::Command && !sources.is_empty() {
         result
             .findings
-            .extend(run_command(root, registry, &sources)?);
+            .extend(run_command(host_env, root, registry, &sources)?);
     }
     Ok(result)
 }
@@ -2294,6 +2307,7 @@ use crate::own_image::running_image;
 
 /// Run a program to completion in `dir`, capturing what it said.
 fn spawn(
+    host_env: &batten_ambient::host::HostEnv,
     dir: &Path,
     program: Program<'_>,
     args: &[String],
@@ -2305,7 +2319,7 @@ fn spawn(
     // reader of that distinction one level below the one that owns it.
     bound: std::time::Duration,
 ) -> Result<Ran> {
-    spawn_as(dir, program, args, env, bound, Said::Captured)
+    spawn_as(host_env, dir, program, args, env, bound, Said::Captured)
 }
 
 /// Where a spawned program's output goes.
@@ -2338,6 +2352,7 @@ impl Said {
 }
 
 fn spawn_as(
+    host_env: &batten_ambient::host::HostEnv,
     dir: &Path,
     program: Program<'_>,
     args: &[String],
@@ -2345,12 +2360,13 @@ fn spawn_as(
     bound: std::time::Duration,
     said: Said,
 ) -> Result<Ran> {
-    spawn_scrubbed(dir, program, args, env, bound, said, scrubbed)
+    spawn_scrubbed((host_env, dir), program, args, env, bound, said, scrubbed)
 }
 
 /// [`spawn_as`] for a suite run, which inherits no `NEXTEST_*` or `MUTANT_*`
 /// ([`suite_scrubbed`]).
 fn spawn_suite(
+    host_env: &batten_ambient::host::HostEnv,
     dir: &Path,
     program: Program<'_>,
     args: &[String],
@@ -2360,13 +2376,14 @@ fn spawn_suite(
 ) -> Result<Ran> {
     // THE SUITE NAMES WHO IT RUNS FOR, so a SIGKILL of this process ends it
     // too ([`watch_owner_as`]).
-    spawn_suite_beside((dir, program, args), env, bound, (said, None))
+    spawn_suite_beside(host_env, (dir, program, args), env, bound, (said, None))
 }
 
 /// [`spawn_suite`] with `beside` run on the suite's runtime for as long as the
 /// suite runs (CLOUD-3135): a watcher of what it writes is a task, never a
 /// thread beside it.
 fn spawn_suite_beside(
+    host_env: &batten_ambient::host::HostEnv,
     (dir, program, args): (&Path, Program<'_>, &[String]),
     env: &[(String, String)],
     bound: std::time::Duration,
@@ -2375,21 +2392,23 @@ fn spawn_suite_beside(
     // THE SUITE NAMES WHO IT RUNS FOR, so a SIGKILL of this process ends it
     // too ([`watch_owner_as`]).
     spawn_command(
+        host_env,
         (dir, program, args),
-        suite_plan(env, inherited()),
+        suite_plan(env, inherited(host_env)),
         bound,
         said,
     )
 }
 
 /// The names this process inherited: what a spawn scrubs from ([`Scrub`]).
-fn inherited() -> Vec<String> {
+fn inherited(host_env: &batten_ambient::host::HostEnv) -> Vec<String> {
     // AND EVERY NAME A SCOPED ENVIRONMENT SETS (#1276): the door hands those to
     // each child too, so a name set only in scope escaped the scrub.
-    let mut names: Vec<String> = batten_ambient::host::vars_os()
+    let mut names: Vec<String> = host_env
+        .vars_os()
         .filter_map(|(key, _)| key.into_string().ok())
         .collect();
-    for (name, value) in batten_ambient::host::overrides() {
+    for (name, value) in host_env.stated() {
         if value.is_some() && !names.contains(&name) {
             names.push(name);
         }
@@ -2415,7 +2434,7 @@ static SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 
 /// [`spawn_as`] with `scrub` naming the inherited variables to remove.
 fn spawn_scrubbed(
-    dir: &Path,
+    (host_env, dir): (&batten_ambient::host::HostEnv, &Path),
     program: Program<'_>,
     args: &[String],
     env: &[(String, String)],
@@ -2424,8 +2443,9 @@ fn spawn_scrubbed(
     scrub: Scrub,
 ) -> Result<Ran> {
     spawn_command(
+        host_env,
         (dir, program, args),
-        env_plan(env, (scrub, inherited())),
+        env_plan(env, (scrub, inherited(host_env))),
         bound,
         (said, None),
     )
@@ -2452,6 +2472,7 @@ struct EnvPlan {
 /// Run `program` with `args` in `dir`, its environment as `plan` says,
 /// under `bound`, its output as `said` asks: the module's one spawn site.
 fn spawn_command(
+    host_env: &batten_ambient::host::HostEnv,
     (dir, program, args): (&Path, Program<'_>, &[String]),
     plan: EnvPlan,
     bound: std::time::Duration,
@@ -2459,7 +2480,7 @@ fn spawn_command(
 ) -> Result<Ran> {
     SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let program = program.name();
-    let mut command = batten_ambient::process::declared(program);
+    let mut command = batten_ambient::process::declared_in(host_env, program);
     command.args(args).current_dir(dir);
     for key in plan.removed {
         command.env_remove(key);
@@ -3502,6 +3523,7 @@ struct Selection {
 /// instance's clock into the shared type would make the generic harness carry a
 /// concern only `mutate` has, which is the drift the extraction removed.
 fn spawn_arm(
+    host_env: &batten_ambient::host::HostEnv,
     arm: &crate::arm::Arm,
     env: &[(String, String)],
     bound: std::time::Duration,
@@ -3510,7 +3532,14 @@ fn spawn_arm(
         .argv
         .split_first()
         .ok_or_else(|| anyhow::anyhow!("mutate: arm {} names no program.", arm.id))?;
-    spawn(&arm.cwd, Program::Suite(program), args, env, bound)
+    spawn(
+        host_env,
+        &arm.cwd,
+        Program::Suite(program),
+        args,
+        env,
+        bound,
+    )
 }
 
 /// Run a gate's suite against the staged tree, filtered to `want` where its
@@ -3594,7 +3623,14 @@ fn run_row_suite(
         // timed run to report.
         let module = dir.join(tofu_module(path).0);
         let init = ["init", "-backend=false", "-input=false", "-no-color"].map(String::from);
-        let _ = spawn(&module, Program::Suite("tofu"), &init, &env, build_bound());
+        let _ = spawn(
+            &cache.env(),
+            &module,
+            Program::Suite("tofu"),
+            &init,
+            &env,
+            build_bound(),
+        );
     }
     // THE DECLARED SUITE'S OWN BINARY, read off the recorded `cargo metadata`,
     // so a case of the same name in another target is never selected.
@@ -3628,7 +3664,7 @@ fn run_row_suite(
         stdin: None,
         env: env.iter().cloned().collect(),
     };
-    let Ok(ran) = spawn_arm(&arm, &env, suite_bound(cache, suite)) else {
+    let Ok(ran) = spawn_arm(&cache.env(), &arm, &env, suite_bound(cache, suite)) else {
         return Selection {
             reach: Reach::Unspawned,
             ..Selection::default()
@@ -7007,6 +7043,7 @@ pub fn exactly(name: &str) -> String {
 ///
 /// A `runner` that cannot be spawned.
 pub fn cargo_mutant_in_place(
+    host_env: &batten_ambient::host::HostEnv,
     (tree, runner): (&Path, &Path),
     (listed, own): (Option<&Path>, &Path),
     (name, filter): (&str, Option<&str>),
@@ -7019,6 +7056,7 @@ pub fn cargo_mutant_in_place(
     );
     let runner = runner.to_string_lossy();
     let ran = spawn_as(
+        host_env,
         tree,
         Program::Command(&runner),
         &args,
@@ -7658,6 +7696,22 @@ mod tests {
         assert_eq!(Said::Streamed.stderr_echo(), Echo::Shown);
     }
 
+    /// A SWEEP SCRUBS WHAT ITS RUN HANDS ITS CHILD, NOT WHAT THE PROCESS
+    /// HOLDS (CLOUD-2904 AU30): the inherited names are the run's environment,
+    /// stated names included, and none the process slot alone states.
+    ///
+    /// Fails by: `inherited` reading the process slot, so a run's scrub list
+    /// carried another run's names and missed its own.
+    #[test]
+    fn the_inherited_names_are_the_runs_own() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("NEXTEST_PROFILE", "run");
+        let process = batten_ambient::host::HostEnv::default().set("MUTANT_PROCESS_ONLY", "1");
+        let names = batten_ambient::host::with_env(process, || inherited(&run));
+        assert_eq!(names, vec!["NEXTEST_PROFILE".to_owned()]);
+    }
+
     /// The staged copy is trusted, beside whatever the caller already trusted.
     ///
     /// Fails by: the staged root dropped, or an inherited list replaced.
@@ -8264,7 +8318,11 @@ mod tests {
             }
             let ran = batten_ambient::host::with_env(scope, || {
                 spawn_scrubbed(
-                    Path::new("."),
+                    (
+                        &batten_ambient::host::current()
+                            .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                        Path::new("."),
+                    ),
                     Program::Command("env"),
                     &[],
                     &[],
@@ -10564,6 +10622,8 @@ mod tests {
         let changed = std::collections::BTreeSet::new();
         let run = |shard| {
             run_registered(
+                &batten_ambient::host::current()
+                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
                 &root,
                 &Registry::default(),
                 &changed,
@@ -10585,6 +10645,7 @@ mod tests {
         put(&root, "elsewhere/x.rs", "fn f() {}\n");
         let changed = std::collections::BTreeSet::from([String::from("elsewhere/x.rs")]);
         let declared = run_registered(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             &root,
             &Registry::default(),
             &changed,
@@ -10595,6 +10656,7 @@ mod tests {
         assert_eq!((declared.sources, declared.findings), (1, Vec::new()));
         let owned = Registry::parse("cargo-mutants=elsewhere/*.rs").expect("parses");
         let cargo_mutants = run_registered(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             &root,
             &owned,
             &changed,
@@ -10633,7 +10695,15 @@ mod tests {
                 "head -c 200000 /dev/zero | tr '\\0' o; echo; head -c 200000 /dev/zero | tr '\\0' e >&2",
             ),
         ];
-        let ran = spawn(&dir, Program::Suite("sh"), &chatty, &[], bound).expect("sh runs");
+        let ran = spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &dir,
+            Program::Suite("sh"),
+            &chatty,
+            &[],
+            bound,
+        )
+        .expect("sh runs");
         assert_eq!(ran.outcome, Outcome::Passed, "the run is not deadlocked");
         assert_eq!(ran.stdout.trim_end().len(), 200_000);
         assert!(!ran.stdout.contains('e'));
@@ -10847,6 +10917,7 @@ mod tests {
         let dir = crate::scratch::scratch("mutate-suite-exits");
         let bound = std::time::Duration::from_secs(60);
         let made = spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             &dir,
             Program::Suite("mkfifo"),
             &[String::from("held")],
@@ -10865,6 +10936,8 @@ mod tests {
             move || crate::fsio::stream::source_text(&fifo),
             || {
                 spawn(
+                    &batten_ambient::host::current()
+                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
                     &dir,
                     Program::Suite("sh"),
                     &[
@@ -10903,6 +10976,7 @@ mod tests {
         }
         let dir = crate::scratch::scratch("mutate-held-pipe");
         let ran = spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             &dir,
             Program::Suite("sh"),
             &[
@@ -10937,6 +11011,7 @@ mod tests {
         let dir = crate::scratch::scratch("mutate-sweep");
         let bound = std::time::Duration::from_secs(60);
         let made = spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             &dir,
             Program::Suite("mkfifo"),
             &[String::from("ready")],
@@ -10953,6 +11028,8 @@ mod tests {
         let (ran, ()) = batten_ambient::thread::both(
             move || {
                 spawn(
+                    &batten_ambient::host::current()
+                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
                     &suite,
                     Program::Suite("sh"),
                     &[
@@ -10997,6 +11074,8 @@ mod tests {
         // probe and the listing compile on every target the case is built for.
         let kill = |args: &[&str]| {
             spawn(
+                &batten_ambient::host::current()
+                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
                 dir,
                 Program::Suite("kill"),
                 &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
@@ -11016,6 +11095,7 @@ mod tests {
             kill(&["-0", "--", &format!("-{leader}")])
         };
         let rows = spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             dir,
             Program::Suite("ps"),
             &[

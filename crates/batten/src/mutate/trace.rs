@@ -1189,6 +1189,8 @@ mod tests {
                 .map(ToOwned::to_owned)
                 .to_vec();
                 let probe = crate::mutate::spawn(
+                    &batten_ambient::host::current()
+                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
                     &std::env::current_dir().unwrap(),
                     crate::mutate::Program::Tracer(&strace),
                     &args,

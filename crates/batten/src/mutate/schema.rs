@@ -5236,12 +5236,13 @@ const RECORD_SCRUB: super::Scrub = super::suite_scrubbed;
 /// The one JSON document cargo run in `work` with `args` prints, written to
 /// `into`; `None` where cargo failed or printed none.
 fn cargo_document(
+    host_env: &batten_ambient::host::HostEnv,
     work: &std::path::Path,
     args: &[String],
     into: &std::path::Path,
 ) -> Option<String> {
     let ran = super::spawn_scrubbed(
-        work,
+        (host_env, work),
         super::Program::Cargo,
         args,
         &[],
@@ -5262,6 +5263,7 @@ fn cargo_document(
 ///
 /// The list or the metadata could not be taken: the build did not finish.
 fn suite_binaries(
+    host_env: &batten_ambient::host::HostEnv,
     (work, target, state): (&std::path::Path, &std::path::Path, &std::path::Path),
     packages: &BTreeSet<&str>,
 ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
@@ -5283,8 +5285,9 @@ fn suite_binaries(
     list.extend(cargo_dirs(target));
     let binaries = state.join("reach-binaries.json");
     let metadata = state.join("reach-cargo-metadata.json");
-    let listed = cargo_document(work, &list, &binaries).is_some()
+    let listed = cargo_document(host_env, work, &list, &binaries).is_some()
         && cargo_document(
+            host_env,
             work,
             &["metadata", "--format-version", "1", "--no-deps"].map(String::from),
             &metadata,
@@ -5301,6 +5304,7 @@ fn suite_binaries(
 /// full list over the binaries [`suite_binaries`] listed, which runs each
 /// binary's own list and builds nothing. `None` where it cannot be taken.
 fn listed_cases(
+    host_env: &batten_ambient::host::HostEnv,
     work: &std::path::Path,
     state: &std::path::Path,
     (binaries, metadata): (&std::path::Path, &std::path::Path),
@@ -5322,7 +5326,7 @@ fn listed_cases(
         list.extend([flag.to_owned(), path.to_string_lossy().into_owned()]);
     }
     let out = state.join("reach-cases.json");
-    cargo_document(work, &list, &out)?;
+    cargo_document(host_env, work, &list, &out)?;
     let document: batten_facts::json::Value = batten_facts::json::from_reader(
         std::io::BufReader::new(crate::fsio::stream::open(&out).ok()?),
     )
@@ -5445,12 +5449,13 @@ fn reach_args(
 /// run to reuse. Best effort: `None` leaves each run to build as it always did,
 /// which is slower and never wrong.
 fn record_reuse(
+    host_env: &batten_ambient::host::HostEnv,
     (work, target, state): (&std::path::Path, &std::path::Path, &std::path::Path),
     mutants: &[Listed],
     (tree, known): (&str, &Known),
 ) -> Option<Reuse> {
     record_reuse_with((target, state), mutants, (tree, known), |args, into| {
-        cargo_document(work, args, into)
+        cargo_document(host_env, work, args, into)
     })
 }
 
@@ -5665,6 +5670,7 @@ fn judge_run(
     // KEPT, NEVER ECHOED: the verdict is the report and an error keeps its
     // words below, so the run's output is shown nowhere ([`super::Said::Kept`]).
     let ran = super::spawn_suite(
+        &cache.env(),
         judging.work,
         super::Program::Cargo,
         &args,
@@ -6898,7 +6904,13 @@ fn record(test: &[String]) -> anyhow::Result<u8> {
     // THE RECORDER IS ITS OWN PROCESS, THE CASE'S WRAPPER: no run's value
     // crosses into it, so it files into the disk's stores, which the sweep that
     // spawned it reads back.
-    record_into(&batten_facts::unit_store::OnDisk, &base, test, tree)
+    record_into(
+        &batten_ambient::host::HostEnv::open(),
+        &batten_facts::unit_store::OnDisk,
+        &base,
+        test,
+        tree,
+    )
 }
 
 /// Leave `case`'s finished record under `base` as the recorder leaves one
@@ -6946,6 +6958,7 @@ pub fn write_case_record(
 /// caller so a case under test chooses it rather than inheriting the
 /// recorder's own.
 fn record_into(
+    host_env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     test: &[String],
@@ -6987,6 +7000,7 @@ fn record_into(
     let trace = dir.join(TRACE);
     let run = |traced: Option<&str>| match traced {
         Some(strace) => super::spawn_as(
+            host_env,
             &cwd,
             super::Program::Tracer(strace),
             &trace::trace_args(&trace, program, rest),
@@ -6995,6 +7009,7 @@ fn record_into(
             super::Said::Streamed,
         ),
         None => super::spawn_as(
+            host_env,
             &cwd,
             super::Program::Test(program),
             rest,
@@ -8950,6 +8965,7 @@ impl Suite for Cargo {
         let args = super::cargo_mutants_argv((diff, None), ["--list", "--json"].map(String::from));
         let runner = runner.to_string_lossy();
         let ran = super::spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             root,
             super::Program::Command(&runner),
             &args,
@@ -8971,6 +8987,7 @@ impl Suite for Cargo {
         env: &[(String, String)],
     ) -> anyhow::Result<super::Ran> {
         super::spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             work,
             super::Program::Cargo,
             args,
@@ -8984,7 +9001,11 @@ impl Suite for Cargo {
         dirs: (&std::path::Path, &std::path::Path, &std::path::Path),
         packages: &BTreeSet<&str>,
     ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
-        suite_binaries(dirs, packages)
+        suite_binaries(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            dirs,
+            packages,
+        )
     }
 
     fn cases(
@@ -8993,12 +9014,18 @@ impl Suite for Cargo {
         state: &std::path::Path,
         listed: (&std::path::Path, &std::path::Path),
     ) -> Option<BTreeSet<Case>> {
-        listed_cases(work, state, listed)
+        listed_cases(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            work,
+            state,
+            listed,
+        )
     }
 
     fn runner_answers(&self, root: &std::path::Path) -> bool {
         let args = ["nextest", "--version"].map(String::from);
         super::spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             root,
             super::Program::Cargo,
             &args,
@@ -9017,6 +9044,7 @@ impl Suite for Cargo {
         let mut args = vec![String::from("test"), String::from("--no-run")];
         args.extend_from_slice(features);
         super::spawn(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             work,
             super::Program::Cargo,
             &args,
@@ -9032,9 +9060,17 @@ impl Suite for Cargo {
         env: &[(String, String)],
     ) -> Option<(String, String)> {
         let document = |args: &[String]| {
-            let ran = super::spawn(work, super::Program::Cargo, args, env, super::build_bound())
-                .ok()
-                .filter(super::Ran::passed)?;
+            let ran = super::spawn(
+                &batten_ambient::host::current()
+                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                work,
+                super::Program::Cargo,
+                args,
+                env,
+                super::build_bound(),
+            )
+            .ok()
+            .filter(super::Ran::passed)?;
             ran.stdout
                 .lines()
                 .find(|line| line.starts_with('{'))
@@ -9065,6 +9101,7 @@ impl Suite for Cargo {
         watching: Option<crate::capture::Watching<'_>>,
     ) -> anyhow::Result<super::Ran> {
         super::spawn_suite_beside(
+            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
             (work, super::Program::Cargo, args),
             env,
             super::runner_bound(),
@@ -14352,7 +14389,7 @@ fn handback_run(
         return Ok(Err(Verdict::NoRoom));
     }
     match synced_run(live, tree, || {
-        run_from_own_line((handback, state), mutant, filter, bound)
+        run_from_own_line(&cache.env(), (handback, state), mutant, filter, bound)
     }) {
         Ok(outcome) => {
             say_siblings(cache, &state.join("classic-out"), &mutant.name, out)?;
@@ -14780,6 +14817,7 @@ fn judge_handbacks(
 /// The mirror's copy of its file cannot be read or holds no such line, the
 /// diff cannot be written, or `runner` cannot be spawned.
 fn run_from_own_line(
+    host_env: &batten_ambient::host::HostEnv,
     (handback, state): (&Handback<'_>, &std::path::Path),
     mutant: &Listed,
     filter: Option<&str>,
@@ -14792,6 +14830,7 @@ fn run_from_own_line(
         .ok_or_else(|| anyhow::anyhow!("{} has no line {line} for {}", mutant.file, mutant.name))?;
     crate::durable::replace(&target, diff)?;
     super::cargo_mutant_in_place(
+        host_env,
         (&tree, handback.runner),
         (handback.diff, &target),
         (&mutant.name, filter),
@@ -15504,7 +15543,7 @@ fn announce_reuse(
     let tree = tree_digest(work)?;
     let (reuse, how) = match restore(stores, state, &tree) {
         Some(reuse) => (Some(reuse), "reuse the packed build's binaries"),
-        None => match record_reuse((work, target, state), mutants, (&tree, known)) {
+        None => match record_reuse(&cache.env(), (work, target, state), mutants, (&tree, known)) {
             Some(reuse) => (Some(reuse), "reuse the clean build's binaries"),
             None => (None, "rebuild-check the clean build's binaries"),
         },
@@ -20680,7 +20719,15 @@ mod tests {
         std::fs::create_dir_all(base.join(&key)).unwrap();
         std::fs::write(base.join(&key).join(DONE), "0").unwrap();
         assert_eq!(
-            record_into(&batten_facts::unit_store::OnDisk, &base, &test, None).unwrap(),
+            record_into(
+                &batten_ambient::host::current()
+                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &batten_facts::unit_store::OnDisk,
+                &base,
+                &test,
+                None
+            )
+            .unwrap(),
             0,
             "skipped"
         );
@@ -20694,7 +20741,14 @@ mod tests {
         std::fs::write(base.join(&key).join(DONE), "101").unwrap();
         assert!(
             !matches!(
-                record_into(&batten_facts::unit_store::OnDisk, &base, &test, None),
+                record_into(
+                    &batten_ambient::host::current()
+                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                    &batten_facts::unit_store::OnDisk,
+                    &base,
+                    &test,
+                    None
+                ),
                 Ok(0)
             ),
             "a red record with no failure line runs again"
@@ -20702,7 +20756,15 @@ mod tests {
         std::fs::write(base.join(&key).join(DONE), "101").unwrap();
         std::fs::write(base.join(&key).join(FAILURE), "the line").unwrap();
         assert_eq!(
-            record_into(&batten_facts::unit_store::OnDisk, &base, &test, None).unwrap(),
+            record_into(
+                &batten_ambient::host::current()
+                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &batten_facts::unit_store::OnDisk,
+                &base,
+                &test,
+                None
+            )
+            .unwrap(),
             0,
             "red, skipped"
         );
@@ -20713,7 +20775,14 @@ mod tests {
         // exit. Only the skip answers a clean 0.
         assert!(
             !matches!(
-                record_into(&batten_facts::unit_store::OnDisk, &base, &test, None),
+                record_into(
+                    &batten_ambient::host::current()
+                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                    &batten_facts::unit_store::OnDisk,
+                    &base,
+                    &test,
+                    None
+                ),
                 Ok(0)
             ),
             "run again"
@@ -22093,7 +22162,15 @@ mod tests {
         );
         let test = [String::from("sh"), String::from("-c"), script];
         assert_eq!(
-            record_into(&batten_facts::unit_store::OnDisk, &base, &test, None).unwrap(),
+            record_into(
+                &batten_ambient::host::current()
+                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &batten_facts::unit_store::OnDisk,
+                &base,
+                &test,
+                None
+            )
+            .unwrap(),
             0
         );
         assert_eq!(
