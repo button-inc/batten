@@ -477,6 +477,9 @@ pub enum Step {
         terminal: String,
         /// The replacement, `$<method>` for each method's argument.
         to: String,
+        /// Only inside these functions, when any are named.
+        #[serde(default)]
+        within: Vec<String>,
     },
     /// Every call of a macro named in `from` respelled by `to`, whose `$args`
     /// is the call's arguments and `$,args` is `, ` and them or nothing
@@ -701,6 +704,30 @@ fn respell_leading(
 /// A recipe's list of names as the borrowed slices a primitive takes.
 fn strs(list: &[String]) -> Vec<&str> {
     list.iter().map(String::as_str).collect()
+}
+
+/// A `collapse-chain` step applied to `text`; any other step leaves it as is.
+fn collapse_step(
+    step: &Step,
+    text: &str,
+    edition: crate::codemod::Edition,
+) -> Result<String, crate::codemod::CouldNotLook> {
+    let Step::CollapseChain {
+        root,
+        methods,
+        terminal,
+        to,
+        within,
+    } = step
+    else {
+        return Ok(text.to_owned());
+    };
+    crate::codemod::collapse_chain_within(
+        text,
+        edition,
+        (root, &strs(methods), terminal),
+        (to, &strs(within)),
+    )
 }
 
 /// `pair-arguments` applied to each named function in turn.
@@ -948,15 +975,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             Step::ChainFlags { method, flags, to } => {
                 chain_flags(&text, edition, method, (flags, to))?
             }
-            Step::CollapseChain {
-                root,
-                methods,
-                terminal,
-                to,
-            } => {
-                let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
-                crate::codemod::collapse_chain(&text, edition, (root, &methods, terminal), to)?
-            }
+            Step::CollapseChain { .. } => collapse_step(step, &text, edition)?,
             Step::AddLeadingArgument {
                 functions,
                 param,
@@ -1244,17 +1263,13 @@ fn based_step(step: &Step, base: &str) -> Step {
             flags: flags.clone(),
             to: spell(to),
         },
-        Step::CollapseChain {
-            root,
-            methods,
-            terminal,
-            to,
-        } => Step::CollapseChain {
-            root: root.clone(),
-            methods: methods.clone(),
-            terminal: terminal.clone(),
-            to: spell(to),
-        },
+        Step::CollapseChain { to, .. } => {
+            let mut based = step.clone();
+            if let Step::CollapseChain { to: spelled, .. } = &mut based {
+                *spelled = spell(to);
+            }
+            based
+        }
         Step::RedirectChainRoot {
             root,
             methods,

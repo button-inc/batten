@@ -56,6 +56,63 @@ fn a_rename_changes_only_the_edited_token() {
     );
 }
 
+/// Fails by: `within` ignored, so the chain a case spells for its own fixture
+/// collapses with the methods' chain; or a named function's chain kept, a
+/// method named in `within` matched only at the top level and not inside an
+/// `impl`, or a nested closure inside a named function skipped.
+#[test]
+fn a_chain_collapses_only_inside_the_functions_named() {
+    let source = "\
+impl Suite for Real {
+    fn list(&self) -> Ran {
+        spawn(&current().unwrap_or_else(open), \"list\")
+    }
+    fn run(&self) -> Ran {
+        let go = || spawn(&host::current().unwrap_or_else(open), \"run\");
+        go()
+    }
+}
+fn a_case() {
+    record(&current().unwrap_or_else(open));
+}
+fn lister() -> Ran {
+    spawn(&current().unwrap_or_else(open), \"list\")
+}
+";
+    let edited = codemod::collapse_chain_within(
+        source,
+        Edition::E2024,
+        ("current", &[], "unwrap_or_else"),
+        ("self.env()", &["list", "run"]),
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        source
+            .replacen(
+                "spawn(&current().unwrap_or_else(open), \"list\")",
+                "spawn(&self.env(), \"list\")",
+                1
+            )
+            .replacen(
+                "spawn(&host::current().unwrap_or_else(open), \"run\")",
+                "spawn(&self.env(), \"run\")",
+                1
+            )
+    );
+    assert_eq!(
+        codemod::collapse_chain_within(
+            &edited,
+            Edition::E2024,
+            ("current", &[], "unwrap_or_else"),
+            ("self.env()", &["list", "run"]),
+        )
+        .unwrap(),
+        edited,
+        "a second pass rewrites nothing"
+    );
+}
+
 /// Fails by: a chain collapsed that calls a method outside the set (`.env`),
 /// repeats one, misses one, or starts from another root; an argument's text
 /// not carried verbatim; or a chain nested in another's argument edited under

@@ -920,7 +920,9 @@ pub fn run(
         .unwrap_or_else(|| config::ParseCache::process());
     let mut input = input::Input::new(stdin, boot_time, disk);
     // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED
-    // (CLOUD-2904 AU15), never a process-wide slot.
+    // (CLOUD-2904 AU15), never a process-wide slot; its real tools spawn under
+    // the run's environment (AU24).
+    let suite = suite.on(cache.env().into_owned());
     let run_suite = &suite;
     // THE RUN'S FORGE, likewise a value (CLOUD-2904 AU19), never a thread's.
     // ITS `[forge]` ROW IS THE RUN'S TOO (CLOUD-2904): read here from the

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "1a62890bead3f0b3b493f08204d5e0b9118e74bad911dea56a947a58d596b142" }
+engine = { source = "0c620503d035338053c335b0bdac4666d540277d8898c1eb8f5e5cdff60550fd" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23551,3 +23551,11 @@ file = "crates/batten-codemods/recipes/provision-cache-takes-the-runs-cache.toml
 [[codemod]]
 name = "sweep-overlay-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/sweep-overlay-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "real-suite-spawns-under-its-runs-environment"
+file = "crates/batten-codemods/recipes/real-suite-spawns-under-its-runs-environment.toml"
+
+[[codemod]]
+name = "real-suite-is-a-value"
+file = "crates/batten-codemods/recipes/real-suite-is-a-value.toml"

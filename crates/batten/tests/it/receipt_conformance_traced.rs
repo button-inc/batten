@@ -340,7 +340,7 @@ struct Recording(std::path::PathBuf);
 
 impl batten::mutate::schema::Suite for Recording {
     fn list(&self, runner: &Path, root: &Path, diff: Option<&Path>) -> anyhow::Result<String> {
-        let printed = batten::mutate::schema::Cargo.list(runner, root, diff)?;
+        let printed = batten::mutate::schema::Cargo::default().list(runner, root, diff)?;
         std::fs::create_dir_all(self.0.parent().expect("a fixture directory"))?;
         std::fs::write(&self.0, &printed)?;
         Ok(printed)
@@ -352,7 +352,7 @@ impl batten::mutate::schema::Suite for Recording {
         args: &[String],
         env: &[(String, String)],
     ) -> anyhow::Result<batten::mutate::Ran> {
-        batten::mutate::schema::Cargo.compile(work, args, env)
+        batten::mutate::schema::Cargo::default().compile(work, args, env)
     }
 
     fn binaries(
@@ -360,7 +360,7 @@ impl batten::mutate::schema::Suite for Recording {
         dirs: (&Path, &Path, &Path),
         packages: &std::collections::BTreeSet<&str>,
     ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
-        batten::mutate::schema::Cargo.binaries(dirs, packages)
+        batten::mutate::schema::Cargo::default().binaries(dirs, packages)
     }
 
     fn cases(
@@ -369,7 +369,7 @@ impl batten::mutate::schema::Suite for Recording {
         state: &Path,
         listed: (&Path, &Path),
     ) -> Option<std::collections::BTreeSet<batten::mutate::schema::Case>> {
-        batten::mutate::schema::Cargo.cases(work, state, listed)
+        batten::mutate::schema::Cargo::default().cases(work, state, listed)
     }
 
     fn run(
@@ -379,11 +379,11 @@ impl batten::mutate::schema::Suite for Recording {
         env: &[(String, String)],
         watching: Option<batten::capture::Watching<'_>>,
     ) -> anyhow::Result<batten::mutate::Ran> {
-        batten::mutate::schema::Cargo.run(work_and_base, args, env, watching)
+        batten::mutate::schema::Cargo::default().run(work_and_base, args, env, watching)
     }
 
     fn runner_answers(&self, root: &Path) -> bool {
-        batten::mutate::schema::Cargo.runner_answers(root)
+        batten::mutate::schema::Cargo::default().runner_answers(root)
     }
 
     fn build_tests(
@@ -392,7 +392,7 @@ impl batten::mutate::schema::Suite for Recording {
         features: &[String],
         env: &[(String, String)],
     ) -> anyhow::Result<batten::mutate::Ran> {
-        batten::mutate::schema::Cargo.build_tests(work, features, env)
+        batten::mutate::schema::Cargo::default().build_tests(work, features, env)
     }
 
     fn prebuilt(
@@ -401,7 +401,7 @@ impl batten::mutate::schema::Suite for Recording {
         features: &[String],
         env: &[(String, String)],
     ) -> Option<(String, String)> {
-        batten::mutate::schema::Cargo.prebuilt(work, features, env)
+        batten::mutate::schema::Cargo::default().prebuilt(work, features, env)
     }
 }
 

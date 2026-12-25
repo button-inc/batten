@@ -8951,9 +8951,22 @@ pub trait LapSuite: Send + Sync {
 }
 
 /// THE PRODUCTION SUITE: cargo, nextest and cargo-mutants, each operation the
-/// one spawn the engine makes for it.
-#[derive(Debug)]
-pub struct Cargo;
+/// one spawn the engine makes for it, under the environment of the run that
+/// holds it (CLOUD-2904 AU24): `None` only before a run states one.
+#[derive(Debug, Clone, Default)]
+pub struct Cargo {
+    env: Option<batten_ambient::host::HostEnv>,
+}
+
+impl Cargo {
+    /// The environment each spawn of this suite takes: its run's, else the
+    /// process's until the slot is deleted.
+    fn env(&self) -> batten_ambient::host::HostEnv {
+        self.env.clone().unwrap_or_else(|| {
+            batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open)
+        })
+    }
+}
 
 impl Suite for Cargo {
     fn list(
@@ -8965,7 +8978,7 @@ impl Suite for Cargo {
         let args = super::cargo_mutants_argv((diff, None), ["--list", "--json"].map(String::from));
         let runner = runner.to_string_lossy();
         let ran = super::spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &self.env(),
             root,
             super::Program::Command(&runner),
             &args,
@@ -8987,7 +9000,7 @@ impl Suite for Cargo {
         env: &[(String, String)],
     ) -> anyhow::Result<super::Ran> {
         super::spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &self.env(),
             work,
             super::Program::Cargo,
             args,
@@ -9001,11 +9014,7 @@ impl Suite for Cargo {
         dirs: (&std::path::Path, &std::path::Path, &std::path::Path),
         packages: &BTreeSet<&str>,
     ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
-        suite_binaries(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
-            dirs,
-            packages,
-        )
+        suite_binaries(&self.env(), dirs, packages)
     }
 
     fn cases(
@@ -9014,18 +9023,13 @@ impl Suite for Cargo {
         state: &std::path::Path,
         listed: (&std::path::Path, &std::path::Path),
     ) -> Option<BTreeSet<Case>> {
-        listed_cases(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
-            work,
-            state,
-            listed,
-        )
+        listed_cases(&self.env(), work, state, listed)
     }
 
     fn runner_answers(&self, root: &std::path::Path) -> bool {
         let args = ["nextest", "--version"].map(String::from);
         super::spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &self.env(),
             root,
             super::Program::Cargo,
             &args,
@@ -9044,7 +9048,7 @@ impl Suite for Cargo {
         let mut args = vec![String::from("test"), String::from("--no-run")];
         args.extend_from_slice(features);
         super::spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &self.env(),
             work,
             super::Program::Cargo,
             &args,
@@ -9061,8 +9065,7 @@ impl Suite for Cargo {
     ) -> Option<(String, String)> {
         let document = |args: &[String]| {
             let ran = super::spawn(
-                &batten_ambient::host::current()
-                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &self.env(),
                 work,
                 super::Program::Cargo,
                 args,
@@ -9101,7 +9104,7 @@ impl Suite for Cargo {
         watching: Option<crate::capture::Watching<'_>>,
     ) -> anyhow::Result<super::Ran> {
         super::spawn_suite_beside(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &self.env(),
             (work, super::Program::Cargo, args),
             env,
             super::runner_bound(),
@@ -9116,6 +9119,8 @@ impl Suite for Cargo {
 /// was installed last.
 #[derive(Clone, Default)]
 pub struct RunSuite {
+    /// The real suite, under the run's environment once [`RunSuite::on`] states it.
+    real: Cargo,
     /// The suite a case handed the run; [`Cargo`] where none was.
     reach: Option<std::sync::Arc<dyn Suite>>,
     lap: Option<std::sync::Arc<dyn LapSuite>>,
@@ -9127,9 +9132,17 @@ impl RunSuite {
     #[must_use]
     pub const fn real() -> Self {
         Self {
+            real: Cargo { env: None },
             reach: None,
             lap: None,
         }
+    }
+
+    /// This suite with its real tools spawned under `env`, the run's.
+    #[must_use]
+    pub fn on(mut self, env: batten_ambient::host::HostEnv) -> Self {
+        self.real.env = Some(env);
+        self
     }
 
     /// A run that drives `suite` in place of cargo and nextest, for reach and
@@ -9138,6 +9151,7 @@ impl RunSuite {
     pub fn fake(suite: impl Suite + LapSuite + 'static) -> Self {
         let suite = std::sync::Arc::new(suite);
         Self {
+            real: Cargo::default(),
             reach: Some(suite.clone()),
             lap: Some(suite),
         }
@@ -9149,6 +9163,7 @@ impl RunSuite {
     #[must_use]
     pub fn reach_by(suite: impl Suite + 'static) -> Self {
         Self {
+            real: Cargo::default(),
             reach: Some(std::sync::Arc::new(suite)),
             lap: None,
         }
@@ -9157,7 +9172,7 @@ impl RunSuite {
     /// The suite this run's reach drives: always one, [`Cargo`] unless a case
     /// handed the run its own.
     pub(crate) fn reach(&self) -> &dyn Suite {
-        self.reach.as_deref().unwrap_or(&Cargo)
+        self.reach.as_deref().unwrap_or(&self.real)
     }
 
     /// The fake lap suite a case handed this run, if any.

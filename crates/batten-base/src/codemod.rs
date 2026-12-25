@@ -3649,6 +3649,23 @@ pub fn collapse_chain(
     (root, methods, terminal): (&str, &[&str], &str),
     to: &str,
 ) -> Result<String, CouldNotLook> {
+    collapse_chain_within(source, edition, (root, methods, terminal), (to, &[]))
+}
+
+/// [`collapse_chain`], and with `within` non-empty only inside a function of
+/// one of those names: a chain a type's methods spell for themselves and its
+/// cases spell for their own fixture collapse differently.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn collapse_chain_within(
+    source: &str,
+    edition: Edition,
+    (root, methods, terminal): (&str, &[&str], &str),
+    (to, within): (&str, &[&str]),
+) -> Result<String, CouldNotLook> {
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
     if !errors.is_empty() {
@@ -3662,6 +3679,17 @@ pub fn collapse_chain(
         .descendants()
         .filter_map(ast::MethodCallExpr::cast)
         .filter(|call| call.name_ref().is_some_and(|name| name.text() == terminal))
+        .filter(|call| {
+            within.is_empty()
+                || call
+                    .syntax()
+                    .ancestors()
+                    .filter_map(ast::Fn::cast)
+                    .any(|function| {
+                        ast::HasName::name(&function)
+                            .is_some_and(|name| within.iter().any(|named| name.text() == *named))
+                    })
+        })
     {
         let mut captured = std::collections::BTreeMap::<String, String>::new();
         let mut receiver = call.receiver();
