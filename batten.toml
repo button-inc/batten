@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "d76dcaa14242983a92889a1f6e1ae5f882bf67d8ecb1f8c1ca095fc852f71a35" }
+engine = { source = "0143fc68c6740631a373091a88a99185053c41fc46a745527b32b65800752a5f" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23659,6 +23659,14 @@ file = "crates/batten-codemods/recipes/step-readers-take-the-runs-cache.toml"
 [[codemod]]
 name = "receipt-readers-take-the-runs-cache"
 file = "crates/batten-codemods/recipes/receipt-readers-take-the-runs-cache.toml"
+
+[[codemod]]
+name = "lap-tree-readers-take-an-environment"
+file = "crates/batten-codemods/recipes/lap-tree-readers-take-an-environment.toml"
+
+[[codemod]]
+name = "lap-tree-callers-hand-an-environment"
+file = "crates/batten-codemods/recipes/lap-tree-callers-hand-an-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

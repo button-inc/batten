@@ -3128,7 +3128,7 @@ fn suite_env(root: &Path) -> Vec<(String, String)> {
         // mutated crate and its dependents, and the dependencies compile once.
         (
             String::from("CARGO_BUILD_BUILD_DIR"),
-            crate::lap_tree::cache_root(root)
+            crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)
                 .join(MUTANT_BUILD_DIR)
                 .to_string_lossy()
                 .into_owned(),
@@ -5949,7 +5949,9 @@ fn build_if_owed(
     // And since CLOUD-2907 that is the runners' own build directory, which
     // `suite_env` names `CARGO_BUILD_BUILD_DIR`: reading `root/target` again
     // found no `.d`, and an embedded subject's mutation survived (#1276).
-    let build_dir = crate::lap_tree::cache_root(root).join(MUTANT_BUILD_DIR);
+    let build_dir =
+        crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)
+            .join(MUTANT_BUILD_DIR);
     Some(with_embedded(prebuilt, &build_dir, staged.dir()))
 }
 
@@ -8836,7 +8838,13 @@ mod tests {
                 .map(|(_, value)| value.clone());
             assert_eq!(
                 dir.map(PathBuf::from),
-                Some(crate::lap_tree::cache_root(Path::new("/repo")).join(MUTANT_BUILD_DIR)),
+                Some(
+                    crate::lap_tree::cache_root(
+                        &batten_ambient::host::current().unwrap_or_default(),
+                        Path::new("/repo")
+                    )
+                    .join(MUTANT_BUILD_DIR)
+                ),
                 "{env:?}"
             );
         }

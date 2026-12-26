@@ -1,0 +1,104 @@
+requires = "^1.22"
+summary = "A `lap_tree.rs` reader handing `git` the process slot takes an environment first: its git reads, `staged` and `provision_detached` hand theirs, `build_root` the run's `&cache.env()`, other callers here the slot until their own ring (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/lap_tree.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "of",
+    "lap_branch",
+    "keyed_branch",
+    "record_key",
+    "is_lap_tree",
+    "cache_root",
+    "owner_of",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "of",
+    "lap_branch",
+    "keyed_branch",
+    "record_key",
+    "is_lap_tree",
+    "cache_root",
+    "owner_of",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "staged",
+    "provision_detached",
+    "of",
+    "lap_branch",
+    "keyed_branch",
+    "record_key",
+    "is_lap_tree",
+    "cache_root",
+    "owner_of",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "of",
+    "lap_branch",
+    "keyed_branch",
+    "record_key",
+    "is_lap_tree",
+    "cache_root",
+    "owner_of",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "build_root",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::common_dir",
+    "crate::git::current_branch",
+    "crate::git::git_dir",
+    "crate::git::head_commit",
+    "crate::git::is_shallow",
+    "crate::git::record_key",
+    "gitwrite::link_detached",
+    "gitwrite::move_detached",
+    "crate::gitwrite::link_detached",
+    "crate::gitwrite::move_detached",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "of",
+    "lap_branch",
+    "keyed_branch",
+    "record_key",
+    "is_lap_tree",
+    "cache_root",
+    "owner_of",
+    "staged",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn is_lap_tree(root: &Path) -> bool {
+    let note = "crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root).is_ok()
+}
+pub fn staged(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    is_lap_tree(root)
+}
+pub fn build_root(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    is_lap_tree(root)
+}
+fn holds(root: &Path) -> bool {
+    is_lap_tree(root)
+}
+"""
+after = """
+pub fn is_lap_tree(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    let note = "crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::git_dir(env, root).is_ok()
+}
+pub fn staged(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    is_lap_tree(env, root)
+}
+pub fn build_root(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    is_lap_tree(&cache.env(), root)
+}
+fn holds(root: &Path) -> bool {
+    is_lap_tree(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

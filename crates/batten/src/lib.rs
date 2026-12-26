@@ -9036,7 +9036,7 @@ fn carry(
     };
     let repo_root = git::repo_root(here)?;
     let git_dir = crate::git::store_git_dir(&cache.env(), here)?;
-    let Some(branch) = lap_tree::keyed_branch(here)? else {
+    let Some(branch) = lap_tree::keyed_branch(&cache.env(), here)? else {
         return Err(UsageError::raise(
             "receipt: HEAD is detached, so there is no branch to key the receipt set on",
         ));
@@ -15595,7 +15595,9 @@ fn land_branch(
     // owner's, named in its admin directory, and never attached here.
     match git::current_branch(&cache.env(), root) {
         Ok(Some(branch)) => Some(branch),
-        Ok(None) if lap_tree::lap_branch(root).is_some() => lap_tree::lap_branch(root),
+        Ok(None) if lap_tree::lap_branch(&cache.env(), root).is_some() => {
+            lap_tree::lap_branch(&cache.env(), root)
+        }
         Ok(None) => crate::gitwrite::attach_detached(&cache.env(), root)
             .ok()
             .flatten()
@@ -16389,7 +16391,8 @@ fn rebuilt_at(used: EngineUse, now: &str) -> Option<&str> {
 /// digest compiled every dependency into `<lap tree>/target` again (lap 2:
 /// `syn`, `gix_*` rebuilt).
 fn engine_target(root: &Path) -> [(String, Option<String>); 1] {
-    let target = crate::lap_tree::cache_root(root);
+    let target =
+        crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root);
     [(
         String::from("CARGO_TARGET_DIR"),
         Some(target.display().to_string()),
@@ -18449,7 +18452,7 @@ fn unwind_the_bet(
     // full name, which is why nothing caught it (review of #848).
     // IN THE LAP'S WORKTREE THE UNDO MOVES ITS DETACHED `HEAD` (CLOUD-2971),
     // never the branch the checkout shares.
-    let full = if lap_tree::is_lap_tree(root) {
+    let full = if lap_tree::is_lap_tree(&cache.env(), root) {
         String::from("HEAD")
     } else {
         format!("refs/heads/{branch}")
@@ -18620,7 +18623,7 @@ fn place_the_bet(
     // THE BET IS PLACED IN THE LAP'S WORKTREE, ON ITS DETACHED `HEAD`, and
     // abandoning it is removing that worktree (CLOUD-2971): no handler resets
     // the checkout, because the checkout was never rebased.
-    let in_lap = lap_tree::is_lap_tree(root);
+    let in_lap = lap_tree::is_lap_tree(&cache.env(), root);
     let target = if in_lap {
         String::from("HEAD")
     } else {
@@ -19755,7 +19758,7 @@ fn step_run_as_lap(
 fn leased<T>(cache: &config::ParseCache, run: impl FnOnce() -> T) -> T {
     let target = std::env::current_dir()
         .ok()
-        .map(|here| crate::lap_tree::cache_root(&here))
+        .map(|here| crate::lap_tree::cache_root(&cache.env(), &here))
         .filter(|target| target.join("CACHEDIR.TAG").is_file());
     let side = build_lease::Side::current(&cache.env());
     let held = target.as_ref().filter(|target| {
@@ -34847,7 +34850,7 @@ fn stale_lap_block(
     {
         return None;
     }
-    let lap = crate::lap_tree::of(root).ok()?;
+    let lap = crate::lap_tree::of(&cache.env(), root).ok()?;
     let lapped = crate::git::resolve_ref(&cache.env(), &lap.dir, "HEAD")
         .ok()
         .flatten();
@@ -45964,10 +45967,13 @@ mod tests {
         assert_eq!(
             value.as_deref(),
             Some(
-                crate::lap_tree::cache_root(root)
-                    .display()
-                    .to_string()
-                    .as_str()
+                crate::lap_tree::cache_root(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    root
+                )
+                .display()
+                .to_string()
+                .as_str()
             )
         );
     }

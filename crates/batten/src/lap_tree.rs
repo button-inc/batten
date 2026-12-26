@@ -60,16 +60,13 @@ pub enum Provisioned {
 /// # Errors
 ///
 /// An owner with no state directory or git common directory.
-pub fn of(owner: &Path) -> Result<LapTree> {
+pub fn of(env: &batten_ambient::host::HostEnv, owner: &Path) -> Result<LapTree> {
     let owner = crate::git::canonical(owner);
     let state = crate::state::repo_state_dir(&owner)?;
     let key = crate::git::canonical(&state);
     let digest = blake3::hash(key.as_os_str().as_encoded_bytes()).to_hex();
     let id = format!("batten-lap-{}", &digest.as_str()[..12]);
-    let common = PathBuf::from(crate::git::common_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        &owner,
-    )?);
+    let common = PathBuf::from(crate::git::common_dir(env, &owner)?);
     let common = if common.is_absolute() {
         common
     } else {
@@ -142,7 +139,7 @@ impl LapTree {
 /// An index that will not write as a commit, or a worktree that will not
 /// prune, remove or link.
 pub fn staged(env: &batten_ambient::host::HostEnv, owner: &Path, commit: &str) -> Result<LapTree> {
-    let lap = of(owner)?;
+    let lap = of(env, owner)?;
     let tree = LapTree {
         dir: lap.dir.with_file_name("staged-tree"),
         id: lap.id.replacen("batten-lap-", "batten-staged-", 1),
@@ -151,25 +148,11 @@ pub fn staged(env: &batten_ambient::host::HostEnv, owner: &Path, commit: &str) -
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
     let kept = tree.dir.join(".git").is_file()
         && crate::git::uncommitted(env, &tree.dir).is_ok_and(|dirty| dirty == 0);
-    if kept
-        && gitwrite::move_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &tree.common,
-            &tree.id,
-            commit,
-        )
-        .is_ok()
-    {
+    if kept && gitwrite::move_detached(env, &tree.common, &tree.id, commit).is_ok() {
         return Ok(tree);
     }
     tree.remove()?;
-    gitwrite::link_detached(
-        &batten_ambient::host::current().unwrap_or_default(),
-        &tree.common,
-        &tree.dir,
-        commit,
-        &tree.id,
-    )?;
+    gitwrite::link_detached(env, &tree.common, &tree.dir, commit, &tree.id)?;
     Ok(tree)
 }
 
@@ -210,9 +193,8 @@ pub fn provision(
 /// The branch the lap worktree holding `root` laps for, or `None` outside one
 /// (CLOUD-3013).
 #[must_use]
-pub fn lap_branch(root: &Path) -> Option<String> {
-    let own =
-        crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()?;
+pub fn lap_branch(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let own = crate::git::git_dir(env, root).ok()?;
     crate::git::marker_in(&own)?;
     crate::fsio::stream::source_text(own.join(BRANCH_FILE))
         .ok()
@@ -226,11 +208,8 @@ pub fn lap_branch(root: &Path) -> Option<String> {
 /// # Errors
 ///
 /// As [`crate::git::current_branch`].
-pub fn keyed_branch(root: &Path) -> Result<Option<String>> {
-    Ok(
-        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)?
-            .or_else(|| lap_branch(root)),
-    )
+pub fn keyed_branch(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Option<String>> {
+    Ok(crate::git::current_branch(env, root)?.or_else(|| lap_branch(env, root)))
 }
 
 /// The key a branch-scoped record under `root` is filed under: the branch, a
@@ -246,10 +225,10 @@ pub fn keyed_branch(root: &Path) -> Result<Option<String>> {
 /// # Errors
 ///
 /// As [`crate::git::record_key`].
-pub fn record_key(root: &Path) -> Result<String> {
-    match keyed_branch(root)? {
+pub fn record_key(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<String> {
+    match keyed_branch(env, root)? {
         Some(branch) => Ok(branch),
-        None => crate::git::record_key(&batten_ambient::host::current().unwrap_or_default(), root),
+        None => crate::git::record_key(env, root),
     }
 }
 
@@ -258,7 +237,7 @@ fn provision_detached(
     owner: &Path,
     commit: &str,
 ) -> Result<(LapTree, Provisioned)> {
-    let tree = of(owner)?;
+    let tree = of(env, owner)?;
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
     let marker = tree.marker();
     let linked = tree.dir.join(".git").is_file();
@@ -325,8 +304,8 @@ fn kept_target(tree: &Path) -> std::path::PathBuf {
 
 /// Whether `root` is a lap worktree, by its marker.
 #[must_use]
-pub fn is_lap_tree(root: &Path) -> bool {
-    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+pub fn is_lap_tree(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    crate::git::git_dir(env, root)
         .ok()
         .and_then(|own| crate::git::marker_in(&own))
         .is_some()
@@ -345,7 +324,7 @@ pub fn is_lap_tree(root: &Path) -> bool {
 /// (`gitwrite::follow_branch`), moves only a fast-forward that loses no edit.
 #[must_use]
 pub fn holds(root: &Path) -> bool {
-    is_lap_tree(root)
+    is_lap_tree(&batten_ambient::host::current().unwrap_or_default(), root)
 }
 
 /// The environment a lap hands its stages from `root` (CLOUD-2971): in a lap
@@ -401,8 +380,8 @@ pub fn lap_target(owner: &Path) -> PathBuf {
 /// ([`lap_target`]) from a lap tree, else `repo`'s `target/` (task #31). Never
 /// the owner checkout's from a lap, nor the lap's from the checkout.
 #[must_use]
-pub fn cache_root(repo: &Path) -> PathBuf {
-    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), repo)
+pub fn cache_root(env: &batten_ambient::host::HostEnv, repo: &Path) -> PathBuf {
+    crate::git::git_dir(env, repo)
         .ok()
         .and_then(|own| crate::git::marker_in(&own))
         .map_or_else(|| repo.join("target"), |marker| lap_target(&marker.owner))
@@ -435,14 +414,14 @@ pub fn build_root(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
         .map(std::ffi::OsString::from)
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| cache_root(repo))
+        .unwrap_or_else(|| cache_root(&cache.env(), repo))
 }
 
 /// The checkout that owns `repo`: the marker's owner for a lap tree, `repo`
 /// itself for anything else (CLOUD-3018).
 #[must_use]
-pub fn owner_of(repo: &Path) -> PathBuf {
-    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), repo)
+pub fn owner_of(env: &batten_ambient::host::HostEnv, repo: &Path) -> PathBuf {
+    crate::git::git_dir(env, repo)
         .ok()
         .and_then(|own| crate::git::marker_in(&own))
         .map_or_else(|| repo.to_path_buf(), |marker| marker.owner)
@@ -454,8 +433,8 @@ pub fn owner_of(repo: &Path) -> PathBuf {
 /// otherwise.
 #[must_use]
 pub fn live_target(repo: &Path) -> Option<PathBuf> {
-    let owner = owner_of(repo);
-    of(&owner)
+    let owner = owner_of(&batten_ambient::host::current().unwrap_or_default(), repo);
+    of(&batten_ambient::host::current().unwrap_or_default(), &owner)
         .ok()
         .filter(|tree| tree.marker().is_some_and(|marker| marker.state == RUNNING))
         .map(|_| lap_target(&owner))
@@ -553,7 +532,13 @@ mod tests {
             )
         };
         assert_eq!(root("/au30/target"), Path::new("/au30/target"));
-        assert_eq!(root("relative"), cache_root(Path::new("/au30-repo")));
+        assert_eq!(
+            root("relative"),
+            cache_root(
+                &batten_ambient::host::current().unwrap_or_default(),
+                Path::new("/au30-repo")
+            )
+        );
     }
 
     /// Fails by: a lap worktree, detached by design, naming no branch, so
@@ -639,6 +624,36 @@ mod tests {
         );
     }
 
+    /// A RECORD KEY IS READ UNDER THE RUN'S CEILING (26 Dec, ring LT1,
+    /// CLOUD-2904): the branch a record under `root` is keyed by is found by
+    /// the environment handed in, whatever the process's environment holds.
+    ///
+    /// Fails by: `keyed_branch` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then walks past its ceiling
+    /// and keys a branch its run cannot see.
+    #[test]
+    fn a_record_key_is_read_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("lap-tree-key-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap_or_else(|err| panic!("{err}"));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("{err}"));
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        assert_eq!(
+            record_key(&open, &nested).unwrap_or_else(|err| panic!("{err}")),
+            "main",
+            "the premise: an unfenced read keys the branch"
+        );
+        assert!(
+            record_key(&fenced, &nested).is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     #[test]
     fn a_lap_worktree_names_the_branch_it_laps_for() {
         let cache = crate::config::ParseCache::off();
@@ -654,7 +669,10 @@ mod tests {
         gitwrite::link_detached(&cache.env(), &common, &lap, &head, "batten-lap-0")
             .unwrap_or_else(|err| panic!("{err}"));
         let admin = common.join("worktrees").join("batten-lap-0");
-        assert_eq!(lap_branch(&lap), None);
+        assert_eq!(
+            lap_branch(&batten_ambient::host::current().unwrap_or_default(), &lap),
+            None
+        );
         let marker = Marker {
             state: RUNNING.to_owned(),
             commit: head,
@@ -670,8 +688,14 @@ mod tests {
                 .flatten(),
             None
         );
-        assert_eq!(lap_branch(&lap).as_deref(), Some("main"));
-        assert_eq!(lap_branch(&top), None);
+        assert_eq!(
+            lap_branch(&batten_ambient::host::current().unwrap_or_default(), &lap).as_deref(),
+            Some("main")
+        );
+        assert_eq!(
+            lap_branch(&batten_ambient::host::current().unwrap_or_default(), &top),
+            None
+        );
         // Fails by: a lap tree's stages left to a mise that does not trust its
         // path, so they run the system toolchain (CLOUD-2971, CLOUD-3001).
         let env = stage_env(&cache, &lap, "main");
@@ -688,17 +712,34 @@ mod tests {
         assert!(stage_env(&cache, &top, "main").is_empty());
         // Fails by: a receipt publish in the lap tree keyed on `HEAD` alone,
         // which a detached lap cannot answer (CLOUD-2971).
-        assert_eq!(keyed_branch(&lap).ok().flatten().as_deref(), Some("main"));
-        assert_eq!(keyed_branch(&top).ok().flatten().as_deref(), Some("main"));
+        assert_eq!(
+            keyed_branch(&batten_ambient::host::current().unwrap_or_default(), &lap)
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("main")
+        );
+        assert_eq!(
+            keyed_branch(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("main")
+        );
         // Fails by: a lap tree filing its records under `detached-<sha12>`
         // while its owner files them under the branch, so a step key read
         // in one never matches the other at the same commit (plan step 5).
         assert_eq!(
-            record_key(&lap).ok(),
-            record_key(&top).ok(),
+            record_key(&batten_ambient::host::current().unwrap_or_default(), &lap).ok(),
+            record_key(&batten_ambient::host::current().unwrap_or_default(), &top).ok(),
             "a lap tree and its owner key records alike"
         );
-        assert_eq!(record_key(&lap).ok().as_deref(), Some("main"));
+        assert_eq!(
+            record_key(&batten_ambient::host::current().unwrap_or_default(), &lap)
+                .ok()
+                .as_deref(),
+            Some("main")
+        );
     }
 
     /// Fails by: a lap answering from its owner checkout's working tree
@@ -788,14 +829,14 @@ mod tests {
             crate::git::canonical(&lap).as_path(),
             "a lap's stage resolves its tools in the lap's tree, not the owner's mise.toml"
         );
-        let cache = cache_root(&lap);
+        let cache = cache_root(&batten_ambient::host::current().unwrap_or_default(), &lap);
         assert!(
             !cache.starts_with(&top) && !cache.starts_with(crate::git::canonical(&top)),
             "a lap builds in its own cache, never the owner's target/: {}",
             cache.display()
         );
         assert_eq!(
-            cache_root(&top),
+            cache_root(&batten_ambient::host::current().unwrap_or_default(), &top),
             top.join("target"),
             "the owner keeps its own"
         );

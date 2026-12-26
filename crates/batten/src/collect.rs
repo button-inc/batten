@@ -2271,7 +2271,10 @@ pub fn trees(repo: &Path, prune: &crate::config_model::Prune) -> Vec<PathBuf> {
         crate::lap_tree::live_target(repo)
             .into_iter()
             .chain(worktree_trees(
-                &crate::lap_tree::owner_of(repo),
+                &crate::lap_tree::owner_of(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    repo,
+                ),
                 &prune.root,
             ))
             .chain(crate::step_state::mirror_target(repo).ok())
@@ -2365,10 +2368,13 @@ pub(crate) fn collect_toward_max_in(
     // lap, the checkout's `target` is one, and its warm graph yields below the
     // floor rather than stopping the lap.
     let own = crate::git::canonical(&repo.join(&prune.root));
-    let foreign: Vec<PathBuf> = worktree_trees(&crate::lap_tree::owner_of(repo), &prune.root)
-        .into_iter()
-        .filter(|tree| crate::git::canonical(tree) != own)
-        .collect();
+    let foreign: Vec<PathBuf> = worktree_trees(
+        &crate::lap_tree::owner_of(&batten_ambient::host::current().unwrap_or_default(), repo),
+        &prune.root,
+    )
+    .into_iter()
+    .filter(|tree| crate::git::canonical(tree) != own)
+    .collect();
     let caches: Vec<PathBuf> = prune.caches.iter().map(|cache| repo.join(cache)).collect();
     let need_bytes = max.saturating_sub(free).saturating_mul(1024 * 1024);
     // THE CHECKOUT'S OWN BUILD IS A ROOT (CLOUD-2232): the installed engine

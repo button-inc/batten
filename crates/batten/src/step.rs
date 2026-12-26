@@ -4324,7 +4324,9 @@ fn extract_dir(from: &Path, archive: &Path) -> Option<std::path::PathBuf> {
     // directory, so the run that ended first removed the binaries another was
     // still running, and `test:reference-coverage` and `test:skill-contract`
     // were killed (137) the lap the removal shipped.
-    let extracts = crate::lap_tree::cache_root(&root).join("nextest-extract");
+    let extracts =
+        crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), &root)
+            .join("nextest-extract");
     // A KILLED RUN NEVER REACHES ITS OWN REMOVAL (16 Dec): the run's end removes
     // its copy, so a run stopped by a signal left `<pid>/` behind, nothing else
     // lists `nextest-extract`, and 9.7 GB of dead runs' copies held the lap

@@ -1677,7 +1677,8 @@ fn a_dropped_guard_removes_only_a_tree_still_its_own() {
 /// `state` at `commit`. What a provision finds there decides whether it reuses
 /// or relinks, so a case reaches that branch with ONE provision, or none.
 fn hand_lap_tree(dir: &std::path::Path, state: &str, commit: &str) -> batten::lap_tree::LapTree {
-    let tree = batten::lap_tree::of(dir).expect("the lap tree's place");
+    let tree = batten::lap_tree::of(&batten_ambient::host::current().unwrap_or_default(), dir)
+        .expect("the lap tree's place");
     let admin = tree.common.join("worktrees").join(&tree.id);
     std::fs::create_dir_all(&admin).expect("the tree's admin directory");
     std::fs::create_dir_all(&tree.dir).expect("the tree");

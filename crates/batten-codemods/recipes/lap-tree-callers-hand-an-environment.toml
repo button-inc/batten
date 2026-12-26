@@ -1,0 +1,92 @@
+requires = "^1.22"
+summary = "Every caller of a `lap_tree` reader hands it an environment (CLOUD-2904 AU30): the run's `&cache.env()` where it holds the cache, the slot spelled at the call elsewhere until its own ring"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+skip = ["crates/batten/src/lap_tree.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "lap_tree::of",
+    "crate::lap_tree::of",
+    "batten::lap_tree::of",
+    "lap_tree::lap_branch",
+    "crate::lap_tree::lap_branch",
+    "batten::lap_tree::lap_branch",
+    "lap_tree::keyed_branch",
+    "crate::lap_tree::keyed_branch",
+    "batten::lap_tree::keyed_branch",
+    "lap_tree::record_key",
+    "crate::lap_tree::record_key",
+    "batten::lap_tree::record_key",
+    "lap_tree::is_lap_tree",
+    "crate::lap_tree::is_lap_tree",
+    "batten::lap_tree::is_lap_tree",
+    "lap_tree::cache_root",
+    "crate::lap_tree::cache_root",
+    "batten::lap_tree::cache_root",
+    "lap_tree::owner_of",
+    "crate::lap_tree::owner_of",
+    "batten::lap_tree::owner_of",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "lap_tree::of",
+    "crate::lap_tree::of",
+    "batten::lap_tree::of",
+    "lap_tree::lap_branch",
+    "crate::lap_tree::lap_branch",
+    "batten::lap_tree::lap_branch",
+    "lap_tree::keyed_branch",
+    "crate::lap_tree::keyed_branch",
+    "batten::lap_tree::keyed_branch",
+    "lap_tree::record_key",
+    "crate::lap_tree::record_key",
+    "batten::lap_tree::record_key",
+    "lap_tree::is_lap_tree",
+    "crate::lap_tree::is_lap_tree",
+    "batten::lap_tree::is_lap_tree",
+    "lap_tree::cache_root",
+    "crate::lap_tree::cache_root",
+    "batten::lap_tree::cache_root",
+    "lap_tree::owner_of",
+    "crate::lap_tree::owner_of",
+    "batten::lap_tree::owner_of",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "leased",
+    "replay",
+    "pre_replay_head",
+    "replay_onto",
+    "verify",
+    "place_the_bet",
+    "unwind_the_bet",
+    "carry",
+    "land_branch",
+    "stale_lap_block",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn of(x: u8) -> u8 {
+    x
+}
+fn carry(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let note = "crate::lap_tree::is_lap_tree(root)";
+    crate::lap_tree::is_lap_tree(root)
+}
+fn elsewhere(root: &Path) -> bool {
+    lap_tree::is_lap_tree(root) && of(1) == 1
+}
+"""
+after = """
+fn of(x: u8) -> u8 {
+    x
+}
+fn carry(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let note = "crate::lap_tree::is_lap_tree(root)";
+    crate::lap_tree::is_lap_tree(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> bool {
+    lap_tree::is_lap_tree(&batten_ambient::host::current().unwrap_or_default(), root) && of(1) == 1
+}
+"""

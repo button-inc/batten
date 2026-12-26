@@ -439,7 +439,7 @@ pub fn replay_onto(
     // IN A LAP WORKTREE THE REPLAY MOVES ONLY ITS DETACHED `HEAD` (CLOUD-2971):
     // the worktree shares every ref with the checkout, so rebasing the branch
     // there would move the agent's branch under it.
-    let detached = resolutions.is_empty() && crate::lap_tree::is_lap_tree(root);
+    let detached = resolutions.is_empty() && crate::lap_tree::is_lap_tree(&cache.env(), root);
     let reference = if detached {
         String::from("HEAD")
     } else {
@@ -881,7 +881,7 @@ fn append(
 /// The branch's sha before a replay rewrites it, or `-` — the record's
 /// could-not-look spelling — when the ref will not resolve.
 fn pre_replay_head(cache: &crate::config::ParseCache, root: &Path, branch: &str) -> String {
-    if crate::lap_tree::is_lap_tree(root) {
+    if crate::lap_tree::is_lap_tree(&cache.env(), root) {
         return crate::git::head_commit(&cache.env(), root).unwrap_or_else(|_| String::from("-"));
     }
     crate::git::resolve_ref(&cache.env(), root, &format!("refs/heads/{branch}"))
@@ -3113,8 +3113,8 @@ pub fn verify(
     // drops the workspace units the two alias, so this gate's cargo rebuilds
     // them from the lap's sources and never fails for it. Released when the
     // gate returns, whatever it answered.
-    let lease = crate::lap_tree::is_lap_tree(root)
-        .then(|| crate::lap_tree::lap_target(&crate::lap_tree::owner_of(root)))
+    let lease = crate::lap_tree::is_lap_tree(&cache.env(), root)
+        .then(|| crate::lap_tree::lap_target(&crate::lap_tree::owner_of(&cache.env(), root)))
         .filter(|target| target.join("CACHEDIR.TAG").is_file());
     if let Some(target) = &lease {
         crate::build_lease::take(target, crate::build_lease::Side::Lap, std::process::id())?;
