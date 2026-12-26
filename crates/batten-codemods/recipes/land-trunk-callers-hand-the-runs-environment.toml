@@ -1,0 +1,56 @@
+requires = "^1.22"
+summary = "Callers of the landing's trunk and target in other modules hand an environment: `&cache.env()` where they hold the run, the process slot elsewhere until their own ring (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src",
+  "crates/batten/tests",
+]
+skip = [
+  "crates/batten/src/worktree.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "worktree::land_target",
+    "crate::worktree::land_target",
+    "batten::worktree::land_target",
+    "worktree::land_trunk",
+    "crate::worktree::land_trunk",
+    "batten::worktree::land_trunk",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "worktree::land_target",
+    "crate::worktree::land_target",
+    "batten::worktree::land_target",
+    "worktree::land_trunk",
+    "crate::worktree::land_trunk",
+    "batten::worktree::land_trunk",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_baseline",
+    "gather_evidence",
+    "register_completion",
+    "claimed_fork_point",
+    "base_answer",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn base_answer(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "crate::worktree::land_target(root)";
+    crate::worktree::land_target(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::worktree::land_target(root)
+}
+"""
+after = """
+fn base_answer(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "crate::worktree::land_target(root)";
+    crate::worktree::land_target(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::worktree::land_target(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

@@ -10355,7 +10355,13 @@ fn base_facts(clone: &Path, lapped: &str) -> BaseFacts {
     use batten::git;
     let head = git::head_commit(&batten_ambient::host::current().unwrap_or_default(), clone)
         .expect("a head");
-    let target = batten::worktree::land_target(clone, None).ok().flatten();
+    let target = batten::worktree::land_target(
+        &batten_ambient::host::current().unwrap_or_default(),
+        clone,
+        None,
+    )
+    .ok()
+    .flatten();
     let branch = target
         .as_deref()
         .and_then(|target| {

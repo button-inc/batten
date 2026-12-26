@@ -246,12 +246,8 @@ fn append(
 }
 
 /// The per-worktree git directory, or `None` outside a repository.
-fn git_dir() -> Option<PathBuf> {
-    crate::git::store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        Path::new("."),
-    )
-    .ok()
+fn git_dir(env: &batten_ambient::host::HostEnv) -> Option<PathBuf> {
+    crate::git::store_git_dir(env, Path::new(".")).ok()
 }
 
 /// Seconds since the epoch; `0` when the clock will not answer.
@@ -303,7 +299,7 @@ pub fn run_note_in(
             "record census note: the reason is one word",
         )));
     }
-    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time_in(cache, boot)) else {
+    let (Some(git_dir), Ok(boot)) = (git_dir(&cache.env()), boot_time_in(cache, boot)) else {
         return Ok(ExitCode::Success);
     };
     let epoch = now();
@@ -345,7 +341,7 @@ pub fn run_record_boot(
         )?;
         return Ok(ExitCode::Internal);
     };
-    let Some(git_dir) = git_dir() else {
+    let Some(git_dir) = git_dir(&cache.env()) else {
         writeln!(
             err,
             "batten: record census: not a git repository — cannot record this boot"
@@ -371,7 +367,7 @@ fn read_boundary(cache: &crate::config::ParseCache, boot: Option<&str>) -> Readi
              interrupted",
         ));
     };
-    let Some(git_dir) = git_dir() else {
+    let Some(git_dir) = git_dir(&cache.env()) else {
         return Reading::CannotLook(String::from(
             "not a git repository — cannot say what the last replacement interrupted",
         ));
@@ -475,13 +471,13 @@ fn run_report_once(
     boot: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    if let (Ok(boot), Some(git_dir)) = (boot_time_in(cache, boot), git_dir()) {
+    if let (Ok(boot), Some(git_dir)) = (boot_time_in(cache, boot), git_dir(&cache.env())) {
         let _ = record_boot(cache, &git_dir, &boot);
     }
     let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary(cache, boot) else {
         return Ok(ExitCode::Success);
     };
-    let mark = git_dir().map(|git_dir| store(&git_dir, BEATS).join(MARK));
+    let mark = git_dir(&cache.env()).map(|git_dir| store(&git_dir, BEATS).join(MARK));
     if let Some(mark) = &mark
         && marked_for(cache, mark, &boot)
     {
@@ -513,7 +509,7 @@ pub fn run_tally(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let Some(git_dir) = git_dir() else {
+    let Some(git_dir) = git_dir(&cache.env()) else {
         writeln!(
             err,
             "batten: record census: not a git repository — nothing to tally"
@@ -567,6 +563,32 @@ mod tests {
     #[cfg(test)]
     fn lines(text: &[&str]) -> Vec<String> {
         text.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    /// THE REPORT'S GIT DIRECTORY IS FOUND UNDER THE RUN'S CEILING (26 Dec,
+    /// ring CL2, CLOUD-2904): the store the reclaim report keeps its beats in
+    /// is the one the run's own environment finds from the case's directory.
+    ///
+    /// Fails by: `git_dir` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then finds the checkout
+    /// above its ceiling and files its beats there.
+    #[test]
+    fn the_reports_git_directory_is_found_under_the_runs_ceiling() {
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        assert!(
+            git_dir(&open).is_some(),
+            "the premise: the case runs inside this repository's checkout"
+        );
+        let here = std::fs::canonicalize(".").unwrap();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            here.parent().unwrap().display().to_string(),
+        );
+        assert_eq!(
+            git_dir(&fenced),
+            None,
+            "the run's own ceiling fences the repository"
+        );
     }
 
     #[test]
@@ -722,7 +744,8 @@ mod tests {
     fn the_clock_and_the_checkout_are_read() {
         assert!(now() > 1_700_000_000, "the clock answers");
         assert!(
-            git_dir().is_some_and(|dir| dir.is_dir()),
+            git_dir(&batten_ambient::host::current().unwrap_or_default())
+                .is_some_and(|dir| dir.is_dir()),
             "a test runs in a checkout"
         );
     }

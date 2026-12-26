@@ -229,14 +229,18 @@ impl AtRisk {
 ///
 /// Propagates a `git` failure. Not being inside a repository raises a
 /// [`crate::UsageError`] (→ exit `1`).
-pub fn land_target(repo: &Path, must_land_on: Option<&str>) -> Result<Option<String>> {
+pub fn land_target(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    must_land_on: Option<&str>,
+) -> Result<Option<String>> {
     // THE DECLARED ARM IS VERBATIM, and that is what keeps this wrapper's
     // callers untouched (CLOUD-2188): landedness compares content against
     // whatever rev the consumer named, and a local `main` is a rev a landing
     // check can answer about. Only the undeclared arm goes through the trunk.
     match must_land_on {
         Some(declared) => Ok(Some(declared.to_owned())),
-        None => Ok(land_trunk(repo, None)?.map(|trunk| trunk.tracking)),
+        None => Ok(land_trunk(env, repo, None)?.map(|trunk| trunk.tracking)),
     }
 }
 
@@ -306,22 +310,22 @@ pub struct Trunk {
 /// # Errors
 ///
 /// Propagates a `git` failure reading the remotes or the remote's HEAD.
-pub fn land_trunk(repo: &Path, must_land_on: Option<&str>) -> Result<Option<Trunk>> {
+pub fn land_trunk(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    must_land_on: Option<&str>,
+) -> Result<Option<Trunk>> {
     let declared = match must_land_on {
         Some(declared) => declared.to_owned(),
-        None => match git::remote_default_branch(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-        )? {
+        None => match git::remote_default_branch(env, repo)? {
             Some(found) => found,
             None => return Ok(None),
         },
     };
-    let remotes: Vec<String> =
-        git::remotes(&batten_ambient::host::current().unwrap_or_default(), repo)?
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
+    let remotes: Vec<String> = git::remotes(env, repo)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
     Ok(normalise(&declared, &remotes))
 }
 
@@ -354,7 +358,7 @@ pub fn declared_trunk(cache: &crate::config::ParseCache, root: &Path) -> Result<
     } else {
         None
     };
-    land_trunk(root, declared.as_deref())
+    land_trunk(&cache.env(), root, declared.as_deref())
 }
 
 /// The trunk `claim check` records, read as lazily as it can be (CLOUD-2697):
@@ -388,7 +392,7 @@ pub fn claim_trunk(
         Err(err) => return Err(err.into()),
     };
     let Some(declared) = declared else {
-        return land_trunk(repo, None);
+        return land_trunk(&cache.env(), repo, None);
     };
     let remotes = match git::remote_names_off_files(repo) {
         Some(names) => names,
@@ -422,7 +426,7 @@ pub fn committed_trunk(
     let declared = crate::resolve::committed(cache, root, overrides)?
         .must_land_on()
         .clone();
-    land_trunk(root, declared.as_deref())
+    land_trunk(&cache.env(), root, declared.as_deref())
 }
 
 /// One spelling of a trunk, in any of the four forms a consumer writes, as a
@@ -488,7 +492,7 @@ pub fn status(
 
     // The landing target, resolved by the one resolver. What it must never
     // become is a *pass*, which is what the third arm below is for.
-    let target = land_target(repo, must_land_on)?;
+    let target = land_target(env, repo, must_land_on)?;
     // Read once: both halves map a failed walk the same way on a shallow clone.
     let shallow = git::is_shallow(env, repo)?;
 
@@ -620,6 +624,7 @@ mod tests {
     #[test]
     fn a_declared_land_target_is_verbatim() {
         let declared = land_target(
+            &batten_ambient::host::current().unwrap_or_default(),
             &crate::fixture_root::fixture_root("a_declared_land_target_is_verbatim"),
             Some("refs/heads/trunk"),
         )

@@ -5466,7 +5466,7 @@ fn run_baseline(
         return Ok(ExitCode::Violation);
     }
 
-    let target = worktree::land_target(&root, config.must_land_on.as_deref())?;
+    let target = worktree::land_target(&cache.env(), &root, config.must_land_on.as_deref())?;
     let sha = match target.as_deref() {
         Some(reference) => git::resolve_ref(&cache.env(), &root, reference)?,
         None => None,
@@ -8078,7 +8078,9 @@ fn gather_evidence(
     let mut gathered = Gathered::default();
     if ask.claimed.is_none() {
         let config = resolve::resolve(cache, root, overrides)?;
-        let Some(trunk) = worktree::land_target(root, config.must_land_on.as_deref())? else {
+        let Some(trunk) =
+            worktree::land_target(&cache.env(), root, config.must_land_on.as_deref())?
+        else {
             return Ok(Err(
                 "no trunk to read: `must_land_on` is not declared and the remote records no \
                  default branch, so which keys the trunk closes cannot be read"
@@ -40055,7 +40057,8 @@ fn register_completion(
     let mut shallow = false;
     let landing = match signal {
         None => None,
-        Some(_) => match worktree::land_target(repo, config.must_land_on.as_deref())? {
+        Some(_) => match worktree::land_target(&cache.env(), repo, config.must_land_on.as_deref())?
+        {
             Some(target) => {
                 let clone_is_shallow = git::is_shallow(&cache.env(), repo)?;
                 let landing =
@@ -42939,7 +42942,8 @@ fn claimed_fork_point(
     let branch = git::current_branch(&cache.env(), here).ok()??;
     claim::claimed_token(cache.stores(), cache.files(), &receipts, &branch)?;
     let config = resolve::resolve(cache, here, overrides).ok()?;
-    let target = worktree::land_target(here, config.must_land_on.as_deref()).ok()??;
+    let target =
+        worktree::land_target(&cache.env(), here, config.must_land_on.as_deref()).ok()??;
     git::merge_base(&cache.env(), here, &target).ok()?
 }
 

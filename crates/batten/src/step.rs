@@ -1618,7 +1618,7 @@ fn base_answer(
         return answer_at_head(cache, root, &row, (step, args), command, here, err);
     }
     let config = crate::resolve::committed_here(cache, root).ok()?;
-    let target = crate::worktree::land_target(root, config.must_land_on().as_deref())
+    let target = crate::worktree::land_target(&cache.env(), root, config.must_land_on().as_deref())
         .ok()
         .flatten();
     // THE BRANCH'S OWN COMMITS: `target..HEAD`, or with no target resolvable,
