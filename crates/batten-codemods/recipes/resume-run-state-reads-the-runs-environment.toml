@@ -1,0 +1,101 @@
+requires = "^1.22"
+summary = "A journaled step's run state, the lap's liveness and its preemption are found under an environment handed in: the state root and the checkout both read it; the resume's cache holders hand the run's `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/resume.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "crate::state::repo_state_dir",
+  ], to = "crate::state::repo_state_dir_in", within = [
+    "run_root",
+    "lap_live",
+    "preempt",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "crate::state::repo_state_dir_in",
+    "run_root",
+    "step_state",
+    "step_states",
+    "lap_live",
+    "preempt",
+    "progress",
+    "run_state",
+    "progress_dirs",
+    "moved_since_start",
+    "closing",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::state_checkout",
+    "crate::git::store_git_dir",
+    "crate::state::repo_state_dir_in",
+    "run_root",
+    "step_state",
+    "step_states",
+    "lap_live",
+    "preempt",
+    "progress",
+    "run_state",
+    "progress_dirs",
+    "moved_since_start",
+    "closing",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "run_root",
+    "step_state",
+    "step_states",
+    "lap_live",
+    "preempt",
+    "progress",
+    "run_state",
+    "progress_dirs",
+    "moved_since_start",
+    "closing",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "run_root",
+    "step_state",
+    "step_states",
+    "lap_live",
+    "preempt",
+    "progress",
+    "run_state",
+    "progress_dirs",
+    "moved_since_start",
+    "closing",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "journaled",
+    "settle",
+    "promote",
+    "seed_with",
+    "seed_passes",
+    "request_seed",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn lap_live(root: &Path) -> bool {
+    let note = "crate::state::repo_state_dir(root)";
+    crate::state::repo_state_dir(&crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), root)).is_ok()
+}
+fn journaled(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    lap_live(root)
+}
+fn elsewhere(root: &Path) -> bool {
+    crate::state::repo_state_dir(root).is_ok() && lap_live(root)
+}
+"""
+after = """
+fn lap_live(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    let note = "crate::state::repo_state_dir(root)";
+    crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root)).is_ok()
+}
+fn journaled(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    lap_live(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> bool {
+    crate::state::repo_state_dir(root).is_ok() && lap_live(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

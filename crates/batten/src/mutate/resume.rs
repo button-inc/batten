@@ -97,17 +97,16 @@ const STEPS: &str = "steps";
 
 /// The run state's root in the checkout at `root`: the lap's seed marker and
 /// the pass store every step shares ([`pass_home`]).
-fn run_root(root: &Path) -> Result<PathBuf> {
-    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-    ))?
-    .join("test-run"))
+fn run_root(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<PathBuf> {
+    Ok(
+        crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root))?
+            .join("test-run"),
+    )
 }
 
 /// The run state of journaled `step` in the checkout at `root`.
-fn step_state(root: &Path, step: &str) -> Result<PathBuf> {
-    Ok(steps_state(&run_root(root)?, step))
+fn step_state(env: &batten_ambient::host::HostEnv, root: &Path, step: &str) -> Result<PathBuf> {
+    Ok(steps_state(&run_root(env, root)?, step))
 }
 
 /// Journaled `step`'s run state under the run root `runs`: a directory of
@@ -117,8 +116,8 @@ fn steps_state(runs: &Path, step: &str) -> PathBuf {
 }
 
 /// Every journaled step's run state in the checkout at `root`.
-fn step_states(root: &Path) -> Vec<PathBuf> {
-    let Ok(dir) = run_root(root).map(|root| root.join(STEPS)) else {
+fn step_states(env: &batten_ambient::host::HostEnv, root: &Path) -> Vec<PathBuf> {
+    let Ok(dir) = run_root(env, root).map(|root| root.join(STEPS)) else {
         return Vec::new();
     };
     std::fs::read_dir(dir)
@@ -349,7 +348,7 @@ pub fn journaled(
 ) -> Result<Wrapped> {
     let root = tree.path();
     enable_shared_store();
-    let state = step_state(root, step_id)?;
+    let state = step_state(&cache.env(), root, step_id)?;
     let resources = schema::resource_ids(tree)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
     // ([`case_target`]), so the journal's key leaves the Rust files out: a
@@ -524,8 +523,12 @@ fn rustless(
 /// 11): cases reported from a pass and cases run. `None` when the run state
 /// cannot be named.
 #[must_use]
-pub fn progress(root: &Path, step: &str) -> Option<(usize, usize)> {
-    Some(progress_in(&step_state(root, step).ok()?))
+pub fn progress(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    step: &str,
+) -> Option<(usize, usize)> {
+    Some(progress_in(&step_state(env, root, step).ok()?))
 }
 
 /// [`progress`] over the run state `state` itself.
@@ -539,15 +542,19 @@ pub fn progress_in(state: &Path) -> (usize, usize) {
 /// The run state journaled `step` keeps in the checkout at `root`, where
 /// one can be named.
 #[must_use]
-pub fn run_state(root: &Path, step: &str) -> Option<PathBuf> {
-    step_state(root, step).ok()
+pub fn run_state(env: &batten_ambient::host::HostEnv, root: &Path, step: &str) -> Option<PathBuf> {
+    step_state(env, root, step).ok()
 }
 
 /// The two directories a case's finish is written into, created so a watch
 /// can be put on each before the first case finishes.
 #[must_use]
-pub fn progress_dirs(root: &Path, step: &str) -> Option<[std::path::PathBuf; 2]> {
-    progress_dirs_in(&step_state(root, step).ok()?)
+pub fn progress_dirs(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    step: &str,
+) -> Option<[std::path::PathBuf; 2]> {
+    progress_dirs_in(&step_state(env, root, step).ok()?)
 }
 
 /// [`progress_dirs`] under the run state `state` itself.
@@ -692,9 +699,13 @@ fn moved(start: &str, now: &std::collections::BTreeMap<String, String>) -> Vec<S
 /// # Errors
 ///
 /// The checkout cannot be read.
-pub fn moved_since_start(tree: &crate::git::WorktreeRoot, step: &str) -> Result<Vec<String>> {
+pub fn moved_since_start(
+    env: &batten_ambient::host::HostEnv,
+    tree: &crate::git::WorktreeRoot,
+    step: &str,
+) -> Result<Vec<String>> {
     let root = tree.path();
-    let state = step_state(root, step)?;
+    let state = step_state(env, root, step)?;
     let Ok(start) = crate::fsio::stream::whole_text(start_file(&state, root)) else {
         return Ok(Vec::new());
     };
@@ -704,8 +715,8 @@ pub fn moved_since_start(tree: &crate::git::WorktreeRoot, step: &str) -> Result<
 /// How many cases the journaled run in the checkout at `root` held from a pass
 /// and how many it ran.
 #[must_use]
-pub fn closing(root: &Path, step: &str) -> (usize, usize) {
-    let Ok(state) = step_state(root, step) else {
+pub fn closing(env: &batten_ambient::host::HostEnv, root: &Path, step: &str) -> (usize, usize) {
+    let Ok(state) = step_state(env, root, step) else {
         return (0, 0);
     };
     counts(&state)
@@ -749,16 +760,16 @@ pub fn settle(
     batten_ambient::stop::at("F1");
     // M6 IS READ BEFORE ANY REWRITE (CLOUD-3123): a replayed case's reported
     // time replaced by its recorded time would make M6h read 1 every lap.
-    if let Ok(state) = step_state(root, step) {
+    if let Ok(state) = step_state(&cache.env(), root, step) {
         bare_to_supervisor(cache, root, step, &state);
         let _ = crate::durable::replace(state.join(FINISHED), "");
     }
     // BEFORE ANY OTHER READER: a held case's report time is its sealed duration.
-    if let Ok(state) = step_state(root, step) {
+    if let Ok(state) = step_state(&cache.env(), root, step) {
         restore_times(cache, root, &state);
     }
     let _ = seed(cache, root);
-    let (held, ran) = closing(root, step);
+    let (held, ran) = closing(&cache.env(), root, step);
     let _ = std::io::Write::write_fmt(err, format_args!("{}\n", closing_line(step, held, ran)));
     // THE CASES THIS RUN RAN, to a supervising lap (CLOUD-2982).
     crate::lap_counts::to_supervisor(
@@ -779,7 +790,7 @@ pub fn settle(
     );
     key_moved(
         step,
-        &moved_since_start(tree, step).unwrap_or_default(),
+        &moved_since_start(&cache.env(), tree, step).unwrap_or_default(),
         err,
     )
 }
@@ -2408,7 +2419,7 @@ pub fn promote(
         .map(|ids| schema::tree_ids_digest(&ids))
         .ok();
     let mut promoted = 0;
-    for state in step_states(root) {
+    for state in step_states(&cache.env(), root) {
         pending_from_report(cache, &state, root);
         let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
         promoted += promote_pending(stores, &state, stood(started.as_deref(), now.as_deref()))?;
@@ -2837,7 +2848,10 @@ fn seed_with(
     if nested(&var) {
         return Seeded::Nested;
     }
-    if step_states(root).iter().all(|state| owed(state).is_empty()) {
+    if step_states(&cache.env(), root)
+        .iter()
+        .all(|state| owed(state).is_empty())
+    {
         return Seeded::Covered;
     }
     request_seed(cache, root)
@@ -2937,7 +2951,7 @@ fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
         let _ = std::io::Write::write_fmt(&mut crate::exec::stderr(), format_args!("{said}\n"));
         return Seeded::Ran;
     }
-    if lap_live(root) {
+    if lap_live(&cache.env(), root) {
         return Seeded::Deferred;
     }
     if batten_base::task::singleton_holder(&git_dir, SEED_TASK).is_some() {
@@ -2957,20 +2971,15 @@ fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
 /// Whether a lap holds the land singleton in the checkout at `root`; when one
 /// does, the seed is left owed ([`lap_ended`] spawns it).
 #[must_use]
-pub fn lap_live(root: &Path) -> bool {
-    let Ok(git_dir) =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-    else {
+pub fn lap_live(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
         return false;
     };
     if batten_base::task::singleton_holder(&git_dir, LAND_TASK).is_none() {
         return false;
     }
-    if let Ok(state) = crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-    ))
-    .map(|dir| dir.join("test-run"))
+    if let Ok(state) = crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root))
+        .map(|dir| dir.join("test-run"))
     {
         let _ = std::fs::create_dir_all(&state);
         let _ = crate::durable::replace(state.join(SEED_PENDING), "");
@@ -3009,10 +3018,8 @@ pub fn lap_ended(cache: &crate::config::ParseCache, root: &Path) -> Option<Seede
 /// minutes of every core, and the lap's own gates must not queue behind it.
 /// `carry_forward` keeps what the ended seed finished.
 #[must_use]
-pub fn preempt(root: &Path) -> bool {
-    let Ok(git_dir) =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-    else {
+pub fn preempt(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
         return false;
     };
     let Some(holder) = batten_base::task::singleton_holder(&git_dir, SEED_TASK) else {
@@ -3023,11 +3030,8 @@ pub fn preempt(root: &Path) -> bool {
     let ended = crate::exec::terminate_group(&holder);
     batten_base::task::unregister(&git_dir, &holder);
     batten_base::task::singleton_release(&git_dir, SEED_TASK);
-    if let Ok(state) = crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-    ))
-    .map(|dir| dir.join("test-run"))
+    if let Ok(state) = crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root))
+        .map(|dir| dir.join("test-run"))
     {
         let _ = std::fs::create_dir_all(&state);
         let _ = crate::durable::replace(state.join(SEED_PENDING), "");
@@ -4158,7 +4162,7 @@ pub fn seed_passes(
     let resources = schema::resource_ids(tree)?;
     seed_passes_in(
         stores,
-        &step_states(root),
+        &step_states(&cache.env(), root),
         &resources,
         &|env: &str| held_census(cache, stores, root, &resources, env),
         &mut crate::exec::stderr(),
@@ -6189,7 +6193,10 @@ mod tests {
         let git_dir =
             crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
                 .unwrap();
-        assert!(!lap_live(&root), "anti-vacuity: no lap holds the singleton");
+        assert!(
+            !lap_live(&batten_ambient::host::current().unwrap_or_default(), &root),
+            "anti-vacuity: no lap holds the singleton"
+        );
         assert_eq!(
             lap_ended(&crate::config::ParseCache::off(), &root),
             None,
@@ -6205,7 +6212,10 @@ mod tests {
             ),
             batten_base::task::Claim::Taken
         );
-        assert!(lap_live(&root), "a held land singleton is a live lap");
+        assert!(
+            lap_live(&batten_ambient::host::current().unwrap_or_default(), &root),
+            "a held land singleton is a live lap"
+        );
         let owed = crate::state::repo_state_dir(&root)
             .unwrap()
             .join("test-run")
@@ -6217,6 +6227,31 @@ mod tests {
             "{ended:?}"
         );
         batten_base::task::singleton_release(&git_dir, LAND_TASK);
+    }
+
+    /// A JOURNALED STEP'S RUN STATE LIVES UNDER THE RUN'S STATE ROOT (26 Dec,
+    /// ring MR1, CLOUD-2904): the data home is the one the run's own
+    /// environment states, never the process's.
+    ///
+    /// Fails by: `run_root` reading the state root, or the checkout, from the
+    /// process slot instead of the environment it is handed — the step's run
+    /// state then lands under the process's data home.
+    #[test]
+    fn a_steps_run_state_is_placed_under_the_runs_state_root() {
+        let root = crate::scratch::scratch("resume-run-state-root");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let state = batten_ambient::host::with_env(process, || step_state(&run, &root, "test"))
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            state.starts_with("/run/data"),
+            "the step's run state is under the run's data home: {}",
+            state.display()
+        );
     }
 
     /// A PASSING RUN'S SEED IS OWED TO THE LAP, AND NONE ON CI (CLOUD-2842):
@@ -6241,7 +6276,10 @@ mod tests {
         let git_dir =
             crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
                 .unwrap();
-        let state = steps_state(&run_root(&root).unwrap(), "suite");
+        let state = steps_state(
+            &run_root(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap(),
+            "suite",
+        );
         std::fs::create_dir_all(state.join(RAN)).unwrap();
         std::fs::write(
             state

@@ -4738,7 +4738,13 @@ type MissPlan<'run> = (
 fn progress_beside(step: &str, root: Option<&Path>) -> Option<crate::exec::Beside> {
     #[cfg(target_os = "linux")]
     {
-        let state = root.and_then(|root| crate::mutate::resume::run_state(root, step))?;
+        let state = root.and_then(|root| {
+            crate::mutate::resume::run_state(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+                step,
+            )
+        })?;
         let step = step.to_owned();
         Some(Box::new(move || {
             Box::pin(async move {

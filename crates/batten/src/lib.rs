@@ -16276,11 +16276,13 @@ fn run_land_singleton<'run>(
             forget_dispatch(cache, cache.files(), root, &git_dir);
             // THE LAP COMES FIRST (CLOUD-2842): a reach seed running now is
             // ended and left owed until this lap releases the lock.
-            let _ = mutate::resume::preempt(root);
+            let _ =
+                mutate::resume::preempt(&batten_ambient::host::current().unwrap_or_default(), root);
         }
         task::Claim::Reclaimed(corpse) => {
             forget_dispatch(cache, cache.files(), root, &git_dir);
-            let _ = mutate::resume::preempt(root);
+            let _ =
+                mutate::resume::preempt(&batten_ambient::host::current().unwrap_or_default(), root);
             writeln!(
                 out,
                 "land: reclaimed the landing lock from {corpse}, which is gone"
@@ -24026,7 +24028,9 @@ fn run_reach_seed(
     // A LAP THAT STARTED BETWEEN THE SPAWN AND THIS HOLD keeps the seed owed,
     // unless this seed IS the lap's own stage's (9 Dec, crash-only): that one
     // runs inline in the stage and is the lap's work, not a process beside it.
-    if !mutate::resume::lap_stage_here(cache, &git_dir) && mutate::resume::lap_live(root) {
+    if !mutate::resume::lap_stage_here(cache, &git_dir)
+        && mutate::resume::lap_live(&cache.env(), root)
+    {
         return Ok(ExitCode::Success);
     }
     task::register(

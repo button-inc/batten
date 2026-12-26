@@ -965,7 +965,10 @@ fn a_lap_taking_the_land_singleton_ends_a_running_reach_seed() {
         .join(batten::mutate::resume::SEED_TASK);
     common::write(&lock, "pid", &format!("{}\n", seed.id()));
     assert!(
-        batten::mutate::resume::preempt(&repo),
+        batten::mutate::resume::preempt(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo
+        ),
         "a live seed is ended"
     );
     let status = seed.wait().expect("the seed is reaped");
