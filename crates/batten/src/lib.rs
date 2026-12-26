@@ -14622,9 +14622,9 @@ fn run_policy_test(
     // one the engine would build — including the one-read-per-path property
     // (CLOUD-850).
     let documents = rules::acquire_declared(
+        &cache.env(),
         &crate::rules::Reads::counting(cache.rule_census()),
-        stores,
-        cache.files(),
+        (stores, cache.files()),
         &config.rules,
         root,
         &tracked,

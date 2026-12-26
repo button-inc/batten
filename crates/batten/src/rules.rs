@@ -1053,6 +1053,7 @@ fn declared_sinks(rules: &[Rule]) -> impl Iterator<Item = (&str, &Sink)> {
 /// the guard `run`'s comment on `produced` explains — or outside a checkout
 /// (could-not-look over the whole store); an unreadable record is an error.
 fn produced_records(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -1060,17 +1061,13 @@ fn produced_records(
     if !crate::sink::any_declared(declared_sinks(rules)) {
         return Ok(BTreeMap::new());
     }
-    let Ok(git_dir) =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-    else {
+    let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
         return Ok(BTreeMap::new());
     };
     // The branch is a second read, so it is resolved only when a sink is
     // keyed by one — the economy `receipt::verdicts` already states.
     let branch = if crate::sink::any_branch_keyed(declared_sinks(rules)) {
-        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()
-            .flatten()
+        crate::git::current_branch(env, root).ok().flatten()
     } else {
         None
     };
@@ -2455,6 +2452,7 @@ fn run(
     // whole purpose is that arity does not grow per narrowing.
     opts: RunOptions<'_>,
 ) -> anyhow::Result<Scan> {
+    let env = cache.env();
     // WHY THE SURFACE IS HERE AT ALL (CLOUD-1480). `run_static` refuses a
     // spawning KIND before any work, and that read as the whole of §5's
     // read-only promise — but a `Cost::Effect` FACT is not a kind, so
@@ -2496,7 +2494,8 @@ fn run(
     // reason (CLOUD-850), and measured onto its own census row. Extracted rather
     // than inline only because it put `run` over `too_many_lines`; the reasoning
     // it carries is the callee's own.
-    let documents = acquire_declared_measured(census, stores, fs, rules, root, &files, &scoped)?;
+    let documents =
+        acquire_declared_measured(&env, census, (stores, fs), rules, root, &files, &scoped)?;
 
     // WHAT EARLIER RUNS PRODUCED, acquired once for the whole run beside the
     // three above and for the same reason (CLOUD-851). Bounded by DECLARATION —
@@ -2516,7 +2515,7 @@ fn run(
     let produced = if tree_half {
         BTreeMap::new()
     } else {
-        produced_records(fs, rules, root)?
+        produced_records(&env, fs, rules, root)?
     };
 
     // THE GIT FACT FAMILY (CLOUD-907), acquired once for the whole run beside
@@ -2532,7 +2531,7 @@ fn run(
     // Every failure is could-not-look and yields `None`, which the projection
     // writes as `null`: outside a checkout there is no answer to give, and a
     // fabricated one is worse than none.
-    let git = git_facts_within(&cache.env(), rules, root, scope.changed());
+    let git = git_facts_within(&env, rules, root, scope.changed());
     // The one acquisition of the `Cost::Effect` fact (CLOUD-760), beside the git
     // family and for the same reason: a projection must not spawn, so the spend
     // happens once here and only when a row declared it.
@@ -2573,12 +2572,12 @@ fn run(
     };
     // THE FORGE RECORDS (CLOUD-1154) — see `forge_facts`, extracted because
     // `run` is at its line ceiling and the fact model keeps growing families.
-    let forge = forge_facts(cache.files(), rules, root);
+    let forge = forge_facts(&env, cache.files(), rules, root);
     // THE TOOL VERDICTS (CLOUD-1171) — `forge_facts`' mechanism with a different
     // key, extracted for the same reason.
-    let tool_verdicts = tool_facts(cache.files(), rules, root);
-    let plan = plan_facts(&cache.env(), rules, root);
-    let minted = minted_facts(cache.files(), rules, root, now);
+    let tool_verdicts = tool_facts(&env, cache.files(), rules, root);
+    let plan = plan_facts(&env, rules, root);
+    let minted = minted_facts(&env, cache.files(), rules, root, now);
     // THE CAPTURED REDUCTIONS (CLOUD-1188) — guarded on the declaration for
     // `forge_facts`' reason, and here the guard matters more: resolving this
     // reads and parses every response in the store, so a run whose rows ask for
@@ -3346,7 +3345,7 @@ fn run_rule_counted(
     // silent in exactly its worst case.
     if rule.kind == RuleKind::Ratchet {
         ratchet_rule(
-            inputs.fs,
+            (&inputs.cache.env(), inputs.fs),
             rule,
             root,
             glob,
@@ -4261,9 +4260,12 @@ fn select_declared(
 /// measured it — silently, since a missing census row and a step that cost nothing
 /// read identically.
 fn acquire_declared_measured(
+    env: &batten_ambient::host::HostEnv,
     census: &RuleCensus,
-    stores: &dyn batten_facts::unit_store::Stores,
-    fs: &dyn crate::fsio::files::Files,
+    (stores, fs): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
     rules: &[Rule],
     root: &Path,
     files: &[String],
@@ -4275,7 +4277,7 @@ fn acquire_declared_measured(
     // what its row reports, never a delta of a total other reads also move.
     let step = Reads::counting(census);
     let reads = &step;
-    let documents = acquire_declared(reads, stores, fs, rules, root, files, line_files)?;
+    let documents = acquire_declared(env, reads, (stores, fs), rules, root, files, line_files)?;
     if !documents.is_empty() {
         let (files_read, bytes_read) = reads.get();
         census.costs_lock().push(RuleCost {
@@ -4296,9 +4298,12 @@ fn acquire_declared_measured(
 ///
 /// Every read counts in `reads`: the step's own, and its run's census.
 pub(crate) fn acquire_declared(
+    env: &batten_ambient::host::HostEnv,
     reads: &Reads,
-    stores: &dyn batten_facts::unit_store::Stores,
-    fs: &dyn crate::fsio::files::Files,
+    (stores, fs): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
     rules: &[Rule],
     root: &Path,
     files: &[String],
@@ -4358,12 +4363,7 @@ pub(crate) fn acquire_declared(
                     continue;
                 }
                 refuse_over_budget(cache.len(), READ_BUDGET)?;
-                let acquired = match crate::git::read_at(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    root,
-                    base,
-                    &path,
-                ) {
+                let acquired = match crate::git::read_at(env, root, base, &path) {
                     Ok(crate::git::BaseBlob::Found { text, .. }) => {
                         unit_nodes(stores, &path, &text)
                             .map_or(Acquired::No(NotAcquired::Unparsed), Acquired::Units)
@@ -4383,12 +4383,7 @@ pub(crate) fn acquire_declared(
                     continue;
                 }
                 refuse_over_budget(cache.len(), READ_BUDGET)?;
-                let acquired = match crate::git::read_at(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    root,
-                    base,
-                    &path,
-                ) {
+                let acquired = match crate::git::read_at(env, root, base, &path) {
                     Ok(crate::git::BaseBlob::Found { text, .. }) => {
                         match crate::uses::use_facts(&text) {
                             crate::facts::Look::Is(facts) => Acquired::Uses(facts),
@@ -5279,6 +5274,7 @@ fn project_external(
 /// would be a third claim ("records were read and none exist"), which a landing
 /// gate must not infer from a directory nobody opened.
 fn forge_facts(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -5303,15 +5299,8 @@ fn forge_facts(
     // and what it reads back — while the RECORD is looked up under the resolved
     // sha. The anti-forgery property is unchanged: a record written against a
     // different commit lives under a different filename and does not answer.
-    let resolved = crate::git::ref_facts(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &declared,
-    )
-    .unwrap_or_default();
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+    let resolved = crate::git::ref_facts(env, root, &declared).unwrap_or_default();
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
     let mut found = BTreeMap::new();
     for token in &declared {
         let sha = resolved.get(token).unwrap_or(token);
@@ -5393,6 +5382,7 @@ fn plan_facts_from(
 }
 
 fn tool_facts(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -5404,9 +5394,7 @@ fn tool_facts(
     if declared.is_empty() {
         return None;
     }
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
     Some(crate::tools::verdicts(files, &git_dir, root, &declared))
 }
 
@@ -5429,6 +5417,7 @@ fn tool_facts(
 /// so a gate reading it as agreement would report clean exactly where it matters
 /// least.
 fn minted_facts(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -5441,9 +5430,7 @@ fn minted_facts(
     if declared.is_empty() {
         return None;
     }
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
     // `0` where nobody supplied an instant: every reading then looks ancient and
     // the bound refuses rather than admits, which is the fail-closed direction
     // for a fact whose job is to stop a stale answer being trusted.
@@ -7325,7 +7312,10 @@ fn changed_set(
 /// resolve — never a pass. A ratchet that cannot see its own baseline has not
 /// established that the count held.
 fn ratchet_rule(
-    fs: &dyn crate::fsio::files::Files,
+    (env, fs): (
+        &batten_ambient::host::HostEnv,
+        &dyn crate::fsio::files::Files,
+    ),
     rule: &Rule,
     root: &Path,
     glob: &str,
@@ -7333,7 +7323,6 @@ fn ratchet_rule(
     matched: &[&String],
     (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<()> {
-    let env = batten_ambient::host::current().unwrap_or_default();
     // An `allow` row is configured off. Checked here rather than inherited from
     // the caller's guard, because the ratchet path returns before it.
     if rule.severity() == RuleSeverity::Allow {
@@ -7375,7 +7364,7 @@ fn ratchet_rule(
     // intact — `for_each_blob_at_rev` still raises a `UsageError` for a rev git
     // cannot resolve, so a ratchet that cannot see its baseline still refuses
     // rather than passing.
-    let resolved = crate::git::merge_base(&env, root, base)
+    let resolved = crate::git::merge_base(env, root, base)
         .ok()
         .flatten()
         .unwrap_or_else(|| base.to_owned());
@@ -7389,7 +7378,7 @@ fn ratchet_rule(
     let mut base_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut base_text: BTreeMap<String, String> = BTreeMap::new();
     let retires_with = rule.retires_with.as_deref();
-    crate::git::for_each_blob_at_rev(&env, root, base, glob, |path, text| {
+    crate::git::for_each_blob_at_rev(env, root, base, glob, |path, text| {
         // Counted here rather than inside the walker: a blob decompressed out of
         // the object store is a read this rule caused, and the census must not
         // report a ratchet as cheaper than a forbid merely because its bytes came
@@ -7453,7 +7442,7 @@ fn ratchet_rule(
     // elsewhere; the round trip is skipped entirely when nothing decreased.
     let subjects = match retires_with {
         Some(token) => subject_facts(
-            root,
+            (env, root),
             base,
             token,
             &base_counts,
@@ -7597,7 +7586,7 @@ impl SubjectFacts {
 /// Without it a header naming a path that never existed reports "absent from the
 /// working tree" and admits the very deletion it was supposed to justify.
 fn subject_facts(
-    root: &Path,
+    (env, root): (&batten_ambient::host::HostEnv, &Path),
     base: &str,
     token: &str,
     base_counts: &BTreeMap<String, usize>,
@@ -7628,12 +7617,7 @@ fn subject_facts(
     // above the aggregate guard, so a ratchet moving in the permitted direction
     // must not start paying for a git read it never used to make.
     if !declared.is_empty() {
-        facts.alive_at_base = crate::git::paths_present_at_rev(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            base,
-            &declared,
-        )?;
+        facts.alive_at_base = crate::git::paths_present_at_rev(env, root, base, &declared)?;
         facts.still_present = files
             .iter()
             .filter(|path| declared.contains(path.as_str()))
@@ -12052,9 +12036,9 @@ mod tests {
         };
         let files = vec!["subject.rs".to_owned()];
         let cache = super::acquire_declared(
+            &batten_ambient::host::HostEnv::default().sealed(),
             &super::Reads::default(),
-            &batten_facts::unit_store::OnDisk,
-            &crate::fsio::files::Disk,
+            (&batten_facts::unit_store::OnDisk, &crate::fsio::files::Disk),
             &[as_lines.clone(), as_calls.clone()],
             &dir,
             &files,
@@ -16845,9 +16829,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         };
         let census = super::RuleCensus::default();
         let tree = acquire_declared_measured(
+            &batten_ambient::host::HostEnv::default().sealed(),
             &census,
-            &batten_facts::unit_store::OnDisk,
-            &memory,
+            (&batten_facts::unit_store::OnDisk, &memory),
             &[row(RuleScope::Tree)],
             &dir,
             &files,
@@ -16863,9 +16847,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "the acquisition is its own cost row"
         );
         let mediated = acquire_declared_measured(
+            &batten_ambient::host::HostEnv::default().sealed(),
             &census,
-            &batten_facts::unit_store::OnDisk,
-            &memory,
+            (&batten_facts::unit_store::OnDisk, &memory),
             &[row(RuleScope::MediatedCall)],
             &dir,
             &files,
@@ -17090,14 +17074,24 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            forge_facts(&files, &[row], &dir),
+            forge_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[row],
+                &dir
+            ),
             Some(BTreeMap::from([(
                 String::from("HEAD"),
                 checks(&[("ci", "success")])
             )]))
         );
         assert_eq!(
-            forge_facts(&files, &[blank("p", RuleKind::Policy)], &dir),
+            forge_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
             None
         );
     }
@@ -17131,15 +17125,58 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            tool_facts(&files, &[row], &dir),
+            tool_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[row],
+                &dir
+            ),
             Some(BTreeMap::from([(
                 String::from("probe"),
                 checks(&[("lint", "pass")])
             )]))
         );
         assert_eq!(
-            tool_facts(&files, &[blank("p", RuleKind::Policy)], &dir),
+            tool_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
             None
+        );
+    }
+
+    /// A TOOL FACT IS READ UNDER THE RUN'S CEILING (26 Dec, ring R1,
+    /// CLOUD-2904): the store a declared tool row's records live in is found
+    /// by the run's own environment, whatever the process's environment holds.
+    ///
+    /// Fails by: `tool_facts` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then walks past its ceiling
+    /// and answers from a store its run cannot see.
+    #[test]
+    fn a_tool_fact_is_read_under_the_runs_ceiling() {
+        let dir = seeded("rules-tool-ceiling");
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a nested directory");
+        let row = Rule {
+            tools: vec![tool_query("probe", "validator", "1.0", "a.txt")],
+            ..blank("p", RuleKind::Policy)
+        };
+        let files = crate::fsio::files::Memory::new();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        assert!(
+            tool_facts(&open, &files, std::slice::from_ref(&row), &nested).is_some(),
+            "the premise: an unfenced run finds the store"
+        );
+        assert_eq!(
+            tool_facts(&fenced, &files, &[row], &nested),
+            None,
+            "the run's own ceiling fences the store"
         );
     }
 
@@ -17165,7 +17202,13 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         assert_ne!(
-            minted_facts(&crate::fsio::files::Disk, &[row()], &dir, Some(1000)),
+            minted_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &crate::fsio::files::Disk,
+                &[row()],
+                &dir,
+                Some(1000)
+            ),
             Some(BTreeMap::from([(
                 String::from("status"),
                 checks(&[("CLOUD-1", "Todo")])
@@ -17173,14 +17216,26 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "the receipt lives only in the run's filesystem"
         );
         assert_eq!(
-            minted_facts(&files, &[row()], &dir, Some(1000)),
+            minted_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[row()],
+                &dir,
+                Some(1000)
+            ),
             Some(BTreeMap::from([(
                 String::from("status"),
                 checks(&[("CLOUD-1", "Todo")])
             )]))
         );
         assert_eq!(
-            minted_facts(&files, &[blank("p", RuleKind::Policy)], &dir, Some(1000)),
+            minted_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[blank("p", RuleKind::Policy)],
+                &dir,
+                Some(1000)
+            ),
             None
         );
     }
@@ -18647,7 +18702,7 @@ violation contains {
         ]);
         let files = vec![String::from("a"), String::from("b"), String::from("a.txt")];
         let facts = subject_facts(
-            &dir,
+            (&batten_ambient::host::HostEnv::default().sealed(), &dir),
             "HEAD",
             "# subject:",
             &base_counts,

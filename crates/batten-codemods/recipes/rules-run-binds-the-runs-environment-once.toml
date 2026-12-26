@@ -1,0 +1,45 @@
+requires = "^1.22"
+summary = "`rules::run` binds the run's environment once and hands `&env` to the fact readers, so the run stays under clippy's line limit (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "run",
+  ], statement = "let env = cache.env();" },
+  { primitive = "respell-leading-argument", functions = [
+    "acquire_declared_measured",
+    "produced_records",
+    "git_facts_within",
+    "forge_facts",
+    "tool_facts",
+    "plan_facts",
+    "minted_facts",
+  ], from = [
+    "&cache.env()",
+  ], to = "&env", within = [
+    "run",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "tool_facts(&cache.env(), root)";
+    let plan = plan_facts(&cache.env(), root);
+    tool_facts(&cache.env(), root)
+}
+fn elsewhere(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = tool_facts(&cache.env(), root);
+}
+"""
+after = """
+fn run(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let env = cache.env();
+    let note = "tool_facts(&cache.env(), root)";
+    let plan = plan_facts(&env, root);
+    tool_facts(&env, root)
+}
+fn elsewhere(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = tool_facts(&cache.env(), root);
+}
+"""

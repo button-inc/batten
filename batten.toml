@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "08856dc3dadfe895abc6e83ea9acec30634edf8dadd68f0f1c9de7a6bbf2161b" }
+engine = { source = "f3724e617510669574895375245cf389914e18e45dc636addfc1a3694ff0385e" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23635,6 +23635,14 @@ file = "crates/batten-codemods/recipes/lib-slot-readers-take-the-runs-cache.toml
 [[codemod]]
 name = "land-slot-readers-take-the-runs-cache"
 file = "crates/batten-codemods/recipes/land-slot-readers-take-the-runs-cache.toml"
+
+[[codemod]]
+name = "rules-readers-take-the-runs-environment"
+file = "crates/batten-codemods/recipes/rules-readers-take-the-runs-environment.toml"
+
+[[codemod]]
+name = "rules-run-binds-the-runs-environment-once"
+file = "crates/batten-codemods/recipes/rules-run-binds-the-runs-environment-once.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"
