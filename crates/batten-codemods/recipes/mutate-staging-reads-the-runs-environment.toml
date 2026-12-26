@@ -1,0 +1,63 @@
+requires = "^1.22"
+summary = "A sweep's staged copy, its in-diff patch and its suite's cache root are read under the run's environment: `Staged` keeps the one it was staged under, the readers take `env`, holders of the run hand `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "in_diff_patch",
+    "super::in_diff_patch",
+    "write_change",
+    "super::write_change",
+    "suite_env",
+    "super::suite_env",
+    "Staged::new",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::read_at",
+    "crate::lap_tree::cache_root",
+    "in_diff_patch",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "in_diff_patch",
+    "write_change",
+    "suite_env",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "in_diff_patch",
+    "suite_env",
+    "Staged::new",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "key",
+    "nextest_env",
+    "sweep_shard",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn suite_env(root: &Path) -> Vec<PathBuf> {
+    let note = "crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)";
+    vec![crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)]
+}
+fn nextest_env(cache: &crate::config::ParseCache, root: &Path) -> Vec<PathBuf> {
+    suite_env(root)
+}
+fn elsewhere(root: &Path) -> PathBuf {
+    crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""
+after = """
+fn suite_env(env: &batten_ambient::host::HostEnv, root: &Path) -> Vec<PathBuf> {
+    let note = "crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)";
+    vec![crate::lap_tree::cache_root(env, root)]
+}
+fn nextest_env(cache: &crate::config::ParseCache, root: &Path) -> Vec<PathBuf> {
+    suite_env(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> PathBuf {
+    crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

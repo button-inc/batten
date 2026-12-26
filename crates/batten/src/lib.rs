@@ -24341,10 +24341,9 @@ fn run_mutate_cargo(
         .unwrap_or(prune::DEFAULT_FREE_BAND)
         .0;
     let machine = mutate::Machine::probe(&cache.env(), floor)?;
-    let diff =
-        crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&env, root))?
-            .join("mutate")
-            .join("change.diff");
+    let diff = crate::state::repo_state_dir_in(&env, &crate::git::state_checkout(&env, root))?
+        .join("mutate")
+        .join("change.diff");
     // THE TREE THE LISTING READS, fixed before the change is written: the
     // schema's snapshot and the classic stage are each held to it.
     let listed_over = mutate::cover::source_digest(&cache.env(), root)?;
@@ -24364,7 +24363,8 @@ fn run_mutate_cargo(
         whole_range,
         out,
     )?;
-    let Some((sources, listing)) = mutate_scope(root, &registry, base.as_deref(), &diff, out)?
+    let Some((sources, listing)) =
+        mutate_scope(&env, root, &registry, base.as_deref(), &diff, out)?
     else {
         return Ok(ExitCode::Success);
     };
@@ -24539,6 +24539,7 @@ fn mutate_incremental(
 /// mutable line, and the schema re-judges only the mutants whose reaching
 /// cases moved.
 fn mutate_scope<'d>(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     registry: &mutate::Registry,
     base: Option<&str>,
@@ -24548,7 +24549,7 @@ fn mutate_scope<'d>(
     let Some(base) = base else {
         return Ok(Some((String::from("the whole workspace"), None)));
     };
-    let Some(sources) = mutate::write_change(root, registry, base, diff)? else {
+    let Some(sources) = mutate::write_change(env, root, registry, base, diff)? else {
         writeln!(
             out,
             "mutate cargo: no source cargo-mutants owns changed since {base}"

@@ -1977,6 +1977,9 @@ pub struct Staged {
     /// (CLOUD-2253): the control is a function of its case and the tree, never
     /// of the row, so a case many rows name runs it once.
     controls: std::collections::HashMap<String, Selection>,
+    /// The run's environment: the copy is listed, staged and committed
+    /// under it, never the process's.
+    env: batten_ambient::host::HostEnv,
 }
 
 impl Staged {
@@ -1991,10 +1994,9 @@ impl Staged {
     /// # Errors
     ///
     /// Any failure to stage is could-not-look (→ exit `3`).
-    pub fn new(root: &Path, dir: PathBuf) -> Result<Self> {
-        let tracked =
-            crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
-                .context("mutate: could not list the tracked tree to stage it")?;
+    pub fn new(env: &batten_ambient::host::HostEnv, root: &Path, dir: PathBuf) -> Result<Self> {
+        let tracked = crate::git::tracked_paths(env, root)
+            .context("mutate: could not list the tracked tree to stage it")?;
         reconcile(&dir, &tracked)?;
         let mut tree = blake3::Hasher::new();
         for path in &tracked {
@@ -2040,6 +2042,7 @@ impl Staged {
             dirty: None,
             tree: tree.finalize().to_hex().to_string(),
             controls: std::collections::HashMap::new(),
+            env: env.clone(),
         };
         let tracked: Vec<String> = tracked.into_iter().collect();
         staged.make_a_repository(&tracked)?;
@@ -2125,12 +2128,8 @@ impl Staged {
     ///
     /// A failed stage is could-not-look (→ exit `3`).
     fn index(&self, path: &str) -> Result<()> {
-        crate::gitwrite::stage_paths(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &self.dir,
-            &[path.to_owned()],
-        )
-        .with_context(|| format!("mutate: could not stage {path} in the staged tree's index"))
+        crate::gitwrite::stage_paths(&self.env, &self.dir, &[path.to_owned()])
+            .with_context(|| format!("mutate: could not stage {path} in the staged tree's index"))
     }
 
     /// The staged tree's root.
@@ -2252,16 +2251,16 @@ impl Ran {
 ///
 /// When `root` is not a repository this binary can open, or `base` resolves to
 /// something that is not a tree.
-pub fn in_diff_patch(root: &Path, base: &str, sources: &[String]) -> Result<String> {
+pub fn in_diff_patch(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    base: &str,
+    sources: &[String],
+) -> Result<String> {
     use std::fmt::Write as _;
     let mut patch = String::new();
     for source in sources {
-        let before = match crate::git::read_at(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            base,
-            source,
-        )? {
+        let before = match crate::git::read_at(env, root, base, source)? {
             crate::git::BaseBlob::Found { text, .. } => text,
             _ => String::new(),
         };
@@ -3113,7 +3112,7 @@ const MUTANT_BUILD_DIR: &str = "mutate-build";
 /// suites resolve their fixtures under `CARGO_TARGET_TMPDIR`, so without a lane a
 /// sweep and a concurrent local `cargo test` would resolve the same scratch
 /// PATHS. That says nothing about the artifact cache above it.
-fn suite_env(root: &Path) -> Vec<(String, String)> {
+fn suite_env(env: &batten_ambient::host::HostEnv, root: &Path) -> Vec<(String, String)> {
     vec![
         (
             String::from("CARGO_TARGET_DIR"),
@@ -3128,7 +3127,7 @@ fn suite_env(root: &Path) -> Vec<(String, String)> {
         // mutated crate and its dependents, and the dependencies compile once.
         (
             String::from("CARGO_BUILD_BUILD_DIR"),
-            crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)
+            crate::lap_tree::cache_root(env, root)
                 .join(MUTANT_BUILD_DIR)
                 .to_string_lossy()
                 .into_owned(),
@@ -3326,7 +3325,7 @@ fn nextest_env(
     root: &Path,
     staged: &Path,
 ) -> Vec<(String, String)> {
-    let mut env = suite_env(root);
+    let mut env = suite_env(&cache.env(), root);
     env.push(trusted_staged(
         staged,
         cache.env().var("MISE_TRUSTED_CONFIG_PATHS"),
@@ -5457,7 +5456,8 @@ impl ChangeInputs {
             let bytes = read.unwrap_or_default();
             if std::str::from_utf8(&bytes).is_ok() {
                 put(&[u8::from(absent)]);
-                let patch = in_diff_patch(root, base, std::slice::from_ref(path)).ok()?;
+                let patch =
+                    in_diff_patch(&cache.env(), root, base, std::slice::from_ref(path)).ok()?;
                 for line in patch.lines() {
                     put(if line.starts_with("@@") { "@@" } else { line }.as_bytes());
                 }
@@ -6243,7 +6243,7 @@ pub fn sweep_shard(
     let bypassed = crate::step::bypassed(cache);
     let record = record_dir(root).join(CAUGHT_RECORD);
     let (recorded, caught) = recorded_and_caught(stores, &record, &work, bypassed);
-    let mut staged = Staged::new(root, work)?;
+    let mut staged = Staged::new(&cache.env(), root, work)?;
     let prebuilt = build_if_owed(
         (run_suite, cache),
         root,
@@ -6890,6 +6890,7 @@ fn cgroup_level_mb(dir: &Path, v2: bool) -> Option<u64> {
 ///
 /// No `base` to compare against, or a patch that cannot be written.
 pub fn write_change(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     registry: &Registry,
     base: &str,
@@ -6911,7 +6912,7 @@ pub fn write_change(
     if sources.is_empty() {
         return Ok(None);
     }
-    let patch = in_diff_patch(root, base, &sources)?;
+    let patch = in_diff_patch(env, root, base, &sources)?;
     if let Some(dir) = diff.parent() {
         fs::create_dir_all(dir)
             .with_context(|| format!("mutate cargo: create {}", dir.display()))?;
@@ -7938,13 +7939,27 @@ mod tests {
         let registry = Registry::parse("cargo-mutants=src/*.rs").expect("parses");
         let diff = root.join("state").join("change.diff");
         assert_eq!(
-            write_change(&root, &registry, "HEAD", &diff).expect("judged"),
+            write_change(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                &registry,
+                "HEAD",
+                &diff
+            )
+            .expect("judged"),
             None
         );
         assert!(!diff.exists(), "no diff is written for nothing to run");
         put(&root, "src/a.rs", "fn a() { b() }\n");
         assert_eq!(
-            write_change(&root, &registry, "HEAD", &diff).expect("judged"),
+            write_change(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                &registry,
+                "HEAD",
+                &diff
+            )
+            .expect("judged"),
             Some(1)
         );
         let written = crate::fsio::stream::source_text(&diff).expect("written");
@@ -8281,7 +8296,10 @@ mod tests {
             "NEXTEST_STATUS_LEVEL",
         ]
         .map(String::from);
-        let env = suite_env(Path::new("/repo"));
+        let env = suite_env(
+            &batten_ambient::host::current().unwrap_or_default(),
+            Path::new("/repo"),
+        );
         assert_eq!(
             scrubbed(inherited.clone(), &env),
             ["NEXTEST_RETRIES", "NEXTEST_STATUS_LEVEL"]
@@ -8787,7 +8805,10 @@ mod tests {
     /// every declared Cargo row reads `suite-did-not-run`.
     #[test]
     fn every_runner_runs_the_default_nextest_profile() {
-        let env = suite_env(Path::new("/repo"));
+        let env = suite_env(
+            &batten_ambient::host::current().unwrap_or_default(),
+            Path::new("/repo"),
+        );
         assert_eq!(
             env.iter()
                 .find(|(key, _)| key == "NEXTEST_PROFILE")
@@ -8825,7 +8846,10 @@ mod tests {
     #[test]
     fn every_runner_builds_the_one_lap_profile_in_its_own_directory() {
         let cache = crate::config::ParseCache::off();
-        let suite = suite_env(Path::new("/repo"));
+        let suite = suite_env(
+            &batten_ambient::host::current().unwrap_or_default(),
+            Path::new("/repo"),
+        );
         let nextest = nextest_env(&cache, Path::new("/repo"), Path::new("/staged"));
         for env in [&suite, &nextest] {
             assert!(
@@ -9145,7 +9169,7 @@ mod tests {
     #[test]
     fn the_sweeps_cargo_cache_is_never_the_repositorys_own() {
         let root = Path::new("/repo");
-        let env = suite_env(root);
+        let env = suite_env(&batten_ambient::host::current().unwrap_or_default(), root);
         let target = env
             .iter()
             .find(|(key, _)| key == "CARGO_TARGET_DIR")
@@ -10201,6 +10225,7 @@ mod tests {
             dirty: None,
             tree: tree.to_owned(),
             controls: std::collections::HashMap::new(),
+            env: batten_ambient::host::HostEnv::default(),
         };
         let suite = Suite::Cargo {
             path: String::from("tests/it/a.rs"),
@@ -10469,7 +10494,12 @@ mod tests {
         )
         .expect("commit");
         let work = fixture("restage-work");
-        Staged::new(&root, work.clone()).expect("the first stage");
+        Staged::new(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            work.clone(),
+        )
+        .expect("the first stage");
         assert!(
             work.join(".git").is_dir(),
             "the staged copy is a repository"
@@ -10482,7 +10512,12 @@ mod tests {
             .set_modified(set)
             .expect("set its timestamp");
         crate::gitwrite::commit_paths(&root, &[String::from("keep.txt")], "one").expect("commit");
-        Staged::new(&root, work.clone()).expect("the second stage");
+        Staged::new(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            work.clone(),
+        )
+        .expect("the second stage");
         assert!(
             !work.join("drop.txt").exists(),
             "a path no longer tracked is cleared"
@@ -10501,7 +10536,12 @@ mod tests {
         crate::gitwrite::init_on_main(&root).expect("a repository");
         put(&root, "a.txt", "one\ntwo\nthree\n");
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "a").expect("commit");
-        let staged = Staged::new(&root, fixture("diff-shape-work")).expect("stage");
+        let staged = Staged::new(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            fixture("diff-shape-work"),
+        )
+        .expect("stage");
         assert_eq!(diff_shape(&root, &staged, None, "a.txt"), (false, 0));
         put(staged.dir(), "a.txt", "one\nTWO\nTHREE\n");
         assert_eq!(diff_shape(&root, &staged, None, "a.txt"), (true, 4));
@@ -11225,7 +11265,12 @@ mod tests {
             panic!("the module declares exactly one row");
         };
         assert!(declares_own_case(&root, row), "the row names its own case");
-        let mut staged = Staged::new(&root, fixture("own-module-work")).expect("stage");
+        let mut staged = Staged::new(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            fixture("own-module-work"),
+        )
+        .expect("stage");
         assert_eq!(
             judge_by_module(&crate::config::ParseCache::off(), &root, &mut staged, row)
                 .expect("the module judges"),
@@ -11280,7 +11325,12 @@ mod tests {
         let [row] = gate.rows.as_slice() else {
             panic!("the module declares exactly one row");
         };
-        let mut staged = Staged::new(&root, fixture("own-module-why-work")).expect("stage");
+        let mut staged = Staged::new(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            fixture("own-module-why-work"),
+        )
+        .expect("stage");
         put(&root, "batten.toml", "version = [\n");
         let Some(Verdict::SuiteDidNotRun { cause, .. }) =
             judge_by_module(&crate::config::ParseCache::off(), &root, &mut staged, row)

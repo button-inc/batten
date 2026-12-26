@@ -499,6 +499,42 @@ fn the_in_process_applier_matches_sed_on_every_declared_row() {
     );
 }
 
+/// THE `--in-diff` PATCH IS READ UNDER THE RUN'S CEILING (26 Dec, CLOUD-2904):
+/// the base each source is diffed against is the one in the repository the
+/// run's own environment finds.
+///
+/// Fails by: `in_diff_patch` handing git the process slot instead of the
+/// environment it is handed — the fenced run then diffs against a base its
+/// run cannot see.
+#[test]
+fn the_in_diff_patch_is_read_under_the_runs_ceiling() {
+    let root = common::scratch("mutate-in-diff-ceiling");
+    common::init_repo(&root);
+    common::git_in(&root, &["config", "user.email", "t@example.com"]);
+    common::git_in(&root, &["config", "user.name", "t"]);
+    common::write(&root, "a/b/c.rs", "one\n");
+    crate::common::commit_all(&root, "base");
+    common::write(&root, "a/b/c.rs", "ONE\n");
+    let nested = root.join("a").join("b");
+    let open = batten_ambient::host::HostEnv::default().sealed();
+    let fenced = open.clone().set(
+        "GIT_CEILING_DIRECTORIES",
+        root.join("a").display().to_string(),
+    );
+    let sources = [String::from("c.rs")];
+    let patch_under = |env: &batten_ambient::host::HostEnv| {
+        batten::mutate::in_diff_patch(env, &nested, "HEAD", &sources)
+    };
+    assert!(
+        patch_under(&open).is_ok(),
+        "the premise: an unfenced run reads the base"
+    );
+    assert!(
+        patch_under(&fenced).is_err(),
+        "the run's own ceiling fences the repository"
+    );
+}
+
 /// THE `--in-diff` PATCH IS WRITTEN IN PROCESS (CLOUD-2255): each changed source
 /// against its bytes at the base, `---`/`+++` headed and hunked as `git diff`
 /// prints it, a new file diffed from empty, and an unchanged one left out.
@@ -515,7 +551,13 @@ fn the_in_diff_patch_is_written_without_git() {
     common::write(&root, "new.rs", "fresh\n");
 
     let sources = ["a.rs", "new.rs", "same.rs"].map(String::from);
-    let patch = batten::mutate::in_diff_patch(&root, "HEAD", &sources).expect("write the patch");
+    let patch = batten::mutate::in_diff_patch(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &root,
+        "HEAD",
+        &sources,
+    )
+    .expect("write the patch");
     assert!(
         patch.contains("--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"),
         "{patch}"
@@ -579,7 +621,13 @@ fn numbered_patch(name: &str, lines: u32, changed: &[u32]) -> String {
         .base_commit()
         .build();
     common::write(&root, "a.rs", &text(changed));
-    batten::mutate::in_diff_patch(&root, "HEAD", &[String::from("a.rs")]).expect("write the patch")
+    batten::mutate::in_diff_patch(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &root,
+        "HEAD",
+        &[String::from("a.rs")],
+    )
+    .expect("write the patch")
 }
 
 /// A MODULE'S OWN TEST IS RUN IN PROCESS, AS `policy test` RUNS IT (CLOUD-2255):

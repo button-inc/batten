@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "bd60eb283897ad8b032d46f7aaaf5afc9643ff4a41a457d261d5d2781da4888b" }
+engine = { source = "8077344b1a2c23f3d6d93bbcfe9ab76f641e7d545e420918a3a4f55388338abe" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23767,6 +23767,14 @@ file = "crates/batten-codemods/recipes/collect-trees-read-the-runs-environment.t
 [[codemod]]
 name = "collect-trees-callers-hand-the-runs-environment"
 file = "crates/batten-codemods/recipes/collect-trees-callers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "mutate-staging-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/mutate-staging-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "mutate-staging-callers-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/mutate-staging-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"
