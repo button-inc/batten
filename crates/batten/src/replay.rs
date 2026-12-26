@@ -408,32 +408,28 @@ pub(crate) fn plain(path: &str) -> String {
 
 /// Every `Cargo.toml` blob at `rev`, by path: where the item index finds the
 /// tree's crates, so it reads any layout rather than this repository's.
-fn manifests(root: &Path, rev: &str) -> Result<BTreeMap<String, String>> {
+fn manifests(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    rev: &str,
+) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    crate::git::for_each_blob_at_rev(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        rev,
-        "**/Cargo.toml",
-        |path, text| {
-            files.insert(path.to_owned(), text.to_owned());
-        },
-    )?;
+    crate::git::for_each_blob_at_rev(env, root, rev, "**/Cargo.toml", |path, text| {
+        files.insert(path.to_owned(), text.to_owned());
+    })?;
     Ok(files)
 }
 
 /// Every `.rs` blob at `rev`, by path.
-fn rust_files(root: &Path, rev: &str) -> Result<BTreeMap<String, String>> {
+fn rust_files(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    rev: &str,
+) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    crate::git::for_each_blob_at_rev(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        rev,
-        "**/*.rs",
-        |path, text| {
-            files.insert(path.to_owned(), text.to_owned());
-        },
-    )?;
+    crate::git::for_each_blob_at_rev(env, root, rev, "**/*.rs", |path, text| {
+        files.insert(path.to_owned(), text.to_owned());
+    })?;
     Ok(files)
 }
 
@@ -856,8 +852,8 @@ fn run_over(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let fork = crate::git::merge_base(&cache.env(), root, base)?.unwrap_or_else(|| base.to_owned());
-    let before = rust_files(root, &fork)?;
-    let after = rust_files(root, "HEAD")?;
+    let before = rust_files(&cache.env(), root, &fork)?;
+    let after = rust_files(&cache.env(), root, "HEAD")?;
 
     let mut findings = Vec::new();
     // The head text each modified file is spliced from, by path.
@@ -867,8 +863,8 @@ fn run_over(
     // Which item each path names, at base and at HEAD, and the items the
     // branch moved between files (CLOUD-2789): a body is judged by what it
     // names, so a path respelled at an item's new home is no change.
-    let base_index = crate::item_index::Index::new(&before, &manifests(root, &fork)?);
-    let head_index = crate::item_index::Index::new(&after, &manifests(root, "HEAD")?);
+    let base_index = crate::item_index::Index::new(&before, &manifests(&cache.env(), root, &fork)?);
+    let head_index = crate::item_index::Index::new(&after, &manifests(&cache.env(), root, "HEAD")?);
     let (item_moves, splice_moves) = item_moves(&base_index, &head_index, &moves, &after);
     let cuts = cuts(&moves, &base_index, &head_index);
     let no_moves = BTreeMap::new();
@@ -1111,7 +1107,7 @@ fn replay(
     if !journal.lacks_any(splices) {
         return resume(&tree, splices, &journal, &|_| None, &|_| None);
     }
-    place_tree(root, &state, &tree, &head, after)?;
+    place_tree(&cache.env(), root, &state, &tree, &head, after)?;
     // A REPLAYED BODY RUNS IN A REPOSITORY, AS ITS HEAD FORM DOES. A bare file
     // tree failed every test that asks git anything — `batten exec` refused "not
     // inside a git repository" — so the base body's failure measured the tree,
@@ -1248,6 +1244,7 @@ const TREE_ID: &str = "tree.id";
 /// THE ID GOES FIRST AND COMES BACK LAST, so a run stopped mid-materialise
 /// leaves no tree that claims a HEAD it does not wholly hold.
 fn place_tree(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     state: &Path,
     tree: &Path,
@@ -1276,12 +1273,7 @@ fn place_tree(
             std::fs::remove_dir_all(&fresh)
                 .with_context(|| format!("test replay: clear {}", fresh.display()))?;
         }
-        crate::git::materialize_rev(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            "HEAD",
-            &fresh,
-        )?;
+        crate::git::materialize_rev(env, root, "HEAD", &fresh)?;
         sync_tree(&fresh, tree)?;
         std::fs::remove_dir_all(&fresh)
             .with_context(|| format!("test replay: clear {}", fresh.display()))?;
@@ -1291,12 +1283,7 @@ fn place_tree(
                 .with_context(|| format!("test replay: clear {}", borrowed.display()))?;
         }
     } else {
-        crate::git::materialize_rev(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            "HEAD",
-            tree,
-        )?;
+        crate::git::materialize_rev(env, root, "HEAD", tree)?;
     }
     crate::durable::replace(&marker, head)
         .with_context(|| format!("test replay: record {}", marker.display()))
@@ -1404,6 +1391,9 @@ struct Journal<'a> {
     /// Where the run keeps its unit stores: the journal's store opens
     /// through them, never the process-wide `open_shared` (AU31).
     stores: &'a dyn batten_facts::unit_store::Stores,
+    /// The run's environment: a test's crate sources are read from the
+    /// repository it finds, never the process's (AU30).
+    env: batten_ambient::host::HostEnv,
     /// The merge base's content the bodies were read at ([`base_lines`]).
     base: String,
     /// The build's inputs ([`crate::mutate::resume::build_digest`]), `None`
@@ -1446,6 +1436,7 @@ impl<'a> Journal<'a> {
         Self {
             dir: state.join("journal"),
             stores: cache.stores(),
+            env: cache.env().into_owned(),
             base: base.to_owned(),
             build,
             case_build,
@@ -1474,7 +1465,7 @@ impl<'a> Journal<'a> {
         // misses. Where those trees cannot be read, the whole tree still keys.
         let dependency = self.deps.get(&id).map_or_else(
             || {
-                crate_sources(&self.root, path).map_or_else(
+                crate_sources(&self.env, &self.root, path).map_or_else(
                     || format!("tree\x1e{}", self.tree),
                     |sources| format!("src\x1e{sources}"),
                 )
@@ -1655,20 +1646,16 @@ fn dependency_keys(
 /// holds `path` (CLOUD-2784), joined: the files a test in it can compile
 /// against beyond the manifests the build digest keys. `None` where `path` is
 /// in neither, or HEAD names neither tree.
-fn crate_sources(root: &Path, path: &str) -> Option<String> {
+fn crate_sources(env: &batten_ambient::host::HostEnv, root: &Path, path: &str) -> Option<String> {
     let crate_dir = ["/src/", "/tests/"]
         .iter()
         .find_map(|marker| path.find(marker).map(|at| &path[..at]))?;
     let ids: Vec<String> = ["src", "tests"]
         .iter()
         .filter_map(|dir| {
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                &format!("HEAD:{crate_dir}/{dir}"),
-            )
-            .ok()
-            .flatten()
+            crate::git::resolve_ref(env, root, &format!("HEAD:{crate_dir}/{dir}"))
+                .ok()
+                .flatten()
         })
         .collect();
     (!ids.is_empty()).then(|| ids.join(" "))
@@ -3253,6 +3240,38 @@ mod tests {
             .collect()
     }
 
+    /// A REPLAY'S SELECTION IS READ UNDER THE RUN'S CEILING (26 Dec, ring RP1,
+    /// CLOUD-2904): the paths changed since a base are read from the
+    /// repository the run's own environment finds.
+    ///
+    /// Fails by: `select::changed` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then walks past its ceiling
+    /// and selects from a repository its run cannot see.
+    #[test]
+    fn a_replays_selection_is_read_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("replay-select-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap_or_else(|err| panic!("{err}"));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("{err}"));
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        let head = crate::git::resolve_ref(&open, &root, "HEAD")
+            .unwrap_or_else(|err| panic!("{err}"))
+            .unwrap_or_else(|| panic!("the fixture has a HEAD"));
+        assert!(
+            super::select::changed(&open, &nested, &head).is_ok(),
+            "the premise: an unfenced run reads the selection"
+        );
+        assert!(
+            super::select::changed(&fenced, &nested, &head).is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// Each finding's key.
     fn keys(findings: &[Finding]) -> Vec<&str> {
         findings
@@ -3266,6 +3285,7 @@ mod tests {
         Journal {
             dir: crate::scratch::scratch(name).join("journal"),
             stores: &batten_facts::unit_store::OnDisk,
+            env: batten_ambient::host::current().unwrap_or_default(),
             base: String::from("base"),
             build: Some(String::from("build")),
             case_build: Some(String::from("case-build")),
@@ -3411,6 +3431,7 @@ mod tests {
         let journal = || Journal {
             dir: PathBuf::from("journal"),
             stores: &batten_facts::unit_store::OnDisk,
+            env: batten_ambient::host::current().unwrap_or_default(),
             base: String::from("b"),
             build: Some(String::from("c")),
             case_build: Some(String::from("w")),
@@ -3451,6 +3472,7 @@ mod tests {
         let with = |base: &str, build: Option<&str>, tree: &str, dep: bool| Journal {
             dir: PathBuf::from("journal"),
             stores: &batten_facts::unit_store::OnDisk,
+            env: batten_ambient::host::current().unwrap_or_default(),
             base: base.to_owned(),
             build: build.map(str::to_owned),
             case_build: Some(String::from("w")),
@@ -3648,15 +3670,39 @@ mod tests {
         std::fs::write(root.join("a.txt"), "one").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "init").unwrap();
         let after = BTreeMap::new();
-        place_tree(&root, &state, &tree, "head-1", &after).unwrap();
+        place_tree(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            &state,
+            &tree,
+            "head-1",
+            &after,
+        )
+        .unwrap();
         assert!(tree.join("a.txt").is_file(), "materialised");
         std::fs::write(tree.join("sentinel"), "").unwrap();
-        place_tree(&root, &state, &tree, "head-1", &after).unwrap();
+        place_tree(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            &state,
+            &tree,
+            "head-1",
+            &after,
+        )
+        .unwrap();
         assert!(
             tree.join("sentinel").is_file(),
             "the same head's tree is kept"
         );
-        place_tree(&root, &state, &tree, "head-2", &after).unwrap();
+        place_tree(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            &state,
+            &tree,
+            "head-2",
+            &after,
+        )
+        .unwrap();
         assert!(
             !tree.join("sentinel").exists(),
             "another head's is made afresh"
@@ -3777,12 +3823,14 @@ mod tests {
         let ours = Journal {
             dir: state.join("journal"),
             stores: &held,
+            env: batten_ambient::host::current().unwrap_or_default(),
             ..journal("replay-in-memory")
         };
         let other = batten_facts::unit_store::InMemory::default();
         let elsewhere = Journal {
             dir: state.join("journal"),
             stores: &other,
+            env: batten_ambient::host::current().unwrap_or_default(),
             ..journal("replay-in-memory")
         };
         for (path, (_, tests)) in &splices {
@@ -4566,14 +4614,12 @@ pub mod select {
     /// # Errors
     ///
     /// When the repository cannot be opened.
-    pub fn changed(root: &Path, base: &str) -> crate::Result<Option<Vec<String>>> {
-        let delta = crate::git::base_delta(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            base,
-            &["**".to_owned()],
-            false,
-        )?;
+    pub fn changed(
+        env: &batten_ambient::host::HostEnv,
+        root: &Path,
+        base: &str,
+    ) -> crate::Result<Option<Vec<String>>> {
+        let delta = crate::git::base_delta(env, root, base, &["**".to_owned()], false)?;
         Ok(delta.map(|d| {
             let all: BTreeSet<String> = d
                 .added

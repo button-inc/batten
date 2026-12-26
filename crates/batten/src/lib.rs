@@ -1684,7 +1684,7 @@ pub fn run(
             }
             cli::TestCommand::Select { base, json } => {
                 let root = git::worktree_root(Path::new("."))?;
-                let selection = match replay::select::changed(&root, &base)? {
+                let selection = match replay::select::changed(&cache.env(), &root, &base)? {
                     Some(paths) => replay::select::select(&root, &paths),
                     None => replay::select::Selection::All,
                 };

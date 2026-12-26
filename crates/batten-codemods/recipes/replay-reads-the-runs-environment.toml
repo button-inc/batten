@@ -1,0 +1,69 @@
+requires = "^1.22"
+summary = "A replay's spliced tree, manifests, Rust files and a test's crate sources are read under an environment handed in: `replay` and `run_over` hand the run's `&cache.env()`, a journal its own (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/replay.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "Journal", after = "stores", field = "env", value = "batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "add-leading-argument", functions = [
+    "place_tree",
+    "manifests",
+    "rust_files",
+    "crate_sources",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::base_delta",
+    "crate::git::for_each_blob_at_rev",
+    "crate::git::head_commit",
+    "crate::git::materialize_rev",
+    "crate::git::resolve_ref",
+    "place_tree",
+    "manifests",
+    "rust_files",
+    "crate_sources",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "place_tree",
+    "manifests",
+    "rust_files",
+    "crate_sources",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "place_tree",
+    "manifests",
+    "rust_files",
+    "crate_sources",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "replay",
+    "run_over",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate_sources",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&self.env", within = [
+    "key",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn manifests(root: &Path) -> Option<String> {
+    let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn run_over(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    manifests(root)
+}
+"""
+after = """
+fn manifests(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::head_commit(env, root).ok()
+}
+fn run_over(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    manifests(&cache.env(), root)
+}
+"""
