@@ -17782,8 +17782,7 @@ fn run_on_stop(
         .and_then(|pr| land::draft_state(fixture, &repo, pr));
     let facts = land::StopFacts {
         seen,
-        live_head: git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok(),
+        live_head: git::head_commit(&cache.env(), root).ok(),
         tap: land::Tap {
             // A merge closes nothing, and every site reaching here laps or stops.
             landed: false,
@@ -18120,8 +18119,7 @@ fn run_the_step(
     // anywhere inside it leaves the record naming the one phase to redo. A
     // record that cannot be written costs the marker, never the lap.
     if let Some(phase) = land::phase_name(step) {
-        let head = git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)
-            .unwrap_or_default();
+        let head = git::head_commit(&cache.env(), root).unwrap_or_default();
         let _ = land::record_line(
             (stores, cache.files()),
             root,
@@ -18448,26 +18446,14 @@ fn unwind_the_bet(
             "land: the speculation did not land; unwinding to {} rather than carrying another branch's commits",
             short(undo)
         )?;
-        gitwrite::reset_hard(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            &full,
-            undo,
-        )
-        .map(|_| true)
+        gitwrite::reset_hard(&cache.env(), root, &full, undo).map(|_| true)
     } else {
         writeln!(
             out,
             "land: an earlier run bet on a base that is no longer landing; replaying this branch's own commits onto {tracking} rather than carrying another branch's"
         )?;
-        gitwrite::replay_onto(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            &full,
-            &base,
-            &tracking,
-        )
-        .map(|replayed| !matches!(replayed, gitwrite::Rebase::Conflicted { .. }))
+        gitwrite::replay_onto(&cache.env(), root, &full, &base, &tracking)
+            .map(|replayed| !matches!(replayed, gitwrite::Rebase::Conflicted { .. }))
     };
     if let Ok(true) = outcome {
         // **THE REMOTE OWES A CORRECTION TOO, and nothing paid it** (review of
@@ -22372,8 +22358,7 @@ fn asks_before_the_step(
         // A RECEIPT ERROR STOPS THROUGH THE UNWIND rather than out past it with
         // `?`, because the lease is held by now and only the unwind hands it back.
         Some(pipeline::Precheck::BetLive) => {
-            let local =
-                git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok();
+            let local = git::head_commit(&cache.env(), root).ok();
             let repo = repo_or_placeholder(cache, root);
             let read = push_read(fixture, &repo, branch);
             let gate = land_push_gate(
@@ -25781,12 +25766,7 @@ impl ReceiptLedger {
         // every commit of which held a receipt under this policy and base is
         // kept as its head, and a later check over a descendant walks only
         // the commits after it. A rewritten head is no descendant: walked whole.
-        let mut ids = git::rev_ids(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            &[range.0, range.1],
-        )?
-        .into_iter();
+        let mut ids = git::rev_ids(&cache.env(), root, &[range.0, range.1])?.into_iter();
         let (base_id, head_id) = (ids.next().flatten(), ids.next().flatten());
         let tip_key = policy
             .as_ref()
@@ -25804,18 +25784,13 @@ impl ReceiptLedger {
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .map(|tip| tip.trim().to_owned())
             .filter(|tip| {
-                git::is_ancestor(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    root,
-                    tip,
-                    range.1,
-                )
-                .ok()
-                .flatten()
+                git::is_ancestor(&cache.env(), root, tip, range.1)
+                    .ok()
+                    .flatten()
                     == Some(true)
             });
         let (walked, skipped) = git::receipt_facts_in_range(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &cache.env(),
             root,
             range.0,
             range.1,
@@ -32093,18 +32068,9 @@ fn remove_worktree(cache: &crate::config::ParseCache, worktree_path: &str) -> Re
     let Ok(Some(trunk)) = worktree::declared_trunk(cache, top) else {
         return Ok(());
     };
-    let carried = gitwrite::carries(
-        &batten_ambient::host::current().unwrap_or_default(),
-        &common,
-        &branch,
-        &trunk.tracking,
-    );
+    let carried = gitwrite::carries(&cache.env(), &common, &branch, &trunk.tracking);
     if carried {
-        gitwrite::delete_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &common,
-            &branch,
-        )?;
+        gitwrite::delete_ref(&cache.env(), &common, &branch)?;
     }
     Ok(())
 }
@@ -44961,6 +44927,45 @@ mod tests {
 
     /// Fails by: the decided-mechanism line said for a claim that recorded
     /// none, as though saying were reason enough to report a count of zero.
+    /// A LAND READER ASKS GIT UNDER THE RUN'S ENVIRONMENT (26 Dec, ring L1,
+    /// CLOUD-2904): the shallow-clone check finds the repository under the
+    /// ceiling its run states, whatever the process's environment holds.
+    ///
+    /// Fails by: `shallow_refused` handing git the process slot
+    /// (`batten_ambient::host::current().unwrap_or_default()`) instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and answers
+    /// that the clone is complete.
+    #[test]
+    fn the_shallow_check_reads_git_under_the_runs_ceiling() {
+        let repo = crate::scratch::scratch("shallow-run-ceiling");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let env = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("HOME", repo.join("home").display().to_string());
+        let open = crate::config::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        ));
+        let mut err = Vec::new();
+        assert!(
+            !super::shallow_refused(&open, &nested, "lap", "main", &mut err).unwrap(),
+            "the premise: an unfenced run reads the nested directory's clone: {}",
+            String::from_utf8_lossy(&err)
+        );
+        assert!(
+            super::shallow_refused(&fenced, &nested, "lap", "main", &mut err).unwrap(),
+            "the run's own ceiling fences the check"
+        );
+        assert!(
+            String::from_utf8_lossy(&err).contains("will not read as a repository"),
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+    }
+
     #[test]
     fn a_claim_that_records_no_mechanism_says_nothing() {
         let repo = crate::scratch::scratch("decided-none");
