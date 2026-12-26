@@ -120,7 +120,13 @@ fn armed_child() {
     let bet_head =
         batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir)
             .expect("the bet's head");
-    speculation::arm(dir, "work", &undo, &bet_head);
+    speculation::arm(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        "work",
+        &undo,
+        &bet_head,
+    );
     if batten_ambient::host::var(SETTLED).is_some() {
         speculation::disarm();
     }
@@ -217,7 +223,12 @@ fn a_stranded_speculation_is_adopted_by_the_next_lap() {
     let (dir, own, borrowed) = speculating("land-signal-stranded");
     let mut bet = Bet::default();
     assert!(
-        speculation::recover(&dir, &mut bet).expect("the ref store answers"),
+        speculation::recover(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &mut bet
+        )
+        .expect("the ref store answers"),
         "a base the branch carries is adopted"
     );
     assert_eq!(bet.base.as_deref(), Some(borrowed.as_str()));
@@ -226,7 +237,12 @@ fn a_stranded_speculation_is_adopted_by_the_next_lap() {
     common::git_in(&dir, &["reset", "-q", "--hard", &own]);
     let mut leftover = Bet::default();
     assert!(
-        !speculation::recover(&dir, &mut leftover).expect("the ref store answers"),
+        !speculation::recover(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &mut leftover
+        )
+        .expect("the ref store answers"),
         "a base this HEAD is not built on is not adopted"
     );
     assert!(!leftover.live());

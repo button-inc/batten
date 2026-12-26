@@ -15388,7 +15388,7 @@ fn run_land_verify_verb(
     // the gate this tree carries no borrowed range while it does.
     step::forget_unreported_records(cache.step_memo());
     let mut standing = speculation::Bet::default();
-    let _ = speculation::recover(root, &mut standing);
+    let _ = speculation::recover(&cache.env(), root, &mut standing);
     // ARMED ONCE, AT THE PROCESS'S START (CLOUD-2991), on the resolved
     // root: never the dispatch's `.`.
     let resolved =
@@ -17030,7 +17030,8 @@ fn publish_at_landing_entry(
     // pre-adopted. A ref store that will not answer reads as a bet, since
     // skipping is the safe direction.
     let mut standing = speculation::Bet::default();
-    let bet_live = speculation::recover(root, &mut standing).map_or(true, |_| standing.live());
+    let bet_live =
+        speculation::recover(&cache.env(), root, &mut standing).map_or(true, |_| standing.live());
     let local = git::head_commit(&cache.env(), root).ok();
     let read = push_read(fixture, &repo, branch);
     let rival = || {
@@ -17979,7 +17980,7 @@ fn settle_the_bet(
 ) -> Result<Option<ExitCode>> {
     // A ref this clone cannot read is not a bet, which is the same fail-open
     // direction every other reading here takes.
-    if speculation::recover(root, bet).unwrap_or(false) {
+    if speculation::recover(&cache.env(), root, bet).unwrap_or(false) {
         writeln!(
             out,
             "land: adopting an unsettled speculation left by an earlier run; settling it before anything is pushed"
@@ -18010,7 +18011,7 @@ fn settle_the_bet(
     // WON, and it is asked first and unconditionally: the base being an ancestor
     // of the trunk is true whoever placed the bet, and both arms below would
     // misread it.
-    let base_on_main = speculation::carries(root, &base, &tracking);
+    let base_on_main = speculation::carries(&cache.env(), root, &base, &tracking);
     let live = bet_liveness(cache, cache.files(), fixture, root, branch, &base);
 
     match speculation::settle(bet, main_now.as_deref(), base_on_main, live) {
@@ -18107,7 +18108,9 @@ fn bet_liveness(
         &reference,
         speculation::LIVE_REF,
     ) {
-        Ok(_) if speculation::carries(root, base, speculation::LIVE_REF) => speculation::Live::Yes,
+        Ok(_) if speculation::carries(&cache.env(), root, base, speculation::LIVE_REF) => {
+            speculation::Live::Yes
+        }
         Ok(_) => speculation::Live::No,
         Err(_) => speculation::Live::Unreadable,
     }
@@ -18599,7 +18602,7 @@ fn place_the_bet(
     let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     // THE HOLDER ALREADY LANDED. Their head is on the trunk, so an ordinary replay
     // reaches it and a bet would borrow a range that is not borrowed.
-    if speculation::carries(root, &candidate, &tracking) {
+    if speculation::carries(&cache.env(), root, &candidate, &tracking) {
         return Ok(());
     }
     // **AND THE HOLDER MUST BE BUILT ON CURRENT TRUNK, OR THE REPLAY THAT
@@ -18619,7 +18622,7 @@ fn place_the_bet(
     // in the holder — that is, whether betting on it linearizes this branch
     // forward rather than sideways. A holder that trunk has passed is a bet
     // worth nothing anyway, so declining costs a lap and no correctness.
-    if !speculation::carries(root, &tracking, &candidate) {
+    if !speculation::carries(&cache.env(), root, &tracking, &candidate) {
         return Ok(());
     }
     let Ok(undo) = git::head_commit(&cache.env(), root) else {
@@ -18662,7 +18665,7 @@ fn place_the_bet(
                 _ => undo.as_str(),
             };
             if !in_lap {
-                speculation::arm(root, branch, &undo, bet_head);
+                speculation::arm(&cache.env(), root, branch, &undo, bet_head);
             }
             bet.base = Some(candidate.clone());
             bet.undo = Some(undo);

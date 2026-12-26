@@ -439,13 +439,13 @@ pub fn settle(bet: &Bet, main_now: Option<&str>, base_on_main: bool, live: Live)
 /// predicate `gitwrite::rebase` already asks inline would have bought a second
 /// place to get ancestry wrong; delegating buys none.
 #[must_use]
-pub fn carries(dir: &Path, candidate: &str, tip: &str) -> bool {
-    crate::gitwrite::carries(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-        candidate,
-        tip,
-    )
+pub fn carries(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    candidate: &str,
+    tip: &str,
+) -> bool {
+    crate::gitwrite::carries(env, dir, candidate, tip)
 }
 
 /// Make a terminating signal unwind the bet just placed (CLOUD-1747).
@@ -473,57 +473,42 @@ pub fn carries(dir: &Path, candidate: &str, tip: &str) -> bool {
 /// (the ref moved, the worktree refused, say on another process's index lock) has
 /// its ref put back on `bet_head`, so the branch and [`BASE_REF`] still agree and
 /// [`recover`] can adopt the bet.
-pub fn arm(root: &Path, branch: &str, undo: &str, bet_head: &str) {
-    let (at, name, unwind_to, left) = (
+pub fn arm(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    branch: &str,
+    undo: &str,
+    bet_head: &str,
+) {
+    // THE RUN'S ENVIRONMENT, OWNED: the unwind runs on a terminating signal,
+    // after this call has returned, so it keeps its own copy.
+    let (env, at, name, unwind_to, left) = (
+        env.clone(),
         root.to_path_buf(),
         branch.to_owned(),
         undo.to_owned(),
         bet_head.to_owned(),
     );
     crate::exec::on_terminate(move || {
+        let env = &env;
         let full = format!("refs/heads/{name}");
-        let checked_out =
-            crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &at)
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some(&*name);
-        let tip = crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &at,
-            &full,
-        )
-        .ok()
-        .flatten();
+        let checked_out = crate::git::current_branch(env, &at)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(&*name);
+        let tip = crate::git::resolve_ref(env, &at, &full).ok().flatten();
         let untouched = checked_out && tip.as_deref() == Some(&*left);
         if !untouched {
             return;
         }
-        match crate::gitwrite::reset_hard(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &at,
-            &full,
-            &unwind_to,
-        ) {
+        match crate::gitwrite::reset_hard(env, &at, &full, &unwind_to) {
             Ok(_) => {
-                let _ = crate::gitwrite::delete_ref(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    &at,
-                    BASE_REF,
-                );
-                let _ = crate::gitwrite::delete_ref(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    &at,
-                    LIVE_REF,
-                );
+                let _ = crate::gitwrite::delete_ref(env, &at, BASE_REF);
+                let _ = crate::gitwrite::delete_ref(env, &at, LIVE_REF);
             }
             Err(_) => {
-                let _ = crate::gitwrite::set_ref(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    &at,
-                    &full,
-                    &left,
-                );
+                let _ = crate::gitwrite::set_ref(env, &at, &full, &left);
             }
         }
     });
@@ -552,19 +537,14 @@ pub fn disarm() {
 ///
 /// Only a ref store that will not answer at all. A ref that is simply absent is
 /// `Ok(false)` — no bet to adopt is the ordinary state.
-pub fn recover(dir: &Path, bet: &mut Bet) -> Result<bool> {
+pub fn recover(env: &batten_ambient::host::HostEnv, dir: &Path, bet: &mut Bet) -> Result<bool> {
     if bet.live() {
         return Ok(false);
     }
-    let Some(recorded) = crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-        BASE_REF,
-    )?
-    else {
+    let Some(recorded) = crate::git::resolve_ref(env, dir, BASE_REF)? else {
         return Ok(false);
     };
-    if !carries(dir, &recorded, "HEAD") {
+    if !carries(env, dir, &recorded, "HEAD") {
         // The ref names a commit this tree is not built on, so whatever it was
         // recording is not true of this HEAD.
         bet.forget();
@@ -761,6 +741,38 @@ mod tests {
         assert_eq!(
             settle(&adopted, Some(MOVED), true, Live::No),
             Settle::Landed
+        );
+    }
+
+    /// ANCESTRY IS READ UNDER THE RUN'S CEILING (26 Dec, ring SP1,
+    /// CLOUD-2904): whether a bet's base reached a tip is asked of the
+    /// repository the run's own environment finds.
+    ///
+    /// Fails by: `carries` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then walks past its ceiling
+    /// and answers for a repository its run cannot see.
+    #[test]
+    fn ancestry_is_read_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("speculation-carries-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap_or_else(|err| panic!("{err}"));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("{err}"));
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        let head = crate::git::resolve_ref(&open, &root, "HEAD")
+            .unwrap_or_else(|err| panic!("{err}"))
+            .unwrap_or_else(|| panic!("the fixture has a HEAD"));
+        assert!(
+            carries(&open, &nested, &head, &head),
+            "the premise: an unfenced run finds the commit carries itself"
+        );
+        assert!(
+            !carries(&fenced, &nested, &head, &head),
+            "the run's own ceiling fences the repository"
         );
     }
 
