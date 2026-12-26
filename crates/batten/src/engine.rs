@@ -721,8 +721,8 @@ pub(crate) fn shell_word(word: &str) -> String {
 
 /// Whether the running binary lives inside the tree holding `source`, the
 /// config it was refused over — that tree's own build, not an installed engine.
-fn built_in(source: &str) -> bool {
-    crate::own_image::named_image().is_ok_and(|exe| built_in_at(&exe, source))
+fn built_in(env: &batten_ambient::host::HostEnv, source: &str) -> bool {
+    crate::own_image::named_image().is_ok_and(|exe| built_in_at(env, &exe, source))
 }
 
 /// [`built_in`] for the running binary's path as the OS reports it, `exe`.
@@ -731,7 +731,7 @@ fn built_in(source: &str) -> bool {
 /// Linux reports it as `<path> (deleted)`, which does not canonicalize, so the
 /// suffix is dropped and the path's directory is canonicalized instead. A tree
 /// build relinked by a sibling gate's `cargo run` is still that tree's build.
-fn built_in_at(exe: &Path, source: &str) -> bool {
+fn built_in_at(env: &batten_ambient::host::HostEnv, exe: &Path, source: &str) -> bool {
     let Some(exe) = canonical_exe(exe) else {
         return false;
     };
@@ -748,18 +748,17 @@ fn built_in_at(exe: &Path, source: &str) -> bool {
     // copies the tree's own build into its store's LAP_ENGINE_DIR, which lives
     // in the owner checkout's git dir, outside the lap worktree's path. Only
     // that directory is admitted, and only for the store `root` resolves to.
-    let lap_engine =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-            .ok()
-            .and_then(|git_dir| std::fs::canonicalize(git_dir.join(LAP_ENGINE_DIR)).ok())
-            .is_some_and(|engines| exe.starts_with(engines));
+    let lap_engine = crate::git::store_git_dir(env, &root)
+        .ok()
+        .and_then(|git_dir| std::fs::canonicalize(git_dir.join(LAP_ENGINE_DIR)).ok())
+        .is_some_and(|engines| exe.starts_with(engines));
     // A LAP TREE'S BUILD LIVES IN ITS OWNER'S `target/` (CLOUD-2904), so the
     // test binaries a lap builds there are that tree's own build too. Before
     // this arm every test that loads the lap tree's authority was refused the
     // dev pin it carries, the lap tree's HEAD being detached: `test:cargo`
     // failed ten such cases in lap 4 on 5994007d9.
     lap_engine
-        || crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+        || crate::git::git_dir(env, &root)
             .ok()
             .and_then(|own| crate::git::marker_in(&own))
             .is_some_and(|marker| {
@@ -918,7 +917,12 @@ pub fn release_build_in(root: &Path, target: Option<&std::ffi::OsStr>) -> PathBu
 /// A [`UsageError`] naming both identities and the update, when the pin names
 /// another release or another source, names both or neither, or names a source
 /// this binary carries no stamp for.
-pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -> Result<()> {
+pub fn check(
+    env: &batten_ambient::host::HostEnv,
+    text: &str,
+    source: &str,
+    stamp: impl FnOnce() -> Option<String>,
+) -> Result<()> {
     let Some(pin) = declared(text) else {
         return Ok(());
     };
@@ -935,7 +939,7 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
                 &tag,
                 &running,
                 &declared_release(),
-                own_build_for_release(built_in(source), || running_stamp().is_some()),
+                own_build_for_release(built_in(env, source), || running_stamp().is_some()),
             );
             if !satisfied {
                 // A RELEASE PIN IS REPAIRED BY THE RELEASE, NEVER BY A BUILD.
@@ -946,7 +950,7 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
                 // (then spelled `engine update`, CLOUD-2287) replaced
                 // `target/release` at 0.0.215 with the published 0.0.216. In-tree, the pinned spelling, so
                 // it runs as the binary `_.path` resolves.
-                let repair = if built_in(source) {
+                let repair = if built_in(env, source) {
                     REPAIR_PINNED
                 } else {
                     REPAIR
@@ -2837,13 +2841,21 @@ check = "regal lint"
         let source = tree.join("batten.toml");
         let exe = tree.join("target/debug/batten (deleted)");
         assert!(
-            built_in_at(&exe, source.to_str().unwrap()),
+            built_in_at(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &exe,
+                source.to_str().unwrap()
+            ),
             "{}",
             exe.display()
         );
         let outside = dir.join("elsewhere/batten (deleted)");
         assert!(
-            !built_in_at(&outside, source.to_str().unwrap()),
+            !built_in_at(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &outside,
+                source.to_str().unwrap()
+            ),
             "a replaced binary outside the tree is still not its build"
         );
     }
@@ -2881,6 +2893,41 @@ check = "regal lint"
         assert!(
             digest(&fenced, &nested).is_err(),
             "the run's own ceiling fences the tree"
+        );
+    }
+
+    /// A LAP ENGINE IS FOUND UNDER THE RUN'S CEILING (26 Dec, CLOUD-2904): the
+    /// store whose lap-engine directory admits a binary is the one the run's
+    /// own environment finds.
+    ///
+    /// Fails by: `built_in_at` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then admits a binary from a
+    /// repository its run cannot see.
+    #[test]
+    fn a_lap_engine_is_found_under_the_runs_ceiling() {
+        let top = crate::scratch::scratch("engine-lap-engine-ceiling");
+        crate::gitwrite::init_on_main(&top).unwrap();
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("batten.toml"), "version = 1\n").unwrap();
+        let source = nested.join("batten.toml").display().to_string();
+        let engines = top.join(".git").join(LAP_ENGINE_DIR);
+        std::fs::create_dir_all(&engines).unwrap();
+        let exe = engines.join("batten");
+        std::fs::write(&exe, b"").unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            top.join("a").display().to_string(),
+        );
+        let built_under = |env: &batten_ambient::host::HostEnv| built_in_at(env, &exe, &source);
+        assert!(
+            built_under(&open),
+            "the premise: an unfenced run admits the store's lap engine"
+        );
+        assert!(
+            !built_under(&fenced),
+            "the run's own ceiling fences the store"
         );
     }
 
@@ -2926,12 +2973,20 @@ check = "regal lint"
         let engine = engines.join("batten-abc");
         std::fs::write(&engine, "").unwrap();
         let source = lap.join("batten.toml");
-        assert!(built_in_at(&engine, source.to_str().unwrap()));
+        assert!(built_in_at(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &engine,
+            source.to_str().unwrap()
+        ));
         let stranger = common.join("hooks/batten");
         std::fs::create_dir_all(stranger.parent().unwrap()).unwrap();
         std::fs::write(&stranger, "").unwrap();
         assert!(
-            !built_in_at(&stranger, source.to_str().unwrap()),
+            !built_in_at(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &stranger,
+                source.to_str().unwrap()
+            ),
             "only the lap engine store is admitted"
         );
     }

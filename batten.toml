@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "2fedbcc838f533a2dffa783ab36c9db0d07b02e2b1a492c81419cc6d47fc3d2d" }
+engine = { source = "26417bc44792065284c2ac9c99ff39c53401e62ac37a18499d4457984947c08e" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23783,6 +23783,14 @@ file = "crates/batten-codemods/recipes/admission-store-reads-the-runs-environmen
 [[codemod]]
 name = "admission-store-callers-hand-the-runs-environment"
 file = "crates/batten-codemods/recipes/admission-store-callers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "engine-built-in-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/engine-built-in-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "engine-built-in-callers-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/engine-built-in-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

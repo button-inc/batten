@@ -103,7 +103,7 @@ pub fn parse_shared(
     // THE PIN BEFORE THE PARSE (CLOUD-2061): a stale engine is named before a key
     // it cannot read gets the chance to fail the parse, so the refusal says which
     // engine to install rather than which field was unknown.
-    crate::engine::check(text, source, crate::engine::running_stamp)?;
+    crate::engine::check(&cache.env(), text, source, crate::engine::running_stamp)?;
     let config = parse_remembered(cache, text, source)?;
     check_min_version(&config, source)?;
     // NO FORGE WRITE HERE (CLOUD-2904): a load once declared the `[forge]` row
@@ -3587,6 +3587,7 @@ fn warm_parse(
     let config = warm_config(cache, path, source)?;
     let gated = || -> Result<std::sync::Arc<Config>> {
         crate::engine::check(
+            &cache.env(),
             &read_head_in(cache.files(), path)?,
             source,
             crate::engine::running_stamp,

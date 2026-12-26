@@ -3445,12 +3445,22 @@ fn millis_of(elapsed: std::time::Duration) -> u64 {
 /// this one is not, so the step's command would meet the pin's refusal and
 /// not its inputs: nothing runs and nothing is recorded. `None` otherwise,
 /// including where the authority cannot be read, which the run itself reports.
-fn pin_moved_under(root: &Path, step: &str, err: &mut dyn Write) -> Option<Result<ExitCode>> {
-    pin_moved_under_at(root, step, err)
+fn pin_moved_under(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    step: &str,
+    err: &mut dyn Write,
+) -> Option<Result<ExitCode>> {
+    pin_moved_under_at(env, root, step, err)
 }
 
 /// [`pin_moved_under`] for a step run from `start`.
-fn pin_moved_under_at(start: &Path, step: &str, err: &mut dyn Write) -> Option<Result<ExitCode>> {
+fn pin_moved_under_at(
+    env: &batten_ambient::host::HostEnv,
+    start: &Path,
+    step: &str,
+    err: &mut dyn Write,
+) -> Option<Result<ExitCode>> {
     // THE WORKING TREE'S AUTHORITY, NOT THE REPOSITORY'S (`worktree_root`'s
     // rule): in a lap's linked worktree `repo_root` is the OWNER checkout, so
     // an edit to the checkout's pin refused a lap judging another tree (lap
@@ -3458,7 +3468,7 @@ fn pin_moved_under_at(start: &Path, step: &str, err: &mut dyn Write) -> Option<R
     let root = crate::git::worktree_root(start).ok()?;
     let path = Path::new(&root).join(crate::config_model::CONFIG_FILE);
     let text = crate::fsio::stream::source_text(&path).ok()?;
-    let refused = pin_refusal(&text, &path.display().to_string())?;
+    let refused = pin_refusal(env, &text, &path.display().to_string())?;
     let _ = writeln!(
         err,
         "step run {step}: not run — the authority's pin moved under this engine, so the command would meet the pin and not its inputs, and nothing is recorded: {refused}"
@@ -3467,8 +3477,8 @@ fn pin_moved_under_at(start: &Path, step: &str, err: &mut dyn Write) -> Option<R
 }
 
 /// The engine's refusal of `text`'s pin, or `None` when this engine answers it.
-fn pin_refusal(text: &str, source: &str) -> Option<String> {
-    crate::engine::check(text, source, crate::engine::running_stamp)
+fn pin_refusal(env: &batten_ambient::host::HostEnv, text: &str, source: &str) -> Option<String> {
+    crate::engine::check(env, text, source, crate::engine::running_stamp)
         .err()
         .map(|refusal| refusal.to_string())
 }
@@ -3775,7 +3785,7 @@ fn checked(
     // `policy-budget`, `lint:rego:fmt` and `mutant-census` refused by the pin,
     // and each refusal was stored as a FAILURE that then answered red from the
     // shared store everywhere. The authority is re-read as it stands now.
-    if let Some(done) = pin_moved_under(root, step, err) {
+    if let Some(done) = pin_moved_under(&cache.env(), root, step, err) {
         return Err(done);
     }
     Ok(answer)
@@ -8226,8 +8236,22 @@ mod tests {
     #[test]
     fn a_pin_this_engine_is_not_is_refused_before_the_spawn() {
         let mismatched = "version = 1\nengine = { release = \"v9.9.9\" }\n";
-        assert!(pin_refusal(mismatched, "batten.toml").is_some());
-        assert!(pin_refusal("version = 1\n", "batten.toml").is_none());
+        assert!(
+            pin_refusal(
+                &batten_ambient::host::current().unwrap_or_default(),
+                mismatched,
+                "batten.toml"
+            )
+            .is_some()
+        );
+        assert!(
+            pin_refusal(
+                &batten_ambient::host::current().unwrap_or_default(),
+                "version = 1\n",
+                "batten.toml"
+            )
+            .is_none()
+        );
     }
 
     /// A LAP'S WORKTREE IS JUDGED BY ITS OWN PIN (7 Dec, lap 14): the owner
@@ -8265,11 +8289,25 @@ mod tests {
         .expect("move the owner's pin");
         let mut err = Vec::new();
         assert!(
-            pin_moved_under_at(&tree, "s", &mut err).is_none(),
+            pin_moved_under_at(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &tree,
+                "s",
+                &mut err
+            )
+            .is_none(),
             "{}",
             String::from_utf8_lossy(&err)
         );
-        assert!(pin_moved_under_at(&owner, "s", &mut err).is_some());
+        assert!(
+            pin_moved_under_at(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &owner,
+                "s",
+                &mut err
+            )
+            .is_some()
+        );
     }
 
     /// An ELF object with `.text`, `.debug_line` and a build-id note, written
