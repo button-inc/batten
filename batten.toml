@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "1086e5284c3f89c04fa177e907143761a0195fa971afcb10d7c1614694bdb2e2" }
+engine = { source = "8d76ed691f7137e0b22bfeaf3ec1399bc7c1b899a6d0a40f8931df90d2503a8b" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23627,3 +23627,7 @@ file = "crates/batten-codemods/recipes/gitwrite-callers-hand-an-environment.toml
 [[codemod]]
 name = "gitwrite-replay-pairs-the-runs-environment"
 file = "crates/batten-codemods/recipes/gitwrite-replay-pairs-the-runs-environment.toml"
+
+[[codemod]]
+name = "lib-slot-readers-take-the-runs-cache"
+file = "crates/batten-codemods/recipes/lib-slot-readers-take-the-runs-cache.toml"
