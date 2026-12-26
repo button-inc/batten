@@ -422,6 +422,42 @@ pub fn add_leading_argument_among(
     also: &[&str],
     among: &[&str],
 ) -> Result<String, CouldNotLook> {
+    add_leading_arguments_among(
+        source,
+        edition,
+        &[function],
+        (param, arg, test_arg),
+        also,
+        among,
+    )
+}
+
+/// [`add_leading_argument_among`] for every one of `functions`, over ONE
+/// parse of `source` (CLOUD-2904): a step naming hundreds of functions parsed
+/// a large file once per name, 37 minutes a pass over this repository. Each
+/// name's edits are decided on the original tree — a call's spelling reads
+/// `among`, never another name's edit — so one parse decides as the per-name
+/// passes did. A name the source never spells is not looked for.
+///
+/// # Errors
+///
+/// As [`add_leading_argument`].
+pub fn add_leading_arguments_among(
+    source: &str,
+    edition: Edition,
+    functions: &[&str],
+    (param, arg, test_arg): (&str, &str, &str),
+    also: &[&str],
+    among: &[&str],
+) -> Result<String, CouldNotLook> {
+    let spelled_here: Vec<&str> = functions
+        .iter()
+        .copied()
+        .filter(|function| source.contains(function.rsplit("::").next().unwrap_or(function).trim()))
+        .collect();
+    if spelled_here.is_empty() {
+        return Ok(source.to_owned());
+    }
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
     if !errors.is_empty() {
@@ -430,7 +466,33 @@ pub fn add_leading_argument_among(
         });
     }
     let root = parse.syntax_node();
-    // (offset just past the `(`, text to insert there).
+    let mut inserts: Vec<(usize, String)> = spelled_here
+        .iter()
+        .filter_map(|function| {
+            leading_inserts(&root, function, (param, arg, test_arg), also, among)
+        })
+        .flatten()
+        .collect();
+    // Spliced from the end, so each offset still holds when it is used.
+    inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    inserts.dedup();
+    let mut edited = source.to_owned();
+    for (at, text) in inserts {
+        edited.insert_str(at, &text);
+    }
+    Ok(edited)
+}
+
+/// The insertions threading `param` through `function` in `root`, each the
+/// offset just past a `(` and the text to put there; `None` where its
+/// definition here already takes the parameter, so its calls are left too.
+fn leading_inserts(
+    root: &ra_ap_syntax::SyntaxNode,
+    function: &str,
+    (param, arg, test_arg): (&str, &str, &str),
+    also: &[&str],
+    among: &[&str],
+) -> Option<Vec<(usize, String)>> {
     let mut inserts: Vec<(usize, String)> = Vec::new();
     let defined = function.rsplit("::").next().unwrap_or(function);
     // A QUALIFIED NAME (`step::run_config`) names another module's function:
@@ -482,7 +544,7 @@ pub fn add_leading_argument_among(
                 // ITS CALLS ARE THREADED TOO: a later step may have respelled
                 // the argument (`here-to-param` turns it into the caller's
                 // `root`), so the call's own spelling cannot say so.
-                return Ok(source.to_owned());
+                return None;
             }
             let empty = params.params().next().is_none() && params.self_param().is_none();
             if let Some(insert) = after_open(params.syntax(), param, empty) {
@@ -527,20 +589,13 @@ pub fn add_leading_argument_among(
         }
     }
     inserts.extend(macro_calls(
-        &root,
+        root,
         function,
         param,
         (arg, test_arg),
         (also, among),
     ));
-    // Spliced from the end, so each offset still holds when it is used.
-    inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    inserts.dedup();
-    let mut edited = source.to_owned();
-    for (at, text) in inserts {
-        edited.insert_str(at, &text);
-    }
-    Ok(edited)
+    Some(inserts)
 }
 
 /// Replace the initializer of each `let <name> = <expr>;` whose expression is

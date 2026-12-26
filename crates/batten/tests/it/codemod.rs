@@ -450,6 +450,49 @@ fn a_named_function_loses_its_const_qualifier() {
     assert_eq!(dropped(&edited), edited, "a second run rewrites nothing");
 }
 
+/// ONE PARSE THREADS EVERY NAME AS ONE PASS PER NAME DID (CLOUD-2904): calls
+/// nested inside each other, a definition already taking the parameter (its
+/// calls left), a name the source never spells, a call in a macro's tokens and
+/// a string naming a call all come out as threading the names one at a time.
+///
+/// Fails by: a name after the first left unthreaded, a nested call's insert
+/// lost to its outer call's, the already-threaded name's calls given a second
+/// argument, or the string rewritten.
+#[test]
+fn one_parse_threads_every_name_as_a_pass_per_name_did() {
+    const SOURCE: &str = "fn f(x: u8) -> u8 { x }\n\
+                          fn g(x: u8) -> u8 { x }\n\
+                          fn h(env: &Env, x: u8) -> u8 { x }\n\
+                          fn uses(x: u8) -> u8 {\n\
+                          \x20   let s = \"f(g(x))\";\n\
+                          \x20   let n = f(g(h(env, x)));\n\
+                          \x20   assert_eq!(g(x), f(x));\n\
+                          \x20   n\n\
+                          }\n";
+    let names = ["f", "g", "h", "never_spelled"];
+    let spelling = ("env: &Env", "env", "&Env::sealed()");
+    let one_parse =
+        codemod::add_leading_arguments_among(SOURCE, Edition::E2021, &names, spelling, &[], &names)
+            .unwrap();
+    let per_name = names.iter().fold(SOURCE.to_owned(), |text, name| {
+        codemod::add_leading_argument_among(&text, Edition::E2021, name, spelling, &[], &names)
+            .unwrap()
+    });
+    assert_eq!(one_parse, per_name);
+    assert_eq!(
+        one_parse,
+        "fn f(env: &Env, x: u8) -> u8 { x }\n\
+         fn g(env: &Env, x: u8) -> u8 { x }\n\
+         fn h(env: &Env, x: u8) -> u8 { x }\n\
+         fn uses(x: u8) -> u8 {\n\
+         \x20   let s = \"f(g(x))\";\n\
+         \x20   let n = f(env, g(env, h(env, x)));\n\
+         \x20   assert_eq!(g(env, x), f(env, x));\n\
+         \x20   n\n\
+         }\n"
+    );
+}
+
 /// A BARE CALL AFTER AN OBJECT KEY IN A MACRO'S TOKENS IS THREADED
 /// (`json!({"k": f(x)})`): a lone `:` separates; only `::` qualifies, so a
 /// path's later segment of the same name is still kept.

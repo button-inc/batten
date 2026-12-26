@@ -1077,27 +1077,17 @@ fn threaded(
     (param, arg, test_arg): (&str, &str, &str),
     also: &[&str],
 ) -> Result<String, crate::codemod::CouldNotLook> {
-    let mut text = source.to_owned();
     let among: Vec<&str> = functions.iter().map(String::as_str).collect();
-    // A NAME THE FILE NEVER SPELLS IS NEVER PARSED FOR (CLOUD-2904): each
-    // name re-parses the whole file, and a 400-name step over 697 files spent
-    // 37 minutes parsing files that call none of them. A definition or a call
-    // spells the name's last segment, so a file without it has neither.
-    for function in functions {
-        let last = function.rsplit("::").next().unwrap_or(function).trim();
-        if !text.contains(last) {
-            continue;
-        }
-        text = crate::codemod::add_leading_argument_among(
-            &text,
-            edition,
-            function,
-            (param, arg, test_arg),
-            also,
-            &among,
-        )?;
-    }
-    Ok(text)
+    // ONE PARSE FOR EVERY NAME (CLOUD-2904): a 400-name step parsed each file
+    // once per name, 37 minutes a pass over this repository.
+    crate::codemod::add_leading_arguments_among(
+        source,
+        edition,
+        &among,
+        (param, arg, test_arg),
+        also,
+        &among,
+    )
 }
 
 /// The spellings a `respell-leading-argument` step of the recipe turns a
