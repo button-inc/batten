@@ -1582,6 +1582,7 @@ pub fn tree_fact(
 /// `[census.shell]` — a census over nothing declared would report a zero it
 /// never measured — and whatever [`take`] refuses.
 pub fn run_shell(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn Files,
     declared: Option<&ShellCensus>,
     root: &Path,
@@ -1594,8 +1595,7 @@ pub fn run_shell(
             crate::config_model::CONFIG_FILE
         ))
     })?;
-    let tracked =
-        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)?;
+    let tracked = crate::git::tracked_paths(env, root)?;
     let report = take(files, root, declared, &tracked)?;
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
@@ -1633,6 +1633,44 @@ mod tests {
             files.replace(&at, text.as_bytes()).unwrap();
         }
         (files, root)
+    }
+
+    /// THE SHELL CENSUS LISTS THE TREE UNDER THE RUN'S CEILING (26 Dec,
+    /// CLOUD-2904).
+    ///
+    /// Fails by: `run_shell` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then counts a repository its
+    /// run cannot see.
+    #[test]
+    fn the_shell_census_lists_under_the_runs_ceiling() {
+        let top = crate::scratch::scratch("census-shell-ceiling");
+        crate::gitwrite::init_on_main(&top).unwrap();
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            top.join("a").display().to_string(),
+        );
+        let declared = ShellCensus::default();
+        let census_under = |env: &batten_ambient::host::HostEnv| {
+            run_shell(
+                env,
+                &Memory::new(),
+                Some(&declared),
+                &nested,
+                true,
+                &mut Vec::new(),
+            )
+        };
+        assert!(
+            census_under(&open).is_ok(),
+            "the premise: an unfenced run lists the repository"
+        );
+        assert!(
+            census_under(&fenced).is_err(),
+            "the run's own ceiling fences the repository"
+        );
     }
 
     /// Fails by: the reader's shell candidates answered empty or otherwise
