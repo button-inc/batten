@@ -1,0 +1,64 @@
+requires = "^1.22"
+summary = "A `perf.rs` reader handing `git` the process slot takes the run's parse cache and hands `cache.env()`; every caller holds it (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/perf.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "stage_commit",
+    "base_commit",
+    "changed_between",
+    "base_key",
+    "binary_source_key",
+    "binary_crates",
+    "commit_toml",
+    "pin_trunk",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::base_delta",
+    "crate::git::head_commit",
+    "crate::git::materialize_rev",
+    "crate::git::merge_base",
+    "crate::git::read_at",
+    "crate::git::resolve_ref",
+    "crate::git::tracked_paths",
+    "crate::gitwrite::clone_shared",
+    "crate::gitwrite::stage_paths",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "stage_commit",
+    "base_commit",
+    "changed_between",
+    "base_key",
+    "binary_source_key",
+    "binary_crates",
+    "commit_toml",
+    "pin_trunk",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn base_key(root: &Path) -> Option<String> {
+    let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn measure(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    base_key(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""
+after = """
+fn base_key(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::head_commit(&cache.env(), root).ok()
+}
+fn measure(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    base_key(cache, root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""

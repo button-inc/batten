@@ -831,7 +831,7 @@ fn only_a_clean_head_is_kept_as_a_base() {
     let (base, head) = committed_head(&repo);
     let head_bin = repo.join("batten-head");
     common::write(&repo, "batten-head", "a head build\n");
-    let head_key = batten::perf::base_key(&repo, &head).unwrap();
+    let head_key = batten::perf::base_key(&cache, &repo, &head).unwrap();
     let perf = perf_dir(&cache, &repo);
     assert!(
         !batten::perf::keep_head_as_base(&cache, &repo, &base, &head_bin, false).unwrap(),

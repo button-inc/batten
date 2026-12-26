@@ -424,7 +424,7 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
     let base_sha = if options.null {
         head_sha.clone()
     } else {
-        base_commit(repo, &base_ref)?
+        base_commit(cache, repo, &base_ref)?
     };
 
     if !options.null {
@@ -440,7 +440,7 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
             )));
         }
 
-        let changed = changed_between(repo, &base_sha)?;
+        let changed = changed_between(cache, repo, &base_sha)?;
         let config = crate::config::load(cache, &repo.join("batten.toml"))
             .context("perf-pair: the committed config is what the wired arm adjudicates against, so a config that will not load is a could-not-look rather than a skip")?;
         let mut registered = registered_paths(config.rules());
@@ -466,12 +466,8 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
 /// spawned argv, because that is the surface a merged-ness answer would hide in.
 /// Selecting which commit to build is range selection, which `git::merge_base`
 /// documents and which the library call keeps structural.
-fn base_commit(repo: &Path, base_ref: &str) -> Result<String> {
-    let found = crate::git::merge_base(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-        base_ref,
-    )?;
+fn base_commit(cache: &crate::config::ParseCache, repo: &Path, base_ref: &str) -> Result<String> {
+    let found = crate::git::merge_base(&cache.env(), repo, base_ref)?;
     found.ok_or_else(|| {
         anyhow::anyhow!(
             "perf-pair: no common history between HEAD and {base_ref} — fetch it first (`git fetch origin main`). No measurement."
@@ -486,8 +482,12 @@ fn base_commit(repo: &Path, base_ref: &str) -> Result<String> {
 /// which is what `cargo build` is about to compile. The predecessor compared
 /// `base..HEAD`, so an uncommitted change could move the measured cost while the
 /// skip looked only at what was committed.
-fn changed_between(repo: &Path, base: &str) -> Result<BTreeSet<String>> {
-    let delta = crate::git::base_delta(&batten_ambient::host::current().unwrap_or_default(), repo, base, &[String::from("**")], false)?.ok_or_else(|| {
+fn changed_between(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    base: &str,
+) -> Result<BTreeSet<String>> {
+    let delta = crate::git::base_delta(&cache.env(), repo, base, &[String::from("**")], false)?.ok_or_else(|| {
         anyhow::anyhow!(
             "perf-pair: could not diff the base against this tree, so the skip could not be decided. No measurement."
         )
@@ -762,14 +762,12 @@ pub fn crate_key(crates: &str, manifest: &str, lock: &str) -> String {
 /// # Errors
 ///
 /// A repository that cannot be opened.
-pub fn base_key(repo: &Path, base_sha: &str) -> Result<String> {
+pub fn base_key(cache: &crate::config::ParseCache, repo: &Path, base_sha: &str) -> Result<String> {
     let id = |path: &str| -> Result<String> {
-        Ok(crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            &format!("{base_sha}:{path}"),
-        )?
-        .unwrap_or_default())
+        Ok(
+            crate::git::resolve_ref(&cache.env(), repo, &format!("{base_sha}:{path}"))?
+                .unwrap_or_default(),
+        )
     };
     Ok(crate_key(
         &id("crates")?,
@@ -797,18 +795,20 @@ pub fn base_key(repo: &Path, base_sha: &str) -> Result<String> {
 /// # Errors
 ///
 /// A repository that cannot be opened, or a manifest at `rev` that is not TOML.
-pub fn binary_source_key(repo: &Path, rev: &str) -> Result<String> {
+pub fn binary_source_key(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    rev: &str,
+) -> Result<String> {
     let id = |path: &str| -> Result<String> {
-        Ok(crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            &format!("{rev}:{path}"),
-        )?
-        .unwrap_or_default())
+        Ok(
+            crate::git::resolve_ref(&cache.env(), repo, &format!("{rev}:{path}"))?
+                .unwrap_or_default(),
+        )
     };
     let mut sources = Vec::new();
     let mut manifests = Vec::new();
-    for name in binary_crates(repo, rev)? {
+    for name in binary_crates(cache, repo, rev)? {
         sources.push(format!("{name} {}", id(&format!("crates/{name}/src"))?));
         sources.push(format!(
             "{name} {}",
@@ -837,7 +837,11 @@ pub fn binary_source_key(repo: &Path, rev: &str) -> Result<String> {
 /// A crate of the closure whose manifest is absent at `rev`, or a `rev` that
 /// does not resolve: the closure is then UNKNOWN, and the caller's `.ok()`
 /// reads unknown as "differs", which keeps the wrong-binary guard armed.
-fn binary_crates(repo: &Path, rev: &str) -> Result<BTreeSet<String>> {
+fn binary_crates(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    rev: &str,
+) -> Result<BTreeSet<String>> {
     let mut seen = BTreeSet::new();
     let mut queue = vec![String::from("batten")];
     while let Some(name) = queue.pop() {
@@ -845,12 +849,7 @@ fn binary_crates(repo: &Path, rev: &str) -> Result<BTreeSet<String>> {
             continue;
         }
         let path = format!("crates/{name}/Cargo.toml");
-        let manifest = match crate::git::read_at(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            rev,
-            &path,
-        )? {
+        let manifest = match crate::git::read_at(&cache.env(), repo, rev, &path)? {
             crate::git::BaseBlob::Found { text, .. } => text,
             crate::git::BaseBlob::RefUnreachable { .. } => bail!("{rev} does not resolve"),
             crate::git::BaseBlob::AbsentAtRef { .. } => bail!("{path} is absent at {rev}"),
@@ -1614,11 +1613,16 @@ pub fn keep_head_as_base(
         return Ok(false);
     }
     let perf = perf_dir(cache, repo);
-    let head_key = base_key(repo, "HEAD")?;
+    let head_key = base_key(cache, repo, "HEAD")?;
     if base_arm_is_built(&perf, &head_key) {
         return Ok(false);
     }
-    keep_as_base(&perf, &head_key, head_bin, &base_key(repo, base_sha)?)?;
+    keep_as_base(
+        &perf,
+        &head_key,
+        head_bin,
+        &base_key(cache, repo, base_sha)?,
+    )?;
     Ok(true)
 }
 
@@ -1690,12 +1694,7 @@ fn measure(
         // no admin entry to leak, so a killed run leaves a stale directory this
         // function's own `remove_dir_all` clears on the next run.
         let base_tree = out.join("base-tree");
-        crate::git::materialize_rev(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            base_sha,
-            &base_tree,
-        )?;
+        crate::git::materialize_rev(&cache.env(), repo, base_sha, &base_tree)?;
         // Its own target dir: sharing the main one would make the two builds
         // evict each other's artifacts on every lap, and would race the
         // target-dir lock against whatever else `verify` is running.
@@ -1706,7 +1705,7 @@ fn measure(
         // to derive that arm's invocation, so skipping it would measure the head
         // wiring against the base binary.
         let perf = perf_dir(cache, repo);
-        let key = base_key(repo, base_sha)?;
+        let key = base_key(cache, repo, base_sha)?;
         let base_bin = base_binary(&perf, &key);
         // Unguarded: a built arm has its target directory, and the seed does
         // nothing where that directory exists.
@@ -1749,9 +1748,9 @@ fn measure(
     // null experiment copies one arm on purpose, after this. Identical bytes from
     // identical binary sources are the expected build, never a contradiction
     // (CLOUD-2164); a dirty tree's sources are not HEAD's, so it stays armed.
-    let base_sources = binary_source_key(repo, base_sha).ok();
+    let base_sources = binary_source_key(cache, repo, base_sha).ok();
     let head_sources = clean
-        .then(|| binary_source_key(repo, "HEAD").ok())
+        .then(|| binary_source_key(cache, repo, "HEAD").ok())
         .flatten();
     let suspect = arms_suspect(
         options.null,
@@ -1867,11 +1866,9 @@ const COMMIT_WORST: &str = "crates/batten/src/lib.rs";
 /// # Errors
 ///
 /// A checkout whose index cannot be read, or that tracks no such file.
-fn commit_toml(repo: &Path) -> Result<String> {
+fn commit_toml(cache: &crate::config::ParseCache, repo: &Path) -> Result<String> {
     let mut best: Option<(u64, String)> = None;
-    for path in
-        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), repo)?
-    {
+    for path in crate::git::tracked_paths(&cache.env(), repo)? {
         let own = path.starts_with("batten.") || path == "Cargo.toml";
         let toml = Path::new(&path)
             .extension()
@@ -1917,7 +1914,12 @@ const COMMIT_EMAIL: &str = "perf@example.invalid";
 /// workspace for `cargo fmt`, its whole index. A smaller tree would price a
 /// commit nobody makes. In-process, as `git clone --shared` (objects borrowed
 /// through alternates), because this module spawns no `git`.
-fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
+fn stage_commit(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    out: &Path,
+    toml: &str,
+) -> Result<PathBuf> {
     // THE TRUNK REF IS A PRECONDITION, refused here rather than discovered by
     // hyperfine (CLOUD-2789). `cfg-gated-test-pinned`, timed here until it moved
     // to `slow` (CLOUD-2852) and still profiled in this fixture by
@@ -1926,13 +1928,7 @@ fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
     // without it the step denies "diff read absent", exits 2 on the first warmup,
     // and hyperfine aborts the whole run naming the arm, not the missing ref.
     // Measured: a session that had not fetched `main` lost a 30-run baseline so.
-    if crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-        TRUNK_REF,
-    )?
-    .is_none()
-    {
+    if crate::git::resolve_ref(&cache.env(), repo, TRUNK_REF)?.is_none() {
         anyhow::bail!(
             "perf: the commit fixture needs `{TRUNK_REF}` in {}, and it does not resolve; \
              run `git fetch origin main` first",
@@ -1940,12 +1936,8 @@ fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
         );
     }
     let commit = out.join("commit-repo");
-    crate::gitwrite::clone_shared(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-        &commit,
-    )
-    .context("perf: could not clone the commit fixture")?;
+    crate::gitwrite::clone_shared(&cache.env(), repo, &commit)
+        .context("perf: could not clone the commit fixture")?;
     let line = [
         (COMMIT_SOURCE, "// perf: one staged line\n"),
         ("batten.toml", "# perf: one staged line\n"),
@@ -1965,7 +1957,7 @@ fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
             .with_context(|| format!("perf: could not edit {path}"))?;
     }
     crate::gitwrite::stage_paths(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &cache.env(),
         &commit,
         &line.map(|(path, _)| path.to_owned()),
     )
@@ -2163,8 +2155,8 @@ pub fn invocation(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).context("perf: could not create the output directory")?;
     let (check_repo, hooks) = stage(repo, &out)?;
-    let toml = commit_toml(repo)?;
-    let commit_repo = stage_commit(repo, &out, &toml)?;
+    let toml = commit_toml(cache, repo)?;
+    let commit_repo = stage_commit(cache, repo, &out, &toml)?;
     let state = out.join("state");
     let state_text = state.to_string_lossy().into_owned();
 
@@ -5030,6 +5022,41 @@ mod tests {
         );
     }
 
+    /// A PAIR'S BASE IS FOUND UNDER THE RUN'S CEILING (26 Dec, ring P1,
+    /// CLOUD-2904): the merge base a pair measures against is read from the
+    /// repository the run's own environment finds, whatever the process's
+    /// environment holds.
+    ///
+    /// Fails by: `base_commit` handing git the process slot instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and measures
+    /// against a base its run cannot see.
+    #[test]
+    #[expect(
+        clippy::expect_used,
+        reason = "test-only: a failed fixture write should fail the case loudly"
+    )]
+    fn a_pairs_base_is_found_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("perf-base-ceiling");
+        crate::gitwrite::init_on_main(&root).expect("a repository");
+        crate::gitwrite::commit_paths(&root, &[], "fixture").expect("a commit");
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a nested directory");
+        let env = batten_ambient::host::HostEnv::default().sealed();
+        let open = crate::config::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        ));
+        assert!(
+            base_commit(&open, &nested, "main").is_ok(),
+            "the premise: an unfenced run finds the base"
+        );
+        assert!(
+            base_commit(&fenced, &nested, "main").is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// A commit touching nothing under the three built trees keeps the base key.
     ///
     /// MUTANT: `base_key` returning `base_sha` gives the two commits two keys and
@@ -5060,7 +5087,7 @@ mod tests {
         let second = commit(&["crates/lib.rs", "Cargo.toml", "README"], "two");
         std::fs::write(repo.join("crates/lib.rs"), "b").expect("write");
         let third = commit(&["crates/lib.rs", "Cargo.toml", "README"], "three");
-        let key = |sha: &str| base_key(&repo, sha).expect("key");
+        let key = |sha: &str| base_key(&crate::config::ParseCache::off(), &repo, sha).expect("key");
         assert_eq!(key(&first), key(&second));
         assert_ne!(key(&second), key(&third));
     }
@@ -5112,10 +5139,12 @@ mod tests {
         let second = commit(&tree, "two");
         std::fs::write(repo.join("crates/batten/src/lib.rs"), "b").expect("write");
         let third = commit(&tree, "three");
-        let key = |sha: &str| binary_source_key(&repo, sha).expect("key");
+        let key = |sha: &str| {
+            binary_source_key(&crate::config::ParseCache::off(), &repo, sha).expect("key")
+        };
         assert_ne!(
-            base_key(&repo, &first).expect("key"),
-            base_key(&repo, &second).expect("key")
+            base_key(&crate::config::ParseCache::off(), &repo, &first).expect("key"),
+            base_key(&crate::config::ParseCache::off(), &repo, &second).expect("key")
         );
         assert_eq!(key(&first), key(&second));
         assert_ne!(key(&second), key(&third));
@@ -5193,7 +5222,9 @@ mod tests {
         let transitive = commit(&tree, "transitive dependency");
         write("crates/batten-codemods/src/lib.rs", "c2");
         let dependent = commit(&tree, "dependent crate");
-        let key = |sha: &str| binary_source_key(&repo, sha).expect("key");
+        let key = |sha: &str| {
+            binary_source_key(&crate::config::ParseCache::off(), &repo, sha).expect("key")
+        };
         assert_ne!(key(&first), key(&direct), "a direct dependency's src");
         assert_ne!(
             key(&direct),
@@ -5221,7 +5252,7 @@ mod tests {
             .collect();
         let missing = commit(&without_fsio, "a closure crate removed");
         assert!(
-            binary_source_key(&repo, &missing).is_err(),
+            binary_source_key(&crate::config::ParseCache::off(), &repo, &missing).is_err(),
             "a crate the closure names but the tree lacks keys as unknown"
         );
     }
@@ -5839,7 +5870,10 @@ mod tests {
         .map(str::to_owned);
         crate::gitwrite::commit_paths(&repo, &tracked, "base\n")?;
         std::fs::write(repo.join("untracked.toml"), &biggest)?;
-        assert_eq!(commit_toml(&repo)?, "tools.toml");
+        assert_eq!(
+            commit_toml(&crate::config::ParseCache::off(), &repo)?,
+            "tools.toml"
+        );
         Ok(())
     }
 
@@ -5856,7 +5890,10 @@ mod tests {
         }
         let tracked = ["a.toml", "b.toml"].map(str::to_owned);
         crate::gitwrite::commit_paths(&repo, &tracked, "base\n")?;
-        assert_eq!(commit_toml(&repo)?, "a.toml");
+        assert_eq!(
+            commit_toml(&crate::config::ParseCache::off(), &repo)?,
+            "a.toml"
+        );
         Ok(())
     }
 
@@ -5870,7 +5907,7 @@ mod tests {
         crate::gitwrite::init_on_main(&repo)?;
         std::fs::write(repo.join("batten.toml"), "version = 1\n")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("batten.toml")], "base\n")?;
-        let Err(refusal) = commit_toml(&repo) else {
+        let Err(refusal) = commit_toml(&crate::config::ParseCache::off(), &repo) else {
             bail!("a tree with no candidate TOML chose one");
         };
         let refusal = refusal.to_string();
@@ -5905,9 +5942,9 @@ mod tests {
             ],
             "base\n",
         )?;
-        pin_trunk(&repo)?;
+        pin_trunk(&crate::config::ParseCache::off(), &repo)?;
         let out = perf_scratch("commit-out");
-        let commit = stage_commit(&repo, &out, COMMIT_TOML)?;
+        let commit = stage_commit(&crate::config::ParseCache::off(), &repo, &out, COMMIT_TOML)?;
         assert_eq!(commit, out.join("commit-repo"));
         let staged: Vec<String> =
             crate::git::staged_paths(&batten_ambient::host::HostEnv::default().sealed(), &commit)?
@@ -5959,9 +5996,9 @@ mod tests {
             ],
             "base\n",
         )?;
-        pin_trunk(&repo)?;
+        pin_trunk(&crate::config::ParseCache::off(), &repo)?;
         let out = perf_scratch("commit-unterminated-out");
-        let commit = stage_commit(&repo, &out, COMMIT_TOML)?;
+        let commit = stage_commit(&crate::config::ParseCache::off(), &repo, &out, COMMIT_TOML)?;
         assert_eq!(
             crate::fsio::stream::source_text(commit.join(COMMIT_TOML))?,
             "[tools]\n# perf: one staged line\n"
@@ -5970,13 +6007,9 @@ mod tests {
     }
 
     /// Point `origin/main` at `repo`'s `HEAD`, as a fetched checkout has it.
-    fn pin_trunk(repo: &Path) -> Result<()> {
-        let head = crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            "HEAD",
-        )?
-        .ok_or_else(|| anyhow::anyhow!("the fixture has a HEAD"))?;
+    fn pin_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Result<()> {
+        let head = crate::git::resolve_ref(&cache.env(), repo, "HEAD")?
+            .ok_or_else(|| anyhow::anyhow!("the fixture has a HEAD"))?;
         let at = repo.join(".git").join(TRUNK_REF);
         std::fs::create_dir_all(at.parent().unwrap_or(repo))?;
         std::fs::write(at, format!("{head}\n"))?;
@@ -5996,7 +6029,9 @@ mod tests {
         std::fs::write(repo.join("batten.toml"), "version = 1\n")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("batten.toml")], "base\n")?;
         let out = perf_scratch("commit-no-trunk-out");
-        let Err(refusal) = stage_commit(&repo, &out, "tools.toml") else {
+        let Err(refusal) =
+            stage_commit(&crate::config::ParseCache::off(), &repo, &out, "tools.toml")
+        else {
             bail!("no origin/main, no fixture");
         };
         let refusal = refusal.to_string();
