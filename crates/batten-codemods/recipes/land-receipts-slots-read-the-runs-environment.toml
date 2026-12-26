@@ -1,0 +1,62 @@
+requires = "^1.22"
+summary = "The landing's receipt slots are written and read under the run's environment: the cache holders hand git `&cache.env()`, and the slot listing and moved-slot scan take an environment from `pull_rows` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/land/receipts.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "moved_slots",
+    "slot_listings",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::gitwrite::set_ref",
+    "crate::gitwrite::write_objects",
+    "crate::git::resolve_ref",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "moved_slots",
+    "slot_listings",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::gitwrite::set_ref",
+    "crate::gitwrite::write_objects",
+    "crate::git::resolve_ref",
+    "moved_slots",
+    "slot_listings",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "held_slot",
+    "attempt",
+    "replace_slot",
+    "pull_rows",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn slot_listings(root: &Path) -> Option<String> {
+    let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn pull_rows(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    crate::gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root);
+    slot_listings(root)
+}
+fn arm(root: &Path) -> Option<String> {
+    crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""
+after = """
+fn slot_listings(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::resolve_ref(env, root).ok()
+}
+fn pull_rows(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    crate::gitwrite::set_ref(&cache.env(), root);
+    slot_listings(&cache.env(), root)
+}
+fn arm(root: &Path) -> Option<String> {
+    crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""

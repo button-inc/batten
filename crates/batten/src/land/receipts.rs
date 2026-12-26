@@ -844,19 +844,9 @@ fn held_slot(
     // KEPT, so the next exchange is a delta (see [`cache_ref`]). Best effort:
     // a clone that will not take the objects still reads them from the answer.
     if !fetched.objects.is_empty()
-        && crate::gitwrite::write_objects(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            &fetched.objects,
-        )
-        .is_ok()
+        && crate::gitwrite::write_objects(&cache.env(), repo, &fetched.objects).is_ok()
     {
-        let _ = crate::gitwrite::set_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            &cache_ref(name),
-            &fetched.head,
-        );
+        let _ = crate::gitwrite::set_ref(&cache.env(), repo, &cache_ref(name), &fetched.head);
     }
     let objects: BTreeMap<String, Object> = fetched
         .objects
@@ -1169,19 +1159,8 @@ fn attempt(
             Outcome::Applied => {
                 // The pushed set is this clone's newest reading: kept, so the
                 // next fetch is answered from the odb.
-                if crate::gitwrite::write_objects(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    repo,
-                    &objects,
-                )
-                .is_ok()
-                {
-                    let _ = crate::gitwrite::set_ref(
-                        &batten_ambient::host::current().unwrap_or_default(),
-                        repo,
-                        &cache_ref(name),
-                        &new,
-                    );
+                if crate::gitwrite::write_objects(&cache.env(), repo, &objects).is_ok() {
+                    let _ = crate::gitwrite::set_ref(&cache.env(), repo, &cache_ref(name), &new);
                 }
                 Ok(Ok(Moved {
                     reference: name.to_owned(),
@@ -2447,6 +2426,7 @@ pub fn join_ended() {
 /// Each slot whose advertised tip this clone has not pulled, with that tip;
 /// the absent slots are noted for [`LISTED_ABSENT`] on the way.
 fn moved_slots(
+    env: &batten_ambient::host::HostEnv,
     run: &State,
     (remote, repo, store): (&str, &Path, &str),
     advertised: &lease::Advertisement,
@@ -2464,13 +2444,9 @@ fn moved_slots(
         .map(slot_ref)
         .filter_map(|name| {
             let tip = advertised.head_of(&name).to_owned();
-            let held = crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                repo,
-                &pulled_ref(store, &name),
-            )
-            .ok()
-            .flatten();
+            let held = crate::git::resolve_ref(env, repo, &pulled_ref(store, &name))
+                .ok()
+                .flatten();
             (tip != ZERO && held.as_deref() != Some(tip.as_str())).then_some((name, tip))
         })
         .collect()
@@ -2495,15 +2471,23 @@ pub fn pull_rows(
     crate::recorder::record_wait_entry(cache.stores(), cache.files(), repo, "read receipts");
     let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
     let mut count = 0;
-    let moved = moved_slots(&state(), (remote, repo, &units.store_id()), &advertised);
+    let env = cache.env();
+    let moved = moved_slots(
+        &env,
+        &state(),
+        (remote, repo, &units.store_id()),
+        &advertised,
+    );
     // THE WHOLE OF EVERY MOVED SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050).
     // Measured on the 16-slot store (37,207 blobs): a request per blob ran 2.2
     // a second, hours for a fresh clone; 1,472 blob `want` lines in one request
     // drew a 408 after 10 s, because the forge checks each wanted blob's
     // reachability. A `want` per slot TIP is sixteen commits at most. Keys this
     // store already holds cost bytes in that pack, never a round trip.
-    let (mut listings, mut blobs) =
-        slot_listings(fixture, remote, repo, &advertised, &moved, false)?;
+    let listed = |slots: &[(String, String)], complete: bool| {
+        slot_listings(&env, fixture, remote, repo, &advertised, slots, complete)
+    };
+    let (mut listings, mut blobs) = listed(&moved, false)?;
     // A CLONE THAT ONCE FETCHED `blob:none` (CLOUD-3050): the delta above
     // leaves out blobs its `have` commits reach, so every slot with a row whose
     // blob is in neither the answer nor the odb goes round once more, whole,
@@ -2517,7 +2501,7 @@ pub fn pull_rows(
         })
         .cloned()
         .collect();
-    let (whole, more) = slot_listings(fixture, remote, repo, &advertised, &gapped, true)?;
+    let (whole, more) = listed(&gapped, true)?;
     listings.extend(whole);
     blobs.extend(more);
     for (name, tip) in &moved {
@@ -2591,12 +2575,7 @@ pub fn pull_rows(
         // not read or import leaves the ref where it was, so the next pull
         // lists the slot again rather than skipping a row it never took.
         if unread == 0 && imported == missing {
-            let _ = crate::gitwrite::set_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                repo,
-                &pulled_ref(&units.store_id(), name),
-                tip,
-            );
+            let _ = crate::gitwrite::set_ref(&env, repo, &pulled_ref(&units.store_id(), name), tip);
         }
         if missing > 0 || settled > 0 {
             let _ = writeln!(
@@ -2708,6 +2687,7 @@ type SlotListings = (
 /// one, each with its own advertisement and its own request, so a pull was up
 /// to 33 round trips at 0.37–0.62 s an advertisement.
 fn slot_listings(
+    env: &batten_ambient::host::HostEnv,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -2720,21 +2700,9 @@ fn slot_listings(
     }
     let wants: Vec<String> = slots.iter().map(|(_, tip)| tip.clone()).collect();
     let fetched = lease::fetch_heads(fixture, remote, repo, advertised, &wants, true, !complete)?;
-    if fetched.is_empty()
-        || crate::gitwrite::write_objects(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            &fetched,
-        )
-        .is_ok()
-    {
+    if fetched.is_empty() || crate::gitwrite::write_objects(env, repo, &fetched).is_ok() {
         for (name, tip) in slots {
-            let _ = crate::gitwrite::set_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                repo,
-                &cache_ref(name),
-                tip,
-            );
+            let _ = crate::gitwrite::set_ref(env, repo, &cache_ref(name), tip);
         }
     }
     let objects: BTreeMap<String, Object> = fetched
@@ -2903,20 +2871,8 @@ fn replace_slot(
         lease::swap(fixture, remote, &update, &pack)?,
         Outcome::Applied
     );
-    if applied
-        && crate::gitwrite::write_objects(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            &objects,
-        )
-        .is_ok()
-    {
-        let _ = crate::gitwrite::set_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            &cache_ref(name),
-            &new,
-        );
+    if applied && crate::gitwrite::write_objects(&cache.env(), repo, &objects).is_ok() {
+        let _ = crate::gitwrite::set_ref(&cache.env(), repo, &cache_ref(name), &new);
     }
     Ok(applied)
 }
@@ -4042,6 +3998,77 @@ pub fn pull_mutate(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A SWAPPED SLOT IS CACHED UNDER THE RUN'S CEILING (26 Dec, ring LR1,
+    /// CLOUD-2904): after a swap applies, the slot's objects and its cache ref
+    /// are written into the repository the run's own environment finds.
+    ///
+    /// Fails by: `replace_slot` handing git the process slot instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and caches
+    /// the slot in a repository its run cannot see.
+    #[test]
+    fn a_swapped_slot_is_cached_under_the_runs_ceiling() {
+        batten_core::lease::supply_local_writes(batten_core::lease::LocalWrites {
+            write_objects: batten_core::gitwrite::write_objects,
+            compare_and_swap_ref: batten_core::gitwrite::compare_and_swap_ref,
+        });
+        let top = crate::scratch::scratch("receipts-slot-ceiling");
+        let cached = |case: &str, fenced: bool| {
+            let remote = top.join(case).join("remote.git");
+            crate::gitwrite::init_bare_on_main(&remote).unwrap();
+            let root = top.join(case).join("repo");
+            crate::gitwrite::init_on_main(&root).unwrap();
+            crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap();
+            let nested = root.join("a").join("b");
+            std::fs::create_dir_all(&nested).unwrap();
+            let open = batten_ambient::host::HostEnv::default().sealed();
+            let env = if fenced {
+                open.clone().set(
+                    "GIT_CEILING_DIRECTORIES",
+                    root.join("a").display().to_string(),
+                )
+            } else {
+                open.clone()
+            };
+            let cache = crate::config::ParseCache::off()
+                .with_host_env(env)
+                .with_stores(std::sync::Arc::new(
+                    batten_facts::unit_store::InMemory::default(),
+                ));
+            let theirs = super::Held {
+                head: super::ZERO.to_owned(),
+                root: String::new(),
+                set: std::collections::BTreeMap::new(),
+                known: std::collections::BTreeSet::new(),
+            };
+            let set = std::collections::BTreeMap::from([("receipt".to_owned(), b"x\n".to_vec())]);
+            let remote = format!("file://{}", remote.display());
+            let name = "refs/heads/slot";
+            assert!(
+                super::replace_slot(
+                    &cache,
+                    &crate::rest::Fixture::live(),
+                    (&remote, &nested, name),
+                    theirs,
+                    &set,
+                    0,
+                )
+                .unwrap(),
+                "the premise: the swap applies"
+            );
+            crate::git::resolve_ref(&open, &root, &super::cache_ref(name))
+                .unwrap()
+                .is_some()
+        };
+        assert!(
+            cached("open", false),
+            "the premise: an unfenced run caches the slot"
+        );
+        assert!(
+            !cached("fenced", true),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// A WRITER'S FIRST SLOT IS READ FROM ITS RUN'S ENVIRONMENT (AU30): two
     /// runs stating different slots each start at their own, so neither reads
     /// the process's environment nor the other's. Fails by: the read put back
