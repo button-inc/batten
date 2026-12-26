@@ -859,17 +859,19 @@ impl SourcedStore {
 /// An empty `checks` answers an empty store having done no git work at all,
 /// which is the narrowing every other fact on this path applies.
 pub(crate) fn sourced_store(
+    cache: &crate::config::ParseCache,
     root: &Path,
     checks: &[(&String, &ReceiptKey)],
     named: Option<&str>,
 ) -> Option<SourcedStore> {
-    sourced_store_in(root, checks, named)
+    sourced_store_in(cache, root, checks, named)
 }
 
 /// [`sourced_store`] read from the checkout at `here`, so a case can hand it a
 /// branch or a detached HEAD rather than whichever the suite's own checkout
 /// happens to be (CLOUD-2475).
 fn sourced_store_in(
+    cache: &crate::config::ParseCache,
     here: &Path,
     checks: &[(&String, &ReceiptKey)],
     named: Option<&str>,
@@ -880,23 +882,18 @@ fn sourced_store_in(
             subjects: BTreeMap::new(),
         });
     }
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), here)
-            .ok()?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), here).ok()?;
     // Resolved once, and only where a row asked — a head-keyed caller must not
     // pay a branch lookup for a question it never asks. `current_branch` rather
     // than `branch_facts`: that one also counts this branch's own commits, which
     // `branch_validity` needs and a record filed by name does not.
     let head = if checks.iter().any(|(_, key)| **key == ReceiptKey::Head) {
-        Some(git::head_commit(&batten_ambient::host::current().unwrap_or_default(), here).ok()?)
+        Some(git::head_commit(&cache.env(), here).ok()?)
     } else {
         None
     };
     let branch = if checks.iter().any(|(_, key)| **key == ReceiptKey::Branch) {
-        Some(
-            git::current_branch(&batten_ambient::host::current().unwrap_or_default(), here)
-                .ok()??,
-        )
+        Some(git::current_branch(&cache.env(), here).ok()??)
     } else {
         None
     };
@@ -940,14 +937,15 @@ fn sourced_store_in(
 /// [`crate::config_check::rules::validate_keying`] refuses `named` for an agent-sourced
 /// check — this envelope carries no subject to project — so the third arm is
 /// unreachable through a loaded config and is written out rather than wildcarded.
-fn sourced_subject(here: &Path, key: ReceiptKey, named: Option<&str>) -> Option<String> {
+fn sourced_subject(
+    cache: &crate::config::ParseCache,
+    here: &Path,
+    key: ReceiptKey,
+    named: Option<&str>,
+) -> Option<String> {
     match key {
-        ReceiptKey::Head => {
-            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), here).ok()
-        }
-        ReceiptKey::Branch => {
-            git::current_branch(&batten_ambient::host::current().unwrap_or_default(), here).ok()?
-        }
+        ReceiptKey::Head => git::head_commit(&cache.env(), here).ok(),
+        ReceiptKey::Branch => git::current_branch(&cache.env(), here).ok()?,
         ReceiptKey::Named => named
             .filter(|value| safe_subject(value))
             .map(ToOwned::to_owned),
@@ -979,6 +977,7 @@ fn sourced_subject(here: &Path, key: ReceiptKey, named: Option<&str>) -> Option<
 /// record* and allows — a hook that cannot write a fact must not become the
 /// reason work stops.
 pub fn record_sourced(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     name: &str,
@@ -986,12 +985,13 @@ pub fn record_sourced(
     named: Option<&str>,
     record: &crate::facts::Sourced,
 ) -> Result<()> {
-    record_sourced_in(files, root, name, key, named, record)
+    record_sourced_in(cache, files, root, name, key, named, record)
 }
 
 /// [`record_sourced`] filed in the checkout at `here`, so a case writes into its
 /// own fixture repository and never into the suite's checkout (CLOUD-2904).
 fn record_sourced_in(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     here: &Path,
     name: &str,
@@ -999,16 +999,12 @@ fn record_sourced_in(
     named: Option<&str>,
     record: &crate::facts::Sourced,
 ) -> Result<()> {
-    let git_dir = crate::git::store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        here,
-    )
-    .map_err(|_| {
+    let git_dir = crate::git::store_git_dir(&cache.env(), here).map_err(|_| {
         UsageError::raise(
             "not a git repository, so there is nowhere an agent-sourced fact could be recorded",
         )
     })?;
-    let subject = sourced_subject(here, key, named).ok_or_else(|| {
+    let subject = sourced_subject(cache, here, key, named).ok_or_else(|| {
         UsageError::raise(
             "the declared key's subject does not resolve in this checkout, so there is no subject to file an agent-sourced record under",
         )
@@ -1054,15 +1050,11 @@ fn record_sourced_in(
 /// fixture that happens to run at the root. Every other arm here already reads
 /// [`RepoFacts`]; this one now does too, so a single reading of "where is the
 /// repository" serves them all.
-fn delta_subject(repo_root: &str, base: &str) -> Option<String> {
-    git::branch_patch_id(
-        &batten_ambient::host::current().unwrap_or_default(),
-        Path::new(repo_root),
-        base,
-    )
-    .ok()
-    .flatten()
-    .filter(|identity| safe_subject(identity))
+fn delta_subject(cache: &crate::config::ParseCache, repo_root: &str, base: &str) -> Option<String> {
+    git::branch_patch_id(&cache.env(), Path::new(repo_root), base)
+        .ok()
+        .flatten()
+        .filter(|identity| safe_subject(identity))
 }
 
 /// Where a receipt for `check` under `key` lives, so its age can be read.
@@ -1148,7 +1140,7 @@ pub(crate) fn verdicts(
     let branch = checks
         .values()
         .any(|key| *key == ReceiptKey::Branch)
-        .then(|| branch_facts(Path::new(&facts.repo_root), &facts.main))
+        .then(|| branch_facts(cache, Path::new(&facts.repo_root), &facts.main))
         .flatten();
     // The same shape one line up, and the same reason (CLOUD-987): resolved only
     // when a `named`-keyed row asked, and `None` is could-not-look for the
@@ -1194,7 +1186,7 @@ pub(crate) fn verdicts(
                 let delta_identity = if *key == ReceiptKey::Delta {
                     key_bases
                         .get(check)
-                        .and_then(|base| delta_subject(&facts.repo_root, base))
+                        .and_then(|base| delta_subject(cache, &facts.repo_root, base))
                 } else {
                     None
                 };
@@ -1206,7 +1198,7 @@ pub(crate) fn verdicts(
                     ReceiptKey::Branch => {
                         branch.as_ref().map_or(Validity::Valid, |(branch, own)| {
                             branch_validity(
-                                files,
+                                (cache, files),
                                 Path::new(&facts.repo_root),
                                 &facts.git_dir,
                                 check,
@@ -1307,11 +1299,13 @@ pub(crate) fn verdicts(
 /// rule is pinned to `RuleScope::MediatedCall`, so `verify` had re-implemented
 /// the branch-keyed question in shell as a presence test — strictly weaker than
 /// this, and green on the exact restart CLOUD-516 was filed for.
-fn branch_facts(root: &Path, main: &str) -> Option<(String, usize)> {
-    let branch =
-        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()??;
-    let own = own_commit_count(root, main)?;
+fn branch_facts(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    main: &str,
+) -> Option<(String, usize)> {
+    let branch = crate::git::current_branch(&cache.env(), root).ok()??;
+    let own = own_commit_count(cache, root, main)?;
     Some((branch, own))
 }
 
@@ -1328,13 +1322,8 @@ fn branch_facts(root: &Path, main: &str) -> Option<(String, usize)> {
 /// legal precisely because selecting which commits to count is a different act
 /// from concluding one commit contains another. This counts; it concludes
 /// nothing about whether the branch landed.
-fn own_commit_count(root: &Path, main: &str) -> Option<usize> {
-    git::commit_count(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &format!("{main}..HEAD"),
-    )
-    .ok()
+fn own_commit_count(cache: &crate::config::ParseCache, root: &Path, main: &str) -> Option<usize> {
+    git::commit_count(&cache.env(), root, &format!("{main}..HEAD")).ok()
 }
 
 /// The filename a branch-keyed receipt takes: `<check>.<branch>`, with every
@@ -1460,7 +1449,7 @@ fn named_validity(
 /// miss, from the common git dir, where the checkout holding the branch minted
 /// it (CLOUD-3013).
 fn branch_validity(
-    files: &dyn crate::fsio::files::Files,
+    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
     root: &Path,
     git_dir: &str,
     check: &str,
@@ -1469,7 +1458,7 @@ fn branch_validity(
     own: usize,
 ) -> Validity {
     let judged = branch_validity_with(files, git_dir, check, branch, head, own, |base, head| {
-        moved_forward(root, base, head)
+        moved_forward(cache, root, base, head)
     });
     // A BRANCH IS THE REPOSITORY'S, NOT THE WORKTREE'S (CLOUD-3013): a claim
     // minted in the checkout that holds the branch lives in the common git dir,
@@ -1478,10 +1467,10 @@ fn branch_validity(
     if judged != Validity::Missing {
         return judged;
     }
-    match crate::git::common_dir(&batten_ambient::host::current().unwrap_or_default(), root) {
+    match crate::git::common_dir(&cache.env(), root) {
         Ok(common) if common != git_dir => {
             branch_validity_with(files, &common, check, branch, head, own, |base, head| {
-                moved_forward(root, base, head)
+                moved_forward(cache, root, base, head)
             })
         }
         _ => judged,
@@ -1496,13 +1485,13 @@ fn branch_validity(
 /// range forms alone because selecting which commits to count is a different act
 /// from drawing that conclusion. This counts; it concludes nothing about
 /// landing.
-fn moved_forward(root: &Path, base: &str, head: &str) -> Option<usize> {
-    git::commit_count(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &format!("{base}..{head}"),
-    )
-    .ok()
+fn moved_forward(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> Option<usize> {
+    git::commit_count(&cache.env(), root, &format!("{base}..{head}")).ok()
 }
 
 /// [`branch_validity`] with the range reader injected, so the direction below is
@@ -2273,7 +2262,7 @@ pub fn run_status(
                     "receipt status --base {base}: the ref does not resolve in this checkout, so there is no change to judge; fetch it or name the declaring row's `key_base`"
                 )));
             }
-            match delta_subject(&facts.repo_root, base) {
+            match delta_subject(cache, &facts.repo_root, base) {
                 Some(identity) => {
                     let verdict = named_validity(files, &facts.git_dir, check, &identity);
                     (identity, verdict)
@@ -2283,13 +2272,14 @@ pub fn run_status(
         }
         ReceiptKey::Head => (facts.head.clone(), head_validity(cache, &facts, check)?),
         ReceiptKey::Branch => {
-            let Some((branch, own)) = branch_facts(Path::new(&facts.repo_root), &facts.main) else {
+            let Some((branch, own)) = branch_facts(cache, Path::new(&facts.repo_root), &facts.main)
+            else {
                 return Err(anyhow::anyhow!(
                     "receipt status --key branch: HEAD is detached, so there is no branch to key a receipt on. This is not a verdict about the receipt — a rebase detaches, and reporting one here would read as an unclaimed branch."
                 ));
             };
             let verdict = branch_validity(
-                files,
+                (cache, files),
                 Path::new(&facts.repo_root),
                 &facts.git_dir,
                 check,
@@ -2841,29 +2831,83 @@ mod tests {
         let head =
             git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
         assert_eq!(
-            sourced_subject(&root, ReceiptKey::Head, None),
+            sourced_subject(
+                &crate::config::ParseCache::off(),
+                &root,
+                ReceiptKey::Head,
+                None
+            ),
             Some(head.clone())
         );
         assert_eq!(
-            sourced_subject(&root, ReceiptKey::Named, Some("CLOUD-1")).as_deref(),
+            sourced_subject(
+                &crate::config::ParseCache::off(),
+                &root,
+                ReceiptKey::Named,
+                Some("CLOUD-1")
+            )
+            .as_deref(),
             Some("CLOUD-1")
         );
-        assert_eq!(sourced_subject(&root, ReceiptKey::Named, Some("a/b")), None);
-        assert_eq!(sourced_subject(&root, ReceiptKey::Delta, None), None);
+        assert_eq!(
+            sourced_subject(
+                &crate::config::ParseCache::off(),
+                &root,
+                ReceiptKey::Named,
+                Some("a/b")
+            ),
+            None
+        );
+        assert_eq!(
+            sourced_subject(
+                &crate::config::ParseCache::off(),
+                &root,
+                ReceiptKey::Delta,
+                None
+            ),
+            None
+        );
 
         let (open, closed) = (String::from("open"), String::from("closed"));
-        let empty = sourced_store_in(&root, &[], None).unwrap();
+        let empty = sourced_store_in(&crate::config::ParseCache::off(), &root, &[], None).unwrap();
         assert!(empty.subjects.is_empty());
-        let by_head = sourced_store_in(&root, &[(&open, &ReceiptKey::Head)], None).unwrap();
+        let by_head = sourced_store_in(
+            &crate::config::ParseCache::off(),
+            &root,
+            &[(&open, &ReceiptKey::Head)],
+            None,
+        )
+        .unwrap();
         assert_eq!(by_head.subjects.get("open"), Some(&head));
-        let by_name =
-            sourced_store_in(&root, &[(&closed, &ReceiptKey::Named)], Some("CLOUD-1")).unwrap();
+        let by_name = sourced_store_in(
+            &crate::config::ParseCache::off(),
+            &root,
+            &[(&closed, &ReceiptKey::Named)],
+            Some("CLOUD-1"),
+        )
+        .unwrap();
         assert_eq!(
             by_name.subjects.get("closed").map(String::as_str),
             Some("CLOUD-1")
         );
-        assert!(sourced_store_in(&root, &[(&closed, &ReceiptKey::Named)], Some("../x")).is_none());
-        assert!(sourced_store_in(&root, &[(&closed, &ReceiptKey::Delta)], None).is_none());
+        assert!(
+            sourced_store_in(
+                &crate::config::ParseCache::off(),
+                &root,
+                &[(&closed, &ReceiptKey::Named)],
+                Some("../x")
+            )
+            .is_none()
+        );
+        assert!(
+            sourced_store_in(
+                &crate::config::ParseCache::off(),
+                &root,
+                &[(&closed, &ReceiptKey::Delta)],
+                None
+            )
+            .is_none()
+        );
     }
 
     /// A branch-keyed record files under the checkout's branch, and a detached
@@ -2876,19 +2920,31 @@ mod tests {
         crate::gitwrite::commit_paths(&dir, &[String::from("a")], "one").unwrap();
         let (open, closed) = (String::from("open"), String::from("closed"));
         let checks = [(&open, &ReceiptKey::Branch), (&closed, &ReceiptKey::Head)];
-        let store = sourced_store_in(&dir, &checks, None).unwrap();
+        let store =
+            sourced_store_in(&crate::config::ParseCache::off(), &dir, &checks, None).unwrap();
         let head =
             git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         assert_eq!(store.subjects.get("open").map(String::as_str), Some("main"));
         assert_eq!(store.subjects.get("closed"), Some(&head));
         assert_eq!(store.subjects.len(), 2);
-        let by_head = sourced_store_in(&dir, &[(&closed, &ReceiptKey::Head)], None).unwrap();
+        let by_head = sourced_store_in(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &[(&closed, &ReceiptKey::Head)],
+            None,
+        )
+        .unwrap();
         assert_eq!(by_head.subjects.get("closed"), Some(&head));
         std::fs::write(dir.join(".git/HEAD"), format!("{head}\n")).unwrap();
-        assert!(sourced_store_in(&dir, &checks, None).is_none());
+        assert!(sourced_store_in(&crate::config::ParseCache::off(), &dir, &checks, None).is_none());
         assert_eq!(
-            sourced_store_in(&dir, &[(&closed, &ReceiptKey::Head)], None)
-                .and_then(|store| store.subjects.get("closed").cloned()),
+            sourced_store_in(
+                &crate::config::ParseCache::off(),
+                &dir,
+                &[(&closed, &ReceiptKey::Head)],
+                None
+            )
+            .and_then(|store| store.subjects.get("closed").cloned()),
             Some(head)
         );
     }
@@ -2907,13 +2963,19 @@ mod tests {
             std::process::id(),
             crate::clock::now_unix()
         );
-        let store =
-            sourced_store_in(&root, &[(&name, &ReceiptKey::Named)], Some("CLOUD-1")).unwrap();
+        let store = sourced_store_in(
+            &crate::config::ParseCache::off(),
+            &root,
+            &[(&name, &ReceiptKey::Named)],
+            Some("CLOUD-1"),
+        )
+        .unwrap();
         // THE RECORD IS WRITTEN AND READ THROUGH THE RUN'S FILESYSTEM: an
         // in-memory store the disk does not hold, so only the seam can carry
         // the write to the read.
         let files = crate::fsio::files::Memory::new();
         record_sourced_in(
+            &crate::config::ParseCache::off(),
             &files,
             &root,
             &name,
@@ -2932,6 +2994,7 @@ mod tests {
         );
         assert!(
             record_sourced_in(
+                &crate::config::ParseCache::off(),
                 &files,
                 &root,
                 &name,
@@ -3434,7 +3497,7 @@ mod tests {
         assert_ne!(own, common);
         assert_eq!(
             branch_validity(
-                &crate::fsio::files::Disk,
+                (&crate::config::ParseCache::off(), &crate::fsio::files::Disk),
                 &lap,
                 own.to_str().expect("utf-8"),
                 "claim",
@@ -3452,7 +3515,7 @@ mod tests {
         std::fs::create_dir_all(&receipts).expect("create the store");
         std::fs::write(receipts.join("claim.branch"), body).expect("mint");
         branch_validity(
-            &crate::fsio::files::Disk,
+            (&crate::config::ParseCache::off(), &crate::fsio::files::Disk),
             &crate::fixture_root::fixture_root("receipt-branch-validity"),
             dir.to_str().expect("utf-8 scratch path"),
             "claim",
@@ -3576,7 +3639,7 @@ mod tests {
         let dir = tempdir("absent");
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 dir.to_str().expect("utf-8 scratch path"),
                 "claim",
@@ -3652,7 +3715,7 @@ mod tests {
             .expect("mint twice");
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "issue-search",
@@ -3675,7 +3738,7 @@ mod tests {
             .expect("mint twice, both before the restart");
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "issue-search",
@@ -3775,7 +3838,7 @@ mod tests {
         let git_dir = dir.to_str().expect("utf-8 scratch path");
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3794,7 +3857,7 @@ mod tests {
             .expect("mint");
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3808,7 +3871,7 @@ mod tests {
         // keying exists for, and the one thing CLOUD-516 did not change.
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3821,7 +3884,7 @@ mod tests {
         // A receipt for another branch does not vouch for this one.
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3834,7 +3897,7 @@ mod tests {
         // Nor does another check's receipt on the same branch.
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "verify",
@@ -3852,7 +3915,7 @@ mod tests {
             .expect("create a directory");
         assert_eq!(
             branch_validity(
-                &files,
+                (&crate::config::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -4047,15 +4110,53 @@ mod tests {
         assert!(!judgeable_in(&at, "../target/debug/anything"), "ignored");
     }
 
+    /// A BRANCH'S OWN COMMITS ARE COUNTED UNDER THE RUN'S CEILING (26 Dec, ring
+    /// RC1, CLOUD-2904): the repository a receipt's branch facts are read from
+    /// is found by the run's own environment, whatever the process's holds.
+    ///
+    /// Fails by: `own_commit_count` handing git the process slot instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and counts a
+    /// branch its run cannot see.
+    #[test]
+    fn a_branchs_own_commits_are_counted_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("receipt-count-ceiling");
+        crate::gitwrite::init_on_main(&root).expect("a repository");
+        crate::gitwrite::commit_paths(&root, &[], "fixture").expect("a commit");
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a nested directory");
+        let env = batten_ambient::host::HostEnv::default().sealed();
+        let open = crate::config::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        ));
+        assert_eq!(
+            own_commit_count(&open, &nested, "HEAD"),
+            Some(0),
+            "the premise: an unfenced run counts the branch"
+        );
+        assert_eq!(
+            own_commit_count(&fenced, &nested, "HEAD"),
+            None,
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// A range from HEAD to itself is empty, whatever the checkout.
     #[test]
     fn a_range_from_head_to_itself_counts_nothing() {
         let root = crate::fixture_root::fixture_root("a_range_from_head_to_itself_counts_nothing");
         crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap();
-        assert_eq!(own_commit_count(&root, "HEAD"), Some(0));
-        assert_eq!(moved_forward(&root, "HEAD", "HEAD"), Some(0));
         assert_eq!(
-            branch_facts(&root, "HEAD"),
+            own_commit_count(&crate::config::ParseCache::off(), &root, "HEAD"),
+            Some(0)
+        );
+        assert_eq!(
+            moved_forward(&crate::config::ParseCache::off(), &root, "HEAD", "HEAD"),
+            Some(0)
+        );
+        assert_eq!(
+            branch_facts(&crate::config::ParseCache::off(), &root, "HEAD"),
             git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &root)
                 .unwrap()
                 .map(|branch| (branch, 0))
@@ -4092,10 +4193,15 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let base = head();
         let text = root.to_str().unwrap();
-        assert_eq!(delta_subject(text, &base), None, "nothing changed");
+        assert_eq!(
+            delta_subject(&crate::config::ParseCache::off(), text, &base),
+            None,
+            "nothing changed"
+        );
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "change").unwrap();
-        let identity = delta_subject(text, &base).expect("a change has an identity");
+        let identity = delta_subject(&crate::config::ParseCache::off(), text, &base)
+            .expect("a change has an identity");
         assert_eq!(
             Some(identity),
             git::branch_patch_id(

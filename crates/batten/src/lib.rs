@@ -26410,6 +26410,7 @@ fn receipt_evidence(
     // `key` names, so the boundary resolves that subject here — `adjudicate` may
     // not look, and resolving it per reader would let the two disagree.
     let sourced_store = receipt::sourced_store(
+        cache,
         std::path::Path::new("."),
         &sourced,
         policy.named_receipt_subject(envelope).as_deref(),
@@ -32975,7 +32976,7 @@ fn record_agent_fact(
         // where it can be answered rather than inferred one layer later.
         .filter(|declared| declared.selected_by(&envelope.input))
     {
-        record_one_agent_fact(cache.files(), &policy, envelope, declared);
+        record_one_agent_fact(cache, cache.files(), &policy, envelope, declared);
     }
 }
 
@@ -32987,6 +32988,7 @@ fn record_agent_fact(
 /// "stop looking". Inlined, the first `return` would have abandoned the rows after
 /// it — which is the same one-of-many defect the `find` it replaced had.
 fn record_one_agent_fact(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -33040,6 +33042,7 @@ fn record_one_agent_fact(
         return;
     };
     let _ = receipt::record_sourced(
+        cache,
         files,
         std::path::Path::new("."),
         &declared.name,
